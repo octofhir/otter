@@ -47,6 +47,7 @@ pub struct BigIntValue {
     inner: BigIntHandle,
 }
 
+#[forbid(unsafe_code)]
 impl BigIntValue {
     /// A BigInt with the given sign and magnitude digits (least significant
     /// first; leading zeros allowed).
@@ -70,10 +71,11 @@ impl BigIntValue {
         roots: &mut otter_gc::heap::RootSlotVisitor<'_>,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         let len = digits::significant_len(magnitude);
-        let body = gc_body::alloc_digits(heap, len, &mut [], roots)?;
-        // SAFETY: no allocation while the slice is alive.
-        unsafe { body.digits_mut().copy_from_slice(&magnitude[..len]) };
-        Ok(Self::from_handle(body.publish(negative)))
+        gc_body::alloc_digits(heap, len, [], roots, |[], digits| {
+            digits.copy_from_slice(&magnitude[..len]);
+            negative
+        })
+        .map(Self::from_handle)
     }
 
     /// Convert from a small integer.

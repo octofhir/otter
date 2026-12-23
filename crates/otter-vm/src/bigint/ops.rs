@@ -20,16 +20,21 @@
 //! - Two's-complement bitwise semantics map onto magnitude kernels through
 //!   `-x == !(x - 1)` for negative operands.
 //!
+//! # See also
+//! - [`super::gc_body`] lends the result digits only during initialization.
+//!
 //! # Spec references
 //! - ECMA-262 §6.1.6.2 — BigInt operations.
 
+#![forbid(unsafe_code)]
+
 use std::cmp::Ordering;
 
-use otter_gc::GcHeap;
+use otter_gc::{GcHeap, heap::read_payload};
 
 use super::BigIntValue;
 use super::digits::{self, Scratch};
-use super::gc_body::{BigIntBody, alloc_digits, body_ptr, no_roots};
+use super::gc_body::{BigIntBody, alloc_digits, no_roots};
 use otter_gc::heap::RootSlotVisitor;
 
 /// The largest BigInt, in bits.
@@ -142,23 +147,19 @@ fn binary_into(
     b: BigIntValue,
     capacity: usize,
     roots: &mut RootSlotVisitor<'_>,
-    fill: impl FnOnce(&BigIntBody, &BigIntBody, &mut [u64]) -> bool,
+    fill: impl Fn(&BigIntBody, &BigIntBody, &mut [u64]) -> bool,
 ) -> Result<BigIntValue, OpError> {
     if capacity > MAX_DIGITS {
         return Err(OpError::TooBig);
     }
-    let mut handles = [a.handle(), b.handle()];
-    let out = alloc_digits(heap, capacity, &mut handles, roots)?;
-    // SAFETY: no allocation until `publish`; the operands are live bodies
-    // the allocation rooted and rewrote, and the result is a fresh cell.
-    let negative = unsafe {
-        fill(
-            &*body_ptr(handles[0]),
-            &*body_ptr(handles[1]),
-            out.digits_mut(),
-        )
-    };
-    Ok(BigIntValue::from_handle(out.publish(negative)))
+    let result = alloc_digits(
+        heap,
+        capacity,
+        [a.handle(), b.handle()],
+        roots,
+        |[left, right], out| read_payload(left, |a| read_payload(right, |b| fill(a, b, out))),
+    )?;
+    Ok(BigIntValue::from_handle(result))
 }
 
 /// [`binary_into`] for one operand.
@@ -167,9 +168,15 @@ fn unary_into(
     a: BigIntValue,
     capacity: usize,
     roots: &mut RootSlotVisitor<'_>,
-    fill: impl FnOnce(&BigIntBody, &mut [u64]) -> bool,
+    fill: impl Fn(&BigIntBody, &mut [u64]) -> bool,
 ) -> Result<BigIntValue, OpError> {
-    binary_into(heap, a, a, capacity, roots, |a, _, out| fill(a, out))
+    if capacity > MAX_DIGITS {
+        return Err(OpError::TooBig);
+    }
+    let result = alloc_digits(heap, capacity, [a.handle()], roots, |[operand], out| {
+        read_payload(operand, |a| fill(a, out))
+    })?;
+    Ok(BigIntValue::from_handle(result))
 }
 
 /// `lhs + rhs`.
@@ -273,9 +280,13 @@ pub fn div(
     roots: &mut RootSlotVisitor<'_>,
 ) -> Result<BigIntValue, OpError> {
     if divisor_order(heap, lhs, rhs)?.is_lt() {
-        return Ok(BigIntValue::from_handle(
-            alloc_digits(heap, 0, &mut [], roots)?.publish(false),
-        ));
+        return Ok(BigIntValue::from_handle(alloc_digits(
+            heap,
+            0,
+            [],
+            roots,
+            |[], _| false,
+        )?));
     }
     let capacity = sign_len(heap, lhs).1 - sign_len(heap, rhs).1 + 1;
     binary_into(heap, lhs, rhs, capacity, roots, |a, b, out| {
@@ -722,6 +733,7 @@ pub fn from_f64_integral(
 mod tests {
     use super::*;
     use num_bigint::BigInt;
+    use otter_gc::HandleScope;
 
     fn heap() -> GcHeap {
         GcHeap::new().expect("heap")
@@ -742,6 +754,30 @@ mod tests {
         "340282366920938463463374607431768211455",
         "-7",
     ];
+
+    #[test]
+    fn result_initializers_read_moved_operands_at_every_stride() {
+        for stride in 1..=16 {
+            let mut heap = heap();
+            let scope = HandleScope::new(heap.handle_stack());
+            let mut sum = BigIntValue::from_i32(&mut heap, 1).unwrap();
+            let initial = scope.local(sum.handle());
+            let before = heap.collection_counters().1;
+            heap.set_gc_stress(stride, false);
+            for _ in 0..16 {
+                sum = add(
+                    &mut heap,
+                    sum,
+                    BigIntValue::from_handle(initial.get()),
+                    &mut no_roots,
+                )
+                .unwrap();
+                sum = step(&mut heap, sum, true).unwrap();
+            }
+            assert!(heap.collection_counters().1 > before, "stride {stride}");
+            assert_eq!(sum.to_num(&heap), 33.into(), "stride {stride}");
+        }
+    }
 
     #[test]
     fn binary_operators_match_reference() {

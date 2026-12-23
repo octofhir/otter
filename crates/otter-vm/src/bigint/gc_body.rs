@@ -9,7 +9,7 @@
 //!
 //! - [`BigIntBody`] — sign, length, and the trailing digit array.
 //! - [`BigIntHandle`] — 4-byte `Gc<BigIntBody>` handle, `Copy`.
-//! - [`alloc_digits`] — allocate a zeroed body with room for its digits.
+//! - [`alloc_digits`] — fill and canonicalize a fresh cell before publication.
 //! - [`BIG_INT_BODY_TYPE_TAG`] — reserved
 //!   [`otter_gc::SafeTraceable::TYPE_TAG`].
 //!
@@ -20,7 +20,12 @@
 //!   digits past `len`; they are never read.
 //! - Only the operation that allocated a body writes it, before the handle
 //!   escapes. Published bodies are immutable.
+//! - Only a noncollecting allocation may use the original operands. The
+//!   collecting path reloads them from scoped handles before filling digits.
 //! - Trace impl is empty: a BigInt holds no GC references.
+//!
+//! # See also
+//! - [`super::ops`] sizes results and supplies the digit kernels.
 //!
 //! # Spec
 //!
@@ -55,7 +60,11 @@ pub const BIG_INT_NEGATIVE_OFFSET: usize = std::mem::offset_of!(BigIntBody, nega
 /// 4-byte compressed handle to a [`BigIntBody`]. `Copy`.
 pub type BigIntHandle = otter_gc::Gc<BigIntBody>;
 
-const _: () = assert!(std::mem::offset_of!(BigIntBody, map) == 0);
+const _: () = {
+    assert!(std::mem::offset_of!(BigIntBody, map) == 0);
+    assert!(size_of::<BigIntBody>().is_multiple_of(align_of::<u64>()));
+    assert!(otter_gc::OBJECT_ALIGNMENT >= align_of::<u64>());
+};
 
 impl otter_gc::SafeTraceable for BigIntBody {
     const TYPE_TAG: u8 = BIG_INT_BODY_TYPE_TAG;
@@ -77,121 +86,74 @@ impl BigIntBody {
     #[inline]
     #[must_use]
     pub fn digits(&self) -> &[u64] {
-        // SAFETY: the allocation reserved at least `len` digits right after
-        // the body, and `len` only ever shrinks.
-        unsafe { std::slice::from_raw_parts(self.digits_ptr(), self.len as usize) }
-    }
-
-    fn digits_ptr(&self) -> *const u64 {
-        // SAFETY: the digits start one `Self` past the body; `Self` is
-        // 8 bytes and the payload 8-aligned, so they are aligned.
-        unsafe { (self as *const Self).add(1).cast::<u64>() }
-    }
-}
-
-/// A freshly allocated body still being written: its full digit capacity is
-/// writable, and [`Self::publish`] fixes the canonical length and sign.
-pub(crate) struct UnpublishedBigInt {
-    handle: BigIntHandle,
-    capacity: usize,
-}
-
-impl UnpublishedBigInt {
-    /// The writable digit capacity.
-    ///
-    /// # Safety
-    /// No allocation may happen while the slice is alive, and it must not
-    /// overlap any other body slice the caller holds (it cannot: the body
-    /// is fresh).
-    #[inline]
-    pub(crate) unsafe fn digits_mut<'a>(&self) -> &'a mut [u64] {
-        // SAFETY: per the contract above; the cell reserved `capacity` digits.
-        unsafe {
-            let body = body_ptr(self.handle);
-            std::slice::from_raw_parts_mut((*body).digits_ptr().cast_mut(), self.capacity)
-        }
-    }
-
-    /// Canonicalize the written digits and publish the body.
-    #[inline]
-    pub(crate) fn publish(self, negative: bool) -> BigIntHandle {
-        // SAFETY: no allocation since `digits_mut`; the body is ours alone.
-        unsafe {
-            let digits = self.digits_mut();
-            let len = super::digits::significant_len(digits);
-            let body = body_ptr(self.handle);
-            (*body).len = len as u32;
-            (*body).negative = negative && len != 0;
-        }
-        self.handle
-    }
-}
-
-/// Raw access to a body. The pointer is valid until the next allocation.
-///
-/// # Safety
-/// `handle` names a live BigInt body.
-#[inline]
-pub(crate) unsafe fn body_ptr(handle: BigIntHandle) -> *mut BigIntBody {
-    // SAFETY: the payload lives one header past the cell start.
-    unsafe {
-        handle
-            .as_header_ptr()
-            .cast::<u8>()
-            .add(otter_gc::header::HEADER_SIZE)
-            .cast::<BigIntBody>()
+        let start = std::ptr::from_ref(self).wrapping_add(1).cast();
+        // SAFETY: the initializer published at most the reserved digit count.
+        unsafe { std::slice::from_raw_parts(start, self.len as usize) }
     }
 }
 
 /// A root visitor with nothing to add.
 pub(crate) fn no_roots(_visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)) {}
 
-/// Allocate a zeroed body with room for `capacity` digits.
-///
-/// `handles` names the BigInt handles the caller still reads after the
-/// allocation; a collection it triggers rewrites them in place. `roots`
-/// publishes the caller's other live values (a compiled frame's spill slots)
-/// and runs only if the allocation collects.
-///
-/// # Errors
-/// Surfaces [`OutOfMemory`] verbatim.
-pub(crate) fn alloc_digits(
+/// Fill the zeroed trailing digits at their final address. The callback
+/// returns the sign and cannot keep the slice or borrow the allocating heap.
+pub(super) fn alloc_digits<const N: usize>(
     heap: &mut GcHeap,
     capacity: usize,
-    handles: &mut [BigIntHandle],
+    inputs: [BigIntHandle; N],
     roots: &mut RootSlotVisitor<'_>,
-) -> Result<UnpublishedBigInt, OutOfMemory> {
-    let mut visit = |visitor: &mut dyn FnMut(*mut otter_gc::raw::RawGc)| {
-        for handle in handles.iter_mut() {
-            visitor(std::ptr::from_mut(handle).cast());
-        }
-        roots(visitor);
+    fill: impl Fn([BigIntHandle; N], &mut [u64]) -> bool,
+) -> Result<BigIntHandle, OutOfMemory> {
+    let empty = BigIntBody {
+        map: otter_gc::cell_map::TypeMap::NEW,
+        reserved: 0,
+        len: 0,
+        negative: false,
     };
-    let external_visit: &mut RootSlotVisitor<'_> = &mut visit;
-    let handle = heap.alloc_trailing_with_roots(
-        BigIntBody {
-            map: otter_gc::cell_map::TypeMap::NEW,
-            reserved: 0,
-            len: 0,
-            negative: false,
-        },
-        capacity * std::mem::size_of::<u64>(),
-        external_visit,
-    )?;
-    Ok(UnpublishedBigInt { handle, capacity })
+    let bytes = capacity.saturating_mul(size_of::<u64>());
+    let initialize = |body: &mut BigIntBody, operands| {
+        let start = std::ptr::from_mut(body).wrapping_add(1).cast();
+        // SAFETY: both allocators check the full aligned size and zero
+        // this tail. Only this initializer can access the unpublished cell.
+        let digits = unsafe { std::slice::from_raw_parts_mut(start, capacity) };
+        let negative = fill(operands, digits);
+        let len = super::digits::significant_len(digits);
+        body.len = len as u32;
+        body.negative = negative && len != 0;
+    };
+    if N == 0 {
+        return heap.alloc_trailing_with_roots_initialized(empty, bytes, roots, |body| {
+            initialize(body, inputs)
+        });
+    }
+    // A noncollecting allocation cannot move the inputs. On refusal it
+    // returns the untouched header and has not run the digit kernel.
+    let empty = match heap
+        .try_alloc_trailing_no_collect_or_return(empty, bytes, |body| initialize(body, inputs))
+    {
+        Ok(result) => return Ok(result),
+        Err(empty) => empty,
+    };
+    let scope = otter_gc::HandleScope::new(heap.handle_stack());
+    let rooted = inputs.map(|input| scope.local(input));
+    heap.alloc_trailing_with_roots_initialized(empty, bytes, roots, |body| {
+        initialize(body, rooted.map(|operand| operand.get()));
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    #![forbid(unsafe_code)]
     use super::*;
 
     #[test]
     fn digits_round_trip_through_gc_heap() {
         let mut heap = GcHeap::new().expect("heap");
-        let body = alloc_digits(&mut heap, 3, &mut [], &mut no_roots).expect("alloc");
-        // SAFETY: no allocation while the slice is alive.
-        unsafe { body.digits_mut().copy_from_slice(&[7, 9, 0]) };
-        let handle = body.publish(true);
+        let handle = alloc_digits(&mut heap, 3, [], &mut no_roots, |[], digits| {
+            digits.copy_from_slice(&[7, 9, 0]);
+            true
+        })
+        .expect("alloc");
         heap.read_payload(handle, |body| {
             assert_eq!(body.digits(), &[7, 9]);
             assert!(body.is_negative());
@@ -199,11 +161,37 @@ mod tests {
     }
 
     #[test]
+    fn result_kernel_runs_once_on_success_and_never_on_refusal() {
+        let mut heap = GcHeap::new().unwrap();
+        let calls = std::cell::Cell::new(0);
+        let mut input = alloc_digits(&mut heap, 1, [], &mut no_roots, |[], digits| {
+            digits[0] = 7;
+            false
+        })
+        .unwrap();
+        let increment = |[operand]: [BigIntHandle; 1], out: &mut [u64]| {
+            calls.set(calls.get() + 1);
+            out[0] = otter_gc::heap::read_payload(operand, |body| body.digits()[0]) + 1;
+            false
+        };
+        for stride in [0, 1] {
+            heap.set_gc_stress(stride, false);
+            let before = heap.collection_counters().1;
+            input = alloc_digits(&mut heap, 1, [input], &mut no_roots, increment).unwrap();
+            assert_eq!(heap.collection_counters().1 - before, u64::from(stride));
+        }
+        assert_eq!(heap.read_payload(input, |body| body.digits()[0]), 9);
+        assert!(matches!(
+            alloc_digits(&mut heap, usize::MAX, [input], &mut no_roots, increment),
+            Err(OutOfMemory::AllocationTooLarge { .. })
+        ));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
     fn zero_publishes_without_sign() {
         let mut heap = GcHeap::new().expect("heap");
-        let handle = alloc_digits(&mut heap, 2, &mut [], &mut no_roots)
-            .expect("alloc")
-            .publish(true);
+        let handle = alloc_digits(&mut heap, 2, [], &mut no_roots, |[], _| true).expect("alloc");
         heap.read_payload(handle, |body| {
             assert!(body.digits().is_empty());
             assert!(!body.is_negative());

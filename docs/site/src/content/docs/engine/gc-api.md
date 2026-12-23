@@ -181,6 +181,18 @@ of each entry. For example, shape key tables read the parent chain or table
 in the destination initializer, after any collection. The allocator then
 records the initialized edges before publishing the new cell.
 
+Borrow a body inside `read_payload` and return owned data, not a reference
+into the cage. For a variable-sized result, use the allocator's initializer
+to fill the final cell. BigInt operators first try an allocation that cannot
+collect. On refusal, they root the operands before the collecting attempt
+and read them again in the initializer. The kernel runs once on success,
+never on refusal. No writable digit slice escapes the initializer.
+
+Fallible allocation rejects a header, body and aligned tail that together
+exceed the 32-bit cell size with `OutOfMemory::AllocationTooLarge`.
+`try_alloc_trailing_no_collect_or_return` instead returns the input payload
+on failure. Group placement requires a valid, previously sized carve.
+
 ## Allocation-site feedback
 
 Each heap owns a directory of allocation sites. Site zero means untracked.

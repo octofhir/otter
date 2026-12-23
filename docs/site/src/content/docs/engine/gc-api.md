@@ -177,6 +177,12 @@ override and property bag, even after exhaustion. Changing either edge
 requires a write barrier. The default prototype is implicit; an explicit
 JavaScript null prototype is a different state.
 
+Active and parked realms trace module environments, namespaces, metadata,
+initialization closures, evaluation gates and cached errors in their owning
+cells. A dynamic import token retains the promise body in the registry
+until settlement or cancellation. Never pass a temporary promise value
+to a visitor that may rewrite its slot.
+
 A scheduled timer keeps its callback, arguments and async context in VM
 root cells. The host holds only a token. Delivery moves the live values
 into a handle scope before switching realms or removing an immediate.

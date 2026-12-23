@@ -242,6 +242,48 @@ fn globals_keep_object_alive() {
     );
 }
 
+#[test]
+fn module_aliases_follow_relocation_while_realm_is_parked() {
+    let mut vm = Interpreter::new().unwrap();
+    let realm = vm.create_host_realm().unwrap();
+    let url = std::sync::Arc::<str>::from("file:///parked.mjs");
+    vm.with_handle_scope(|vm, scope| {
+        let object = vm.alloc_bare_object().unwrap();
+        let before = object.offset();
+        let observer = vm.scoped_value(scope, crate::Value::object(object));
+        vm.register_module_env(url.clone(), object);
+        vm.cache_host_module_env(url.clone(), object);
+        let record = vm.module_record_mut(&url);
+        record.import_meta = Some(crate::gc_trace::RootCell::new(object));
+        record.status = crate::module_records::ModuleStatus::Evaluated;
+        record.evaluation_error =
+            Some(crate::gc_trace::RootCell::new(crate::Value::object(object)));
+        vm.with_host_realm(realm, |vm| {
+            assert!(vm.module_env(&url).is_none());
+            vm.collect_minor_tracing_runtime_roots();
+            Ok(())
+        })
+        .unwrap();
+        let moved = vm.escape_scoped(observer).as_object().unwrap();
+        assert_ne!(before, moved.offset());
+        assert_eq!(vm.module_env(&url), Some(moved));
+        assert_eq!(vm.host_module_env_cached(&url), Some(moved));
+        assert_eq!(
+            vm.module_record(&url)
+                .unwrap()
+                .import_meta
+                .as_ref()
+                .unwrap()
+                .get(),
+            moved
+        );
+        assert_eq!(
+            vm.module_evaluation_error(&url),
+            Some(crate::Value::object(moved))
+        );
+    });
+}
+
 /// Module-environment registry acts as a strong root: an
 /// object stamped onto a registered module env survives a
 /// forced full GC even after every host-side handle is dropped.

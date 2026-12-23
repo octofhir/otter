@@ -398,6 +398,18 @@ pub struct PurePromiseBody {
 }
 
 impl PurePromiseBody {
+    fn new(state: PromiseState) -> Self {
+        Self {
+            map: otter_gc::cell_map::TypeMap::NEW,
+            state,
+            fulfill_reactions: Vec::new(),
+            reject_reactions: Vec::new(),
+            is_handled: false,
+            expando: None,
+            prototype_override: None,
+        }
+    }
+
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
         match &self.state {
             PromiseState::Fulfilled(value) | PromiseState::Rejected(value) => {
@@ -432,15 +444,7 @@ impl PurePromise {
         state: PromiseState,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         Ok(Self {
-            inner: heap.alloc_old(PurePromiseBody {
-                map: otter_gc::cell_map::TypeMap::NEW,
-                state,
-                fulfill_reactions: Vec::new(),
-                reject_reactions: Vec::new(),
-                is_handled: false,
-                expando: None,
-                prototype_override: None,
-            })?,
+            inner: heap.alloc_old(PurePromiseBody::new(state))?,
         })
     }
 
@@ -1106,6 +1110,40 @@ mod tests {
             crate::source_registry::SourceRegistry::default(),
         )
         .expect("valid bytecode fixture")
+    }
+
+    #[test]
+    fn moving_import_gate_settles_original_promise_once() {
+        let mut vm = crate::Interpreter::new().unwrap();
+        vm.with_handle_scope(|vm, scope| {
+            // Production promises currently start tenured. Exercise a real
+            // relocation to detect visitors that only update a temporary.
+            let body = vm
+                .gc_heap_mut()
+                .alloc(PurePromiseBody::new(PromiseState::Pending))
+                .unwrap();
+            let original = body.offset();
+            let promise = JsPromiseHandle::from_pure(PurePromise::from_gc(body));
+            let observer = vm.scoped_value(scope, Value::promise(promise));
+            let token = vm
+                .dynamic_import_registry_mut()
+                .insert(promise, empty_context(), 0);
+            let url = std::sync::Arc::from("file:///import-gate.mjs");
+            let record = vm.module_record_mut(&url);
+            record.status = crate::module_records::ModuleStatus::EvaluatingAsync;
+            record.evaluation_promise = Some(crate::gc_trace::RootCell::new(body));
+            vm.collect_minor_tracing_runtime_roots();
+            let moved = vm.escape_scoped(observer).as_promise().unwrap();
+            assert_ne!(original, moved.body_handle().offset());
+            assert_eq!(
+                vm.module_pending_evaluation_gate(&url).unwrap().raw(),
+                moved.raw()
+            );
+            assert!(vm.settle_dynamic_import(token, Ok(n(37))).is_some());
+            assert!(vm.settle_dynamic_import(token, Err(n(9))).is_none());
+            let moved = vm.escape_scoped(observer).as_promise().unwrap();
+            assert!(matches!(moved.state(vm.gc_heap()), PromiseState::Fulfilled(v) if v == n(37)));
+        });
     }
 
     #[test]

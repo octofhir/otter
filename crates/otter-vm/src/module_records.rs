@@ -2,11 +2,8 @@
 //!
 //! One [`ModuleRecordState`] per linked module URL, owned by the
 //! [`Interpreter`] with the same lifecycle as `module_environments`.
-//! The record map replaces the former ad-hoc quartet
-//! (`module_evaluating`, `evaluated_modules`, `module_errors`,
-//! `module_async_init_promises`) with the spec's per-record fields, so
-//! every evaluation consumer — static graph, dynamic `import()`,
-//! deferred namespaces — reads and settles through the same state.
+//! Static evaluation, dynamic imports and deferred namespaces share the
+//! same evaluation gate and completion.
 //!
 //! # Contents
 //! - [`ModuleStatus`] — the spec's `[[Status]]` evaluation slice.
@@ -16,7 +13,7 @@
 //!
 //! # Invariants
 //! - `import_meta`, `evaluation_promise` and `evaluation_error` are GC roots, traced
-//!   from `RuntimeState::trace_roots`.
+//!   through their own cells in both the active and parked realms.
 //! - A record with `evaluation_error` set is always `Evaluated`
 //!   (§16.2.1.5 step 8: an abrupt completion transitions every module
 //!   on the stack to `evaluated`).
@@ -27,7 +24,9 @@
 //! - [`crate::module_ops`]
 //! - <https://tc39.es/ecma262/#sec-cyclic-module-records>
 
-use crate::{Interpreter, Value, promise::JsPromiseHandle};
+#![forbid(unsafe_code)]
+
+use crate::{Interpreter, Value, gc_trace::RootCell, promise::JsPromiseHandle};
 use std::sync::Arc;
 
 /// §16.2.1.4 `[[Status]]`, restricted to the evaluation phase the
@@ -52,7 +51,7 @@ pub(crate) enum ModuleStatus {
 #[derive(Debug, Default)]
 pub(crate) struct ModuleRecordState {
     /// The host's null-prototype metadata object, shared by hoist and body.
-    pub(crate) import_meta: Option<crate::JsObject>,
+    pub(crate) import_meta: Option<RootCell<crate::JsObject>>,
     /// `[[Status]]` (evaluation slice).
     pub(crate) status: ModuleStatus,
     /// `[[HasTLA]]` — the module's `<module-init>` is async.
@@ -82,10 +81,20 @@ pub(crate) struct ModuleRecordState {
     /// (or its async subtree) evaluates, settled by
     /// AsyncModuleExecutionFulfilled / Rejected. Present for every
     /// module that evaluates async, not only cycle roots.
-    pub(crate) evaluation_promise: Option<JsPromiseHandle>,
+    pub(crate) evaluation_promise: Option<RootCell<otter_gc::Gc<crate::promise::PurePromiseBody>>>,
     /// `[[EvaluationError]]` — cached thrown completion, rethrown on
     /// every later evaluation request.
-    pub(crate) evaluation_error: Option<Value>,
+    pub(crate) evaluation_error: Option<RootCell<Value>>,
+}
+
+impl ModuleRecordState {
+    pub(crate) fn error(&self) -> Option<Value> {
+        self.evaluation_error.as_ref().map(RootCell::get)
+    }
+
+    pub(crate) fn gate(&self) -> Option<JsPromiseHandle> {
+        self.evaluation_promise.as_ref().map(RootCell::get_promise)
+    }
 }
 
 impl Interpreter {
@@ -114,11 +123,11 @@ impl Interpreter {
     #[must_use]
     pub fn module_evaluation_error(&self, url: &str) -> Option<Value> {
         let record = self.module_record(url)?;
-        if let Some(thrown) = record.evaluation_error {
+        if let Some(thrown) = record.error() {
             return Some(thrown);
         }
         let root = record.cycle_root.as_deref()?;
-        self.module_record(root)?.evaluation_error
+        self.module_record(root)?.error()
     }
 
     /// Evaluation gate of a record whose top-level-await subtree is still
@@ -131,6 +140,6 @@ impl Interpreter {
         if record.status != ModuleStatus::EvaluatingAsync {
             return None;
         }
-        record.evaluation_promise
+        record.gate()
     }
 }

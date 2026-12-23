@@ -143,7 +143,7 @@ impl Interpreter {
             "module_environments",
             count(|v| {
                 for env in self.module_environments_for_trace() {
-                    env.trace_gc_roots(v);
+                    env.trace_handle(v);
                 }
             }),
         );
@@ -151,7 +151,7 @@ impl Interpreter {
             "host_module_env_cache",
             count(|v| {
                 for env in self.host_module_envs_for_trace() {
-                    env.trace_gc_roots(v);
+                    env.trace_handle(v);
                 }
             }),
         );
@@ -159,7 +159,7 @@ impl Interpreter {
             "module_init_closures",
             count(|v| {
                 for closure in self.module_init_closures_for_trace() {
-                    closure.trace_value_slots(v);
+                    closure.trace(v);
                 }
             }),
         );
@@ -212,7 +212,7 @@ impl Interpreter {
             "module_namespaces",
             count(|v| {
                 for ns in self.module_namespaces_for_trace() {
-                    ns.trace_gc_roots(v);
+                    ns.trace_handle(v);
                 }
             }),
         );
@@ -220,7 +220,7 @@ impl Interpreter {
             "module_errors",
             count(|v| {
                 for value in self.module_errors_for_trace() {
-                    value.trace_value_slots(v);
+                    value.trace(v);
                 }
             }),
         );
@@ -228,7 +228,7 @@ impl Interpreter {
             "module_async_init_promises",
             count(|v| {
                 for promise in self.module_async_init_promises_for_trace() {
-                    promise.trace_value_slots(v);
+                    promise.trace_handle(v);
                 }
             }),
         );

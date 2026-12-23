@@ -71,6 +71,12 @@ impl<T> RootCell<otter_gc::Gc<T>> {
     }
 }
 
+impl RootCell<otter_gc::Gc<crate::promise::PurePromiseBody>> {
+    pub(crate) fn get_promise(&self) -> crate::JsPromiseHandle {
+        crate::JsPromiseHandle::from_pure(crate::promise::PurePromise::from_gc(self.get()))
+    }
+}
+
 impl RootCell<crate::Value> {
     pub(crate) fn trace(&self, visitor: &mut GcRootVisitor<'_>) {
         crate::Value::trace_root_cell(&self.0, visitor);

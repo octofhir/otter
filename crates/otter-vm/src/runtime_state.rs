@@ -86,17 +86,17 @@ impl<'a> RuntimeState<'a> {
         }
         // 2) Module environments.
         for env in interp.module_environments_for_trace() {
-            env.trace_gc_roots(visitor);
+            env.trace_handle(visitor);
         }
         // 2a) Host-installed builtin module namespaces — cached across
         // program runs, so not covered by the per-run registry above.
         for env in interp.host_module_envs_for_trace() {
-            env.trace_gc_roots(visitor);
+            env.trace_handle(visitor);
         }
         // 2b) Persistent module-init SELF closures (their contexts are the
         // module environment records shared between link and eval phases).
         for closure in interp.module_init_closures_for_trace() {
-            closure.trace_value_slots(visitor);
+            closure.trace(visitor);
         }
         // 2b-ter) Template-object realm cache (§13.2.8.4).
         for value in interp.template_objects_for_trace() {
@@ -130,13 +130,13 @@ impl<'a> RuntimeState<'a> {
             visitor(p);
         }
         for ns in interp.module_namespaces_for_trace() {
-            ns.trace_gc_roots(visitor);
+            ns.trace_handle(visitor);
         }
         for value in interp.module_errors_for_trace() {
-            value.trace_value_slots(visitor);
+            value.trace(visitor);
         }
         for promise in interp.module_async_init_promises_for_trace() {
-            promise.trace_value_slots(visitor);
+            promise.trace_handle(visitor);
         }
         // The pool belongs to the interpreter. Nested turns share it,
         // so visit it once through the deduplicated interpreter source.

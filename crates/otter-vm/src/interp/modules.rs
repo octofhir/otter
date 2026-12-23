@@ -13,6 +13,7 @@
 //! Module init re-entry always appends above an [`ActivationFloor`] on the
 //! caller's rooted [`ActivationStack`]; it never publishes a second frame stack
 //! or snapshots register roots.
+#![forbid(unsafe_code)]
 #![allow(unused_imports)]
 use crate::*;
 
@@ -38,18 +39,18 @@ impl Interpreter {
         token: u64,
         outcome: Result<Value, Value>,
     ) -> Option<ExecutionContext> {
-        let entry = self.dynamic_import_registry.take(token)?;
+        let (promise, context) = self.dynamic_import_registry.take(token)?;
         let jobs = match outcome {
-            Ok(value) => crate::JsPromise::fulfill(&entry.promise, &mut self.gc_heap, value),
-            Err(reason) => crate::JsPromise::reject(&entry.promise, &mut self.gc_heap, reason),
+            Ok(value) => crate::JsPromise::fulfill(&promise, &mut self.gc_heap, value),
+            Err(reason) => crate::JsPromise::reject(&promise, &mut self.gc_heap, reason),
         };
         // An `import()` nobody awaits rejects like any other promise nobody
         // handles.
-        self.note_settle_rejection(&jobs, Some(&entry.context));
+        self.note_settle_rejection(&jobs, Some(&context));
         for j in jobs.jobs {
             self.microtasks.enqueue(j);
         }
-        Some(entry.context)
+        Some(context)
     }
 
     /// Run one dynamically loaded module init to completion or first
@@ -128,10 +129,12 @@ impl Interpreter {
             let module_url: std::sync::Arc<str> =
                 std::sync::Arc::from(function.module_url.as_ref());
             let self_value = if let Some(closure) = interp.module_init_closures.get(&module_url) {
-                *closure
+                closure.get()
             } else {
                 let closure = interp.alloc_module_init_closure(context, function)?;
-                interp.module_init_closures.insert(module_url, closure);
+                interp
+                    .module_init_closures
+                    .insert(module_url, gc_trace::RootCell::new(closure));
                 closure
             };
             let mut frame =
@@ -267,7 +270,8 @@ impl Interpreter {
     /// has run and populated its env, the driver records it
     /// here keyed by canonical URL.
     pub fn register_module_env(&mut self, url: std::sync::Arc<str>, env: JsObject) {
-        self.module_environments.insert(url, env);
+        self.module_environments
+            .insert(url, gc_trace::RootCell::new(env));
     }
 
     /// Look up the cached namespace object for a host-installed builtin
@@ -276,14 +280,17 @@ impl Interpreter {
     /// `require`) observes the identical namespace for the isolate's life.
     #[must_use]
     pub fn host_module_env_cached(&self, specifier: &str) -> Option<JsObject> {
-        self.host_module_env_cache.get(specifier).copied()
+        self.host_module_env_cache
+            .get(specifier)
+            .map(gc_trace::RootCell::get)
     }
 
     /// Record a freshly installed builtin-module namespace so later loads of
     /// `specifier` — from any loader, in any later program run — reuse it
     /// instead of re-running the installer.
     pub fn cache_host_module_env(&mut self, specifier: std::sync::Arc<str>, env: JsObject) {
-        self.host_module_env_cache.insert(specifier, env);
+        self.host_module_env_cache
+            .insert(specifier, gc_trace::RootCell::new(env));
     }
 
     /// Register a module's §16.2.1.6 ResolveExport table (exported name
@@ -306,7 +313,9 @@ impl Interpreter {
     /// silently filling with `undefined`.
     #[must_use]
     pub fn module_env(&self, url: &str) -> Option<JsObject> {
-        self.module_environments.get(url).cloned()
+        self.module_environments
+            .get(url)
+            .map(gc_trace::RootCell::get)
     }
 
     /// Drop every recorded module environment + resolution cache entry.
@@ -366,7 +375,9 @@ impl Interpreter {
             self.module_resolution_cache.insert(key, target_rc.clone());
             target_rc
         };
-        self.module_environments.get(target_url.as_ref()).cloned()
+        self.module_environments
+            .get(target_url.as_ref())
+            .map(gc_trace::RootCell::get)
     }
 
     /// Eager Module Namespace Exotic Object (§10.4.6) wrapping the
@@ -384,13 +395,18 @@ impl Interpreter {
     ) -> Result<Option<JsObject>, otter_gc::OutOfMemory> {
         let target_rc: std::sync::Arc<str> = std::sync::Arc::from(target_url);
         if let Some(ns) = self.module_namespaces.get(&target_rc) {
-            return Ok(Some(*ns));
+            return Ok(Some(ns.get()));
         }
-        let Some(env) = self.module_environments.get(&target_rc).copied() else {
+        let Some(env) = self
+            .module_environments
+            .get(&target_rc)
+            .map(gc_trace::RootCell::get)
+        else {
             return Ok(None);
         };
         let ns = self.alloc_module_namespace_object(env, target_rc.clone())?;
-        self.module_namespaces.insert(target_rc, ns);
+        self.module_namespaces
+            .insert(target_rc, gc_trace::RootCell::new(ns));
         Ok(Some(ns))
     }
 
@@ -443,14 +459,22 @@ impl Interpreter {
                     .get_or_create_deferred_namespace(std::sync::Arc::clone(defmod))
                     .map(|namespace| Some(Value::object(namespace)));
             }
-            let Some(env) = self.module_environments.get(defmod).copied() else {
+            let Some(env) = self
+                .module_environments
+                .get(defmod)
+                .map(gc_trace::RootCell::get)
+            else {
                 return Ok(None);
             };
             return Ok(Some(
                 crate::object::get(env, &self.gc_heap, binding).unwrap_or_else(Value::hole),
             ));
         }
-        let Some(env) = self.module_environments.get(module_url).copied() else {
+        let Some(env) = self
+            .module_environments
+            .get(module_url)
+            .map(gc_trace::RootCell::get)
+        else {
             return Ok(None);
         };
         Ok(crate::object::get(env, &self.gc_heap, name))

@@ -401,9 +401,12 @@ pub(crate) struct RealmState {
     pub(crate) iterator_prototypes: iterator_state::IteratorPrototypes,
     pub(crate) template_objects: rustc_hash::FxHashMap<(u32, u32), Value>,
     pub(crate) realm_context: Option<ExecutionContext>,
-    pub(crate) module_environments: std::collections::HashMap<std::sync::Arc<str>, JsObject>,
-    pub(crate) host_module_env_cache: std::collections::HashMap<std::sync::Arc<str>, JsObject>,
-    pub(crate) module_init_closures: std::collections::HashMap<std::sync::Arc<str>, Value>,
+    pub(crate) module_environments:
+        std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
+    pub(crate) host_module_env_cache:
+        std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
+    pub(crate) module_init_closures:
+        std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<Value>>,
     pub(crate) global_lexicals: rustc_hash::FxHashMap<Box<str>, (crate::UpvalueCell, bool)>,
     pub(crate) global_lexical_epoch: u64,
     pub(crate) global_lexical_load_ic: rustc_hash::FxHashMap<(u32, u32), crate::UpvalueCell>,
@@ -416,8 +419,10 @@ pub(crate) struct RealmState {
     pub(crate) module_records:
         std::collections::HashMap<std::sync::Arc<str>, module_records::ModuleRecordState>,
     pub(crate) next_module_async_order: u64,
-    pub(crate) deferred_namespaces: std::collections::HashMap<std::sync::Arc<str>, JsObject>,
-    pub(crate) module_namespaces: std::collections::HashMap<std::sync::Arc<str>, JsObject>,
+    pub(crate) deferred_namespaces:
+        std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
+    pub(crate) module_namespaces:
+        std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
     pub(crate) module_resolved_exports: std::collections::HashMap<
         std::sync::Arc<str>,
         std::collections::BTreeMap<String, (std::sync::Arc<str>, String)>,
@@ -450,10 +455,10 @@ impl RealmState {
             .chain(self.deferred_namespaces.values())
             .chain(self.module_namespaces.values())
         {
-            object.trace_gc_roots(visitor);
+            object.trace_handle(visitor);
         }
         for closure in self.module_init_closures.values() {
-            closure.trace_value_slots(visitor);
+            closure.trace(visitor);
         }
         for (slot, _) in self.global_lexicals.values() {
             let pointer = slot as *const crate::UpvalueCell as *mut otter_gc::raw::RawGc;
@@ -465,13 +470,13 @@ impl RealmState {
         }
         for record in self.module_records.values() {
             if let Some(meta) = &record.import_meta {
-                meta.trace_gc_roots(visitor);
+                meta.trace_handle(visitor);
             }
             if let Some(value) = &record.evaluation_error {
-                value.trace_value_slots(visitor);
+                value.trace(visitor);
             }
             if let Some(promise) = &record.evaluation_promise {
-                promise.trace_value_slots(visitor);
+                promise.trace_handle(visitor);
             }
         }
         self.rejection_tracker.trace(visitor);
@@ -1033,7 +1038,8 @@ pub struct Interpreter {
     /// Cleared between top-level `run` invocations on the same
     /// interpreter so a fresh script doesn't observe stale
     /// modules.
-    module_environments: std::collections::HashMap<std::sync::Arc<str>, JsObject>,
+    module_environments:
+        std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
     /// Host-installed builtin module namespaces (e.g. `otter:kv`), keyed by
     /// specifier. Unlike [`Self::module_environments`] this cache survives
     /// [`Self::reset_module_state`] and is shared by the ESM and CommonJS
@@ -1041,13 +1047,14 @@ pub struct Interpreter {
     /// runs its installer's side effects exactly once — per builtin
     /// specifier, regardless of import style or how many programs run on
     /// the isolate. Traced as GC roots.
-    host_module_env_cache: std::collections::HashMap<std::sync::Arc<str>, JsObject>,
+    host_module_env_cache:
+        std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
     /// Per-module persistent `<module-init>` SELF closure, created over the
     /// module-scope context (the module Environment Record's context-held
     /// bindings). The link-phase (hoist) and evaluation-phase invocations of
     /// one module's init run the same closure, so closures instantiated at
     /// link time observe the bindings the body later initialises.
-    module_init_closures: std::collections::HashMap<std::sync::Arc<str>, Value>,
+    module_init_closures: std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<Value>>,
     /// Per-load-site cache of resolved global declarative-record cells, keyed by
     /// `(function_id, name_constant_index)`. A global lexical binding's cell is
     /// stable for the realm's lifetime (lexical bindings are never deleted), so
@@ -1089,12 +1096,13 @@ pub struct Interpreter {
     /// Cache of deferred module namespace exotic objects, keyed by
     /// target module URL, so two `import defer * as` of the same module
     /// yield the identical object (§16.2.1) for the realm lifetime.
-    deferred_namespaces: std::collections::HashMap<std::sync::Arc<str>, JsObject>,
+    deferred_namespaces:
+        std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
     /// Cache of eager Module Namespace Exotic Objects (§10.4.6), keyed
     /// by target module URL, so every `import * as ns` / `export * as
     /// ns` of the same module yields the identical object for the realm
     /// lifetime.
-    module_namespaces: std::collections::HashMap<std::sync::Arc<str>, JsObject>,
+    module_namespaces: std::collections::HashMap<std::sync::Arc<str>, gc_trace::RootCell<JsObject>>,
     /// Per-realm §16.2.1.6 ResolveExport tables: importing module URL →
     /// (exported name → `(defining_module, binding)`). Populated by the
     /// runtime from each module's

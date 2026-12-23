@@ -25,8 +25,9 @@
 //!
 //! # Invariants
 //!
-//! - Tokens are host-issued and monotonic; the VM only stores
-//!   handles under tokens the host hands it.
+//! - The registry issues monotonic tokens. Each entry owns a typed root
+//!   cell until cancellation or settlement. Tracing must never expose the
+//!   address of a temporary value reconstructed from the promise.
 //! - The registry only holds *pending* promises. Settlement
 //!   consumes the entry, so a late or duplicate
 //!   [`Interpreter::settle_dynamic_import`] call is a silent
@@ -43,6 +44,9 @@
 //! - [`crate::microtask`] — reaction-microtask queue the
 //!   settlement enqueues onto.
 
+#![forbid(unsafe_code)]
+
+use crate::gc_trace::RootCell;
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -123,10 +127,10 @@ pub trait DynamicImportLoader: Send + Sync {
 pub type DynamicImportLoaderHandle = Arc<dyn DynamicImportLoader>;
 
 /// Pending dynamic-import state keyed by host-issued token.
-#[derive(Debug, Clone)]
-pub struct DynamicImportEntry {
+#[derive(Debug)]
+struct DynamicImportEntry {
     /// Promise handle returned by `import(expr)`.
-    pub promise: JsPromiseHandle,
+    promise: RootCell<otter_gc::Gc<crate::promise::PurePromiseBody>>,
     /// Execution context that ran the import call. The runtime
     /// drains reactions against this context when the host load
     /// settles.
@@ -170,7 +174,7 @@ impl DynamicImportRegistry {
         self.entries.insert(
             token,
             DynamicImportEntry {
-                promise: handle,
+                promise: RootCell::new(handle.body_handle()),
                 context,
                 realm_id,
             },
@@ -180,8 +184,9 @@ impl DynamicImportRegistry {
 
     /// Pop the entry matching `token` (consumes — settlement is
     /// one-shot per §27.2.1.{4,7}).
-    pub fn take(&mut self, token: u64) -> Option<DynamicImportEntry> {
-        self.entries.remove(&token)
+    pub(crate) fn take(&mut self, token: u64) -> Option<(JsPromiseHandle, ExecutionContext)> {
+        let entry = self.entries.remove(&token)?;
+        Some((entry.promise.get_promise(), entry.context))
     }
 
     /// Realm that owns a pending import token.
@@ -222,9 +227,7 @@ impl DynamicImportRegistry {
     /// settlement.
     pub(crate) fn trace_gc_slots(&self, visitor: &mut dyn FnMut(*mut RawGc)) {
         for entry in self.entries.values() {
-            // JsPromiseHandle exposes its body slot via Value::trace.
-            let value = crate::Value::promise(entry.promise);
-            value.trace_value_slots(visitor);
+            entry.promise.trace_handle(visitor);
         }
     }
 }

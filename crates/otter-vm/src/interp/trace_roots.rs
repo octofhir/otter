@@ -31,11 +31,12 @@ impl Interpreter {
         self.handle_arena.visit_function_ids(visitor);
         self.microtasks.visit_function_ids(visitor);
         self.timer_callbacks.visit_function_ids(visitor);
+        for value in self.module_errors_for_trace() {
+            crate::code_liveness::visit_value(&value.get(), visitor);
+        }
         for value in self
-            .module_records
+            .function_prototype_overrides
             .values()
-            .filter_map(|record| record.evaluation_error.as_ref())
-            .chain(self.function_prototype_overrides.values())
             .chain(self.function_prototype_slots_for_trace())
             .chain(self.pending_uncaught_throw.iter())
             .chain(self.completed_activation_result.iter())
@@ -47,19 +48,23 @@ impl Interpreter {
             crate::code_liveness::visit_value(&anchor.get(), visitor);
         }
         for realm in &self.extra_realms {
-            for value in realm.template_objects.values().chain(
-                realm
-                    .module_records
-                    .values()
-                    .filter_map(|record| record.evaluation_error.as_ref()),
-            ) {
+            for error in realm
+                .module_records
+                .values()
+                .filter_map(|record| record.error())
+            {
+                crate::code_liveness::visit_value(&error, visitor);
+            }
+            for value in realm.template_objects.values() {
                 crate::code_liveness::visit_value(value, visitor);
             }
         }
     }
 
     /// Module bindings and their per-record `import.meta` objects.
-    pub fn module_environments_for_trace(&self) -> impl Iterator<Item = &JsObject> {
+    pub(crate) fn module_environments_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<JsObject>> {
         self.module_environments.values().chain(
             self.module_records
                 .values()
@@ -70,7 +75,9 @@ impl Interpreter {
     /// Iterator over cached host-installed builtin module namespaces
     /// (`otter:*` etc.). These outlive `reset_module_state`, so they must be
     /// enumerated as GC roots independently of the per-run module registry.
-    pub fn host_module_envs_for_trace(&self) -> impl Iterator<Item = &JsObject> {
+    pub(crate) fn host_module_envs_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<JsObject>> {
         self.host_module_env_cache.values()
     }
 
@@ -82,7 +89,9 @@ impl Interpreter {
     /// Borrow the persistent module-init SELF closures for GC root tracing.
     /// Their contexts back module-scope bindings shared between the
     /// link-phase and evaluation-phase init invocations.
-    pub(crate) fn module_init_closures_for_trace(&self) -> impl Iterator<Item = &Value> {
+    pub(crate) fn module_init_closures_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<Value>> {
         self.module_init_closures.values()
     }
 
@@ -104,14 +113,18 @@ impl Interpreter {
     /// for GC root tracing. They are reachable from JS via `import * as
     /// ns`, so they must survive collection even when no live register
     /// currently holds them.
-    pub fn module_namespaces_for_trace(&self) -> impl Iterator<Item = &JsObject> {
+    pub(crate) fn module_namespaces_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<JsObject>> {
         self.module_namespaces
             .values()
             .chain(self.deferred_namespaces.values())
     }
 
     /// Borrow cached module-evaluation thrown values for GC root tracing.
-    pub fn module_errors_for_trace(&self) -> impl Iterator<Item = &Value> {
+    pub(crate) fn module_errors_for_trace(
+        &self,
+    ) -> impl Iterator<Item = &gc_trace::RootCell<Value>> {
         self.module_records
             .values()
             .filter_map(|record| record.evaluation_error.as_ref())
@@ -120,7 +133,8 @@ impl Interpreter {
     /// Borrow per-module evaluation gate promises for GC root tracing.
     pub(crate) fn module_async_init_promises_for_trace(
         &self,
-    ) -> impl Iterator<Item = &crate::promise::JsPromiseHandle> {
+    ) -> impl Iterator<Item = &gc_trace::RootCell<otter_gc::Gc<crate::promise::PurePromiseBody>>>
+    {
         self.module_records
             .values()
             .filter_map(|record| record.evaluation_promise.as_ref())

@@ -3306,7 +3306,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
             })?;
         let url = std::sync::Arc::from(specifier);
         let interp = &mut self.ctx.cx.interp;
-        interp.module_record_mut(&url).import_meta = Some(meta);
+        interp.module_record_mut(&url).import_meta = Some(RootCell::new(meta));
         interp.register_module_env(url, env);
         Ok(())
     }

@@ -101,14 +101,8 @@ struct TrackedRejection {
 }
 
 impl TrackedRejection {
-    fn promise(&self) -> crate::promise::JsPromiseHandle {
-        crate::promise::JsPromiseHandle::from_pure(crate::promise::PurePromise::from_gc(
-            self.promise.get(),
-        ))
-    }
-
     fn is_handled(&self, heap: &otter_gc::GcHeap) -> bool {
-        self.promise().is_handled(heap)
+        self.promise.get_promise().is_handled(heap)
     }
 }
 
@@ -313,7 +307,7 @@ impl Interpreter {
         self.with_handle_scope(|vm, scope| {
             let ambient = vm.async_context();
             let ambient = vm.scoped_value(scope, ambient);
-            let promise = vm.scoped_value(scope, Value::promise(record.promise()));
+            let promise = vm.scoped_value(scope, Value::promise(record.promise.get_promise()));
             let async_context = vm.scoped_value(scope, record.async_context.get());
             vm.set_async_context(vm.escape_scoped(async_context));
             let promise = vm

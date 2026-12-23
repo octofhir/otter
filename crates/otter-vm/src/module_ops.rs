@@ -21,6 +21,9 @@
 //! - Constant indices are resolved through the executing frame's owning
 //!   function so linked sibling chunks never read an ambient constant pool.
 //! - Named import reads borrow the exporting URL and name from that chunk.
+//! - Module gates, downstream promises and reaction handlers live in
+//!   scoped handles until the reaction is linked. The native capture slab
+//!   traces its pending values without a second caller-provided visitor.
 //! - A top-level-await module parks only its own evaluation gate;
 //!   siblings keep evaluating (§16.2.1.5 never awaits a dependency).
 //! - Static namespace imports must already be present in the linked module
@@ -40,6 +43,8 @@
 //! # See also
 //! - [`crate::module_records`]
 //! - [`crate::execution_context`]
+
+#![forbid(unsafe_code)]
 
 use crate::activation_stack::ActivationStack;
 use crate::native_abi::CommittedValueError;
@@ -78,7 +83,7 @@ impl Interpreter {
         let namespace = self
             .module_environments
             .get(target)
-            .copied()
+            .map(crate::gc_trace::RootCell::get)
             .ok_or_else(|| self.err_unknown_intrinsic(format!("import \"{target}\"").into()))?;
         let frame = &mut stack[frame_index];
         write_register(frame, dst, Value::object(namespace))?;
@@ -286,13 +291,13 @@ impl Interpreter {
         if let Some(record) = self.module_record(&url_arc) {
             match record.status {
                 ModuleStatus::Evaluated => {
-                    if let Some(thrown) = record.evaluation_error {
+                    if let Some(thrown) = record.error() {
                         self.set_pending_uncaught_throw(thrown);
                         return Err(self.err_uncaught((self.render_thrown(&thrown)).into()));
                     }
-                    return Ok(record.evaluation_promise);
+                    return Ok(record.gate());
                 }
-                ModuleStatus::EvaluatingAsync => return Ok(record.evaluation_promise),
+                ModuleStatus::EvaluatingAsync => return Ok(record.gate()),
                 // Re-entry while a body on the active stack evaluates
                 // (e.g. the entry sweep) — nothing new to drive.
                 ModuleStatus::Evaluating => return Ok(None),
@@ -316,7 +321,7 @@ impl Interpreter {
                 debug_assert!(state.stack.is_empty());
                 Ok(self
                     .module_record(&url_arc)
-                    .and_then(|record| record.evaluation_promise))
+                    .and_then(|record| record.gate()))
             }
             Err(err) => Err(self.fail_evaluation_stack(state, err)),
         }
@@ -343,7 +348,7 @@ impl Interpreter {
         if let Some(record) = self.module_record(url) {
             match record.status {
                 ModuleStatus::Evaluated | ModuleStatus::EvaluatingAsync => {
-                    if let Some(thrown) = record.evaluation_error {
+                    if let Some(thrown) = record.error() {
                         self.set_pending_uncaught_throw(thrown);
                         return Err(self.err_uncaught((self.render_thrown(&thrown)).into()));
                     }
@@ -410,10 +415,7 @@ impl Interpreter {
                     .module_record(&dep)
                     .and_then(|record| record.cycle_root.clone())
                     .unwrap_or(dep_arc);
-                if let Some(thrown) = self
-                    .module_record(&root)
-                    .and_then(|record| record.evaluation_error)
-                {
+                if let Some(thrown) = self.module_record(&root).and_then(|record| record.error()) {
                     self.set_pending_uncaught_throw(thrown);
                     return Err(self.err_uncaught((self.render_thrown(&thrown)).into()));
                 }
@@ -452,7 +454,8 @@ impl Interpreter {
                 let record = self.module_record_mut(url_arc);
                 record.has_tla = has_tla;
                 record.async_order = Some(order);
-                record.evaluation_promise = Some(gate);
+                record.evaluation_promise =
+                    Some(crate::gc_trace::RootCell::new(gate.body_handle()));
             }
             if pending == 0 {
                 // Step 12.c — ExecuteAsyncModule now; with pending
@@ -500,9 +503,9 @@ impl Interpreter {
                 let gate = {
                     let record = self.module_record_mut(&member);
                     record.status = ModuleStatus::Evaluated;
-                    record.evaluation_error = Some(thrown);
+                    record.evaluation_error = Some(crate::gc_trace::RootCell::new(thrown));
                     record.async_order = None;
-                    record.evaluation_promise
+                    record.gate()
                 };
                 if let Some(gate) = gate {
                     let jobs = crate::JsPromise::reject(&gate, &mut self.gc_heap, thrown);
@@ -601,7 +604,11 @@ impl Interpreter {
         // body binds against them).
         self.run_module_hoist_phase(stack, context, url_arc)?;
         let meta = self.module_import_meta(url)?;
-        let Some(env) = self.module_environments.get(url_arc).copied() else {
+        let Some(env) = self
+            .module_environments
+            .get(url_arc)
+            .map(crate::gc_trace::RootCell::get)
+        else {
             return Ok(());
         };
         self.run_module_init(stack, context, function_id, Value::object(env), meta)?;
@@ -653,7 +660,11 @@ impl Interpreter {
             return Ok(());
         }
         let meta = self.module_import_meta(url)?;
-        let Some(env) = self.module_environments.get(url_arc).copied() else {
+        let Some(env) = self
+            .module_environments
+            .get(url_arc)
+            .map(crate::gc_trace::RootCell::get)
+        else {
             return Ok(());
         };
         self.run_module_init_hoist(stack, context, function_id, Value::object(env), meta)
@@ -679,7 +690,11 @@ impl Interpreter {
         }
         self.run_module_hoist_phase(stack, context, url_arc)?;
         let meta = self.module_import_meta(url)?;
-        let Some(env) = self.module_environments.get(url_arc).copied() else {
+        let Some(env) = self
+            .module_environments
+            .get(url_arc)
+            .map(crate::gc_trace::RootCell::get)
+        else {
             self.async_module_execution_fulfilled(stack, context, url_arc)?;
             return Ok(());
         };
@@ -713,82 +728,54 @@ impl Interpreter {
         url_arc: std::sync::Arc<str>,
         init: crate::promise::JsPromiseHandle,
     ) -> Result<(), VmError> {
-        // The gate and both reaction handlers move under the allocations
-        // below; every one rides an iteration-anchor slot and is re-read
-        // before the reaction registers, so it lands on the live gate
-        // rather than its vacated slot.
-        let init_slot = self.push_iteration_anchor(Value::promise(init)) - 1;
-        let outcome = (|this: &mut Self| -> Result<(), VmError> {
+        self.with_handle_scope(|this, scope| {
+            let init = this.scoped_value(scope, Value::promise(init));
             let fulfilled_url = url_arc.clone();
-            let on_fulfilled =
-                crate::native_function::native_value_with_captures_unchecked_with_roots(
-                    &mut this.gc_heap,
-                    "AsyncModuleExecutionFulfilled",
-                    SmallVec::new(),
-                    &mut |_visitor| {},
-                    move |ncx, _args, _captures| {
-                        let reaction_context = ncx
-                            .execution_context()
-                            .cloned()
-                            .ok_or(crate::NativeError::InvalidOperand)?;
-                        ncx.with_turn_parts(|interp, stack| {
-                            interp
-                                .async_module_execution_fulfilled(
-                                    stack,
-                                    &reaction_context,
-                                    &fulfilled_url,
+            let on_fulfilled = crate::native_function::native_value_with_captures(
+                &mut this.gc_heap,
+                "AsyncModuleExecutionFulfilled",
+                SmallVec::new(),
+                move |ncx, _args, _captures| {
+                    let reaction_context = ncx
+                        .execution_context()
+                        .cloned()
+                        .ok_or(crate::NativeError::InvalidOperand)?;
+                    ncx.with_turn_parts(|interp, stack| {
+                        interp
+                            .async_module_execution_fulfilled(
+                                stack,
+                                &reaction_context,
+                                &fulfilled_url,
+                            )
+                            .map_err(|error| {
+                                crate::native_function::vm_to_native_error(
+                                    interp,
+                                    error,
+                                    "AsyncModuleExecutionFulfilled",
                                 )
-                                .map_err(|error| {
-                                    crate::native_function::vm_to_native_error(
-                                        interp,
-                                        error,
-                                        "AsyncModuleExecutionFulfilled",
-                                    )
-                                })
-                        })?;
-                        Ok(Value::undefined())
-                    },
-                )
-                .map_err(VmError::from)?;
-            let fulfilled_slot = this.push_iteration_anchor(on_fulfilled) - 1;
+                            })
+                    })?;
+                    Ok(Value::undefined())
+                },
+            )
+            .map_err(VmError::from)?;
+            let fulfilled = this.scoped_value(scope, on_fulfilled);
             let rejected_url = url_arc.clone();
-            let on_rejected =
-                crate::native_function::native_value_with_captures_unchecked_with_roots(
-                    &mut this.gc_heap,
-                    "AsyncModuleExecutionRejected",
-                    SmallVec::new(),
-                    &mut |_visitor| {},
-                    move |ncx, args, _captures| {
-                        let reason = args.first().copied().unwrap_or_else(Value::undefined);
-                        ncx.interp_mut()
-                            .async_module_execution_rejected(&rejected_url, reason);
-                        Ok(Value::undefined())
-                    },
-                )
-                .map_err(VmError::from)?;
-            let rejected_slot = this.push_iteration_anchor(on_rejected) - 1;
-            let capability = promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
-                .capability_on_stack(this, stack)?;
-            let init = this
-                .iteration_anchor(init_slot)
-                .as_promise()
-                .expect("anchored async-module gate survives reaction allocation");
-            let on_fulfilled = this.iteration_anchor(fulfilled_slot);
-            let on_rejected = this.iteration_anchor(rejected_slot);
-            let outcome = this.register_promise_reactions(
-                init,
-                Some(on_fulfilled),
-                Some(on_rejected),
-                capability,
-                Some(context.clone()),
-            )?;
-            if let Some(job) = outcome.immediate_job {
-                this.microtasks.enqueue(job);
-            }
-            Ok(())
-        })(self);
-        self.pop_iteration_anchors_to(init_slot);
-        outcome
+            let on_rejected = crate::native_function::native_value_with_captures(
+                &mut this.gc_heap,
+                "AsyncModuleExecutionRejected",
+                SmallVec::new(),
+                move |ncx, args, _captures| {
+                    let reason = args.first().copied().unwrap_or_else(Value::undefined);
+                    ncx.interp_mut()
+                        .async_module_execution_rejected(&rejected_url, reason);
+                    Ok(Value::undefined())
+                },
+            )
+            .map_err(VmError::from)?;
+            let rejected = this.scoped_value(scope, on_rejected);
+            this.register_module_reactions(stack, context, init, fulfilled, rejected)
+        })
     }
 
     /// §16.2.1.9.4 AsyncModuleExecutionFulfilled: settle the module's
@@ -915,10 +902,7 @@ impl Interpreter {
     /// Fulfil a module's evaluation gate with `undefined`, enqueueing
     /// the reaction jobs.
     fn fulfill_module_gate(&mut self, url_arc: &std::sync::Arc<str>) {
-        if let Some(gate) = self
-            .module_record(url_arc)
-            .and_then(|record| record.evaluation_promise)
-        {
+        if let Some(gate) = self.module_record(url_arc).and_then(|record| record.gate()) {
             let jobs = crate::JsPromise::fulfill(&gate, &mut self.gc_heap, Value::undefined());
             for job in jobs.jobs {
                 self.microtasks.enqueue(job);
@@ -939,14 +923,11 @@ impl Interpreter {
                 return;
             }
             record.status = ModuleStatus::Evaluated;
-            record.evaluation_error = Some(reason);
+            record.evaluation_error = Some(crate::gc_trace::RootCell::new(reason));
             record.async_order = None;
             std::mem::take(&mut record.async_parent_modules)
         };
-        if let Some(gate) = self
-            .module_record(url_arc)
-            .and_then(|record| record.evaluation_promise)
-        {
+        if let Some(gate) = self.module_record(url_arc).and_then(|record| record.gate()) {
             let jobs = crate::JsPromise::reject(&gate, &mut self.gc_heap, reason);
             for job in jobs.jobs {
                 self.microtasks.enqueue(job);
@@ -957,14 +938,6 @@ impl Interpreter {
         }
     }
 
-    /// Settle `downstream` when the gating module-evaluation promise
-    /// settles: a rejection rejects it (§16.2.1.9
-    /// AsyncModuleExecutionRejected); fulfilment resolves it with the
-    /// namespace registered for `namespace_url`. The gate mirrors the
-    /// spec's `[[TopLevelCapability]]` — one promise per import, no
-    /// side-channel completion counting. The downstream handle rides
-    /// in the reaction callables' `captures` list so the GC can trace
-    /// and relocate it.
     /// §13.3.10 ContinueDynamicImport deferral — evaluate `target` in
     /// a host job (microtask) and settle `pending` with the module's
     /// namespace / thrown error. Used when `import()` fires while a
@@ -979,11 +952,10 @@ impl Interpreter {
         specifier: String,
     ) -> Result<(), VmError> {
         let pending_value = Value::promise(pending);
-        let job = crate::native_function::native_value_with_captures_unchecked_with_roots(
+        let job = crate::native_function::native_value_with_captures(
             &mut self.gc_heap,
             "dynamicImportDeferredEvaluate",
             smallvec::smallvec![pending_value],
-            &mut |visitor| pending_value.trace_value_slots(visitor),
             move |ncx, _args, captures| {
                 let job_context = ncx
                     .execution_context()
@@ -1095,6 +1067,37 @@ impl Interpreter {
         Ok(())
     }
 
+    /// Both import and top-level-await handlers must be reloaded after
+    /// capability allocation, even when the gate is already settled.
+    fn register_module_reactions(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        init: crate::Local<'_>,
+        fulfilled: crate::Local<'_>,
+        rejected: crate::Local<'_>,
+    ) -> Result<(), VmError> {
+        let capability = promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
+            .capability_on_stack(self, stack)?;
+        let gate = self
+            .escape_scoped(init)
+            .as_promise()
+            .ok_or(VmError::InvalidOperand)?;
+        let outcome = self.register_promise_reactions(
+            gate,
+            Some(self.escape_scoped(fulfilled)),
+            Some(self.escape_scoped(rejected)),
+            capability,
+            Some(context.clone()),
+        )?;
+        if let Some(job) = outcome.immediate_job {
+            self.microtasks.enqueue(job);
+        }
+        Ok(())
+    }
+
+    /// Settle the downstream import with the namespace or rejection of
+    /// its evaluation gate. Both handlers retain the downstream promise.
     pub(crate) fn settle_promise_on_module_evaluation(
         &mut self,
         stack: &mut ActivationStack,
@@ -1103,96 +1106,70 @@ impl Interpreter {
         init: crate::promise::JsPromiseHandle,
         namespace_url: std::sync::Arc<str>,
     ) -> Result<(), VmError> {
-        // The gate and both reaction handlers move under the allocations
-        // below; each rides an iteration-anchor slot and is re-read before
-        // the reaction registers. The downstream promise travels in the
-        // handlers' traced captures.
-        let init_slot = self.push_iteration_anchor(Value::promise(init)) - 1;
-        let downstream_slot = self.push_iteration_anchor(Value::promise(downstream)) - 1;
-        let outcome = (|this: &mut Self| -> Result<(), VmError> {
-            let downstream_value = this.iteration_anchor(downstream_slot);
+        self.with_handle_scope(|this, scope| {
+            let init = this.scoped_value(scope, Value::promise(init));
+            let downstream_slot = this.scoped_value(scope, Value::promise(downstream));
+            let downstream_value = this.escape_scoped(downstream_slot);
             let fulfilled_url = namespace_url.clone();
-            let on_fulfilled =
-                crate::native_function::native_value_with_captures_unchecked_with_roots(
-                    &mut this.gc_heap,
-                    "dynamicImportModuleFulfilled",
-                    smallvec::smallvec![downstream_value],
-                    &mut |_visitor| {},
-                    move |ncx, _args, captures| {
-                        let interp = ncx.interp_mut();
-                        if let Some(downstream) = captures.first().and_then(|v| v.as_promise()) {
-                            let namespace = interp
-                                .module_env(&fulfilled_url)
-                                .map(Value::object)
-                                .unwrap_or_else(Value::undefined);
-                            let jobs = crate::JsPromise::fulfill(
-                                &downstream,
-                                &mut interp.gc_heap,
-                                namespace,
-                            );
-                            for j in jobs.jobs {
-                                interp.microtasks.enqueue(j);
-                            }
+            let on_fulfilled = crate::native_function::native_value_with_captures(
+                &mut this.gc_heap,
+                "dynamicImportModuleFulfilled",
+                smallvec::smallvec![downstream_value],
+                move |ncx, _args, captures| {
+                    let interp = ncx.interp_mut();
+                    if let Some(downstream) = captures.first().and_then(|v| v.as_promise()) {
+                        let namespace = interp
+                            .module_env(&fulfilled_url)
+                            .map(Value::object)
+                            .unwrap_or_else(Value::undefined);
+                        let jobs =
+                            crate::JsPromise::fulfill(&downstream, &mut interp.gc_heap, namespace);
+                        for j in jobs.jobs {
+                            interp.microtasks.enqueue(j);
                         }
-                        Ok(Value::undefined())
-                    },
-                )
-                .map_err(VmError::from)?;
-            let fulfilled_slot = this.push_iteration_anchor(on_fulfilled) - 1;
-            let downstream_value = this.iteration_anchor(downstream_slot);
-            let on_rejected =
-                crate::native_function::native_value_with_captures_unchecked_with_roots(
-                    &mut this.gc_heap,
-                    "dynamicImportModuleRejected",
-                    smallvec::smallvec![downstream_value],
-                    &mut |_visitor| {},
-                    move |ncx, args, captures| {
-                        let context = ncx.execution_context().cloned();
-                        let interp = ncx.interp_mut();
-                        if let Some(downstream) = captures.first().and_then(|v| v.as_promise()) {
-                            let reason = args.first().copied().unwrap_or_else(Value::undefined);
-                            let jobs =
-                                crate::JsPromise::reject(&downstream, &mut interp.gc_heap, reason);
-                            // The import's own promise: nobody may be
-                            // waiting on it.
-                            interp.note_settle_rejection(&jobs, context.as_ref());
-                            for j in jobs.jobs {
-                                interp.microtasks.enqueue(j);
-                            }
+                    }
+                    Ok(Value::undefined())
+                },
+            )
+            .map_err(VmError::from)?;
+            let fulfilled = this.scoped_value(scope, on_fulfilled);
+            let downstream_value = this.escape_scoped(downstream_slot);
+            let on_rejected = crate::native_function::native_value_with_captures(
+                &mut this.gc_heap,
+                "dynamicImportModuleRejected",
+                smallvec::smallvec![downstream_value],
+                move |ncx, args, captures| {
+                    let context = ncx.execution_context().cloned();
+                    let interp = ncx.interp_mut();
+                    if let Some(downstream) = captures.first().and_then(|v| v.as_promise()) {
+                        let reason = args.first().copied().unwrap_or_else(Value::undefined);
+                        let jobs =
+                            crate::JsPromise::reject(&downstream, &mut interp.gc_heap, reason);
+                        // The import's own promise: nobody may be
+                        // waiting on it.
+                        interp.note_settle_rejection(&jobs, context.as_ref());
+                        for j in jobs.jobs {
+                            interp.microtasks.enqueue(j);
                         }
-                        Ok(Value::undefined())
-                    },
-                )
-                .map_err(VmError::from)?;
-            let rejected_slot = this.push_iteration_anchor(on_rejected) - 1;
-            let capability = promise_dispatch::PromiseBuilder::with_context(Some(context.clone()))
-                .capability_on_stack(this, stack)?;
-            let init = this
-                .iteration_anchor(init_slot)
-                .as_promise()
-                .expect("anchored module-evaluation gate survives reaction allocation");
-            let on_fulfilled = this.iteration_anchor(fulfilled_slot);
-            let on_rejected = this.iteration_anchor(rejected_slot);
-            let outcome = this.register_promise_reactions(
-                init,
-                Some(on_fulfilled),
-                Some(on_rejected),
-                capability,
-                Some(context.clone()),
-            )?;
-            if let Some(job) = outcome.immediate_job {
-                this.microtasks.enqueue(job);
-            }
-            Ok(())
-        })(self);
-        self.pop_iteration_anchors_to(init_slot);
-        outcome
+                    }
+                    Ok(Value::undefined())
+                },
+            )
+            .map_err(VmError::from)?;
+            let rejected = this.scoped_value(scope, on_rejected);
+            this.register_module_reactions(stack, context, init, fulfilled, rejected)
+        })
     }
 
     /// Read the same rooted object for every phase of this module.
     fn module_import_meta(&self, url: &str) -> Result<Value, VmError> {
         self.module_record(url)
-            .and_then(|record| record.import_meta)
+            .and_then(|record| {
+                record
+                    .import_meta
+                    .as_ref()
+                    .map(crate::gc_trace::RootCell::get)
+            })
             .map(Value::object)
             .ok_or(VmError::InvalidOperand)
     }
@@ -1205,10 +1182,11 @@ impl Interpreter {
         target_url: std::sync::Arc<str>,
     ) -> Result<crate::object::JsObject, VmError> {
         if let Some(obj) = self.deferred_namespaces.get(&target_url) {
-            return Ok(*obj);
+            return Ok(obj.get());
         }
         let obj = self.alloc_deferred_namespace_object(target_url.clone())?;
-        self.deferred_namespaces.insert(target_url, obj);
+        self.deferred_namespaces
+            .insert(target_url, crate::gc_trace::RootCell::new(obj));
         Ok(obj)
     }
 
@@ -1250,7 +1228,11 @@ impl Interpreter {
             interp
                 .evaluate_module_rec(stack, context, &target_url)
                 .map_err(CommittedValueError::completed_call)?;
-            if let Some(env) = interp.module_environments.get(&target_url).copied() {
+            if let Some(env) = interp
+                .module_environments
+                .get(&target_url)
+                .map(crate::gc_trace::RootCell::get)
+            {
                 let env = interp.scoped_value(scope, Value::object(env));
                 let env_value = interp.escape_scoped(env);
                 let mut names =

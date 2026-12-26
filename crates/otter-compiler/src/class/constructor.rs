@@ -77,10 +77,10 @@ pub(crate) fn compile_synthetic_constructor(
     let function_id = module.borrow().functions.len() as u32;
     module.borrow_mut().functions.push(Function {
         id: function_id,
-        name: name.to_string(),
+        name: name.into(),
         span,
         is_strict: true,
-        module_url: parent.module_url.clone(),
+        module_url: parent.module_url.as_str().into(),
         ..Default::default()
     });
 

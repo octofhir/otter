@@ -104,7 +104,7 @@ fn named_property_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 9,
                 code: code.into(),
                 ..Function::default()
@@ -200,7 +200,7 @@ fn computed_string_property_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 9,
                 code: code.into(),
                 ..Function::default()
@@ -283,7 +283,7 @@ fn own_named_load_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 9,
                 code: code.into(),
                 ..Function::default()
@@ -367,7 +367,7 @@ fn own_named_store_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 9,
                 code: code.into(),
                 ..Function::default()
@@ -456,7 +456,7 @@ fn prototype_named_load_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 10,
                 code: code.into(),
                 ..Function::default()
@@ -539,7 +539,7 @@ fn named_delete_own_data_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 9,
                 code: code.into(),
                 ..Function::default()
@@ -607,7 +607,7 @@ fn named_delete_missing_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 7,
                 code: code.into(),
                 ..Function::default()
@@ -696,7 +696,7 @@ fn named_delete_inherited_present_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 10,
                 code: code.into(),
                 ..Function::default()

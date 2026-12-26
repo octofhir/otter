@@ -122,7 +122,7 @@ fn source() -> BytecodeModule {
         }
         functions.push(Function {
             id: index as u32 + 1,
-            name: format!("primitive{index}"),
+            name: format!("primitive{index}").into(),
             param_count: 5,
             scratch: 32,
             is_strict: true,
@@ -151,7 +151,7 @@ fn source() -> BytecodeModule {
         code.push(Op::Return, &[Operand::Register(6)]);
         functions.push(Function {
             id: 9 + index,
-            name: format!("bridge{index}"),
+            name: format!("bridge{index}").into(),
             param_count: 6,
             scratch: 7,
             is_strict: true,

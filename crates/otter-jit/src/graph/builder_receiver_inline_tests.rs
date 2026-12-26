@@ -39,7 +39,7 @@ fn function(
     }
     Function {
         id,
-        name: format!("receiver{id}"),
+        name: format!("receiver{id}").into(),
         locals: 5,
         param_count: params,
         is_strict: strict,

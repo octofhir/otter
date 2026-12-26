@@ -35,7 +35,7 @@ fn function(id: u32, code: &[(Op, Vec<Operand>)]) -> Function {
     }
     Function {
         id,
-        name: format!("binding{id}"),
+        name: format!("binding{id}").into(),
         locals: 6,
         is_strict: true,
         code: bytes.finish(),

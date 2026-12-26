@@ -780,12 +780,7 @@ fn check_eval_var_conflicts(
         }
         let is_var_scope = chain.var_depth == Some(hop as u32);
         for name in var_names {
-            let Some(slot) = scope
-                .descriptor
-                .slots
-                .iter()
-                .find(|slot| &slot.name == name)
-            else {
+            let Some(slot) = scope.descriptor.slots.iter().find(|slot| slot.name == name) else {
                 continue;
             };
             let conflicts = if is_var_scope {
@@ -942,11 +937,11 @@ pub(crate) fn compile_program_parts(
     let global_var_bindings = !eval_mode || (!main_is_strict && var_depth.is_none());
     module.borrow_mut().functions.push(Function {
         id: 0,
-        name: "<main>".to_string(),
+        name: "<main>".into(),
         span: program.span,
         is_async: main_is_async,
         is_strict: main_is_strict,
-        module_url: script_module_url.clone(),
+        module_url: script_module_url.as_str().into(),
         ..Default::default()
     });
     let mut top = FunctionContext::new(Rc::clone(&module))
@@ -1308,12 +1303,12 @@ pub fn compile_module_program(
     let init_is_async = module_body_uses_top_level_await(&program.body);
     module.borrow_mut().functions.push(Function {
         id: 0,
-        name: "<module-init>".to_string(),
+        name: "<module-init>".into(),
         span: (program.span.start, program.span.end),
         is_module: true,
         is_async: init_is_async,
         is_strict: true,
-        module_url: host.module_url.clone(),
+        module_url: host.module_url.as_str().into(),
         // module_env, import_meta, link-phase flag (§16.2.1.7 — a
         // truthy third argument runs only the InitializeEnvironment
         // prologue and returns before the body).

@@ -31,8 +31,67 @@ pub(super) struct CodeBlockLayout {
     has_named_sites: bool,
 }
 
+/// A cold random lookup decodes at most one group. Offset zero is implicit.
+/// Backend fixtures can prescribe offsets unrelated to the wire encoding.
+#[derive(Debug)]
+pub(super) enum BytePcs {
+    Checkpoints(Box<[u32]>),
+    Fixture(Box<[u32]>),
+}
+
+impl BytePcs {
+    const STRIDE: usize = 16;
+
+    fn count(len: usize) -> usize {
+        len.saturating_sub(1) / Self::STRIDE
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        match self {
+            Self::Checkpoints(v) | Self::Fixture(v) => array_bytes::<u32>(v.len()),
+        }
+    }
+
+    fn base(points: &[u32], group: usize) -> u32 {
+        if group == 0 { 0 } else { points[group - 1] }
+    }
+
+    pub(super) fn at(&self, code: &FunctionCode, index: usize) -> Option<u32> {
+        if index >= code.len() {
+            return None;
+        }
+        match self {
+            Self::Fixture(pcs) => pcs.get(index).copied(),
+            Self::Checkpoints(points) => {
+                let group = index / Self::STRIDE;
+                let mut pc = Self::base(points, group);
+                for i in group * Self::STRIDE..index {
+                    pc += u32::from(wordcode_instruction_bytes(code.get(i)?));
+                }
+                Some(pc)
+            }
+        }
+    }
+
+    pub(super) fn index(&self, code: &FunctionCode, target: u32) -> Option<usize> {
+        match self {
+            Self::Fixture(pcs) => pcs.binary_search(&target).ok(),
+            Self::Checkpoints(points) => {
+                let group = points.partition_point(|&pc| pc <= target);
+                let mut pc = Self::base(points, group);
+                let mut index = group * Self::STRIDE;
+                while pc < target {
+                    pc += u32::from(wordcode_instruction_bytes(code.get(index)?));
+                    index += 1;
+                }
+                (pc == target && index < code.len()).then_some(index)
+            }
+        }
+    }
+}
+
 pub(super) struct PreparedTables {
-    pub(super) byte_pcs: Box<[u32]>,
+    pub(super) byte_pcs: BytePcs,
     pub(super) byte_len: u32,
     pub(super) code: ExecutableCode,
     pub(super) control_flow: CodeBlockControlFlow,
@@ -65,7 +124,7 @@ impl CodeBlockLayout {
         self.flow
             .bytes()
             .saturating_add(self.feedback.bytes())
-            .saturating_add(array_bytes::<u32>(count))
+            .saturating_add(array_bytes::<u32>(BytePcs::count(count)))
             .saturating_add(PropertySites::bytes(count, self.has_named_sites))
     }
 
@@ -77,13 +136,15 @@ impl CodeBlockLayout {
         handlers: &[ExceptionHandler],
         lease: &mut ResourceLease,
     ) -> Result<PreparedTables, ResourceError> {
-        let mut byte_pcs = try_vec(code.len(), lease)?;
+        let mut byte_pcs = try_vec(BytePcs::count(code.len()), lease)?;
         let mut named_sites = PropertySites::new(code.len(), self.has_named_sites, lease)?;
         let mut flow = ControlFlowBuilder::new(self.flow, lease)?;
         let mut byte_len = 0;
         let ops = code.iter().enumerate().map(|(index, instruction)| {
             let op = instruction.op;
-            byte_pcs.push(byte_len);
+            if index != 0 && index.is_multiple_of(BytePcs::STRIDE) {
+                byte_pcs.push(byte_len);
+            }
             byte_len += u32::from(wordcode_instruction_bytes(instruction));
             flow.record(code, index, op);
             if has_property_ic_site(op) {
@@ -98,11 +159,54 @@ impl CodeBlockLayout {
         let control_flow = flow.finish(handlers, lease)?;
         Ok(PreparedTables {
             code: ExecutableCode::with_sites(code.clone(), id, named_sites),
-            byte_pcs: byte_pcs.into_boxed_slice(),
+            byte_pcs: BytePcs::Checkpoints(byte_pcs.into_boxed_slice()),
             byte_len,
             control_flow,
             feedback,
             makes_function: self.makes_function,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otter_bytecode::{FunctionCodeBuilder, Operand};
+    use otter_resource::{ResourceAccount, ResourceClass};
+
+    #[test]
+    fn sparse_byte_pcs_round_trip_only_exact_instruction_boundaries() {
+        for len in [1, 16, 17, 32, 33, 67] {
+            let mut builder = FunctionCodeBuilder::new();
+            for i in 0..len {
+                if i % 3 == 0 {
+                    builder.push(Op::LoadUndefined, &[Operand::Register(300)]);
+                } else {
+                    builder.push(Op::ReturnUndefined, &[]);
+                }
+            }
+            let code = builder.finish();
+            let layout = CodeBlockLayout::measure(&code, &[]);
+            let account = ResourceAccount::default();
+            let mut lease = account
+                .reserve_exact(ResourceClass::SourceModuleBytes, layout.bytes(len))
+                .unwrap();
+            let tables = layout.prepare(&code, 0, 0, &[], &mut lease).unwrap();
+            let pcs = tables.byte_pcs;
+            assert_eq!(pcs.bytes(), (4 * ((len - 1) / 16)) as u64);
+            let mut offset = 0;
+            for (index, instruction) in code.iter().enumerate() {
+                assert_eq!(pcs.at(&code, index), Some(offset));
+                assert_eq!(pcs.index(&code, offset), Some(index));
+                let width = u32::from(wordcode_instruction_bytes(instruction));
+                for byte in 1..width {
+                    assert_eq!(pcs.index(&code, offset + byte), None);
+                }
+                offset += width;
+            }
+            assert_eq!(pcs.at(&code, len), None);
+            assert_eq!(pcs.index(&code, offset), None);
+            assert_eq!(pcs.index(&code, u32::MAX), None);
+        }
     }
 }

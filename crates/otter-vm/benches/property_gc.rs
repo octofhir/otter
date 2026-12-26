@@ -85,7 +85,7 @@ fn new_object_named_store_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 9,
                 code: code.into(),
                 ..Function::default()
@@ -174,7 +174,7 @@ fn new_object_two_named_stores_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 9,
                 code: code.into(),
                 ..Function::default()
@@ -269,7 +269,7 @@ fn inherited_writable_data_store_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 10,
                 code: code.into(),
                 ..Function::default()
@@ -390,7 +390,7 @@ fn inherited_non_writable_data_store_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 12,
                 code: code.into(),
                 ..Function::default()
@@ -474,7 +474,7 @@ fn direct_prototype_missing_store_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 10,
                 code: code.into(),
                 ..Function::default()
@@ -552,7 +552,7 @@ fn primitive_boolean_store_loop(iterations: i32) -> ExecutionContext {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 9,
                 code: code.into(),
                 ..Function::default()

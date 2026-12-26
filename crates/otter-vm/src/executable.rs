@@ -69,7 +69,7 @@ use otter_resource::{ResourceAccount, ResourceClass, ResourceError, ResourceLeas
 use std::sync::{Arc, OnceLock};
 
 use code_block_cfg::CodeBlockControlFlow;
-use code_block_prepare::{CodeBlockLayout, PreparedTables};
+use code_block_prepare::{BytePcs, CodeBlockLayout, PreparedTables};
 
 /// VM-owned executable view of a bytecode module: one [`CodeBlock`] per
 /// function, verified and built the first time the function is asked for.
@@ -380,7 +380,7 @@ impl CodeBlock {
     pub(crate) fn retained_bytes(&self) -> u64 {
         (std::mem::size_of_val::<[ExecMappedArgumentBinding]>(&self.mapped_argument_bindings)
             as u64)
-            .saturating_add(self.module_url.len() as u64)
+            .saturating_add(otter_bytecode::text_heap_bytes(&self.module_url))
             .saturating_add(
                 std::mem::size_of_val::<[std::sync::Arc<otter_bytecode::SharedScope>]>(&self.scopes)
                     as u64,
@@ -391,7 +391,7 @@ impl CodeBlock {
             .saturating_add(self.code.retained_bytes())
             .saturating_add(self.control_flow.retained_bytes())
             .saturating_add(self.feedback.retained_bytes())
-            .saturating_add(std::mem::size_of_val::<[u32]>(&self.byte_pcs) as u64)
+            .saturating_add(self.byte_pcs.bytes())
             .saturating_add(std::mem::size_of_val::<[u64]>(&self.number_hints) as u64)
             .saturating_add(std::mem::size_of_val::<[(u32, u32)]>(&self.class_hints) as u64)
     }
@@ -574,11 +574,27 @@ impl CodeBlock {
                 },
             },
             native_call_layout: crate::jit::JitNativeCallLayout::current(),
-            instructions: self
-                .code
-                .iter()
-                .map(|instruction| self.jit_instruction_metadata(instruction, context))
-                .collect(),
+            instructions: {
+                let mut next = 0u32;
+                self.code
+                    .iter()
+                    .map(|instruction| {
+                        let pc = match &self.byte_pcs {
+                            BytePcs::Fixture(pcs) => pcs[instruction.instruction_pc as usize],
+                            BytePcs::Checkpoints(_) => {
+                                let pc = next;
+                                next += u32::from(
+                                    otter_bytecode::encoding::wordcode_instruction_bytes(
+                                        instruction.source,
+                                    ),
+                                );
+                                pc
+                            }
+                        };
+                        self.jit_instruction_metadata(instruction, pc, context)
+                    })
+                    .collect()
+            },
             has_live_feedback: true,
             array_buffer_detach_protected: false,
             array_index_push_protected: false,
@@ -624,6 +640,7 @@ impl CodeBlock {
     fn jit_instruction_metadata(
         &self,
         instruction: CodeBlockInstruction<'_>,
+        byte_pc: u32,
         context: Option<&crate::ExecutionContext>,
     ) -> crate::jit::JitInstructionMetadata {
         use crate::feedback::{ArithFeedback, InstructionFeedback, PropertyFeedbackSlot};
@@ -633,7 +650,7 @@ impl CodeBlock {
         let op = instruction.op;
         let mut overlay = crate::jit::JitInstructionMetadata::without_feedback(
             instruction.instruction_pc,
-            self.byte_pcs[index],
+            byte_pc,
         );
         let feedback = self.feedback_at(index);
         let property = match op {
@@ -753,7 +770,7 @@ impl CodeBlock {
             arguments_object_kind: ArgumentsObjectKind::Unmapped,
             mapped_argument_bindings: Box::new([]),
             is_module: false,
-            module_url: Box::<str>::from(""),
+            module_url: Default::default(),
             scopes: Box::new([]),
             contains_direct_eval: false,
             primordial_iteration: false,
@@ -764,7 +781,7 @@ impl CodeBlock {
             source_work: Arc::new(
                 crate::native_abi::SourceWork::new(&account).expect("admit fixture work cell"),
             ),
-            byte_pcs: byte_pcs.into_boxed_slice(),
+            byte_pcs: BytePcs::Fixture(byte_pcs.into_boxed_slice()),
             number_hints: Box::new([]),
             class_hints: Box::new([]),
         };
@@ -919,14 +936,14 @@ impl CodeBlock {
     /// Cold serialized byte PC for one logical instruction index.
     #[must_use]
     pub fn instruction_byte_pc(&self, index: usize) -> Option<u32> {
-        self.byte_pcs.get(index).copied()
+        self.byte_pcs.at(&self.code.body, index)
     }
 
     /// The logical instruction index whose serialized byte PC is `byte_pc`.
     /// Byte PCs ascend with the index.
     #[must_use]
     pub(crate) fn instruction_at_byte_pc(&self, byte_pc: u32) -> Option<usize> {
-        self.byte_pcs.binary_search(&byte_pc).ok()
+        self.byte_pcs.index(&self.code.body, byte_pc)
     }
 
     /// Operands in schema declaration order.
@@ -1308,7 +1325,7 @@ pub struct CodeBlock {
     /// `true` when this function is an ES module body.
     pub(crate) is_module: bool,
     /// Source module URL carried by frames for module resolution.
-    pub(crate) module_url: Box<str>,
+    pub(crate) module_url: otter_bytecode::CompactString,
     /// Scope descriptors of every context this function creates, indexed by
     /// `Op::CreateContext`'s scope operand. A live context names one entry by
     /// `(id, scope index)`; run-time TDZ messages and direct eval read slot
@@ -1332,8 +1349,8 @@ pub struct CodeBlock {
     /// Address-stable entered-opcode attempts; policy and native code retain
     /// this same allocation, never a copied execution ledger.
     source_work: Arc<crate::native_abi::SourceWork>,
-    /// Cold serialized byte PCs parallel to `code`.
-    byte_pcs: Box<[u32]>,
+    /// Sparse offsets into the serialized instruction stream.
+    byte_pcs: BytePcs,
     /// One bit per instruction index: the compiler saw TypeScript `number` on
     /// both operands of this site. Empty when the body carries no annotations.
     ///
@@ -1441,7 +1458,7 @@ impl CodeBlock {
             .saturating_add(allocation::array_bytes::<otter_bytecode::ScopeDescriptor>(
                 function.scopes.len(),
             ))
-            .saturating_add(module_url.len() as u64)
+            .saturating_add(allocation::text_bytes(module_url))
             .saturating_add(allocation::array_bytes::<(u32, u32)>(
                 function.class_hint_sites.len(),
             ));
@@ -1454,7 +1471,7 @@ impl CodeBlock {
                 otter_bytecode::SlotDescriptor,
             >(scope.slots.len()));
             for slot in &scope.slots {
-                requested = requested.saturating_add(slot.name.len() as u64);
+                requested = requested.saturating_add(allocation::text_bytes(&slot.name));
             }
         }
         let mut lease = account.reserve_exact(ResourceClass::SourceModuleBytes, requested)?;
@@ -1506,7 +1523,7 @@ impl CodeBlock {
             }
         }));
         let mapped_argument_bindings = mapped_argument_bindings.into_boxed_slice();
-        let module_url = allocation::try_string(module_url, &mut lease)?.into_boxed_str();
+        let module_url = allocation::try_text(module_url, &mut lease)?;
         let scopes = allocation::try_scopes(function.scopes.iter(), &mut lease)?;
         let observes_this = !function.ignores_this;
         let mut body = Self {
@@ -1608,7 +1625,7 @@ mod tests {
         });
         Function {
             id: 0,
-            name: "exec-test".to_string(),
+            name: "exec-test".into(),
             locals: u16::try_from(max_register).expect("test register index fits the window"),
             code: code.into(),
             ..Function::default()

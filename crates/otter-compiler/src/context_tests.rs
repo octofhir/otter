@@ -262,7 +262,7 @@ impl<'m> ChainChecker<'m> {
                         let coord =
                             ContextCoord::from_imm32(imm(operand(3)).unwrap()).ok_or("coord")?;
                         let slot = self.slot_at(function, pc, ctx, coord)?;
-                        if Some(&slot.name) != name.as_ref() {
+                        if Some(slot.name.as_str()) != name.as_deref() {
                             return Err(format!(
                                 "fn {function} pc {pc}: lookup {name:?} lands on slot {:?}",
                                 slot.name
@@ -276,7 +276,7 @@ impl<'m> ChainChecker<'m> {
                             LookupRefTarget::from_imm32(imm(operand(3)).unwrap())
                         {
                             let slot = self.slot_at(function, pc, ctx, coord)?;
-                            if Some(&slot.name) != name.as_ref() {
+                            if Some(slot.name.as_str()) != name.as_deref() {
                                 return Err(format!(
                                     "fn {function} pc {pc}: ref {name:?} lands on {:?}",
                                     slot.name
@@ -386,7 +386,7 @@ fn slot_accesses(module: &BytecodeModule, name: &str, op: Op) -> Vec<(u16, Strin
             let slot = checker
                 .slot_at(index, pc, ctx, coord)
                 .unwrap_or_else(|error| panic!("{error}"));
-            (coord.depth, slot.name.clone())
+            (coord.depth, slot.name.to_string())
         })
         .collect()
 }
@@ -823,7 +823,7 @@ fn eval_chain(
                     slots: slots
                         .into_iter()
                         .map(|(name, kind)| SlotDescriptor {
-                            name: name.to_string(),
+                            name: name.into(),
                             kind,
                             exported: false,
                         })
@@ -905,7 +905,7 @@ fn direct_eval_resolves_through_the_caller_chain() {
                 .slot_at(0, pc, ctx, ContextCoord::from_imm32(coord).unwrap())
                 .unwrap()
                 .name
-                .clone()
+                .to_string()
         })
         .collect();
     assert!(stores.contains(&"x".to_string()), "{stores:?}");

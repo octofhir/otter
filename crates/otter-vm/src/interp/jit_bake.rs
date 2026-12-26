@@ -329,7 +329,7 @@ impl<'a> Baker<'a> {
         }
         let function_name = context
             .function(fid)
-            .map(|function| function.name.clone())
+            .map(|function| function.name.to_string())
             .unwrap_or_else(|| "<unknown>".to_string());
         let method_feedback_sites = view
             .instructions

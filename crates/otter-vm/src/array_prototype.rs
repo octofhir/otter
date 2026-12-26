@@ -4875,7 +4875,7 @@ mod tests {
             .collect();
         Function {
             id: 0,
-            name: "<sort-comparator>".to_string(),
+            name: "<sort-comparator>".into(),
             span: (0, 0),
             locals: 0,
             scratch: 11,
@@ -4897,7 +4897,7 @@ mod tests {
             mapped_argument_bindings: Vec::new(),
             source_text_range: None,
             source_text_span: None,
-            module_url: String::new(),
+            module_url: Default::default(),
             contains_direct_eval: false,
             primordial_iteration: false,
             ignores_this: false,
@@ -4927,7 +4927,7 @@ mod tests {
             .collect();
         Function {
             id: 0,
-            name: name.to_string(),
+            name: name.into(),
             span: (0, 0),
             locals: 0,
             scratch,
@@ -4949,7 +4949,7 @@ mod tests {
             mapped_argument_bindings: Vec::new(),
             source_text_range: None,
             source_text_span: None,
-            module_url: String::new(),
+            module_url: Default::default(),
             contains_direct_eval: false,
             primordial_iteration: false,
             ignores_this: false,

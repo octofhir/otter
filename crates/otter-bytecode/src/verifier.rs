@@ -277,7 +277,7 @@ impl VerifiedBytecodeModule {
     pub fn with_module_url(mut self, url: &str) -> Self {
         self.module.module = url.to_string();
         for function in &mut self.module.functions {
-            function.module_url = url.to_string();
+            function.module_url = url.into();
         }
         self
     }
@@ -1731,7 +1731,7 @@ mod tests {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 locals: 2,
                 code,
                 ..Function::default()
@@ -1811,7 +1811,7 @@ mod tests {
         });
         module.functions.push(Function {
             id: 1,
-            name: "child".to_string(),
+            name: "child".into(),
             code: returning_module().functions.remove(0).code,
             ..Function::default()
         });
@@ -1891,7 +1891,7 @@ mod tests {
             let mut module = module_with(code.finish());
             module.functions.push(Function {
                 id: 1,
-                name: "child".to_string(),
+                name: "child".into(),
                 is_arrow: arrow,
                 code: returning_module().functions.remove(0).code,
                 ..Function::default()
@@ -2009,7 +2009,7 @@ mod tests {
             slots: slots
                 .iter()
                 .map(|(name, kind)| SlotDescriptor {
-                    name: (*name).to_string(),
+                    name: (*name).into(),
                     kind: *kind,
                     exported: false,
                 })
@@ -2278,7 +2278,7 @@ mod tests {
             flags: ScopeFlags::default(),
             slots: (0..=usize::from(ContextCoord::MAX_SLOT) + 1)
                 .map(|index| SlotDescriptor {
-                    name: format!("s{index}"),
+                    name: format!("s{index}").into(),
                     kind: SlotKind::Synthetic,
                     exported: false,
                 })
@@ -2379,7 +2379,7 @@ mod tests {
         let mut module = returning_module();
         module.functions.push(Function {
             id: 1,
-            name: "child".to_string(),
+            name: "child".into(),
             code: returning_module().functions.remove(0).code,
             ..Function::default()
         });

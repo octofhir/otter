@@ -184,13 +184,13 @@ fn fixture_module() -> BytecodeModule {
         functions: vec![
             Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 code: main.finish(),
                 ..Function::default()
             },
             Function {
                 id: 1,
-                name: "add".to_string(),
+                name: "add".into(),
                 param_count: 2,
                 scratch: 1 + 2 * IDENTITY_PAIRS,
                 code: leaf.finish(),
@@ -198,7 +198,7 @@ fn fixture_module() -> BytecodeModule {
             },
             Function {
                 id: 2,
-                name: "max".to_string(),
+                name: "max".into(),
                 param_count: 2,
                 scratch: 3 + 2 * IDENTITY_PAIRS,
                 code: max.finish(),
@@ -206,7 +206,7 @@ fn fixture_module() -> BytecodeModule {
             },
             Function {
                 id: 3,
-                name: "sum".to_string(),
+                name: "sum".into(),
                 param_count: 1,
                 scratch: 4,
                 code: sum.finish(),
@@ -214,7 +214,7 @@ fn fixture_module() -> BytecodeModule {
             },
             Function {
                 id: 4,
-                name: "count".to_string(),
+                name: "count".into(),
                 param_count: 1,
                 scratch: 3,
                 code: count.finish(),
@@ -222,7 +222,7 @@ fn fixture_module() -> BytecodeModule {
             },
             Function {
                 id: 5,
-                name: "floatAdd".to_string(),
+                name: "floatAdd".into(),
                 param_count: 2,
                 scratch: 1 + 2 * IDENTITY_PAIRS,
                 code: float_add.finish(),

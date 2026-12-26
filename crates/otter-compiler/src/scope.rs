@@ -327,7 +327,7 @@ impl FunctionContext {
                 span,
             })?;
         descriptor.slots.push(SlotDescriptor {
-            name: name.to_string(),
+            name: name.into(),
             kind,
             exported,
         });

@@ -243,7 +243,7 @@ mod tests {
                 source_kind: SourceKind::JavaScript,
                 functions: vec![Function {
                     id: 0,
-                    name: "Point".to_string(),
+                    name: "Point".into(),
                     span: (0, 0),
                     locals: 2,
                     scratch: 11,
@@ -265,7 +265,7 @@ mod tests {
                     mapped_argument_bindings: Vec::new(),
                     source_text_range: None,
                     source_text_span: None,
-                    module_url: String::new(),
+                    module_url: Default::default(),
                     contains_direct_eval: false,
                     primordial_iteration: false,
                     ignores_this: false,

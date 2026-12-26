@@ -14,7 +14,7 @@ use otter_bytecode::Function;
 fn empty_function() -> Function {
     Function {
         id: 0,
-        name: "gc-test".to_string(),
+        name: "gc-test".into(),
         locals: 1,
         scratch: 1,
         ..Function::default()

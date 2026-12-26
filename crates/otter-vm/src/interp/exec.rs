@@ -1214,7 +1214,7 @@ mod tests {
         let mut dynamic_module = module("dynamic.js");
         let mut second = dynamic_module.functions[0].clone();
         second.id = 1;
-        second.name = "second".to_owned();
+        second.name = "second".into();
         dynamic_module.functions.push(second);
         let dynamic = vm
             .link_evictable_module(

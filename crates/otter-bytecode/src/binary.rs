@@ -923,6 +923,19 @@ impl<'a> Reader<'a> {
         Some(items)
     }
 
+    fn compact(&mut self) -> Option<crate::CompactString> {
+        let len = self.u32()? as usize;
+        let text = std::str::from_utf8(self.bytes(len)?).ok()?;
+        self.metadata_text(text)
+    }
+
+    fn metadata_text(&mut self, text: &str) -> Option<crate::CompactString> {
+        if text.len() > size_of::<crate::CompactString>() {
+            self.charge_allocation(text.len())?;
+        }
+        crate::CompactString::try_new(text).ok()
+    }
+
     fn string(&mut self) -> Option<String> {
         let len = self.u32()? as usize;
         let value = std::str::from_utf8(self.bytes(len)?).ok()?;
@@ -1059,8 +1072,8 @@ impl<'a> Reader<'a> {
     fn spans(&mut self) -> Option<SpanTable> {
         let count = self.u32()?;
         let len = self.u32()? as usize;
-        // Each entry occupies at least three one-byte deltas.
-        if (count as usize).checked_mul(3)? > len {
+        // Each entry occupies at least a tag and an end delta.
+        if (count as usize).checked_mul(2)? > len {
             return None;
         }
         self.charge_allocation(len)?;
@@ -1085,7 +1098,7 @@ impl<'a> Reader<'a> {
     }
 
     fn slot_descriptor(&mut self) -> Option<SlotDescriptor> {
-        let name = self.string()?;
+        let name = self.compact()?;
         let tag = self.u8()?;
         let payload = if slot_kind_has_payload(tag) {
             Some(self.bool()?)
@@ -1148,7 +1161,7 @@ impl<'a> Reader<'a> {
 
     fn function(&mut self, module_url: &str) -> Option<Function> {
         let id = self.u32()?;
-        let name = self.string()?;
+        let name = self.compact()?;
         let span = self.span()?;
         let locals = self.u16()?;
         let scratch = self.u16()?;
@@ -1177,10 +1190,9 @@ impl<'a> Reader<'a> {
         };
         let mapped_argument_bindings = self.seq(Self::mapped_argument_binding)?;
         let module_url = if self.bool()? {
-            self.charge_allocation(module_url.len())?;
-            module_url.to_owned()
+            self.metadata_text(module_url)?
         } else {
-            self.string()?
+            self.compact()?
         };
         let source_text_range = if self.bool()? {
             Some(self.span()?)
@@ -1439,7 +1451,7 @@ mod tests {
 
     fn slot(name: &str, kind: SlotKind) -> SlotDescriptor {
         SlotDescriptor {
-            name: name.to_string(),
+            name: name.into(),
             kind,
             exported: false,
         }
@@ -1469,7 +1481,7 @@ mod tests {
                     slot("e", SlotKind::CatchParam { simple: false }),
                     slot("y", SlotKind::Param { checked: true }),
                     SlotDescriptor {
-                        name: "z".to_string(),
+                        name: "z".into(),
                         kind: SlotKind::Const,
                         exported: true,
                     },
@@ -1496,7 +1508,7 @@ mod tests {
             source_kind: SourceKind::TypeScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 span: (0, 12),
                 locals: 2,
                 scratch: 1,
@@ -1520,7 +1532,7 @@ mod tests {
                     formal_name: "x".to_string(),
                     storage: ArgumentBindingStorage::Context { reg: 1, slot: 0 },
                 }],
-                module_url: "file:///entry.ts".to_string(),
+                module_url: "file:///entry.ts".into(),
                 contains_direct_eval: true,
                 primordial_iteration: false,
                 ignores_this: false,

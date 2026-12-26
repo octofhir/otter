@@ -67,7 +67,7 @@ fn context() -> ExecutionContext {
         code.push(Op::ReturnUndefined, &[]);
         module.functions.push(Function {
             id,
-            name: format!("target{id}"),
+            name: format!("target{id}").into(),
             is_arrow: arrow,
             code: code.finish(),
             ..Default::default()

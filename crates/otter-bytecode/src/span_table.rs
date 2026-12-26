@@ -9,8 +9,10 @@
 //! - [`SpanIter`] — decodes entries in order.
 //!
 //! # Invariants
-//! - An entry is three zigzag LEB128 deltas: PC and start from the previous
-//!   entry, end from this start. Each block of 64 entries begins at (0, 0).
+//! - Each block of 64 entries begins at (0, 0). A low first byte encodes
+//!   a short zigzag start delta at the next PC. A high byte encodes the
+//!   zigzag PC delta (0xff escapes to LEB128), followed by the start delta.
+//!   The end is always a zigzag LEB128 delta from the new start.
 //! - A trailer gives the first logical PC and byte offset for each block
 //!   after the first; its size follows from the entry count. Sequential
 //!   verification checks every checkpoint against the actual stream.
@@ -97,8 +99,19 @@ impl SpanTable {
                 checkpoints.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
                 (pc, start) = (0, 0);
             }
-            push_delta(&mut bytes, pc, entry.pc);
-            push_delta(&mut bytes, start, entry.span.0);
+            let start_delta = zigzag(start, entry.span.0);
+            if pc.checked_add(1) == Some(entry.pc) && start_delta < 128 {
+                bytes.push(start_delta as u8);
+            } else {
+                let step = zigzag(pc, entry.pc);
+                if step < 127 {
+                    bytes.push(0x80 | step as u8);
+                } else {
+                    bytes.push(0xff);
+                    push_delta(&mut bytes, pc, entry.pc);
+                }
+                push_delta(&mut bytes, start, entry.span.0);
+            }
             push_delta(&mut bytes, entry.span.0, entry.span.1);
             pc = entry.pc;
             start = entry.span.0;
@@ -132,6 +145,29 @@ impl SpanTable {
     pub fn has_verified_order(&self) -> bool {
         self.verified_window.load(Ordering::Relaxed) != 0
             || (self.count == 0 && self.bytes.is_empty())
+    }
+
+    /// Source maps can be cloned from raw bytecode before function verification.
+    /// Prove the same ordering without copying or sorting the encoded bytes.
+    /// The function verifier still checks the actual instruction window.
+    #[must_use]
+    pub fn verify_order(&self) -> bool {
+        if self.has_verified_order() {
+            return true;
+        }
+        let mut entries = self.iter();
+        let mut last = 0;
+        for entry in entries.by_ref() {
+            if entry.pc < last || entry.span.0 > entry.span.1 {
+                return false;
+            }
+            last = entry.pc;
+        }
+        if !entries.is_complete() {
+            return false;
+        }
+        self.remember_verified_last_pc(last);
+        true
     }
 
     pub(crate) fn verified_in(&self, instruction_count: usize) -> bool {
@@ -313,7 +349,7 @@ impl<'a> SpanIter<'a> {
         loop {
             let (&byte, rest) = self.bytes.split_first()?;
             self.bytes = rest;
-            if shift > 63 {
+            if shift > 28 || (shift == 28 && byte > 0x1f) {
                 return None;
             }
             zigzag |= u64::from(byte & 0x7f) << shift;
@@ -340,23 +376,19 @@ impl Iterator for SpanIter<'_> {
             } else {
                 None
             };
-            let (pc, start, end) = match self.bytes {
-                [pc, start, end, tail @ ..] if (pc | start | end) & 0x80 == 0 => {
-                    self.bytes = tail;
-                    let start = add_short_delta(self.start, *start)?;
-                    (
-                        add_short_delta(self.pc, *pc)?,
-                        start,
-                        add_short_delta(start, *end)?,
-                    )
-                }
-                _ => {
-                    let pc = self.delta(self.pc)?;
-                    let start = self.delta(self.start)?;
-                    let end = self.delta(start)?;
-                    (pc, start, end)
-                }
+            let (&tag, rest) = self.bytes.split_first()?;
+            self.bytes = rest;
+            let (pc, start) = if tag < 0x80 {
+                (self.pc.checked_add(1)?, add_short_delta(self.start, tag)?)
+            } else {
+                let pc = if tag == 0xff {
+                    self.delta(self.pc)?
+                } else {
+                    add_short_delta(self.pc, tag & 0x7f)?
+                };
+                (pc, self.delta(self.start)?)
             };
+            let end = self.delta(start)?;
             if checkpoint.is_some_and(|expected| expected != pc) {
                 return None;
             }
@@ -392,10 +424,14 @@ fn add_short_delta(from: u32, byte: u8) -> Option<u32> {
     from.checked_add_signed(delta)
 }
 
+fn zigzag(from: u32, to: u32) -> u64 {
+    let difference = i64::from(to) - i64::from(from);
+    ((difference << 1) ^ (difference >> 63)) as u64
+}
+
 /// Append `to - from` as a zigzag LEB128 varint.
 fn push_delta(bytes: &mut Vec<u8>, from: u32, to: u32) {
-    let difference = i64::from(to) - i64::from(from);
-    let mut zigzag = ((difference << 1) ^ (difference >> 63)) as u64;
+    let mut zigzag = zigzag(from, to);
     while zigzag >= 0x80 {
         bytes.push(zigzag as u8 | 0x80);
         zigzag >>= 7;
@@ -431,6 +467,19 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_pcs_pack_into_two_bytes_and_restart_at_checkpoints() {
+        let entries: Vec<_> = (1..=131).map(|pc| entry(pc, pc, pc + 1)).collect();
+        let table = SpanTable::new(&entries);
+        assert_eq!(SpanTable::new(&entries[..64]).as_bytes().len(), 128);
+        assert_eq!(table.iter().collect::<Vec<_>>(), entries);
+        for e in entries {
+            assert_eq!(table.span_at(e.pc), Some(e.span));
+        }
+        let overflow = SpanTable::from_parts(1, Arc::from([0xff, 128, 128, 128, 128, 32, 0, 0]));
+        assert!(!overflow.well_formed());
+    }
+
+    #[test]
     fn ordered_span_proof_checks_the_exact_shortest_window() {
         let table = SpanTable::new(&[entry(1, 10, 12), entry(2, 4, 8), entry(7, 8, 9)]);
         assert!(table.verified_in(8));
@@ -442,6 +491,9 @@ mod tests {
         let raw = SpanTable::from_parts(3, Arc::from(table.as_bytes()));
         assert_eq!(raw, table);
         assert!(!raw.verified_in(8));
+        assert!(raw.verify_order());
+        assert!(raw.verified_in(8));
+        assert!(!raw.verified_in(7));
         assert!(!SpanTable::new(&[entry(2, 0, 1), entry(1, 2, 3)]).has_verified_order());
         assert!(!SpanTable::new(&[entry(0, 3, 2)]).has_verified_order());
     }
@@ -452,6 +504,7 @@ mod tests {
         let bytes = table.as_bytes();
         let truncated = SpanTable::from_parts(2, bytes[..bytes.len() - 1].into());
         assert!(!truncated.well_formed());
+        assert!(!truncated.verify_order());
         assert_eq!(truncated.iter().count(), 1);
         let mut padded = bytes.to_vec();
         padded.push(0);

@@ -1454,7 +1454,7 @@ impl Interpreter {
                 // specifier — the script URL the host compiled it under.
                 let function_url = owner
                     .exec_function(function_id)
-                    .map(|f| f.module_url.as_ref())
+                    .map(|f| f.module_url())
                     .filter(|url| !url.is_empty() && !url.starts_with('<'))
                     .map(str::to_string);
                 function_url.or_else(|| {

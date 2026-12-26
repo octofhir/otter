@@ -167,7 +167,7 @@ fn prewarm_publishes_one_shared_stable_cell_for_all_literal_sites() {
         source_kind: SourceKind::JavaScript,
         functions: vec![Function {
             id: 0,
-            name: "literal".to_string(),
+            name: "literal".into(),
             locals: 2,
             code: vec![
                 Instruction {
@@ -267,7 +267,7 @@ fn prewarm_publishes_one_shared_stable_cell_for_all_literal_sites() {
 fn caller_snapshot_survives_forced_gc_then_nested_target_prewarm() {
     let literal_function = |id, constant, name: &str| Function {
         id,
-        name: name.to_string(),
+        name: name.into(),
         locals: 1,
         code: vec![
             Instruction {

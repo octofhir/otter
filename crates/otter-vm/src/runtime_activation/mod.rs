@@ -185,7 +185,7 @@ mod tests {
     fn bind_this_fixture() -> (ExecutionContext, Function) {
         let function = Function {
             id: 0,
-            name: "derived".to_string(),
+            name: "derived".into(),
             locals: 1,
             is_derived_constructor: true,
             code: vec![
@@ -490,7 +490,7 @@ mod tests {
         let (base_context, outer_function) = bind_this_fixture();
         let inner_function = Function {
             id: 1,
-            name: "nested_arrow".to_string(),
+            name: "nested_arrow".into(),
             locals: 1,
             code: vec![
                 Instruction {

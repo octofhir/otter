@@ -50,7 +50,7 @@ pub fn minimal_bytecode_module(name: &str) -> otter_bytecode::BytecodeModule {
         source_kind: otter_bytecode::SourceKind::JavaScript,
         functions: vec![otter_bytecode::Function {
             id: 0,
-            name: "<main>".to_string(),
+            name: "<main>".into(),
             locals: 2,
             code: code.finish(),
             ..otter_bytecode::Function::default()

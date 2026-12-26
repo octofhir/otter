@@ -36,7 +36,7 @@ fn context(catch_parent: Option<u32>) -> ExecutionContext {
         .map(|id| {
             let mut function = Function {
                 id,
-                name: format!("restored_{id}"),
+                name: format!("restored_{id}").into(),
                 scratch: 3,
                 code: if id == 2 {
                     vec![

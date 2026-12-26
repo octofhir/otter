@@ -43,7 +43,7 @@ impl Runtime {
     ) -> Result<(BytecodeModule, SourceRegistry), OtterError> {
         for function in &mut module.functions {
             if function.module_url.is_empty() {
-                function.module_url = specifier.to_owned();
+                function.module_url = specifier.into();
             }
         }
         let text =

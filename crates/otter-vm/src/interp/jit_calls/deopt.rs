@@ -261,7 +261,7 @@ mod tests {
     fn catch_function(id: u32) -> Function {
         Function {
             id,
-            name: format!("deopt_catch_{id}"),
+            name: format!("deopt_catch_{id}").into(),
             scratch: 2,
             code: vec![
                 Instruction {

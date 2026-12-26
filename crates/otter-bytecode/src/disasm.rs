@@ -285,7 +285,7 @@ mod tests {
             source_kind: SourceKind::TypeScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 code: vec![Instruction {
                     pc: 0,
                     op: Op::Return,
@@ -404,7 +404,7 @@ mod tests {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "f".to_string(),
+                name: "f".into(),
                 scopes: vec![ScopeDescriptor {
                     kind: ScopeKind::Body,
                     flags: ScopeFlags {
@@ -414,12 +414,12 @@ mod tests {
                     },
                     slots: vec![
                         SlotDescriptor {
-                            name: "x".to_string(),
+                            name: "x".into(),
                             kind: SlotKind::Var,
                             exported: false,
                         },
                         SlotDescriptor {
-                            name: "y".to_string(),
+                            name: "y".into(),
                             kind: SlotKind::Param { checked: true },
                             exported: true,
                         },
@@ -474,11 +474,11 @@ mod tests {
             source_kind: SourceKind::TypeScript,
             functions: vec![Function {
                 id: 0,
-                name: "<all-opcodes>".to_string(),
+                name: "<all-opcodes>".into(),
                 span: (0, code.len() as u32),
                 locals: 8,
                 scratch: 8,
-                module_url: "all-opcodes.ts".to_string(),
+                module_url: "all-opcodes.ts".into(),
                 code: code.into(),
                 spans,
                 ..Function::default()

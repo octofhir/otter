@@ -470,7 +470,7 @@ pub(crate) fn compile_expr_with_inferred_name(
             {
                 let module = Rc::clone(&cx.top_mut().module);
                 module.borrow_mut().functions[record.function_id as usize].name =
-                    inferred_name.to_string();
+                    inferred_name.into();
             }
             let dst = cx.alloc_scratch();
             emit_make_callable(cx, dst, &record, span);

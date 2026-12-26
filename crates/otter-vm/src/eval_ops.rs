@@ -515,7 +515,7 @@ impl Interpreter {
             | crate::CompiledEvalSource::Kept { mut module, .. } => {
                 module.module = module_url.to_string();
                 for function in &mut module.functions {
-                    function.module_url = module_url.to_string();
+                    function.module_url = module_url.into();
                 }
                 self.link_evictable_module(module, sources)
             }
@@ -792,7 +792,7 @@ mod tests {
             template_sites: Vec::new(),
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 1,
                 code: code.into(),
                 spans,

@@ -189,7 +189,7 @@ impl Interpreter {
             .then(|| crate::JitArtifactIdentity {
                 function_name: owner
                     .function(fid)
-                    .map(|function| function.name.clone())
+                    .map(|function| function.name.to_string())
                     .unwrap_or_else(|| "<unknown>".to_string()),
                 module: function.module_url().to_string(),
             });
@@ -681,7 +681,7 @@ impl Interpreter {
             .then(|| crate::JitArtifactIdentity {
                 function_name: owner
                     .function(fid)
-                    .map(|function| function.name.clone())
+                    .map(|function| function.name.to_string())
                     .unwrap_or_else(|| "<unknown>".to_string()),
                 module: function.module_url().to_string(),
             });

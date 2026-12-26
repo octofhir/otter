@@ -152,7 +152,7 @@ fn emit_builtin(src: &Path, dir: &Path, builtin: &Builtin) -> Result<(), BuildEr
     module.module = builtin.url.to_owned();
     module.mark_primordial_iteration();
     for function in &mut module.functions {
-        function.module_url = builtin.url.to_owned();
+        function.module_url = builtin.url.into();
     }
     let encoded = otter_bytecode::binary::encode_module_bounded(&module, MAX_BYTECODE_BYTES)?;
     otter_bytecode::binary::decode_module(&encoded)?;

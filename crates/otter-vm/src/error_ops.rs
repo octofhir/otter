@@ -550,7 +550,7 @@ impl crate::Interpreter {
             return None;
         };
         let local = function_id.checked_sub(function_base)? as usize;
-        let name = payload.module.functions.get(local)?.name.clone();
+        let name = payload.module.functions.get(local)?.name.to_string();
         (!name.is_empty()).then_some(name)
     }
 }

@@ -720,7 +720,7 @@ fn parked_frame_keeps_alive() {
 
     let function = Function {
         id: 0,
-        name: "gc-roots-parked-frame".to_string(),
+        name: "gc-roots-parked-frame".into(),
         locals: 1,
         scratch: 1,
         ..Function::default()

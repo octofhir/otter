@@ -148,7 +148,7 @@ impl Runtime {
         .map_err(|err| crate::map_compile_error(err, specifier))?;
         module.module = specifier.to_string();
         for function in &mut module.functions {
-            function.module_url = specifier.to_string();
+            function.module_url = specifier.into();
         }
         CompiledModule::from_bytecode(module)
             .map(CompiledProgram::from_compiled_module)

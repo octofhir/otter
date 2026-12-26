@@ -31,8 +31,13 @@ fn retained_module_counts_spare_rows_nested_strings_and_exception_capacity() {
         + (module.functions.capacity() * std::mem::size_of::<Function>()) as u64
         + (module.constants.capacity() * std::mem::size_of::<Constant>()) as u64;
     assert_eq!(module.retained_bytes(), base);
-    let mut function = Function::default();
-    function.name.try_reserve_exact(67).unwrap();
+    let mut function = Function {
+        name: "вызов".into(),
+        module_url: "node:http".into(),
+        ..Function::default()
+    };
+    assert_eq!(function.retained_bytes(), function.code.retained_bytes());
+    function.name.try_reserve(67).unwrap();
     function.handlers.try_reserve_exact(7).unwrap();
     function.scopes.try_reserve_exact(2).unwrap();
     let mut scope = ScopeDescriptor {
@@ -46,7 +51,7 @@ fn retained_module_counts_spare_rows_nested_strings_and_exception_capacity() {
     name.push('x');
     let name_capacity = name.capacity();
     scope.slots.push(SlotDescriptor {
-        name,
+        name: crate::CompactString::from_string_buffer(name),
         kind: SlotKind::Var,
         exported: false,
     });
@@ -82,7 +87,7 @@ fn a_shared_scope_finds_every_slot_by_name_at_any_size() {
             flags: crate::ScopeFlags::default(),
             slots: (0..count)
                 .map(|index| crate::SlotDescriptor {
-                    name: format!("v{index}"),
+                    name: format!("v{index}").into(),
                     kind: crate::SlotKind::Var,
                     exported: false,
                 })

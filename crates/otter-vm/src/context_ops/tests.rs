@@ -29,7 +29,7 @@ fn scope(kind: ScopeKind, flags: ScopeFlags, slots: &[(&str, SlotKind)]) -> Scop
         slots: slots
             .iter()
             .map(|(name, kind)| SlotDescriptor {
-                name: (*name).to_string(),
+                name: (*name).into(),
                 kind: *kind,
                 exported: false,
             })
@@ -79,7 +79,7 @@ fn function(
         .collect();
     Function {
         id,
-        name: format!("f{id}"),
+        name: format!("f{id}").into(),
         locals,
         scopes,
         code: code.into(),

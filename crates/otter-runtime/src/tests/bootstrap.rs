@@ -216,7 +216,11 @@ fn runtime_session_owns_module_graph_and_source_map_state() {
 fn source_map_recompilation_replaces_stale_functions_and_spans() {
     let table = RuntimeSourceMapTable::default();
     let url = "file:///source-map-reload.js";
-    let first = source_map_metadata(url, &[(0, 0, (0, 1)), (0, 10, (10, 11)), (1, 0, (20, 21))]);
+    let mut first =
+        source_map_metadata(url, &[(0, 0, (0, 1)), (0, 10, (10, 11)), (1, 0, (20, 21))]);
+    let spans = &mut first.function_spans[0].spans;
+    *spans = otter_bytecode::SpanTable::from_parts(spans.len() as u32, spans.as_bytes().into());
+    assert!(!spans.has_verified_order());
     table.record_compiled_metadata(&first);
     table.record_compiled_metadata(&first);
 
@@ -224,7 +228,12 @@ fn source_map_recompilation_replaces_stale_functions_and_spans() {
         let sources = table.by_module_url.borrow();
         let functions = sources.get(url).expect("source recorded");
         assert_eq!(functions.len(), 2);
-        assert_eq!(functions.get(&0).expect("function zero").len(), 2);
+        let recorded = functions.get(&0).expect("function zero");
+        assert_eq!(recorded.len(), 2);
+        assert!(std::ptr::eq(
+            recorded.as_bytes(),
+            first.function_spans[0].spans.as_bytes()
+        ));
     }
 
     let replacement = source_map_metadata(url, &[(0, 5, (100, 110)), (0, 0, (90, 95))]);
@@ -350,7 +359,7 @@ fn over_budget_cache_metadata_falls_back_without_partial_source_map_installation
         &specifier,
     )
     .expect("hostile cache seed compiles");
-    hostile.bytecode.functions[0].name = "cached".repeat(1_024);
+    hostile.bytecode.functions[0].name = "cached".repeat(1_024).into();
     cache.store(&key, &hostile.bytecode);
     assert!(cache.load(&key, "").is_some());
 

@@ -442,11 +442,11 @@ pub(crate) fn compile_function_impl(
     let function_id = module.borrow().functions.len() as u32;
     module.borrow_mut().functions.push(Function {
         id: function_id,
-        name: name.to_string(),
+        name: name.into(),
         span,
         source_text_span,
         is_strict: function_is_strict,
-        module_url: parent.module_url.clone(),
+        module_url: parent.module_url.as_str().into(),
         ..Default::default()
     });
 
@@ -567,11 +567,11 @@ fn push_lazy_function(parent: &mut Compiler, record: LazyRecord<'_, '_>) -> Clos
     }];
     module.borrow_mut().functions.push(Function {
         id: function_id,
-        name: record.name.to_string(),
+        name: record.name.into(),
         span: record.span,
         source_text_span: record.source_text_span,
         is_strict: record.is_strict,
-        module_url: parent.module_url.clone(),
+        module_url: parent.module_url.as_str().into(),
         param_count: u16::try_from(record.params.items.len()).expect("too many parameters"),
         length: formal_parameter_length(record.params),
         has_rest: record.params.rest.is_some(),

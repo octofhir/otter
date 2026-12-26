@@ -120,7 +120,7 @@ impl Interpreter {
             let context = owner.as_deref().unwrap_or(context);
             let function_name = context
                 .function(fid)
-                .map(|function| function.name.clone())
+                .map(|function| function.name.to_string())
                 .unwrap_or_else(|| "<unknown>".to_string());
             let instruction = context.exec_function(fid).and_then(|function| {
                 function
@@ -1542,7 +1542,7 @@ mod tests {
                 source_kind: otter_bytecode::SourceKind::JavaScript,
                 functions: vec![Function {
                     id: 0,
-                    name: "manyLoops".to_string(),
+                    name: "manyLoops".into(),
                     locals: 1,
                     code: code.finish(),
                     ..Function::default()

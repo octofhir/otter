@@ -201,12 +201,12 @@ fn caller_chain_const_metadata_does_not_prove_a_live_initialized_value() {
                 },
                 slots: vec![
                     SlotDescriptor {
-                        name: "o".to_string(),
+                        name: "o".into(),
                         kind: SlotKind::Let,
                         exported: false,
                     },
                     SlotDescriptor {
-                        name: "value".to_string(),
+                        name: "value".into(),
                         kind: SlotKind::Const,
                         exported: false,
                     },

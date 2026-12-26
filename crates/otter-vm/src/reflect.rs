@@ -633,7 +633,7 @@ mod tests {
                 source_kind: BcSourceKind::TypeScript,
                 functions: vec![Function {
                     id: 0,
-                    name: "<main>".to_string(),
+                    name: "<main>".into(),
                     span: (0, 0),
                     locals: 0,
                     scratch: 0,
@@ -655,7 +655,7 @@ mod tests {
                     mapped_argument_bindings: Vec::new(),
                     source_text_range: None,
                     source_text_span: None,
-                    module_url: String::new(),
+                    module_url: Default::default(),
                     contains_direct_eval: false,
                     primordial_iteration: false,
                     ignores_this: false,

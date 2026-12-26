@@ -138,7 +138,7 @@ pub(crate) fn decode(bytes: &[u8], url: &str) -> Option<BytecodeModule> {
     let mut module = otter_bytecode::binary::decode_module_for_link(bytes, None).ok()?;
     url.clone_into(&mut module.module);
     for function in &mut module.functions {
-        url.clone_into(&mut function.module_url);
+        function.module_url = url.into();
     }
     Some(module)
 }

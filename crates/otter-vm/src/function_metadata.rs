@@ -518,7 +518,7 @@ fn callable_name(ctx: &mut FunctionMetadataContext<'_>, callee: &Value) -> Resul
         return Ok(if is_anon_name_placeholder(&function.name) {
             String::new()
         } else {
-            function.name.clone()
+            function.name.to_string()
         });
     }
     if let Some(native) = callee.as_native_function() {

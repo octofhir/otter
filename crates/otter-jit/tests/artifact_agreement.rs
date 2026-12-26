@@ -49,10 +49,10 @@ fn module_from(name: &str, locals: u16, code: FunctionCodeBuilder) -> BytecodeMo
         source_kind: SourceKind::JavaScript,
         functions: vec![Function {
             id: 0,
-            name: "<main>".to_string(),
+            name: "<main>".into(),
             locals,
             code: code.finish(),
-            module_url: format!("file:///{name}.js"),
+            module_url: format!("file:///{name}.js").into(),
             ..Default::default()
         }],
         function_source: None,

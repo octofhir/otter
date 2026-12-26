@@ -31,7 +31,7 @@ fn bench_dispatch(c: &mut Criterion) {
         source_kind: SourceKind::TypeScript,
         functions: vec![Function {
             id: 0,
-            name: "<main>".to_string(),
+            name: "<main>".into(),
             scratch: 1,
             code: code.into(),
             spans,

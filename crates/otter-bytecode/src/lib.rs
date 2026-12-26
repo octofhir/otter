@@ -1586,13 +1586,26 @@ pub struct SpanEntry {
     pub span: (u32, u32),
 }
 
+/// UTF-8 metadata stored inline through one String-sized record.
+pub use compact_str::CompactString;
+
+/// Only spilled metadata owns a second allocation.
+#[must_use]
+pub fn text_heap_bytes(text: &CompactString) -> u64 {
+    if text.is_heap_allocated() {
+        text.capacity() as u64
+    } else {
+        0
+    }
+}
+
 /// One compiled function.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Function {
     /// Index into `BytecodeModule::functions`.
     pub id: u32,
     /// Display name; falls back to `<main>` for the script entry.
-    pub name: String,
+    pub name: CompactString,
     /// Original source span.
     pub span: (u32, u32),
     /// Number of declared local registers.
@@ -1745,7 +1758,7 @@ pub struct Function {
     /// synthesised `<entry>` driver) — those frames inherit their
     /// caller's URL or stay empty.
     #[serde(default)]
-    pub module_url: String,
+    pub module_url: CompactString,
     /// `true` when this function's own code (including class field
     /// initializers compiled into a constructor) contains a direct-eval
     /// call site.
@@ -2208,7 +2221,7 @@ pub struct SlotDescriptor {
     /// Source-level binding name, or a compiler-private name for internal
     /// slots. Owned: contexts outlive their chunk's constant pool and are
     /// read by eval code compiled into other chunks.
-    pub name: String,
+    pub name: CompactString,
     /// Binding kind.
     pub kind: SlotKind,
     /// A module-scope binding that a local `export` names: every store to
@@ -2240,7 +2253,7 @@ impl ScopeDescriptor {
         self.slots.iter().fold(
             (self.slots.capacity() as u64)
                 .saturating_mul(std::mem::size_of::<SlotDescriptor>() as u64),
-            |total, slot| total.saturating_add(slot.name.capacity() as u64),
+            |total, slot| total.saturating_add(text_heap_bytes(&slot.name)),
         )
     }
 }
@@ -2794,7 +2807,7 @@ impl Function {
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
         let mut total =
-            (self.name.capacity() as u64).saturating_add(self.module_url.capacity() as u64);
+            text_heap_bytes(&self.name).saturating_add(text_heap_bytes(&self.module_url));
         total = total.saturating_add(
             (self.mapped_argument_bindings.capacity() as u64)
                 .saturating_mul(std::mem::size_of::<MappedArgumentBinding>() as u64),

@@ -71,10 +71,10 @@ fn seed_minimal() -> BytecodeModule {
         source_kind: SourceKind::JavaScript,
         functions: vec![Function {
             id: 0,
-            name: "<main>".to_string(),
+            name: "<main>".into(),
             locals: 1,
             code: code.finish(),
-            module_url: "file:///minimal.js".to_string(),
+            module_url: "file:///minimal.js".into(),
             ..Default::default()
         }],
         function_source: None,
@@ -107,7 +107,7 @@ fn seed_handlers() -> BytecodeModule {
         source_kind: SourceKind::JavaScript,
         functions: vec![Function {
             id: 0,
-            name: "<main>".to_string(),
+            name: "<main>".into(),
             locals: 2,
             code: code.finish(),
             handlers: vec![
@@ -124,7 +124,7 @@ fn seed_handlers() -> BytecodeModule {
                     exception: 0,
                 },
             ],
-            module_url: "file:///handlers.js".to_string(),
+            module_url: "file:///handlers.js".into(),
             ..Default::default()
         }],
         function_source: None,
@@ -175,10 +175,10 @@ fn seed_rich() -> BytecodeModule {
         functions: vec![
             Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 locals: 3,
                 code: outer.finish(),
-                module_url: "file:///rich.js".to_string(),
+                module_url: "file:///rich.js".into(),
                 spans: otter_bytecode::SpanTable::new(&[SpanEntry {
                     pc: 0,
                     span: (0, 4),
@@ -192,12 +192,12 @@ fn seed_rich() -> BytecodeModule {
             },
             Function {
                 id: 1,
-                name: "inner".to_string(),
+                name: "inner".into(),
                 locals: 1,
                 is_strict: true,
                 arguments_object_kind: ArgumentsObjectKind::Unmapped,
                 code: inner.finish(),
-                module_url: "file:///rich.js".to_string(),
+                module_url: "file:///rich.js".into(),
                 ..Default::default()
             },
         ],
@@ -335,37 +335,37 @@ fn seed_calls() -> BytecodeModule {
         functions: vec![
             Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 locals: 5,
                 scopes: vec![scope(ScopeKind::Block, &[("x", SlotKind::Let)])],
                 code: main.finish(),
-                module_url: "file:///calls.js".to_string(),
+                module_url: "file:///calls.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 1,
-                name: "callee".to_string(),
+                name: "callee".into(),
                 locals: 1,
                 param_count: 1,
                 length: 1,
                 code: callee.finish(),
-                module_url: "file:///calls.js".to_string(),
+                module_url: "file:///calls.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 2,
-                name: "captured".to_string(),
+                name: "captured".into(),
                 locals: 1,
                 code: captured.finish(),
-                module_url: "file:///calls.js".to_string(),
+                module_url: "file:///calls.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 3,
-                name: "tail".to_string(),
+                name: "tail".into(),
                 locals: 2,
                 code: tail.finish(),
-                module_url: "file:///calls.js".to_string(),
+                module_url: "file:///calls.js".into(),
                 ..Default::default()
             },
         ],
@@ -437,10 +437,10 @@ fn seed_iterators() -> BytecodeModule {
         source_kind: SourceKind::JavaScript,
         functions: vec![Function {
             id: 0,
-            name: "<main>".to_string(),
+            name: "<main>".into(),
             locals: 8,
             code: code.finish(),
-            module_url: "file:///iterators.js".to_string(),
+            module_url: "file:///iterators.js".into(),
             ..Default::default()
         }],
         function_source: None,
@@ -525,39 +525,39 @@ fn seed_suspensions() -> BytecodeModule {
         functions: vec![
             Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 locals: 4,
                 code: main.finish(),
-                module_url: "file:///suspensions.js".to_string(),
+                module_url: "file:///suspensions.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 1,
-                name: "gen".to_string(),
+                name: "gen".into(),
                 locals: 3,
                 is_generator: true,
                 code: generator.finish(),
-                module_url: "file:///suspensions.js".to_string(),
+                module_url: "file:///suspensions.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 2,
-                name: "asyncFn".to_string(),
+                name: "asyncFn".into(),
                 locals: 2,
                 is_async: true,
                 code: asynchronous.finish(),
-                module_url: "file:///suspensions.js".to_string(),
+                module_url: "file:///suspensions.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 3,
-                name: "asyncGen".to_string(),
+                name: "asyncGen".into(),
                 locals: 3,
                 is_async: true,
                 is_generator: true,
                 is_async_generator: true,
                 code: async_generator.finish(),
-                module_url: "file:///suspensions.js".to_string(),
+                module_url: "file:///suspensions.js".into(),
                 ..Default::default()
             },
         ],
@@ -719,15 +719,15 @@ fn seed_classes() -> BytecodeModule {
         functions: vec![
             Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 locals: 6,
                 code: main.finish(),
-                module_url: "file:///classes.js".to_string(),
+                module_url: "file:///classes.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 1,
-                name: "C".to_string(),
+                name: "C".into(),
                 locals: 5,
                 is_strict: true,
                 is_derived_constructor: true,
@@ -738,23 +738,23 @@ fn seed_classes() -> BytecodeModule {
                         ..ScopeFlags::default()
                     },
                     slots: vec![SlotDescriptor {
-                        name: ".this".to_string(),
+                        name: ".this".into(),
                         kind: SlotKind::DerivedThis,
                         exported: false,
                     }],
                 }],
                 code: constructor.finish(),
-                module_url: "file:///classes.js".to_string(),
+                module_url: "file:///classes.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 2,
-                name: "m".to_string(),
+                name: "m".into(),
                 locals: 1,
                 is_strict: true,
                 is_method: true,
                 code: method.finish(),
-                module_url: "file:///classes.js".to_string(),
+                module_url: "file:///classes.js".into(),
                 ..Default::default()
             },
         ],
@@ -844,21 +844,21 @@ fn seed_modules() -> BytecodeModule {
         functions: vec![
             Function {
                 id: 0,
-                name: "<entry>".to_string(),
+                name: "<entry>".into(),
                 locals: 8,
                 code: entry.finish(),
-                module_url: "file:///entry.js".to_string(),
+                module_url: "file:///entry.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 1,
-                name: "<module-init>".to_string(),
+                name: "<module-init>".into(),
                 locals: 1,
                 param_count: 2,
                 is_module: true,
                 is_strict: true,
                 code: module_init.finish(),
-                module_url: "file:///dep.js".to_string(),
+                module_url: "file:///dep.js".into(),
                 ..Default::default()
             },
         ],
@@ -914,7 +914,7 @@ fn scope(kind: ScopeKind, slots: &[(&str, SlotKind)]) -> ScopeDescriptor {
         slots: slots
             .iter()
             .map(|(name, kind)| SlotDescriptor {
-                name: (*name).to_string(),
+                name: (*name).into(),
                 kind: *kind,
                 exported: false,
             })
@@ -1032,7 +1032,7 @@ fn seed_contexts() -> BytecodeModule {
         functions: vec![
             Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 param_count: 1,
                 length: 1,
                 locals: 8,
@@ -1046,12 +1046,12 @@ fn seed_contexts() -> BytecodeModule {
                 }],
                 scopes: vec![params, scope(ScopeKind::ForHead, &[("i", SlotKind::Let)])],
                 code: main.finish(),
-                module_url: "file:///contexts.js".to_string(),
+                module_url: "file:///contexts.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 1,
-                name: "C".to_string(),
+                name: "C".into(),
                 locals: 3,
                 is_strict: true,
                 is_derived_constructor: true,
@@ -1062,21 +1062,21 @@ fn seed_contexts() -> BytecodeModule {
                         ..ScopeFlags::default()
                     },
                     slots: vec![SlotDescriptor {
-                        name: ".this".to_string(),
+                        name: ".this".into(),
                         kind: SlotKind::DerivedThis,
                         exported: false,
                     }],
                 }],
                 code: constructor.finish(),
-                module_url: "file:///contexts.js".to_string(),
+                module_url: "file:///contexts.js".into(),
                 ..Default::default()
             },
             Function {
                 id: 2,
-                name: "inner".to_string(),
+                name: "inner".into(),
                 locals: 1,
                 code: inner.finish(),
-                module_url: "file:///contexts.js".to_string(),
+                module_url: "file:///contexts.js".into(),
                 ..Default::default()
             },
         ],
@@ -1540,11 +1540,11 @@ fn verification_cost_stays_linear_in_handler_nesting() {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 locals: 1,
                 code: code.finish(),
                 handlers,
-                module_url: "file:///nested.js".to_string(),
+                module_url: "file:///nested.js".into(),
                 ..Default::default()
             }],
             function_source: None,

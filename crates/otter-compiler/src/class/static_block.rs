@@ -60,11 +60,11 @@ pub(crate) fn compile_static_block(
     let function_id = module.borrow().functions.len() as u32;
     module.borrow_mut().functions.push(Function {
         id: function_id,
-        name: format!("{class_name}.<static-init>"),
+        name: format!("{class_name}.<static-init>").into(),
         span,
         is_strict: true,
         is_method: true,
-        module_url: parent.module_url.clone(),
+        module_url: parent.module_url.as_str().into(),
         ..Default::default()
     });
 
@@ -130,11 +130,11 @@ pub(crate) fn compile_static_field_initializer(
     let function_id = module.borrow().functions.len() as u32;
     module.borrow_mut().functions.push(Function {
         id: function_id,
-        name: format!("{class_name}.<static-field-init>"),
+        name: format!("{class_name}.<static-field-init>").into(),
         span,
         is_strict: true,
         is_method: true,
-        module_url: parent.module_url.clone(),
+        module_url: parent.module_url.as_str().into(),
         ..Default::default()
     });
 

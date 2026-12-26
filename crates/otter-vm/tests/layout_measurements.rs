@@ -84,7 +84,7 @@ fn representative_fixed_width_function() -> Function {
 
     Function {
         id: 0,
-        name: "layout-fixed-width".to_string(),
+        name: "layout-fixed-width".into(),
         span: (0, 0),
         locals: 4,
         scratch: 4,

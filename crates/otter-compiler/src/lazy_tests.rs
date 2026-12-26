@@ -344,7 +344,12 @@ fn assert_skipping_changes_nothing(source: &str) -> usize {
                 .functions
                 .iter()
                 .filter(|function| function.lazy.is_some())
-                .map(|function| (function.name.clone(), spelled(function.preparse.as_deref())))
+                .map(|function| {
+                    (
+                        function.name.to_string(),
+                        spelled(function.preparse.as_deref()),
+                    )
+                })
                 .collect()
         };
         assert_eq!(

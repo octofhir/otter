@@ -1212,7 +1212,7 @@ mod tests {
         let functions = (0..count)
             .map(|id| Function {
                 id,
-                name: format!("f{id}"),
+                name: format!("f{id}").into(),
                 // Tests overwrite `code` with hand-written bodies; give them a
                 // window wide enough that the build-time register verifier
                 // accepts any small register number they use.

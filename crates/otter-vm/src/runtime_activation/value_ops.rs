@@ -634,7 +634,7 @@ mod tests {
                 source_kind: SourceKind::JavaScript,
                 functions: vec![Function {
                     id: 0,
-                    name: "elementBoundary".to_string(),
+                    name: "elementBoundary".into(),
                     locals: 3,
                     code: vec![
                         Instruction {
@@ -674,7 +674,7 @@ mod tests {
             source_kind: SourceKind::JavaScript,
             functions: vec![Function {
                 id: 0,
-                name: "propertyBoundary".to_string(),
+                name: "propertyBoundary".into(),
                 locals: 4,
                 code: vec![
                     Instruction {
@@ -737,7 +737,7 @@ mod tests {
             functions: vec![
                 Function {
                     id: 0,
-                    name: "wideMethodBoundary".to_string(),
+                    name: "wideMethodBoundary".into(),
                     locals: 7,
                     code: vec![
                         Instruction {
@@ -766,7 +766,7 @@ mod tests {
                 },
                 Function {
                     id: 1,
-                    name: "methodTarget".to_string(),
+                    name: "methodTarget".into(),
                     code: vec![Instruction {
                         pc: 0,
                         op: Op::ReturnUndefined,
@@ -862,7 +862,7 @@ mod tests {
         let mut module = named_property_module();
         let mut outer = module.functions[0].clone();
         outer.id = 1;
-        outer.name = "enclosingNativeCaller".to_owned();
+        outer.name = "enclosingNativeCaller".into();
         outer.code = (0..4)
             .map(|pc| Instruction {
                 pc,

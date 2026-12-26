@@ -254,7 +254,7 @@ impl RuntimeSourceMapTable {
                 .or_default()
                 .entry(function.function_id);
             match slot {
-                Entry::Vacant(slot) if function.spans.has_verified_order() => {
+                Entry::Vacant(slot) if function.spans.verify_order() => {
                     slot.insert(function.spans.clone());
                 }
                 Entry::Vacant(slot) => {

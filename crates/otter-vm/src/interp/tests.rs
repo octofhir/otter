@@ -50,7 +50,7 @@ fn test_function(
     let spans = spans_for(&code);
     Function {
         id,
-        name: name.to_string(),
+        name: name.into(),
         span: (0, 0),
         locals: 0,
         scratch,
@@ -72,7 +72,7 @@ fn test_function(
         mapped_argument_bindings: Vec::new(),
         source_text_range: None,
         source_text_span: None,
-        module_url: String::new(),
+        module_url: Default::default(),
         contains_direct_eval: false,
         primordial_iteration: false,
         ignores_this: false,
@@ -5503,7 +5503,7 @@ fn unwind_throw_pops_frames_until_handler_or_uncaught() {
     // VmError::Uncaught carrying the rendered value.
     let main = Function {
         id: 0,
-        name: "<main>".to_string(),
+        name: "<main>".into(),
         span: (0, 0),
         locals: 0,
         scratch: 1,
@@ -5525,7 +5525,7 @@ fn unwind_throw_pops_frames_until_handler_or_uncaught() {
         mapped_argument_bindings: Vec::new(),
         source_text_range: None,
         source_text_span: None,
-        module_url: String::new(),
+        module_url: Default::default(),
         contains_direct_eval: false,
         primordial_iteration: false,
         ignores_this: false,
@@ -5587,7 +5587,7 @@ fn unwind_throw_pops_frames_until_handler_or_uncaught() {
 fn unwind_throw_lands_in_catch_handler() {
     let main = Function {
         id: 0,
-        name: "<main>".to_string(),
+        name: "<main>".into(),
         span: (0, 0),
         locals: 0,
         scratch: 2,
@@ -5609,7 +5609,7 @@ fn unwind_throw_lands_in_catch_handler() {
         mapped_argument_bindings: Vec::new(),
         source_text_range: None,
         source_text_span: None,
-        module_url: String::new(),
+        module_url: Default::default(),
         contains_direct_eval: false,
         primordial_iteration: false,
         ignores_this: false,
@@ -6254,7 +6254,7 @@ fn arrow_closure_overrides_call_site_this() {
     // suite's `arrow-this.ts` covers the latter).
     let main = Function {
         id: 0,
-        name: "<main>".to_string(),
+        name: "<main>".into(),
         span: (0, 0),
         locals: 0,
         scratch: 1,
@@ -6276,7 +6276,7 @@ fn arrow_closure_overrides_call_site_this() {
         mapped_argument_bindings: Vec::new(),
         source_text_range: None,
         source_text_span: None,
-        module_url: String::new(),
+        module_url: Default::default(),
         contains_direct_eval: false,
         primordial_iteration: false,
         ignores_this: false,
@@ -6299,7 +6299,7 @@ fn arrow_closure_overrides_call_site_this() {
     };
     let arrow = Function {
         id: 1,
-        name: "<arrow>".to_string(),
+        name: "<arrow>".into(),
         span: (0, 0),
         locals: 0,
         scratch: 1,
@@ -6321,7 +6321,7 @@ fn arrow_closure_overrides_call_site_this() {
         mapped_argument_bindings: Vec::new(),
         source_text_range: None,
         source_text_span: None,
-        module_url: String::new(),
+        module_url: Default::default(),
         contains_direct_eval: false,
         primordial_iteration: false,
         ignores_this: false,

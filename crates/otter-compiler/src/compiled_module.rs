@@ -974,8 +974,8 @@ mod tests {
                 .expect("seed script compiles");
         bytecode.module = format!("file:///{}.js", "m".repeat(4_096));
         let function = bytecode.functions.first_mut().expect("main function");
-        function.name = "n".repeat(4_096);
-        function.module_url = format!("file:///{}.js", "u".repeat(4_096));
+        function.name = "n".repeat(4_096).into();
+        function.module_url = format!("file:///{}.js", "u".repeat(4_096)).into();
         function.spans = (0..2_048_u32)
             .map(|pc| SpanEntry {
                 pc,

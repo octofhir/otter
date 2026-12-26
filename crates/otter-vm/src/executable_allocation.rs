@@ -53,6 +53,26 @@ pub(crate) fn try_copy<T: Clone>(
     Ok(buffer.into_boxed_slice())
 }
 
+pub(super) fn text_bytes(source: &str) -> u64 {
+    if source.len() <= size_of::<otter_bytecode::CompactString>() {
+        0
+    } else {
+        source.len() as u64
+    }
+}
+
+pub(super) fn try_text(
+    source: &str,
+    lease: &mut ResourceLease,
+) -> Result<otter_bytecode::CompactString, ResourceError> {
+    if text_bytes(source) == 0 {
+        return Ok(source.into());
+    }
+    Ok(otter_bytecode::CompactString::from_string_buffer(
+        try_string(source, lease)?,
+    ))
+}
+
 pub(crate) fn try_string(source: &str, lease: &mut ResourceLease) -> Result<String, ResourceError> {
     let mut buffer = try_string_buffer(source.len(), lease)?;
     buffer.push_str(source);
@@ -88,7 +108,7 @@ pub(crate) fn try_scopes<'a>(
         let mut slots = try_vec(scope.slots.len(), lease)?;
         for slot in &scope.slots {
             slots.push(otter_bytecode::SlotDescriptor {
-                name: try_string(&slot.name, lease)?,
+                name: try_text(&slot.name, lease)?,
                 kind: slot.kind,
                 exported: slot.exported,
             });

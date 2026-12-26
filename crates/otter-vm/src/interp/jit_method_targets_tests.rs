@@ -62,7 +62,7 @@ fn method_module() -> otter_bytecode::BytecodeModule {
             code.push(Op::Return, &[Operand::Register(1)]);
             Function {
                 id,
-                name: format!("method{id}"),
+                name: format!("method{id}").into(),
                 locals: 2,
                 is_strict: true,
                 code: code.finish(),

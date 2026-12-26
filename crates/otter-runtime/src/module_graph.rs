@@ -1495,10 +1495,10 @@ fn hosted_module_fragment(url: &str) -> BytecodeModule {
         source_kind: BytecodeSourceKind::JavaScript,
         functions: vec![Function {
             id: 0,
-            name: "<hosted-module-init>".to_string(),
+            name: "<hosted-module-init>".into(),
             param_count: 2,
             is_module: true,
-            module_url: url.to_string(),
+            module_url: url.into(),
             code: code.finish(),
             spans: otter_bytecode::SpanTable::default(),
             ..Default::default()
@@ -2206,7 +2206,7 @@ fn link(nodes: &BTreeMap<String, ModuleNode>, order: &[String], entry_url: &str)
     // after we know each fragment's offsets.
     functions.push(Function {
         id: 0,
-        name: "<entry>".to_string(),
+        name: "<entry>".into(),
         ..Default::default()
     });
 
@@ -2239,7 +2239,7 @@ fn link(nodes: &BTreeMap<String, ModuleNode>, order: &[String], entry_url: &str)
             let mut new_fn = f.clone();
             new_fn.id = fn_offset + f.id;
             if new_fn.module_url.is_empty() {
-                new_fn.module_url = url.clone();
+                new_fn.module_url = url.as_str().into();
             }
             for site in &mut new_fn.class_hint_sites {
                 site.class_function_id += fn_offset;

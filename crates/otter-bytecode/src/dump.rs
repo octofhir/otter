@@ -35,7 +35,7 @@ mod tests {
             source_kind: SourceKind::TypeScript,
             functions: vec![Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 scratch: 1,
                 code: vec![Instruction {
                     pc: 0,
@@ -71,12 +71,12 @@ mod tests {
             },
             slots: vec![
                 SlotDescriptor {
-                    name: "a".to_string(),
+                    name: "a".into(),
                     kind: SlotKind::Param { checked: true },
                     exported: false,
                 },
                 SlotDescriptor {
-                    name: "x".to_string(),
+                    name: "x".into(),
                     kind: SlotKind::Var,
                     exported: true,
                 },

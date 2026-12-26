@@ -178,13 +178,13 @@ fn fixture_module() -> BytecodeModule {
         functions: vec![
             Function {
                 id: 0,
-                name: "<main>".to_string(),
+                name: "<main>".into(),
                 code: main.finish(),
                 ..Function::default()
             },
             Function {
                 id: 1,
-                name: "load".to_string(),
+                name: "load".into(),
                 param_count: 2,
                 scratch: 1,
                 code: load.finish(),
@@ -192,7 +192,7 @@ fn fixture_module() -> BytecodeModule {
             },
             Function {
                 id: 2,
-                name: "sum".to_string(),
+                name: "sum".into(),
                 param_count: 2,
                 scratch: 5,
                 code: sum.finish(),
@@ -200,7 +200,7 @@ fn fixture_module() -> BytecodeModule {
             },
             Function {
                 id: 3,
-                name: "floatSum".to_string(),
+                name: "floatSum".into(),
                 param_count: 2,
                 scratch: 5,
                 code: float_sum.finish(),
@@ -208,7 +208,7 @@ fn fixture_module() -> BytecodeModule {
             },
             Function {
                 id: 4,
-                name: "many".to_string(),
+                name: "many".into(),
                 param_count: 5,
                 scratch: 5,
                 code: many.finish(),

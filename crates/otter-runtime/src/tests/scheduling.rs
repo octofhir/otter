@@ -351,30 +351,44 @@ async fn runtime_handle_timer_cancellation_and_timeout_are_observable() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runtime_handle_bounded_queue_reports_backpressure() {
     let config = RuntimeConfig {
-        timeout: Duration::from_millis(100),
+        work_budget: crate::WorkBudget {
+            on_exceeded: crate::WorkBudgetExceededAction::Yield,
+            max_work_units_per_turn: Some(1024),
+            ..Default::default()
+        },
+        timeout: Duration::from_secs(5),
         ..RuntimeConfig::default()
     };
     let handle = RuntimeHandle::spawn_with_capacity(config, 1).unwrap();
 
-    let first = {
-        let handle = handle.clone();
-        tokio::spawn(async move {
-            handle
-                .run_script(SourceInput::from_javascript("while (true) {}"), "<busy>")
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    // Park the isolate at a real yield. Waiting for a busy script to time
+    // out also spends the queued command's timeout and races its reply.
+    let parked = tokio::sync::Notify::new();
+    let release = tokio::sync::Notify::new();
+    let first = handle.run_script_with_yields(
+        SourceInput::from_javascript("while (true) {}"),
+        "<busy>",
+        |_| async {
+            parked.notify_one();
+            release.notified().await;
+            crate::WorkSliceDecision::Stop
+        },
+    );
+    tokio::pin!(first);
+    tokio::select! {
+        result = &mut first => panic!("command finished before yielding: {result:?}"),
+        () = parked.notified() => {}
+    }
 
-    let second = {
-        let handle = handle.clone();
-        tokio::spawn(async move {
-            handle
-                .run_script(SourceInput::from_javascript("1;"), "<queued>")
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    // The first poll submits synchronously before awaiting the reply.
+    let second = handle.run_script(SourceInput::from_javascript("1;"), "<queued>");
+    tokio::pin!(second);
+    tokio::select! {
+        biased;
+        result = &mut second => panic!("queued command finished before overflow: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    assert_eq!(handle.activity_stats().queued_commands, 1);
 
     let err = handle
         .run_script(SourceInput::from_javascript("2;"), "<overflow>")
@@ -385,10 +399,8 @@ async fn runtime_handle_bounded_queue_reports_backpressure() {
         OtterError::Internal { code, .. } if code == "RUNTIME_BACKPRESSURE"
     ));
 
-    assert!(matches!(
-        first.await.unwrap(),
-        Err(OtterError::Timeout { .. })
-    ));
-    assert_eq!(second.await.unwrap().unwrap().completion_string(), "1");
+    release.notify_one();
+    assert!(matches!(first.await, Err(OtterError::Interrupted)));
+    assert_eq!(second.await.unwrap().completion_string(), "1");
     assert_eq!(handle.activity_stats().backpressure_rejections, 1);
 }

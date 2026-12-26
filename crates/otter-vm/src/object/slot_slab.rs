@@ -98,6 +98,14 @@ impl SlotSlabBody {
         }
     }
 
+    pub(super) fn clear_from(&mut self, first: usize) {
+        for index in first..self.capacity() {
+            // SAFETY: the heap reserved capacity trailing words. The mutator
+            // initializes or replaces each slot with a complete tagged word.
+            unsafe { self.words_ptr().add(index).write(Value::undefined()) };
+        }
+    }
+
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
         for index in 0..self.capacity() {
             // SAFETY: every capacity word is initialized when the slab is
@@ -176,18 +184,7 @@ pub fn alloc_slot_slab(
         SlotSlabBody::new(capacity),
         SlotSlabBody::trailing_bytes(capacity),
         external_visit,
-        |body| {
-            for index in 0..body.capacity() {
-                // SAFETY: this allocation reserved exactly `capacity`
-                // trailing words; initialization precedes publication.
-                unsafe {
-                    *FieldLocation::overflow(
-                        u32::try_from(index).expect("slab index exceeds u32"),
-                    )
-                    .word_ptr(body.words_ptr()) = Value::undefined()
-                };
-            }
-        },
+        |body| body.clear_from(0),
     )
 }
 

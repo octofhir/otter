@@ -98,13 +98,18 @@ fn grown_suffix_owns_copied_children_before_publication() {
         }
         let grown = scope.local(heap.read_payload(owner.get(), |body| body.slab));
         assert_ne!(grown.get(), old_slab.get());
-        // Keep the grown slab rooted independently and put the still-valid
-        // original suffix back on its owner. The owner's remembered scan can
-        // now rewrite only the old copy: the grown slab must own its edges.
+        // A marked, detached slab must have no stale nursery edges after
+        // growth. Reattach the cleared slab to inspect it and ensure only
+        // the grown slab's own barrier can relocate the copied child.
         heap.with_payload(owner.get(), |body| {
             body.slab = old_slab.get();
             body.debug_verify_field_layout();
         });
+        assert_eq!(
+            get_own(owner.get(), &heap, &format!("p{overflow_slot}")),
+            Some(Value::undefined()),
+            "retired slab must release the nursery edge before the next minor"
+        );
         let before = heap.gc_cycle_counts().0;
         heap.collect_minor(EmptyRoots).expect("real child move");
         assert_eq!(heap.gc_cycle_counts().0, before + 1);
@@ -112,9 +117,6 @@ fn grown_suffix_owns_copied_children_before_publication() {
             // SAFETY: growth copied the owner's first live suffix word.
             unsafe { *body.words_ptr() }
         });
-        let stored =
-            get_own(owner.get(), &heap, &format!("p{overflow_slot}")).expect("source child");
-        assert_eq!(copied, stored, "each slab rewrites its own copied word");
         let child = copied
             .as_raw_gc()
             .and_then(|raw| heap.cast_raw_if_type::<Child>(raw))

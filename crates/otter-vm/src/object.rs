@@ -2665,18 +2665,23 @@ pub(crate) fn reserve_slot_capacity(
                             )
                         };
                     }
-                    for index in live..suffix_capacity {
-                        unsafe { *target.words_ptr().add(index) = Value::undefined() };
-                    }
+                    target.clear_from(live);
                 })
             },
         )
     })?;
     let owner = *object;
-    heap.with_payload(owner, |body| {
+    let previous = heap.with_payload(owner, |body| {
+        let previous = body.slab;
         body.adopt_slab(slab);
-        true
+        previous
     });
+    // A marked slab can outlive the switch. The remembered owner now
+    // scans only the new slab, so release the old nursery edges before
+    // another scavenge. Allocation failure leaves the original intact.
+    if !previous.is_null() {
+        heap.with_payload(previous, |body| body.clear_from(0));
+    }
     // Record publication of the new slab independently of its initialized
     // child edges. The allocator scanned those edges before returning.
     heap.record_write(owner, &slab);

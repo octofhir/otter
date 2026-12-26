@@ -84,6 +84,10 @@ impl GcHeap {
         if site != 0 {
             header.set_allocation_site(site);
         }
+        let marking = self.marking.is_marking();
+        if placement == Placement::OldBuffer && marking {
+            header.set_mark_color(crate::header::MarkColor::Black);
+        }
         let size = header.size_bytes();
         assert!(align_of::<T>() <= CELL_SIZE);
         debug_assert_eq!(size as usize, GcHeap::cell_bytes::<T>(extra_bytes));
@@ -106,7 +110,6 @@ impl GcHeap {
             }
             std::mem::forget(guard);
         }
-        let marking = self.marking.is_marking();
         match placement {
             Placement::Nursery(_) | Placement::NurseryBuffer => {
                 if self.trace_table.needs_cleanup(T::TYPE_TAG) {
@@ -120,10 +123,6 @@ impl GcHeap {
             Placement::OldBuffer => {
                 self.old_lab.top += aligned;
                 debug_assert_eq!(self.old_lab.marks_births(), marking);
-                if marking {
-                    // SAFETY: the exclusive reservation now contains a live header.
-                    unsafe { (*ptr).set_mark_color(crate::header::MarkColor::Black) };
-                }
             }
             Placement::Old(_) => {
                 if marking {

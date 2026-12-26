@@ -235,8 +235,8 @@ impl GcHeap {
                     }
                     let Some(&(child, _)) = headers.get(&raw) else {
                         panic!(
-                            "OTTER_GC_VERIFY: marked cell {:#x} points outside live cells at {raw:#x}",
-                            offset,
+                            "OTTER_GC_VERIFY: marked cell {:#x} (tag {:#x}) points outside live cells at {raw:#x}",
+                            offset, header.type_tag(),
                         );
                     };
                     if !child.is_young() && !child.is_marked() {

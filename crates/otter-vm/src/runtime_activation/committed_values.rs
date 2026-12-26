@@ -40,7 +40,7 @@
 
 use otter_bytecode::Op;
 
-use crate::{Interpreter, Value, VmError, VmPropertyKey, abstract_ops, number::NumberValue};
+use crate::{Interpreter, Value, VmError, VmPropertyKey, abstract_ops};
 
 use super::RuntimeCall;
 
@@ -277,10 +277,8 @@ pub enum ScalarValueOp {
     LoadNewTarget,
     /// ECMAScript `SameValue`.
     SameValue,
-    /// Read one dense array's length.
-    ArrayLength,
-    /// Read one string's UTF-16 code-unit length.
-    LoadLength,
+    /// Well-known symbol named by the published constant.
+    SymbolLoad,
     /// Read the activation's implicit arguments length.
     LoadArgumentsLength,
     /// Read an actual index or materialize for observable property semantics.
@@ -301,12 +299,11 @@ impl ScalarValueOp {
             Op::TypeOf => Ok(Self::TypeOf),
             Op::LoadNewTarget => Ok(Self::LoadNewTarget),
             Op::SameValue => Ok(Self::SameValue),
-            Op::ArrayLength => Ok(Self::ArrayLength),
-            Op::LoadLength => Ok(Self::LoadLength),
             Op::LoadArgumentsLength => Ok(Self::LoadArgumentsLength),
             Op::LoadArgumentsElement => Ok(Self::LoadArgumentsElement),
             Op::Throw => Ok(Self::PrepareThrow),
             Op::NewError => Ok(Self::NewError),
+            Op::SymbolLoad => Ok(Self::SymbolLoad),
             Op::BindThisValue => Ok(Self::BindThisValue),
             _ => Err(VmError::InvalidOperand),
         }
@@ -454,6 +451,7 @@ impl Interpreter {
             | ScalarValueOp::LoadArgumentsLength
             | ScalarValueOp::LoadArgumentsElement
             | ScalarValueOp::NewError
+            | ScalarValueOp::SymbolLoad
             | ScalarValueOp::PrepareThrow => {
                 // This operation consumes activation metadata and is completed
                 // by `RuntimeCall::scalar_values`.
@@ -477,22 +475,6 @@ impl Interpreter {
             ScalarValueOp::LoadNewTarget => new_target,
             ScalarValueOp::SameValue => {
                 Value::boolean(abstract_ops::same_value(&value0, &value1, &self.gc_heap))
-            }
-            ScalarValueOp::ArrayLength => {
-                let array = value0
-                    .as_array()
-                    .ok_or(VmError::TypeMismatch)
-                    .map_err(CommittedValueError::JavaScript)?;
-                Value::number(NumberValue::from_f64(
-                    crate::array::len(array, &self.gc_heap) as f64,
-                ))
-            }
-            ScalarValueOp::LoadLength => {
-                let string = value0
-                    .as_string(&self.gc_heap)
-                    .ok_or(VmError::TypeMismatch)
-                    .map_err(CommittedValueError::JavaScript)?;
-                Value::number_u32(string.len())
             }
         };
         Ok(result)
@@ -589,7 +571,10 @@ impl RuntimeCall<'_> {
             }
             return Ok(value0);
         }
-        if operation == ScalarValueOp::NewError {
+        if matches!(
+            operation,
+            ScalarValueOp::NewError | ScalarValueOp::SymbolLoad
+        ) {
             let (function_id, _) = self.semantic_source().map_err(CommittedValueError::Fatal)?;
             let context = self
                 .source
@@ -599,12 +584,17 @@ impl RuntimeCall<'_> {
             let constant = self
                 .published_const_index(1)
                 .map_err(CommittedValueError::Fatal)?;
+            let vm = self.vm.get_mut();
+            vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
+            if operation == ScalarValueOp::SymbolLoad {
+                return vm
+                    .symbol_load(&context, constant)
+                    .map_err(CommittedValueError::JavaScript);
+            }
             let kind = context
                 .string_constant_str_for_function(function_id, constant)
                 .and_then(crate::ErrorKind::from_class_name)
                 .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-            let vm = self.vm.get_mut();
-            vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
             return vm.new_error_value(&context, self.stack.get_mut(), function_id, kind, value0);
         }
         let new_target = if operation == ScalarValueOp::LoadNewTarget {

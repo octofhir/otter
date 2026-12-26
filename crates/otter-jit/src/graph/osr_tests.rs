@@ -44,7 +44,7 @@ fn native_osr_consumes_live_loop_values_and_restores_the_prior_interpreter_roots
                 Op::JumpIfTrue,
                 vec![Operand::Imm32(-3), Operand::Register(1)],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ],
     );
     seed(&mut view, &[1, 2], ARITH_INT32);

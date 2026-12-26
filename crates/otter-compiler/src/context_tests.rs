@@ -611,7 +611,7 @@ fn derived_this_observed_by_an_arrow_lives_in_a_slot() {
     assert!(
         !code
             .iter()
-            .any(|op| matches!(op, Op::Return | Op::ReturnValue | Op::ReturnUndefined)),
+            .any(|op| matches!(op, Op::Return | Op::ReturnUndefined)),
         "{code:?}"
     );
     let arrow = module

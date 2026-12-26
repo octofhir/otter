@@ -87,7 +87,7 @@ fn array_births_and_successful_reads_prove_kind_across_a_callback() {
             length(2, 0),
             callback(),
             length(3, 0),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
         ]);
         let view = snapshot(ops);
         let built = load_graph(&view);
@@ -121,9 +121,9 @@ fn replacing_a_receiver_keeps_its_new_length_check() {
     let view = snapshot(vec![
         length(2, 0),
         callback(),
-        (Op::LoadLocal, vec![Operand::Register(0), Operand::Imm32(5)]),
+        (Op::Move, vec![Operand::Register(0), Operand::Register(5)]),
         length(3, 0),
-        (Op::ReturnValue, vec![Operand::Register(3)]),
+        (Op::Return, vec![Operand::Register(3)]),
     ]);
     let built = load_graph(&view);
     let proofs: Vec<_> = built
@@ -160,7 +160,7 @@ fn object_births_remove_receiver_checks_but_keep_live_shape_checks() {
             (op, operands),
             callback(),
             length(2, 0),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ]);
         view.cage_base = 1;
         view.instructions[2].load_array_length = false;
@@ -198,7 +198,7 @@ fn born_array_length_needs_no_receiver_feedback() {
             vec![Operand::Register(0), Operand::ConstIndex(0)],
         ),
         length(2, 0),
-        (Op::ReturnValue, vec![Operand::Register(2)]),
+        (Op::Return, vec![Operand::Register(2)]),
     ]);
     view.instructions[1].property_attempted = false;
     view.instructions[1].length_reads_arrays_only = false;

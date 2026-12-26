@@ -273,13 +273,11 @@ pub(crate) fn emit_operation(
             let target = labels[&target];
             dynasm!(ops ; .arch x64 ; jmp =>target ; =>done);
         }
-        TemplateOp::Truthiness { dst, src, negate } => {
+        TemplateOp::LogicalNot { dst, src } => {
             emit_load_reg(ops, 0, src);
             emit_truthiness_bool(ops, type_mismatch);
-            if negate {
-                emit_load_u64(ops, 11, VALUE_TRUE ^ VALUE_FALSE);
-                dynasm!(ops ; .arch x64 ; xor rax, r11);
-            }
+            emit_load_u64(ops, 11, VALUE_TRUE ^ VALUE_FALSE);
+            dynasm!(ops ; .arch x64 ; xor rax, r11);
             emit_store_reg(ops, 0, dst);
         }
         // The plan retains the unfused per-operation stream immediately
@@ -659,24 +657,6 @@ pub(crate) fn emit_operation(
             relocations,
             transitions,
             abi::STUB_JIT_PRIVATE_OP,
-            opcode,
-            arg0,
-            arg1,
-            arg2,
-            runtime_transition,
-            threw,
-            fatal,
-        ),
-        TemplateOp::ValueLoadOp {
-            opcode,
-            arg0,
-            arg1,
-            arg2,
-        } => emit_opcode_transition(
-            ops,
-            relocations,
-            transitions,
-            abi::STUB_JIT_VALUE_LOAD_OP,
             opcode,
             arg0,
             arg1,

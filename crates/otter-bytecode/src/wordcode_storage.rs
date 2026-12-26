@@ -100,7 +100,7 @@ mod tests {
     fn shared_wordcode_keeps_one_physical_charge_until_the_last_owner() {
         let mut builder = FunctionCodeBuilder::new();
         builder.push(Op::LoadInt32, &[Operand::Register(0), Operand::Imm32(7)]);
-        builder.push(Op::ReturnValue, &[Operand::Register(0)]);
+        builder.push(Op::Return, &[Operand::Register(0)]);
         let account = ResourceAccount::default();
         let mut code = builder.finish();
         code.admit_storage(&account).unwrap();

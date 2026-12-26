@@ -246,14 +246,7 @@ pub(crate) fn emit_with_binding_probe(
         let next_env_for_blocked = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(blocked), span);
         cx.patch_branch_to_here(bind_env);
         cx.patch_branch_to_here(bind_env_nullish);
-        cx.emit(
-            Op::StoreLocal,
-            [
-                Operand::Register(env_reg),
-                Operand::Imm32(object_reg as i32),
-            ],
-            span,
-        );
+        cx.emit_move(object_reg, env_reg, span);
         cx.emit(Op::LoadTrue, [Operand::Register(found_reg)], span);
         done_patches.push(cx.emit_branch_placeholder(Op::Jump, None, span));
         cx.patch_branch_to_here(next_env_for_blocked);

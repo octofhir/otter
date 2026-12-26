@@ -13,7 +13,7 @@
 
 use super::{MAX_SLOTS, Op, Operand, Site};
 use crate::CodeBlock;
-use otter_bytecode::opcode_schema::{RegisterSource, operand_spec_at};
+use otter_bytecode::opcode_schema::operand_spec_at;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Live([u64; MAX_SLOTS / 64]);
@@ -99,7 +99,7 @@ fn before_instruction(code: &CodeBlock, live: &[Live], pc: usize) -> Option<Live
     let ins = code.instr_at_index(pc)?;
     let mut needed = live[pc + 1];
     match ins.op {
-        Op::Return | Op::ReturnValue | Op::ReturnUndefined | Op::Throw => needed = Live::default(),
+        Op::Return | Op::ReturnUndefined | Op::Throw => needed = Live::default(),
         Op::Jump | Op::JumpIfFalse | Op::JumpIfTrue | Op::JumpIfNullish => {
             let Operand::Imm32(delta) = code.operand(ins, 0)? else {
                 return None;
@@ -118,14 +118,10 @@ fn before_instruction(code: &CodeBlock, live: &[Live], pc: usize) -> Option<Live
     for index in 0..code.operand_count(ins) {
         let spec = operand_spec_at(ins.op, index)?;
         let access = spec.register_access;
-        let Some(source) = spec.register_source else {
+        let Operand::Register(reg) = code.operand(ins, index)? else {
             continue;
         };
-        let base = match (source, code.operand(ins, index)?) {
-            (RegisterSource::RegisterOperand, Operand::Register(r)) => usize::from(r),
-            (RegisterSource::Imm32RegisterIndex, Operand::Imm32(r)) => usize::try_from(r).ok()?,
-            _ => return None,
-        };
+        let base = usize::from(reg);
         for reg in base..base + usize::from(access.width()) {
             if access.writes() {
                 needed.set(reg, false)?;

@@ -60,11 +60,8 @@ fn ordinary_names_keep_their_register_and_global_owners() {
         compile("function local(value){return value;} function global(){return ordinaryGlobal;}");
     // A parameter is returned from its own register, without a copy.
     let local = &function(&module, "local").code;
-    assert_eq!(local.iter().filter(|i| i.op == Op::LoadLocal).count(), 0);
-    let ret = local
-        .iter()
-        .find(|i| i.op == Op::ReturnValue)
-        .expect("return");
+    assert_eq!(local.iter().filter(|i| i.op == Op::Move).count(), 0);
+    let ret = local.iter().find(|i| i.op == Op::Return).expect("return");
     assert_eq!(local.operand(ret, 0), Some(Operand::Register(0)));
     let global = &function(&module, "global").code;
     let reads: Vec<_> = global
@@ -100,7 +97,7 @@ fn parameter_shadows_read_distinct_formal_registers() {
     let code = &function(&module, "read").code;
     let sources: Vec<_> = code
         .iter()
-        .filter(|i| i.op == Op::LoadLocal)
+        .filter(|i| i.op == Op::Move)
         .map(|i| code.operand(i, 1))
         .collect();
     assert_eq!(sources.len(), 2);

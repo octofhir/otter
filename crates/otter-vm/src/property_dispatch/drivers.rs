@@ -5,6 +5,7 @@
 //! - The strictness and failed-`[[Set]]` helpers they share.
 //!
 //! # Invariants
+//! - Dispatch handles plain dense own reads before entering the element driver.
 //! - A driver returns `true` only when it fully completed the tick, including
 //!   the PC advance; `false` leaves the operation to the caller.
 //! - Store IC allocation failures propagate before fallback or PC advancement;
@@ -447,45 +448,48 @@ impl Interpreter {
         }
     }
 
-    /// Complete computed own elements and computed OrdinaryGet or accessor
-    /// cases. Dispatch supplies the verified registers and current operands.
+    /// Complete a computed load after the plain dense probe misses. The
+    /// fetch loop has already published the PC and recorded feedback.
+    #[inline(never)]
     pub(crate) fn drive_load_element(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
+        function_id: u32,
         dst: u16,
-        (receiver, key_value_raw): (Value, Value),
+        receiver: Value,
+        key: Value,
     ) -> Result<(), CommittedValueError> {
-        let top_idx = stack.len() - 1;
-        let own = if let Some(arr) = receiver.as_array() {
-            key_value_raw
-                .as_i32()
-                .and_then(|index| usize::try_from(index).ok())
-                .and_then(|index| crate::array::plain_dense_element(arr, &self.gc_heap, index))
-        } else {
-            self.load_typed_number_element(receiver, key_value_raw)
-                .transpose()?
-        };
-        if let Some(value) = own {
-            let frame = &mut stack[top_idx];
-            write_register(frame, dst, value).map_err(CommittedValueError::Fatal)?;
-            frame.advance_pc().map_err(CommittedValueError::Fatal)?;
-            return Ok(());
-        }
+        let top = stack.len() - 1;
+        let pc = stack[top].pc;
         if receiver.is_nullish() {
-            let key = self.element_key_text(key_value_raw);
+            let text = self.element_key_text(key);
             return Err(CommittedValueError::JavaScript(
-                self.nullish_read_error(&receiver, key.as_deref()),
+                self.nullish_read_error(&receiver, text.as_deref()),
             ));
         }
-        let value = if receiver.is_string() || receiver.as_array().is_some() {
-            self.load_element_values(stack, context, receiver, key_value_raw)?
+        if receiver.as_object().is_some()
+            && key.is_string()
+            && let Some(slot) =
+                context.property_feedback_slot(function_id, pc, PropertyIcKind::Load)
+        {
+            slot.allocate_site_cache();
+        }
+        let value = if receiver.as_object().is_some()
+            && (key.is_symbol() || key.as_i32().is_some_and(|index| index >= 0))
+            && let Some(value) = self.keyed_name_load(context, function_id, pc, receiver, key)
+        {
+            value
+        } else if receiver.is_string() || receiver.as_array().is_some() {
+            self.load_element_values(stack, context, receiver, key)?
+        } else if let Some(value) = self.load_typed_number_element(receiver, key).transpose()? {
+            value
         } else {
-            // The input register can be a live local, not scratch space.
-            // Neither coercion nor an accessor lookup may overwrite it.
-            return self.with_handle_scope(|vm, scope| {
+            // Conversion can move the receiver. A staged getter already owns
+            // the destination and resume PC, so it has no immediate value.
+            let value = self.with_handle_scope(|vm, scope| {
                 let owner = vm.scoped_value(scope, receiver);
-                let key = vm.coerce_property_key_value(stack, context, key_value_raw)?;
+                let key = vm.coerce_property_key_value(stack, context, key)?;
                 let key = vm.scoped_value(scope, key);
                 if vm.drive_load_element_generic(
                     stack,
@@ -494,16 +498,17 @@ impl Interpreter {
                     vm.escape_scoped(key),
                     dst,
                 )? {
-                    return Ok(());
+                    return Ok(None);
                 }
-                let value =
-                    vm.load_coerced_element(stack, context, owner, vm.escape_scoped(key))?;
-                let frame = &mut stack[top_idx];
-                write_register(frame, dst, value).map_err(CommittedValueError::Fatal)?;
-                frame.advance_pc().map_err(CommittedValueError::Fatal)
-            });
+                vm.load_coerced_element(stack, context, owner, vm.escape_scoped(key))
+                    .map(Some)
+            })?;
+            let Some(value) = value else {
+                return Ok(());
+            };
+            value
         };
-        let frame = &mut stack[top_idx];
+        let frame = &mut stack[top];
         write_register(frame, dst, value).map_err(CommittedValueError::Fatal)?;
         frame.advance_pc().map_err(CommittedValueError::Fatal)
     }

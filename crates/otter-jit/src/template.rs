@@ -538,12 +538,9 @@ mod tests {
             (Op::LoadTrue, vec![Operand::Register(1)]),
             (Op::LoadNull, vec![Operand::Register(2)]),
             (Op::LoadUndefined, vec![Operand::Register(3)]),
-            (
-                Op::StoreLocal,
-                vec![Operand::Register(0), Operand::Imm32(4)],
-            ),
-            (Op::LoadLocal, vec![Operand::Register(5), Operand::Imm32(4)]),
-            (Op::ReturnValue, vec![Operand::Register(5)]),
+            (Op::Move, vec![Operand::Register(4), Operand::Register(0)]),
+            (Op::Move, vec![Operand::Register(5), Operand::Register(4)]),
+            (Op::Return, vec![Operand::Register(5)]),
         ]);
         let mut regs = [0u64; 8];
         assert_eq!(run(&v, &mut regs), Exit::Returned(box_i32(-7)));
@@ -569,12 +566,9 @@ mod tests {
                 Op::JumpIfFalse,
                 vec![Operand::Imm32(rel(0, 3)), Operand::Register(0)],
             ),
-            (
-                Op::StoreLocal,
-                vec![Operand::Register(1), Operand::Imm32(0)],
-            ),
+            (Op::Move, vec![Operand::Register(0), Operand::Register(1)]),
             (Op::Jump, vec![Operand::Imm32(rel(2, 0))]),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ])
     }
 
@@ -611,50 +605,35 @@ mod tests {
     }
 
     #[test]
-    fn truthiness_decides_numbers_and_immediates_inline() {
+    fn logical_not_decides_numbers_and_immediates_inline() {
         let v = view(&[
             (
-                Op::ToBoolean,
+                Op::LogicalNot,
                 vec![Operand::Register(1), Operand::Register(0)],
             ),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
+            (Op::Return, vec![Operand::Register(1)]),
         ]);
         let cases = [
-            (box_i32(0), VALUE_FALSE),
-            (box_i32(-1), VALUE_TRUE),
-            (box_f64(0.0), VALUE_FALSE),
-            (box_f64(-0.0), VALUE_FALSE),
-            (box_f64(f64::NAN), VALUE_FALSE),
-            (box_f64(2.5), VALUE_TRUE),
-            (box_f64(-2.5), VALUE_TRUE),
-            (VALUE_TRUE, VALUE_TRUE),
-            (VALUE_FALSE, VALUE_FALSE),
-            (VALUE_NULL, VALUE_FALSE),
-            (VALUE_UNDEFINED, VALUE_FALSE),
+            (box_i32(0), VALUE_TRUE),
+            (box_i32(-1), VALUE_FALSE),
+            (box_f64(0.0), VALUE_TRUE),
+            (box_f64(-0.0), VALUE_TRUE),
+            (box_f64(f64::NAN), VALUE_TRUE),
+            (box_f64(2.5), VALUE_FALSE),
+            (box_f64(-2.5), VALUE_FALSE),
+            (VALUE_TRUE, VALUE_FALSE),
+            (VALUE_FALSE, VALUE_TRUE),
+            (VALUE_NULL, VALUE_TRUE),
+            (VALUE_UNDEFINED, VALUE_TRUE),
         ];
         for (input, expected) in cases {
             let mut regs = [input, 0, 0, 0, 0, 0, 0, 0];
             assert_eq!(
                 run(&v, &mut regs),
                 Exit::Returned(expected),
-                "ToBoolean({input:#x})"
+                "!ToBoolean({input:#x})"
             );
         }
-    }
-
-    #[test]
-    fn logical_not_inverts_the_inline_truthiness() {
-        let v = view(&[
-            (
-                Op::LogicalNot,
-                vec![Operand::Register(1), Operand::Register(0)],
-            ),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
-        ]);
-        let mut regs = [box_i32(0), 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(run(&v, &mut regs), Exit::Returned(VALUE_TRUE));
-        let mut regs = [box_f64(2.5), 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(run(&v, &mut regs), Exit::Returned(VALUE_FALSE));
     }
 
     #[test]
@@ -665,10 +644,10 @@ mod tests {
                 vec![Operand::Register(1), Operand::Imm32(41)],
             ),
             (
-                Op::ToBoolean,
+                Op::LogicalNot,
                 vec![Operand::Register(2), Operand::Register(0)],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ]);
         for cell_like in [0x1234u64, VALUE_HOLE, value_tag::box_function_id(3)] {
             let mut regs = [cell_like, 0, 0, 0, 0, 0, 0, 0];
@@ -697,7 +676,7 @@ mod tests {
     fn structured_exception_opcodes_compile_for_entry() {
         let v = view(&[
             (Op::Throw, vec![Operand::Register(2)]),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ]);
         let code = compile(&v).expect("Throw compiles through the exception transition");
         assert!(!code.osr_only());
@@ -910,7 +889,7 @@ mod tests {
                         Op::LoadInt32,
                         vec![Operand::Register(0), Operand::Imm32(42)],
                     ),
-                    (Op::ReturnValue, vec![Operand::Register(0)]),
+                    (Op::Return, vec![Operand::Register(0)]),
                 ]),
                 [0; 8],
                 Exit::Returned(box_i32(42)),
@@ -925,7 +904,7 @@ mod tests {
                     (Op::LoadInt32, vec![Operand::Register(1), Operand::Imm32(1)]),
                     (Op::Jump, vec![Operand::Imm32(rel(2, 4))]),
                     (Op::LoadInt32, vec![Operand::Register(1), Operand::Imm32(2)]),
-                    (Op::ReturnValue, vec![Operand::Register(1)]),
+                    (Op::Return, vec![Operand::Register(1)]),
                 ]),
                 [VALUE_TRUE, 0, 0, 0, 0, 0, 0, 0],
                 Exit::Returned(box_i32(1)),
@@ -933,12 +912,9 @@ mod tests {
             (
                 "window move return",
                 view(&[
-                    (
-                        Op::StoreLocal,
-                        vec![Operand::Register(0), Operand::Imm32(3)],
-                    ),
-                    (Op::LoadLocal, vec![Operand::Register(1), Operand::Imm32(3)]),
-                    (Op::ReturnValue, vec![Operand::Register(1)]),
+                    (Op::Move, vec![Operand::Register(3), Operand::Register(0)]),
+                    (Op::Move, vec![Operand::Register(1), Operand::Register(3)]),
+                    (Op::Return, vec![Operand::Register(1)]),
                 ]),
                 [box_i32(9), 0, 0, 0, 0, 0, 0, 0],
                 Exit::Returned(box_i32(9)),
@@ -980,7 +956,7 @@ mod tests {
                     Operand::Register(5),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ]);
         assert!(
             compile(&four_args).is_ok(),
@@ -1005,7 +981,7 @@ mod tests {
                     Operand::Register(3),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ]);
         assert!(
             compile(&eight_args).is_ok(),
@@ -1024,7 +1000,7 @@ mod tests {
                     Operand::Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ]);
         assert!(
             compile(&store).is_ok(),
@@ -1051,7 +1027,7 @@ mod tests {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ])
     }
 
@@ -1250,7 +1226,7 @@ mod tests {
                         Operand::Imm32(delta),
                     ],
                 ),
-                (Op::ReturnValue, vec![Operand::Register(1)]),
+                (Op::Return, vec![Operand::Register(1)]),
             ]);
             let mut regs = [input, 0, 0, 0, 0, 0, 0, 0];
             run(&v, &mut regs)
@@ -1270,7 +1246,7 @@ mod tests {
         let unary = |op: Op, input: u64| {
             let v = view(&[
                 (op, vec![Operand::Register(1), Operand::Register(0)]),
-                (Op::ReturnValue, vec![Operand::Register(1)]),
+                (Op::Return, vec![Operand::Register(1)]),
             ]);
             let mut regs = [input, 0, 0, 0, 0, 0, 0, 0];
             run(&v, &mut regs)
@@ -1340,7 +1316,7 @@ mod tests {
                 ],
             ),
             (Op::Jump, vec![Operand::Imm32(rel(7, 3))]),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
+            (Op::Return, vec![Operand::Register(1)]),
         ]);
         for (n, expected) in [(0, 0), (1, 1), (5, 15), (10, 55), (100, 5050)] {
             let mut regs = [box_i32(n), 0, 0, 0, 0, 0, 0, 0];
@@ -1391,7 +1367,7 @@ mod tests {
                     Op::LoadContextSlot,
                     vec![Operand::Register(1), Operand::Register(0), coord(depth, 2)],
                 ),
-                (Op::ReturnValue, vec![Operand::Register(1)]),
+                (Op::Return, vec![Operand::Register(1)]),
             ]);
             let mut regs = [chain[0].as_ptr() as u64, 0, 0, 0, 0, 0, 0, 0];
             assert_eq!(
@@ -1416,7 +1392,7 @@ mod tests {
                 Op::LoadContextSlot,
                 vec![Operand::Register(2), Operand::Register(0), coord(1, 2)],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ]);
         let mut regs = [chain[0].as_ptr() as u64, box_i32(-7), 0, 0, 0, 0, 0, 0];
         assert_eq!(run(&v, &mut regs), Exit::Returned(box_i32(-7)));
@@ -1431,7 +1407,7 @@ mod tests {
         let v = view(&[
             (Op::LoadInt32, vec![Operand::Register(0), Operand::Imm32(9)]),
             (Op::LoadClosureContext, vec![Operand::Register(0)]),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ]);
         let mut regs = [0u64; 8];
         assert_eq!(run(&v, &mut regs), Exit::Returned(VALUE_UNDEFINED));

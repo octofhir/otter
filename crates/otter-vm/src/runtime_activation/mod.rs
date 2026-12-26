@@ -32,7 +32,6 @@ mod iterators;
 mod new_error_tests;
 mod regexp_values;
 pub(crate) mod semantic_source;
-mod value_loads;
 mod value_ops;
 
 pub use class_ops::ClassRuntimeOp;
@@ -41,7 +40,6 @@ pub use committed_values::{
 };
 pub use control::BackedgePollOutcome;
 pub use iterators::IteratorRuntimeOutcome;
-pub use value_loads::ValueLoadRuntimeOp;
 
 use entry::Entry;
 

@@ -152,7 +152,7 @@ fn actual_only_known_and_generic_entries_initialize_missing_formals() {
             3,
             3,
             vec![JitTestInstruction::new(
-                Op::ReturnValue,
+                Op::Return,
                 0,
                 0,
                 vec![Operand::Register(returned)],

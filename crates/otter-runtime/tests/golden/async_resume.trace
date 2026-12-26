@@ -2,15 +2,14 @@
 frame=1 fn=<main> pc=000000 op=VALIDATE_GLOBAL_DECL  k[0] i32:2
 frame=1 fn=<main> pc=000012 op=MAKE_FUNCTION  r0 k[3]
 frame=1 fn=<main> pc=000022 op=DEFINE_GLOBAL_FUNCTION  k[0] r0 i32:0
-frame=1 fn=<main> pc=000037 op=LOAD_UNDEFINED  r1
-frame=1 fn=<main> pc=000042 op=LOAD_GLOBAL_OR_THROW  r2 k[0]
-frame=1 fn=<main> pc=000052 op=CALL  r2 r2 k[0]
+frame=1 fn=<main> pc=000037 op=LOAD_UNDEFINED  r0
+frame=1 fn=<main> pc=000042 op=LOAD_GLOBAL_OR_THROW  r1 k[0]
+frame=1 fn=<main> pc=000052 op=CALL  r1 r1 k[0]
 frame=2 fn=main pc=000000 op=LOAD_GLOBAL_OR_THROW  r1 k[1]
 frame=2 fn=main pc=000010 op=LOAD_INT32  r2 i32:7
 frame=2 fn=main pc=000020 op=CALL_METHOD_VALUE  r1 r1 k[2] k[1] r2
-frame=2 fn=main pc=000041 op=AWAIT  r2 r1
-frame=1 fn=<main> pc=000065 op=STORE_LOCAL  r2 i32:1
-frame=1 fn=<main> pc=000075 op=RETURN  r1
-frame=1 fn=main pc=000049 op=STORE_LOCAL  r2 i32:0
-frame=1 fn=main pc=000059 op=ADD_IMM  r3 r0 i32:1
-frame=1 fn=main pc=000072 op=RETURN_VALUE  r3
+frame=2 fn=main pc=000041 op=AWAIT  r0 r1
+frame=1 fn=<main> pc=000065 op=MOVE  r0 r1
+frame=1 fn=<main> pc=000073 op=RETURN  r0
+frame=1 fn=main pc=000049 op=ADD_IMM  r1 r0 i32:1
+frame=1 fn=main pc=000062 op=RETURN  r1

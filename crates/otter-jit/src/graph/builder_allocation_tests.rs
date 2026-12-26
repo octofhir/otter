@@ -75,7 +75,7 @@ fn literal_allocation_kinds_have_declared_temps_and_canonical_inputs() {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
         ],
     );
     let built = graph(&view);
@@ -135,7 +135,7 @@ fn inlined_literal_allocations_keep_callee_geometry_and_semantic_realm() {
                 Op::NewArray,
                 vec![Operand::Register(1), Operand::ConstIndex(0)],
             ),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
+            (Op::Return, vec![Operand::Register(1)]),
         ],
     );
     callee.literal_allocations.realm_id = 7;
@@ -155,7 +155,7 @@ fn inlined_literal_allocations_keep_callee_geometry_and_semantic_realm() {
                 ],
             ),
             (Op::NewObject, vec![Operand::Register(2)]),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
+            (Op::Return, vec![Operand::Register(1)]),
         ],
     );
     caller.literal_allocations.realm_id = 0;
@@ -248,7 +248,7 @@ fn tenured_object_literals_barrier_each_possible_cell_input() {
                         Operand::Register(1),
                     ],
                 ),
-                (Op::ReturnValue, vec![Operand::Register(2)]),
+                (Op::Return, vec![Operand::Register(2)]),
             ],
         );
         view.literal_allocations.sites.insert(
@@ -308,7 +308,7 @@ fn an_allocation_keeps_the_layout_of_a_constructed_receiver() {
                     Operand::Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ],
     );
     let field = FieldLocation::inline(0);
@@ -356,7 +356,7 @@ fn an_allocation_keeps_the_layout_of_a_constructed_receiver() {
                     Operand::ConstIndex(0),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
+            (Op::Return, vec![Operand::Register(1)]),
         ],
     );
     caller.instructions[0].call_attempted = true;

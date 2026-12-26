@@ -233,7 +233,7 @@ pub(crate) fn compile_tagged_template(
         call_operands.extend(arg_regs.into_iter().map(Operand::Register));
         // A free-tag tagged template in tail position (`return f\`…\``)
         // lowers to the proper-tail-call opcode; the caller emits the
-        // `Op::ReturnValue` fallback that runs if the VM can't discard
+        // `Op::Return` fallback that runs if the VM can't discard
         // the current frame.
         cx.emit(
             if tail { Op::TailCall } else { Op::Call },

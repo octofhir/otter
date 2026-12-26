@@ -103,8 +103,8 @@ pub(super) struct OldSweep {
 
 impl OldSweep {
     /// A cycle over `pages`, which the collection's pause just marked.
-    pub(super) fn new(pages: &[Page], trace_table: Arc<TraceTable>) -> Box<Self> {
-        Box::new(Self {
+    pub(super) fn new(pages: &[Page], trace_table: Arc<TraceTable>) -> Arc<Self> {
+        Arc::new(Self {
             pages: pages.iter().map(|page| page.base_ptr() as usize).collect(),
             next: AtomicUsize::new(0),
             finished: AtomicUsize::new(0),
@@ -174,22 +174,12 @@ impl OldSweep {
     }
 
     /// The statistics of every walk, once all pages finished.
-    pub(super) fn into_totals(self: Box<Self>) -> SweepTotals {
+    pub(super) fn into_totals(self) -> SweepTotals {
         debug_assert!(self.all_finished());
         self.totals
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// The helpers' background job: walk pages until none is left.
-///
-/// # Safety
-/// `context` is a live [`OldSweep`] under [`OldSweep::sweep_pages`]'s
-/// conditions until the job is joined.
-pub(super) unsafe fn sweep_background(context: *const (), _index: usize) {
-    // SAFETY: per docstring.
-    unsafe { (*context.cast::<OldSweep>()).sweep_pages(usize::MAX) };
 }
 
 /// Walk the old page at `base`.

@@ -140,11 +140,6 @@ pub enum Op {
     LoadTrue,
     /// `r<dst> = false`.
     LoadFalse,
-    /// `r<dst> = r<src>.length` (string operand). Returns Number.
-    LoadLength,
-    /// `r<dst> = r<recv>[r<idx>]` for string operand. Out-of-range
-    /// yields the empty string.
-    GetStringIndex,
     /// Universal variadic method call. Operands:
     /// `dst, recv, name_const, argc, args...`.
     ///
@@ -234,10 +229,6 @@ pub enum Op {
     LoadNull,
     /// `r<dst> = !ToBoolean(r<src>)`.
     LogicalNot,
-    /// `r<dst> = ToBoolean(r<src>)` — explicit coercion used by
-    /// branch operands the compiler cannot statically prove are
-    /// boolean.
-    ToBoolean,
     /// Unconditional relative branch: `pc += imm32(rel)`.
     /// Operand: `Imm32(signed_offset)`. Offset is relative to the
     /// **next** instruction.
@@ -250,12 +241,8 @@ pub enum Op {
     /// Branch when `r<cond>` is `null` or `undefined`. Used for
     /// nullish coalescing `??`.
     JumpIfNullish,
-    /// `r<dst> = locals[idx]`. Operands:
-    /// `Register(dst), Imm32(local_index)`.
-    LoadLocal,
-    /// `locals[idx] = r<src>`. Operands:
-    /// `Register(src), Imm32(local_index)`.
-    StoreLocal,
+    /// Copy a frame register. Operands are Register(dst), Register(src).
+    Move,
     /// Throw a `ReferenceError` for a TDZ-violating local read.
     /// Operand: `Imm32(local_index)`. Used until full lexical
     /// environments arrive.
@@ -360,7 +347,7 @@ pub enum Op {
     /// [`Op::Call`]. Emitted only for a call in tail position of a strict
     /// body that is neither a generator nor async, with no construct
     /// between it and the return, and always followed by
-    /// `ReturnValue dst`. The callee **replaces** the current activation,
+    /// `Return dst`. The callee **replaces** the current activation,
     /// so a chain of tail calls runs in constant native stack. A
     /// constructing activation calls ordinarily into `dst`, and the
     /// following return completes it.
@@ -560,11 +547,6 @@ pub enum Op {
     /// `JsArray`. Emitted by the compiler for the `...rest`
     /// parameter at function entry.
     CollectRest,
-    /// Return `r<src>` from the current function. Reuses
-    /// [`Op::Return`] semantics in `<main>`; in nested calls the
-    /// dispatcher pops the frame and writes the value into the
-    /// caller's `return_register`.
-    ReturnValue,
     /// Return `undefined` from the current function. Convenience
     /// emitted at fall-through end of function bodies.
     ReturnUndefined,
@@ -633,8 +615,6 @@ pub enum Op {
     /// [`Op::StoreElement`] with strict-mode PutValue failure
     /// semantics forced (§15.7.1 — see [`Op::StorePropertyStrict`]).
     StoreElementStrict,
-    /// `r<dst> = r<arr>.length`. Operands: `dst, arr`.
-    ArrayLength,
     /// `r<dst> = (r<lhs> in r<rhs>)`. Operands:
     /// `Register(dst), Register(lhs), Register(rhs)`.
     ///
@@ -878,9 +858,6 @@ pub enum Op {
     /// the surface matches `import("./x").then(ns => ...)`.
     PromiseFulfilledOf,
 
-    /// `r<dst> = Temporal.<member>` (read accessor). Operand pair:
-    /// `Register(dst), ConstIndex(member)`.
-    TemporalLoad,
     /// Build a fresh `Map` / `Set` / `WeakMap` / `WeakSet`. Operands:
     /// `Register(dst), ConstIndex(kind_const), Register(iterable)`.
     /// `kind_const` is a string constant naming the collection kind
@@ -901,11 +878,9 @@ pub enum Op {
     ///
     /// The runtime validates that `cleanup_callback` is callable.
     NewFinalizationRegistry,
-    /// `r<dst> = Symbol.<name>` (well-known symbol read). Operands:
-    /// `Register(dst), ConstIndex(name)`. Lowered by the compiler
-    /// for static-member access on the `Symbol` namespace; the
-    /// runtime resolves `<name>` against the well-known table per
-    /// ECMA-262 §6.1.5.1.
+    /// Load an intrinsic well-known symbol for a language operation.
+    /// Operands are Register(dst) and ConstIndex(name). Ordinary JavaScript
+    /// property reads still resolve the current Symbol binding.
     SymbolLoad,
     /// `r<dst> = typeof r<src>`. Operands:
     /// `Register(dst), Register(src)`. Returns one of `"undefined"`,
@@ -1459,8 +1434,6 @@ impl Op {
             Op::PromiseCall => "PROMISE_CALL",
             Op::LoadTrue => "LOAD_TRUE",
             Op::LoadFalse => "LOAD_FALSE",
-            Op::LoadLength => "LOAD_LENGTH",
-            Op::GetStringIndex => "GET_STRING_INDEX",
             Op::CallMethodValue => "CALL_METHOD_VALUE",
             Op::CallWithThis => "CALL_WITH_THIS",
             Op::CallForwardArguments => "CALL_FORWARD_ARGUMENTS",
@@ -1516,13 +1489,11 @@ impl Op {
             Op::GreaterEq => "GE",
             Op::LoadNull => "LOAD_NULL",
             Op::LogicalNot => "NOT",
-            Op::ToBoolean => "TO_BOOLEAN",
             Op::Jump => "JUMP",
             Op::JumpIfTrue => "JUMP_IF_TRUE",
             Op::JumpIfFalse => "JUMP_IF_FALSE",
             Op::JumpIfNullish => "JUMP_IF_NULLISH",
-            Op::LoadLocal => "LOAD_LOCAL",
-            Op::StoreLocal => "STORE_LOCAL",
+            Op::Move => "MOVE",
             Op::TdzError => "TDZ_ERROR",
             Op::MakeFunction => "MAKE_FUNCTION",
             Op::MakeClosure => "MAKE_CLOSURE",
@@ -1537,7 +1508,6 @@ impl Op {
             Op::BindThisContextSlot => "BIND_THIS_CONTEXT_SLOT",
             Op::Call => "CALL",
             Op::TailCall => "TAIL_CALL",
-            Op::ReturnValue => "RETURN_VALUE",
             Op::ReturnUndefined => "RETURN_UNDEFINED",
             Op::ReturnDerived => "RETURN_DERIVED",
             Op::NewObject => "NEW_OBJECT",
@@ -1551,7 +1521,6 @@ impl Op {
             Op::LoadElement => "LOAD_ELEMENT",
             Op::StoreElement => "STORE_ELEMENT",
             Op::StoreElementStrict => "STORE_ELEMENT_STRICT",
-            Op::ArrayLength => "ARRAY_LENGTH",
             Op::Instanceof => "INSTANCEOF",
             Op::ImportNamespace => "IMPORT_NAMESPACE",
             Op::ImportNamespaceDeferred => "IMPORT_NAMESPACE_DEFERRED",
@@ -1569,7 +1538,6 @@ impl Op {
             Op::NewCollection => "NEW_COLLECTION",
             Op::NewWeakRef => "NEW_WEAK_REF",
             Op::NewFinalizationRegistry => "NEW_FINALIZATION_REGISTRY",
-            Op::TemporalLoad => "TEMPORAL_LOAD",
             Op::SameValue => "SAME_VALUE",
             Op::ToPrimitive => "TO_PRIMITIVE",
             Op::LooseEqual => "LOOSE_EQ",
@@ -1691,7 +1659,6 @@ impl Op {
             | Op::ImportNamespaceDeferred
             | Op::ModuleNamespaceObject
             | Op::SymbolLoad
-            | Op::TemporalLoad
             | Op::LoadGlobalOrThrow
             | Op::LoadGlobalOrUndefined
             | Op::NewPrivateName => pos == 1,
@@ -1773,7 +1740,6 @@ impl Op {
                 | Op::JumpIfFalse
                 | Op::JumpIfNullish
                 | Op::Return
-                | Op::ReturnValue
                 | Op::ReturnUndefined
                 | Op::ReturnDerived
                 | Op::Throw

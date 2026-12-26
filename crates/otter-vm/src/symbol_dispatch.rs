@@ -1,14 +1,9 @@
 //! `Symbol` namespace static dispatch — `Symbol(...)`, `Symbol.for`,
 //! `Symbol.keyFor`, and the well-known accessor table.
 //!
-//! Mirrors the [`crate::math`] / [`crate::json`] / [`crate::promise_dispatch`]
-//! pattern: the runtime exposes two opcodes (`Op::SymbolCall`,
-//! `Op::SymbolLoad`) that bottom out in this module so the compiler
-//! can lower `Symbol.<name>` syntax directly without a real global.
-//!
 //! # Contents
-//! - [`load_static`] — fetch a well-known symbol value or `prototype`
-//!   placeholder reachable through `Symbol.<name>` (read context).
+//! - [`Interpreter::symbol_load`] resolves the internal well-known symbols
+//!   for `with` and iterator delegation independently of global bindings.
 //! - [`call`] — handle `Symbol(...)` (constructor form) and
 //!   `Symbol.<method>(args...)` (currently `for` / `keyFor`).
 //! - [`SymbolError`] — failure mode the dispatcher converts to
@@ -32,15 +27,10 @@ use crate::string::JsString;
 use crate::symbol::WellKnown;
 use crate::{Interpreter, JsSymbol, Value};
 
-/// Failure modes returned by [`call`] / [`load_static`]. The
-/// interpreter mapper widens these to [`crate::VmError`].
+/// Failure modes of a Symbol call.
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum SymbolError {
-    /// Symbol member name is unknown (not a well-known symbol nor a
-    /// recognised method).
-    #[error("Symbol.{0} is not defined")]
-    UnknownMember(String),
     /// Argument was the wrong type for the called member.
     #[error("Symbol.{name}: argument {index} {reason}")]
     BadArgument {
@@ -78,40 +68,20 @@ impl From<crate::symbol::SymbolRegistryError> for SymbolError {
     }
 }
 
-/// `Symbol.<name>` static read.
-///
-/// # Algorithm
-/// 1. If `name` is a well-known tag (`iterator`, `toPrimitive`, …)
-///    return the per-interpreter singleton.
-/// 2. Otherwise raise [`SymbolError::UnknownMember`].
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-well-known-symbols>
-pub fn load_static(interp: &mut Interpreter, name: &str) -> Result<Value, SymbolError> {
-    // Try to fetch the named own property from the realm-installed
-    // Symbol constructor first. `Symbol.prototype`, `Symbol.for`,
-    // `Symbol.keyFor`, plus every well-known own-data symbol slot
-    // (`Symbol.iterator`, `Symbol.toPrimitive`, …) resolves here.
-    let symbol_ctor = crate::object::get(interp.global_this.get(), &interp.gc_heap, "Symbol");
-    if let Some(ctor) = symbol_ctor.as_ref().and_then(|v| v.as_object())
-        && let Some(value) = crate::object::get(ctor, &interp.gc_heap, name)
-    {
-        return Ok(value);
+impl Interpreter {
+    /// Internal language operations use the intrinsic symbol even when
+    /// JavaScript has replaced the global Symbol constructor.
+    pub(crate) fn symbol_load(
+        &self,
+        context: &crate::ExecutionContext,
+        name_idx: u32,
+    ) -> Result<Value, crate::VmError> {
+        let tag = context
+            .string_constant_str(name_idx)
+            .and_then(WellKnown::from_name)
+            .ok_or(crate::VmError::InvalidOperand)?;
+        Ok(Value::symbol(self.well_known_symbols().get(tag)))
     }
-    if let Some(native) = symbol_ctor.as_ref().and_then(|v| v.as_native_function())
-        && let Some(desc) = native.own_property_descriptor(&interp.gc_heap, name)
-        && let crate::object::DescriptorKind::Data { value } = desc.kind
-    {
-        return Ok(value);
-    }
-    // Compiler-fast-path well-known symbols even when bootstrap has
-    // not yet wired the constructor (eg. during early
-    // initialisation) — keeps the typed `Op::SymbolLoad` opcode
-    // working before `install_symbol_well_knowns_post_bootstrap` runs.
-    if let Some(tag) = WellKnown::from_name(name) {
-        return Ok(Value::symbol(interp.well_known_symbols().get(tag)));
-    }
-    Err(SymbolError::UnknownMember(name.to_string()))
 }
 
 /// Sentinel name used by the compiler when lowering a bare

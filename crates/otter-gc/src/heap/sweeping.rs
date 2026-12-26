@@ -2,7 +2,7 @@
 //! collection, finished in its pause or behind it on the helper threads.
 //!
 //! A full collection's pause ends once the old pages are closed to
-//! allocation and their walk is handed to an [`sweep::OldSweep`]. A
+//! allocation and their walk is handed to an [`OldSweep`]. A
 //! collection that must release memory, or an old space too small to
 //! share, walks every page before the pause ends. Otherwise the helpers'
 //! background job walks them while the mutator runs; the mutator applies
@@ -33,10 +33,11 @@
 //! - [`super::sweep`] — the page walk.
 //! - [`super::allocation_limits`] — the limits a completed sweep sets.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::GcHeap;
-use super::sweep::{self, OldSweep, SweepTotals};
+use super::sweep::{OldSweep, SweepTotals};
 use crate::collection_goal::FullGcGoal;
 use crate::header::GcHeader;
 
@@ -49,7 +50,7 @@ const PARALLEL_SWEEP_MIN_PAGES: usize = 32;
 
 /// One full collection's sweep of its old pages.
 pub(super) struct SweepCycle {
-    sweep: Box<OldSweep>,
+    sweep: Arc<OldSweep>,
     /// The helpers run the walk as their background job.
     background: bool,
     /// Pages applied so far.
@@ -100,13 +101,12 @@ impl GcHeap {
             limits,
         };
         if behind {
-            // SAFETY: the cycle's walk owns its pages until they are applied;
-            // the boxed cycle stays in place until `complete_old_sweep`
-            // joins the job.
-            let helpers = unsafe {
-                self.gc_threads
-                    .start_background(sweep::sweep_background, (&raw const *cycle.sweep).cast())
-            };
+            let job = Arc::clone(&cycle.sweep);
+            let helpers = self.gc_threads.start_background(move || {
+                // SAFETY: the cycle excludes other users of each claimed page
+                // until the collector applies its finished walk.
+                unsafe { job.sweep_pages(usize::MAX) };
+            });
             cycle.background = helpers != 0;
         }
         self.sweeping = Some(cycle);
@@ -179,7 +179,9 @@ impl GcHeap {
         }
         self.apply_swept(&mut cycle);
         debug_assert_eq!(cycle.applied, cycle.sweep.page_count());
-        let old = cycle.sweep.into_totals();
+        let old = Arc::into_inner(cycle.sweep)
+            .expect("all sweep workers joined")
+            .into_totals();
         cycle.totals.absorb(&old);
         let _ = self.old_space.reap_swept_pages(&cycle.dead);
         // The walks whitened every surviving cell.

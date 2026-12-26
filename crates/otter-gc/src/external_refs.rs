@@ -21,6 +21,7 @@
 //! # Contents
 //!
 //! - [`ExternalRefTable`] — the interner.
+//! - [`SharedExternalRefs`] protects the table while compilers query it.
 //! - [`NO_EXTERNAL_REF`] — the reserved "this body holds none" index.
 //!
 //! # Invariants
@@ -39,8 +40,10 @@
 //! - [`crate::trace::TraceTable`] — the per-tag trace/drop registry
 //!   this mirrors.
 
+#![forbid(unsafe_code)]
+
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, TryLockError};
 
 /// Reserved index meaning "no external reference". A body whose index
 /// field is zero holds none.
@@ -127,6 +130,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compiler_reads_never_wait_and_see_published_indices() {
+        let refs = SharedExternalRefs::default();
+        refs.with_mut(|table| {
+            table.intern(42);
+            std::thread::scope(|scope| {
+                let read = scope.spawn(|| refs.try_lookup(42));
+                assert_eq!(read.join().unwrap(), Err(Contended));
+            });
+        });
+        let owner = refs.get();
+        assert_eq!(owner.address(1), Some(42));
+        assert_eq!(refs.try_lookup(42), Ok(Some(1)));
+        assert_eq!(refs.try_lookup(43), Ok(None));
+    }
+
+    #[test]
+    fn compiler_can_read_after_owner_unwinds() {
+        let refs = SharedExternalRefs::default();
+        refs.with_mut(|table| table.intern(42));
+        let failed = std::panic::catch_unwind(|| refs.with_mut(|_| panic!("abort registration")));
+        assert!(failed.is_err());
+        assert_eq!(refs.try_lookup(42), Ok(Some(1)));
+        assert_eq!(refs.with_mut(|table| table.intern(43)), 2);
+        assert_eq!(refs.try_lookup(43), Ok(Some(2)));
+    }
+
+    #[test]
     fn intern_is_idempotent_and_dense() {
         let mut table = ExternalRefTable::new();
         let a = table.intern(0x1000);
@@ -192,45 +222,31 @@ mod tests {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Contended;
 
-/// The heap's external-reference table, shared with compiler threads: the
-/// heap's owner reads it freely and changes it under a short lock, holding
-/// the heap mutably; a compiler thread reads it only while it is not being
-/// changed, through [`Self::try_read`], and never waits.
+/// The owner writes under an exclusive heap borrow. Compiler threads only
+/// try a shared read and never wait for a registration to finish.
 #[derive(Debug, Default)]
 pub struct SharedExternalRefs {
-    lock: std::sync::RwLock<()>,
-    table: std::cell::UnsafeCell<ExternalRefTable>,
+    table: RwLock<ExternalRefTable>,
 }
 
-// SAFETY: the table holds addresses and indices only. Its writes hold the
-// lock (and the owning heap mutably); `try_read` holds the lock too.
-unsafe impl Sync for SharedExternalRefs {}
-
 impl SharedExternalRefs {
-    /// The owner's read, through its heap.
-    pub(crate) fn get(&self) -> &ExternalRefTable {
-        // SAFETY: writes happen only through `get_mut`, which the owning heap
-        // calls with itself borrowed mutably, so no owner read is live.
-        unsafe { &*self.table.get() }
+    pub(crate) fn get(&self) -> RwLockReadGuard<'_, ExternalRefTable> {
+        self.table.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The owner's write, through its heap held mutably.
     pub(crate) fn with_mut<R>(&self, f: impl FnOnce(&mut ExternalRefTable) -> R) -> R {
-        let _guard = self
-            .lock
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: the owner holds its heap mutably and the lock excludes
-        // every compiler-thread read.
-        f(unsafe { &mut *self.table.get() })
+        let mut table = self.table.write().unwrap_or_else(PoisonError::into_inner);
+        f(&mut table)
     }
 
-    /// A compiler thread's lookup of `addr`'s index; `None` when the address
-    /// was never interned or the owner is changing the table.
-    /// `Err` while the owner writes, else the index `addr` has if any.
+    /// Return the assigned index, or `None` for an unknown address.
+    /// Only an active writer can cause contention.
     pub fn try_lookup(&self, addr: usize) -> Result<Option<u32>, Contended> {
-        let _guard = self.lock.try_read().map_err(|_| Contended)?;
-        // SAFETY: the lock excludes every write.
-        Ok(unsafe { &*self.table.get() }.lookup(addr))
+        let table = match self.table.try_read() {
+            Ok(table) => table,
+            Err(TryLockError::WouldBlock) => return Err(Contended),
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        Ok(table.lookup(addr))
     }
 }

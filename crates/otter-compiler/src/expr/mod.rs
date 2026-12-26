@@ -3,6 +3,7 @@
 //! # Contents
 //! - [`compile_expr`] — main expression dispatch.
 //! - [`compile_effect`] — lowering of an expression whose value is unused.
+//! - [`emit_short_circuit`] — shared logical expression and assignment branches.
 //! - [`compile_condition`] — lowering of an expression only branched on.
 //! - [`compile_expr_into_with_inferred_name`] — destination-aware declaration
 //!   initializer lowering.
@@ -43,6 +44,41 @@ pub(crate) mod object_array;
 mod unary;
 
 use crate::*;
+
+/// Branch to the RHS when the left operand does not determine the result.
+pub(crate) fn emit_logical_rhs_branch(
+    cx: &mut Compiler,
+    operator: LogicalOperator,
+    value: u16,
+    span: (u32, u32),
+) -> u32 {
+    let op = match operator {
+        LogicalOperator::And => Op::JumpIfTrue,
+        LogicalOperator::Or => Op::JumpIfFalse,
+        LogicalOperator::Coalesce => Op::JumpIfNullish,
+    };
+    cx.emit_branch_placeholder(op, Some(value), span)
+}
+
+/// Fall through to the RHS or jump to the end with the original value.
+/// Conditional branches implement truthiness and nullish tests directly.
+pub(crate) fn emit_short_circuit(
+    cx: &mut Compiler,
+    operator: LogicalOperator,
+    value: u16,
+    span: (u32, u32),
+) -> u32 {
+    match operator {
+        LogicalOperator::And => cx.emit_branch_placeholder(Op::JumpIfFalse, Some(value), span),
+        LogicalOperator::Or => cx.emit_branch_placeholder(Op::JumpIfTrue, Some(value), span),
+        LogicalOperator::Coalesce => {
+            let rhs = cx.emit_branch_placeholder(Op::JumpIfNullish, Some(value), span);
+            let skip = cx.emit_branch_placeholder(Op::Jump, None, span);
+            cx.patch_branch_to_here(rhs);
+            skip
+        }
+    }
+}
 
 /// Lower `expr` as a branch condition: every returned branch is taken when
 /// `ToBoolean(expr)` is `jump_if`, and control falls through otherwise.
@@ -511,7 +547,7 @@ pub(crate) fn compile_expr_into_with_inferred_name(
             binary::compile_binary_into(cx, binary, enclosing_span, destination)
         }
         Expression::LogicalExpression(logical) => {
-            binary::compile_logical_into(cx, logical, enclosing_span, destination)
+            binary::compile_logical_into(cx, logical, destination)
         }
         Expression::ConditionalExpression(conditional) => {
             compile_conditional_into(cx, conditional, destination)
@@ -541,14 +577,12 @@ pub(crate) fn compile_expr_into_with_inferred_name(
                 compile_effect(cx, expression, span)?;
             }
             let result = compile_expr(cx, last, span)?;
-            move_result_into(cx, result, destination, span);
+            cx.emit_move(destination, result, span);
             Ok(destination)
         }
         _ => {
             let result = compile_expr_with_inferred_name(cx, expr, inferred_name, enclosing_span)?;
-            if result != destination && !cx.retarget_last_write(result, destination) {
-                move_result_into(cx, result, destination, enclosing_span);
-            }
+            place_expression_result(cx, result, destination, enclosing_span);
             Ok(destination)
         }
     }
@@ -561,28 +595,26 @@ fn compile_conditional_into(
 ) -> Result<u16, CompileError> {
     let span = (conditional.span.start, conditional.span.end);
     let to_alternate = compile_condition(cx, &conditional.test, false, span)?;
-    let consequent = compile_expr(cx, &conditional.consequent, span)?;
-    move_result_into(cx, consequent, destination, span);
+    binary::branch_operand_into(cx, &conditional.consequent, destination, span)?;
     let to_end = cx.emit_branch_placeholder(Op::Jump, None, span);
     for branch in to_alternate {
         cx.patch_branch_to_here(branch);
     }
-    let alternate = compile_expr(cx, &conditional.alternate, span)?;
-    move_result_into(cx, alternate, destination, span);
+    binary::branch_operand_into(cx, &conditional.alternate, destination, span)?;
     cx.patch_branch_to_here(to_end);
     Ok(destination)
 }
 
-fn move_result_into(cx: &mut Compiler, source: u16, destination: u16, span: (u32, u32)) {
-    if source != destination {
-        cx.emit(
-            Op::StoreLocal,
-            [
-                Operand::Register(source),
-                Operand::Imm32(i32::from(destination)),
-            ],
-            span,
-        );
+/// Redirect a freshly compiled expression's final write if it dominates
+/// the exit. A branch with multiple producers still needs the move.
+pub(crate) fn place_expression_result(
+    cx: &mut Compiler,
+    source: u16,
+    destination: u16,
+    span: (u32, u32),
+) {
+    if source != destination && !cx.retarget_last_write(source, destination) {
+        cx.emit_move(destination, source, span);
     }
 }
 

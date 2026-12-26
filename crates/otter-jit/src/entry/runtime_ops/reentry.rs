@@ -39,7 +39,7 @@ use otter_vm::{
     JitExceptionOutcome, NumericRuntimeOp, UnaryCoercionOp, Value, VmError,
     native_abi::{
         ClassRuntimeOp, CommittedValueError, ExitAction, ExitReason, IteratorRuntimeOutcome,
-        NativeResultPair, NativeResultStatus, ObjectProtocolValueOp, SideExit, ValueLoadRuntimeOp,
+        NativeResultPair, NativeResultStatus, ObjectProtocolValueOp, SideExit,
     },
 };
 
@@ -542,52 +542,6 @@ pub(crate) extern "C" fn jit_construct_op_stub(
     };
     let context = &owner;
     match vm.jit_runtime_construct_op(context, stack, frame_index, opcode as u8, arg0, arg1, arg2) {
-        Ok(()) => NativeResultStatus::Success as u64,
-        Err(err) => {
-            park_jit_error(ctx, err);
-            NativeResultStatus::Throw as u64
-        }
-    }
-}
-
-/// Complete one decoded static value load through the canonical stack-owned
-/// runtime boundary. Allocation keeps the published source window rooted.
-pub(crate) extern "C" fn jit_value_load_op_stub(
-    ctx: *mut JitCtx,
-    opcode: u64,
-    arg0: u64,
-    arg1: u64,
-    arg2: u64,
-) -> u64 {
-    // SAFETY: the live `JitCtx` reentry contract.
-    let ctx = unsafe { &mut *ctx };
-    let operation = match opcode as u8 {
-        value if value == otter_bytecode::Op::SymbolLoad as u8 => ValueLoadRuntimeOp::Symbol {
-            dst: arg0 as u16,
-            name_index: arg1 as u32,
-        },
-        value if value == otter_bytecode::Op::TemporalLoad as u8 => ValueLoadRuntimeOp::Temporal {
-            dst: arg0 as u16,
-            name_index: arg1 as u32,
-        },
-        value if value == otter_bytecode::Op::GetStringIndex as u8 => {
-            ValueLoadRuntimeOp::StringIndex {
-                dst: arg0 as u16,
-                receiver: arg1 as u16,
-                index: arg2 as u16,
-            }
-        }
-        _ => {
-            park_jit_error(ctx, VmError::InvalidOperand);
-            return NativeResultStatus::Throw as u64;
-        }
-    };
-    let result = match ctx.try_runtime_call() {
-        Ok(Some(mut runtime)) => runtime.value_load_op(operation),
-        Ok(None) => return NativeResultStatus::SideExit as u64,
-        Err(err) => Err(err),
-    };
-    match result {
         Ok(()) => NativeResultStatus::Success as u64,
         Err(err) => {
             park_jit_error(ctx, err);

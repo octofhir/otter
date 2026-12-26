@@ -1585,7 +1585,7 @@ mod tests {
                 Operand::Register(1),
             ],
         );
-        code.push(Op::ReturnValue, &[Operand::Register(2)]);
+        code.push(Op::Return, &[Operand::Register(2)]);
         let mut module = crate::test_support::minimal_bytecode_module("allocation-exit-owner.js");
         module.functions[0].locals = 3;
         module.functions[0].code = code.finish();
@@ -2548,7 +2548,7 @@ mod tests {
                 Operand::Register(0),
             ],
         );
-        code.push(Op::ReturnValue, &[Operand::Register(1)]);
+        code.push(Op::Return, &[Operand::Register(1)]);
         module.functions[0].code = code.finish();
         let context = ExecutionContext::from_module(
             module,

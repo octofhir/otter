@@ -69,7 +69,7 @@ fn body() -> JitCompileSnapshot {
             56,
             vec![Operand::Register(1), Operand::Register(0), coord(0, 1)],
         ),
-        JitTestInstruction::new(Op::ReturnValue, 5, 72, vec![Operand::Register(1)]),
+        JitTestInstruction::new(Op::Return, 5, 72, vec![Operand::Register(1)]),
     ];
     let mut body = JitCompileSnapshot::without_feedback(METHOD_FID, 0, 4, instructions);
     body.closure_constants = vec![JitContextConstant {
@@ -99,7 +99,7 @@ fn caller(body: JitCompileSnapshot) -> JitCompileSnapshot {
                     Operand::ConstIndex(0),
                 ],
             ),
-            JitTestInstruction::new(Op::ReturnValue, 1, 32, vec![Operand::Register(0)]),
+            JitTestInstruction::new(Op::Return, 1, 32, vec![Operand::Register(0)]),
         ],
     );
     view.cage_base = 0x1000;
@@ -262,7 +262,7 @@ fn polymorphic_call_after_exact_guard_keeps_only_the_matching_target() {
         vec![
             call(0, 0),
             call(1, 32),
-            JitTestInstruction::new(Op::ReturnValue, 2, 64, vec![R(0)]),
+            JitTestInstruction::new(Op::Return, 2, 64, vec![R(0)]),
         ],
     );
     view.cage_base = seed.cage_base;
@@ -365,7 +365,7 @@ fn only_object_cells_bypass_sloppy_receiver_conversion() {
             1,
             vec![
                 JitTestInstruction::new(Op::LoadThis, 0, 0, vec![R(0)]),
-                JitTestInstruction::new(Op::ReturnValue, 1, 8, vec![R(0)]),
+                JitTestInstruction::new(Op::Return, 1, 8, vec![R(0)]),
             ],
         ));
         let mut method = JitCompileSnapshot::without_feedback(
@@ -376,7 +376,7 @@ fn only_object_cells_bypass_sloppy_receiver_conversion() {
                 JitTestInstruction::new(Op::LoadClosureContext, 0, 0, vec![R(1)]),
                 JitTestInstruction::new(Op::LoadContextSlot, 1, 8, vec![R(1), R(1), coord(0, 1)]),
                 JitTestInstruction::new(Op::CallWithThis, 2, 24, vec![R(2), R(0), R(1), C(0)]),
-                JitTestInstruction::new(Op::ReturnValue, 3, 48, vec![R(2)]),
+                JitTestInstruction::new(Op::Return, 3, 48, vec![R(2)]),
             ],
         );
         method.closure_constants = vec![JitContextConstant {

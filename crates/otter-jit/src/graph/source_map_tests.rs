@@ -96,16 +96,13 @@ fn emitted_receiver_refill_and_retry_misses_keep_their_semantic_owner() {
         801,
         0,
         1,
-        vec![(Op::LoadThis, vec![R(0)]), (Op::ReturnValue, vec![R(0)])],
+        vec![(Op::LoadThis, vec![R(0)]), (Op::Return, vec![R(0)])],
     ));
     let mut receiver = snapshot(
         800,
         1,
         2,
-        vec![
-            (Op::New, vec![R(1), R(0), C(0)]),
-            (Op::ReturnValue, vec![R(1)]),
-        ],
+        vec![(Op::New, vec![R(1), R(0), C(0)]), (Op::Return, vec![R(1)])],
     );
     receiver.instructions[0].call_attempted = true;
     receiver.literal_allocations.group_allowed = true;
@@ -187,7 +184,7 @@ fn emitted_receiver_refill_and_retry_misses_keep_their_semantic_owner() {
         3,
         vec![
             (Op::New, vec![R(2), R(0), C(1), R(1)]),
-            (Op::ReturnValue, vec![R(2)]),
+            (Op::Return, vec![R(2)]),
         ],
     );
     array.instructions[0].call_attempted = true;
@@ -246,7 +243,7 @@ fn nested_native_regions_use_their_own_function_and_byte_pc() {
             (Op::Neg, vec![Register(1), Register(0)]),
             (Op::Neg, vec![Register(1), Register(1)]),
             (Op::Neg, vec![Register(1), Register(1)]),
-            (Op::ReturnValue, vec![Register(1)]),
+            (Op::Return, vec![Register(1)]),
         ],
     );
     for pc in 0..3 {
@@ -262,7 +259,7 @@ fn nested_native_regions_use_their_own_function_and_byte_pc() {
                 vec![Register(2), Register(0), ConstIndex(1), Register(1)],
             ),
             (Op::Add, vec![Register(3), Register(2), Register(1)]),
-            (Op::ReturnValue, vec![Register(3)]),
+            (Op::Return, vec![Register(3)]),
         ],
     );
     middle.seed_arith_feedback_for_test(1, ArithFeedback::from_bits(ARITH_INT32));
@@ -282,7 +279,7 @@ fn nested_native_regions_use_their_own_function_and_byte_pc() {
                     Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Register(3)]),
+            (Op::Return, vec![Register(3)]),
         ],
     );
     offer(&mut root, Arc::new(middle));
@@ -413,7 +410,7 @@ fn generic_window_owner_survives_nested_splices_and_abandoned_inline_source() {
         2,
         vec![
             (Op::Neg, vec![Register(1), Register(0)]),
-            (Op::ReturnValue, vec![Register(1)]),
+            (Op::Return, vec![Register(1)]),
         ],
     );
     leaf.seed_arith_feedback_for_test(0, ArithFeedback::from_bits(ARITH_INT32));
@@ -427,7 +424,7 @@ fn generic_window_owner_survives_nested_splices_and_abandoned_inline_source() {
                 vec![Register(2), Register(0), ConstIndex(1), Register(1)],
             ),
             (Op::Add, vec![Register(3), Register(2), Register(1)]),
-            (Op::ReturnValue, vec![Register(3)]),
+            (Op::Return, vec![Register(3)]),
         ],
     );
     middle.seed_arith_feedback_for_test(1, ArithFeedback::from_bits(ARITH_INT32));
@@ -442,7 +439,7 @@ fn generic_window_owner_survives_nested_splices_and_abandoned_inline_source() {
         vec![
             (Op::Neg, vec![Register(1), Register(0)]),
             (Op::TypeOf, vec![Register(1), Register(1)]),
-            (Op::ReturnValue, vec![Register(1)]),
+            (Op::Return, vec![Register(1)]),
         ],
     );
     needs_window.seed_arith_feedback_for_test(0, ArithFeedback::from_bits(ARITH_INT32));
@@ -466,7 +463,7 @@ fn generic_window_owner_survives_nested_splices_and_abandoned_inline_source() {
                 Op::Call,
                 vec![Register(6), Register(2), ConstIndex(1), Register(5)],
             ),
-            (Op::ReturnValue, vec![Register(6)]),
+            (Op::Return, vec![Register(6)]),
         ],
     );
     offer_at(&mut root, 1, Arc::new(middle));
@@ -634,7 +631,7 @@ fn an_abandoned_callee_drops_the_loops_of_bodies_spliced_into_it() {
             (Op::Add, vec![Register(1), Register(1), Register(2)]),
             (Op::AddImm, vec![Register(2), Register(2), Imm32(1)]),
             (Op::Jump, vec![Imm32(-5)]),
-            (Op::ReturnValue, vec![Register(1)]),
+            (Op::Return, vec![Register(1)]),
         ],
     );
     for pc in [2, 4, 5] {
@@ -650,7 +647,7 @@ fn an_abandoned_callee_drops_the_loops_of_bodies_spliced_into_it() {
                 vec![Register(1), Register(0), ConstIndex(1), Register(0)],
             ),
             (Op::TypeOf, vec![Register(2), Register(1)]),
-            (Op::ReturnValue, vec![Register(2)]),
+            (Op::Return, vec![Register(2)]),
         ],
     );
     offer(&mut middle, Arc::new(looping));
@@ -663,7 +660,7 @@ fn an_abandoned_callee_drops_the_loops_of_bodies_spliced_into_it() {
                 Op::Call,
                 vec![Register(2), Register(0), ConstIndex(1), Register(1)],
             ),
-            (Op::ReturnValue, vec![Register(2)]),
+            (Op::Return, vec![Register(2)]),
         ],
     );
     offer(&mut root, Arc::new(middle));
@@ -703,7 +700,7 @@ fn instanceof_protocol_word_retains_inline_roots() {
         3,
         vec![
             (Op::Instanceof, vec![Register(2), Register(0), Register(1)]),
-            (Op::ReturnValue, vec![Register(2)]),
+            (Op::Return, vec![Register(2)]),
         ],
     );
     let mut root = snapshot(
@@ -721,7 +718,7 @@ fn instanceof_protocol_word_retains_inline_roots() {
                     Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Register(3)]),
+            (Op::Return, vec![Register(3)]),
         ],
     );
     offer(&mut root, Arc::new(leaf));

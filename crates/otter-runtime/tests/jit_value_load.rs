@@ -4,11 +4,12 @@
 //! - `Math.*`, `Symbol.*`, BigInt literal, and string-index loads from loop OSR.
 //!
 //! # Invariants
-//! - The exercised load opcodes complete in machine code through the shared
-//!   reentrant transition; every result matches the interpreter oracle.
+//! - Ordinary property reads preserve receiver semantics. A `with` lookup
+//!   uses the intrinsic unscopables symbol even under a shadowing binding.
+//! - Loop results must match the interpreter oracle.
 //!
 //! # See also
-//! - `otter_vm::RuntimeCall::value_load_op`
+//! - `otter_vm::RuntimeCall::scalar_values`
 
 use otter_runtime::{JitSelection, Runtime, SourceInput};
 
@@ -25,6 +26,27 @@ function loads(rounds) {
   return acc;
 }
 
+function readWith(rounds) {
+  let total = 0;
+  let x = 7;
+  const hidden = {x: true};
+  const object = {x: 11, [Symbol.unscopables]: hidden};
+  const original = globalThis.Symbol;
+  globalThis.Symbol = {unscopables: "wrong", iterator: "wrong"};
+  for (let i = 0; i < rounds; i++) {
+    hidden.x = (i & 1) === 0;
+    const Symbol = null;
+    with (object) { total += x; }
+  }
+  function* delegate() { yield* [3]; }
+  if (delegate().next().value !== 3 || Symbol.iterator !== "wrong")
+    throw new Error("iterator or global Symbol lookup");
+  globalThis.Symbol = original;
+  return total;
+}
+if (readWith(180) !== 1620) throw new Error("unscopables");
+if ("abc"[5] !== undefined || "😀".length !== 2 || [,,].length !== 2)
+  throw new Error("length or index semantics");
 loads(180);
 "#;
 

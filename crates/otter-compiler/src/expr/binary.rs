@@ -178,69 +178,61 @@ const fn op_takes_number_hint(op: Op) -> bool {
     )
 }
 
+/// A private scratch result can hold the left value during the RHS.
 pub(crate) fn compile_logical(
     cx: &mut Compiler,
     l: &LogicalExpression<'_>,
-    span: (u32, u32),
+    _span: (u32, u32),
 ) -> Result<u16, CompileError> {
+    let span = (l.span.start, l.span.end);
     let destination = cx.alloc_scratch();
-    compile_logical_into(cx, l, span, destination)
+    branch_operand_into(cx, &l.left, destination, span)?;
+    let skip = super::emit_short_circuit(cx, l.operator, destination, span);
+    branch_operand_into(cx, &l.right, destination, span)?;
+    cx.patch_branch_to_here(skip);
+    Ok(destination)
 }
 
+/// A declaration may reuse a live binding (`var x = 0 || x`). Only the
+/// selected operand may write it, after that operand has been evaluated.
 pub(crate) fn compile_logical_into(
     cx: &mut Compiler,
     l: &LogicalExpression<'_>,
-    span: (u32, u32),
     destination: u16,
 ) -> Result<u16, CompileError> {
-    let _ = span;
     let span = (l.span.start, l.span.end);
-    // Lower `a && b`, `a || b`, `a ?? b` with short-circuit
-    // semantics. Both branches store into the same caller-owned slot.
-    let left = compile_expr(cx, &l.left, span)?;
-    cx.emit(
-        Op::StoreLocal,
-        [Operand::Register(left), Operand::Imm32(destination as i32)],
-        span,
-    );
-    // Note: locals and scratch share the same register
-    // window. We use STORE_LOCAL into the freshly-allocated
-    // scratch index so the JUMP target reads back through
-    // LOAD_LOCAL — preserves register liveness across the
-    // branch without a phi.
-    let short_circuit = match l.operator {
-        LogicalOperator::And => cx.emit_branch_placeholder(Op::JumpIfFalse, Some(left), span),
-        LogicalOperator::Or => cx.emit_branch_placeholder(Op::JumpIfTrue, Some(left), span),
-        LogicalOperator::Coalesce => {
-            // `a ?? b`: if `a` is **not** nullish, short-
-            // circuit. JumpIfNullish jumps when nullish, so
-            // we want the **inverse**: emit a normal branch
-            // into "evaluate b" path when nullish, and let
-            // fall-through skip past `b`. Implement via two
-            // jumps for clarity.
-            let to_b = cx.emit_branch_placeholder(Op::JumpIfNullish, Some(left), span);
-            let skip = cx.emit_branch_placeholder(Op::Jump, None, span);
-            cx.patch_branch_to_here(to_b);
-            let right = compile_expr(cx, &l.right, span)?;
-            cx.emit(
-                Op::StoreLocal,
-                [Operand::Register(right), Operand::Imm32(destination as i32)],
-                span,
-            );
-            cx.patch_branch_to_here(skip);
-            return Ok(destination);
-        }
+    let left = match borrowed_operand(cx, &l.left) {
+        Some(reg) => reg,
+        None => compile_expr(cx, &l.left, span)?,
     };
-    // Falling here for `&&` / `||`: evaluate `right` and
-    // store; patch short-circuit at end.
-    let right = compile_expr(cx, &l.right, span)?;
-    cx.emit(
-        Op::StoreLocal,
-        [Operand::Register(right), Operand::Imm32(destination as i32)],
-        span,
-    );
-    cx.patch_branch_to_here(short_circuit);
+    let skip = if left == destination {
+        super::emit_short_circuit(cx, l.operator, left, span)
+    } else {
+        let rhs = super::emit_logical_rhs_branch(cx, l.operator, left, span);
+        cx.emit_move(destination, left, span);
+        let end = cx.emit_branch_placeholder(Op::Jump, None, span);
+        cx.patch_branch_to_here(rhs);
+        end
+    };
+    branch_operand_into(cx, &l.right, destination, span)?;
+    cx.patch_branch_to_here(skip);
     Ok(destination)
+}
+
+/// Write the selected branch directly when its source is a plain frame slot.
+pub(super) fn branch_operand_into(
+    cx: &mut Compiler,
+    expr: &Expression<'_>,
+    destination: u16,
+    span: (u32, u32),
+) -> Result<(), CompileError> {
+    if let Some(reg) = borrowed_operand(cx, expr) {
+        cx.emit_move(destination, reg, span);
+    } else {
+        let value = compile_expr(cx, expr, span)?;
+        super::place_expression_result(cx, value, destination, span);
+    }
+    Ok(())
 }
 
 pub(crate) fn compile_private_in(
@@ -423,7 +415,7 @@ fn compile_binary_to(
         return Ok(dst);
     }
     // A `BindingStorage::Register` binding *is* its frame slot, so lowering an
-    // operand that names one to a `LoadLocal` copies a slot the operator could
+    // operand that names one to a `Move` copies a slot the operator could
     // have addressed directly. The copy used to be load-bearing: it snapshotted
     // the operand before a *separate* coercion opcode could re-enter JavaScript
     // and reassign the binding. Now that each operator runs its own ladder, its

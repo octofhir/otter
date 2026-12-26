@@ -77,7 +77,7 @@ fn receiver_body(id: u32, strict: bool) -> Function {
         0,
         &[
             (Op::LoadThis, vec![Operand::Register(2)]),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ],
     )
 }
@@ -133,7 +133,7 @@ fn own_receiver(strict: bool, arrow: bool) -> Function {
         &[
             (Op::LoadThis, vec![R(1)]),
             (Op::CallWithThis, vec![R(2), R(0), R(1), C(0)]),
-            (Op::ReturnValue, vec![R(2)]),
+            (Op::Return, vec![R(2)]),
         ],
     )
 }
@@ -191,7 +191,7 @@ fn object_allocations_prove_this_but_unknown_arguments_do_not() {
             code.push(allocation);
         }
         code.push((Op::CallWithThis, vec![R(2), R(0), R(1), C(0)]));
-        code.push((Op::ReturnValue, vec![R(2)]));
+        code.push((Op::Return, vec![R(2)]));
         let mut snapshots = views(
             function(1, false, false, 2, &code),
             receiver_body(2, false),
@@ -223,7 +223,7 @@ fn inlined_load_this_inherits_the_actual_binding_and_nested_source() {
                 2,
                 &[
                     (Op::CallWithThis, vec![R(2), R(0), R(1), C(0)]),
-                    (Op::ReturnValue, vec![R(2)]),
+                    (Op::Return, vec![R(2)]),
                 ],
             )
         };
@@ -236,7 +236,7 @@ fn inlined_load_this_inherits_the_actual_binding_and_nested_source() {
                 (Op::LoadThis, vec![R(1)]),
                 (Op::LoadSelf, vec![R(0)]),
                 (Op::CallWithThis, vec![R(2), R(0), R(1), C(0)]),
-                (Op::ReturnValue, vec![R(2)]),
+                (Op::Return, vec![R(2)]),
             ],
         );
         let mut snapshots = views(caller, middle, receiver_body(3, false));
@@ -299,7 +299,7 @@ fn evaluated_call_intrinsic_and_target_identity_keep_the_original_call_exit() {
         &[
             (Op::LoadThis, vec![R(2)]),
             (Op::CallWithThis, vec![R(3), R(0), R(1), C(1), R(2)]),
-            (Op::ReturnValue, vec![R(3)]),
+            (Op::Return, vec![R(3)]),
         ],
     );
     let mut snapshots = views(caller, receiver_body(2, false), receiver_body(3, false));

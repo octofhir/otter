@@ -77,7 +77,7 @@ fn fixture_module() -> BytecodeModule {
         ],
     );
     let leaf_result = push_identity_chain(&mut leaf, 2, 0, 3);
-    leaf.push(Op::ReturnValue, &[Operand::Register(leaf_result)]);
+    leaf.push(Op::Return, &[Operand::Register(leaf_result)]);
 
     let mut max = FunctionCodeBuilder::new();
     max.push(Op::LoadInt32, &[Operand::Register(2), Operand::Imm32(0)]);
@@ -108,7 +108,7 @@ fn fixture_module() -> BytecodeModule {
         ],
     );
     let max_result = push_identity_chain(&mut max, 4, 0, 5);
-    max.push(Op::ReturnValue, &[Operand::Register(max_result)]);
+    max.push(Op::Return, &[Operand::Register(max_result)]);
 
     let mut sum = FunctionCodeBuilder::new();
     sum.push(Op::LoadInt32, &[Operand::Register(1), Operand::Imm32(0)]);
@@ -140,7 +140,7 @@ fn fixture_module() -> BytecodeModule {
         ],
     );
     sum.push(Op::Jump, &[Operand::Imm32(-5)]);
-    sum.push(Op::ReturnValue, &[Operand::Register(2)]);
+    sum.push(Op::Return, &[Operand::Register(2)]);
 
     let mut count = FunctionCodeBuilder::new();
     count.push(Op::LoadInt32, &[Operand::Register(1), Operand::Imm32(0)]);
@@ -163,7 +163,7 @@ fn fixture_module() -> BytecodeModule {
         ],
     );
     count.push(Op::Jump, &[Operand::Imm32(-4)]);
-    count.push(Op::ReturnValue, &[Operand::Register(1)]);
+    count.push(Op::Return, &[Operand::Register(1)]);
 
     let mut float_add = FunctionCodeBuilder::new();
     float_add.push(
@@ -175,7 +175,7 @@ fn fixture_module() -> BytecodeModule {
         ],
     );
     let float_result = push_identity_chain(&mut float_add, 2, 0, 3);
-    float_add.push(Op::ReturnValue, &[Operand::Register(float_result)]);
+    float_add.push(Op::Return, &[Operand::Register(float_result)]);
 
     BytecodeModule {
         module: "optimizing-leaf-deopt.js".to_string(),

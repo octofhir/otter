@@ -451,6 +451,6 @@ fn old_graph_guard_exit_preserves_the_reentrant_current_replacement() {
             .ticks
             .iter()
             .any(|(_, name, _, op)| name == "<main>"
-                && matches!(op, Op::Return | Op::ReturnValue | Op::ReturnUndefined))
+                && matches!(op, Op::Return | Op::ReturnUndefined))
     );
 }

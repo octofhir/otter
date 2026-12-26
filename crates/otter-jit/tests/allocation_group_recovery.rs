@@ -102,7 +102,7 @@ fn source() -> (BytecodeModule, Box<[u32]>) {
             ],
         );
     }
-    code.push(Op::ReturnValue, &[Operand::Register(3)]);
+    code.push(Op::Return, &[Operand::Register(3)]);
     let handler = code.next_pc();
     code.push(
         Op::Equal,
@@ -113,7 +113,7 @@ fn source() -> (BytecodeModule, Box<[u32]>) {
         ],
     );
     let bad_alias = code.push(Op::JumpIfFalse, &[Operand::Imm32(1), Operand::Register(30)]);
-    code.push(Op::ReturnValue, &[Operand::Register(3)]);
+    code.push(Op::Return, &[Operand::Register(3)]);
     let bad = code.push(Op::ReturnUndefined, &[]);
     assert_eq!(bad, bad_alias + 2);
     let code = code.finish();
@@ -907,7 +907,7 @@ fn current_native_group_collector_failure_resumes_first_source_and_retains_its_c
     assert!(
         ticks
             .iter()
-            .any(|t| t.op == Op::ReturnValue && t.first == returned.to_bits()),
+            .any(|t| t.op == Op::Return && t.first == returned.to_bits()),
         "actual handler returns the retained prefix"
     );
     assert!(

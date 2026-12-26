@@ -78,11 +78,7 @@ pub(crate) fn compile_chain_into(
                 // home-object reference.
                 let loaded =
                     crate::class::compile_super_member_load(cx, m.property.name.as_str(), span)?;
-                cx.emit(
-                    Op::StoreLocal,
-                    [Operand::Register(loaded), Operand::Imm32(result_reg as i32)],
-                    span,
-                );
+                cx.emit_move(result_reg, loaded, span);
                 return Ok(Vec::new());
             }
             let mut exits: Vec<u32> = Vec::new();
@@ -442,11 +438,7 @@ pub(crate) fn compile_chain_into_chain_object(
             if matches!(m.object, oxc_ast::ast::Expression::Super(_)) {
                 let loaded =
                     crate::class::compile_super_member_load(cx, m.property.name.as_str(), span)?;
-                cx.emit(
-                    Op::StoreLocal,
-                    [Operand::Register(loaded), Operand::Imm32(result_reg as i32)],
-                    span,
-                );
+                cx.emit_move(result_reg, loaded, span);
                 return Ok(Vec::new());
             }
             let mut exits: Vec<u32> = Vec::new();
@@ -619,11 +611,7 @@ pub(crate) fn try_compile_parenthesized_chain_callee(
                 ],
                 mspan,
             );
-            cx.emit(
-                Op::StoreLocal,
-                [Operand::Register(obj_reg), Operand::Imm32(this_reg as i32)],
-                mspan,
-            );
+            cx.emit_move(this_reg, obj_reg, mspan);
         }
         ChainElement::ComputedMemberExpression(m) if !matches!(m.object, Expression::Super(_)) => {
             let mspan = (m.span.start, m.span.end);
@@ -642,11 +630,7 @@ pub(crate) fn try_compile_parenthesized_chain_callee(
                 ],
                 mspan,
             );
-            cx.emit(
-                Op::StoreLocal,
-                [Operand::Register(obj_reg), Operand::Imm32(this_reg as i32)],
-                mspan,
-            );
+            cx.emit_move(this_reg, obj_reg, mspan);
         }
         ChainElement::PrivateFieldExpression(m) => {
             let mspan = (m.span.start, m.span.end);
@@ -671,11 +655,7 @@ pub(crate) fn try_compile_parenthesized_chain_callee(
                 ],
                 mspan,
             );
-            cx.emit(
-                Op::StoreLocal,
-                [Operand::Register(obj_reg), Operand::Imm32(this_reg as i32)],
-                mspan,
-            );
+            cx.emit_move(this_reg, obj_reg, mspan);
         }
         _ => return Ok(None),
     }

@@ -76,7 +76,6 @@ mod static_call;
 mod structural;
 mod super_access;
 mod transitions;
-mod value_load;
 mod value_packet;
 pub(crate) mod values;
 
@@ -1134,13 +1133,11 @@ pub(crate) fn emit_operation<'a>(
             }
             dynasm!(ops ; .arch aarch64 ; b =>tgt ; =>fallthrough);
         }
-        TemplateOp::Truthiness { dst, src, negate } => {
+        TemplateOp::LogicalNot { dst, src } => {
             emit_load_reg(ops, 9, src)?;
             emit_truthiness_bool(ops, relocations, type_mismatch_exit);
-            if negate {
-                // VALUE_TRUE and VALUE_FALSE differ exactly in bit 0.
-                dynasm!(ops ; .arch aarch64 ; eor x9, x9, #1);
-            }
+            // VALUE_TRUE and VALUE_FALSE differ exactly in bit 0.
+            dynasm!(ops ; .arch aarch64 ; eor x9, x9, #1);
             emit_store_reg(ops, 9, dst)?;
         }
         TemplateOp::FusedNumericChain {
@@ -1769,7 +1766,6 @@ pub(crate) fn emit_operation<'a>(
                 ops,
                 relocations,
                 transitions,
-                view,
                 otter_vm::native_abi::ScalarValueOp::PrepareThrow,
                 src,
                 Some(src),
@@ -1941,7 +1937,6 @@ pub(crate) fn emit_operation<'a>(
                 ops,
                 relocations,
                 transitions,
-                view,
                 operation,
                 result,
                 value0,
@@ -1979,25 +1974,6 @@ pub(crate) fn emit_operation<'a>(
             arg2,
         } => {
             private_access::emit_private_op(
-                ops,
-                relocations,
-                transitions,
-                opcode,
-                arg0,
-                arg1,
-                arg2,
-                bail,
-                threw,
-                fatal,
-            );
-        }
-        TemplateOp::ValueLoadOp {
-            opcode,
-            arg0,
-            arg1,
-            arg2,
-        } => {
-            value_load::emit_value_load_op(
                 ops,
                 relocations,
                 transitions,
@@ -2345,7 +2321,7 @@ fn branch_condition_is_canonical_boolean(
             TemplateOp::Compare { dst, .. }
             | TemplateOp::LooseCompare { dst, .. }
             | TemplateOp::TestTypeOf { dst, .. }
-            | TemplateOp::Truthiness { dst, .. }
+            | TemplateOp::LogicalNot { dst, .. }
                 if dst == condition =>
             {
                 return true;

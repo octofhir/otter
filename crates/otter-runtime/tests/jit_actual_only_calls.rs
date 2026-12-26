@@ -700,7 +700,7 @@ impl Fixture {
             trace
                 .ticks
                 .iter()
-                .any(|(_, _, op)| matches!(op, Op::ReturnValue | Op::Return))
+                .any(|(_, _, op)| matches!(op, Op::Return))
         );
         for (name, previous) in names.iter().zip(before) {
             let current = self.current(name).unwrap();

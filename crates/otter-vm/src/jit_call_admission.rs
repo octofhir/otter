@@ -50,7 +50,7 @@ mod tests {
     fn rest_function(mut function: Function) -> crate::executable::ExecutableModule {
         let mut code = FunctionCodeBuilder::new();
         code.push(Op::CollectRest, &[Operand::Register(1)]);
-        code.push(Op::ReturnValue, &[Operand::Register(1)]);
+        code.push(Op::Return, &[Operand::Register(1)]);
         function.has_rest = true;
         function.param_count = 1;
         function.locals = 2;

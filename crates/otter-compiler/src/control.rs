@@ -149,7 +149,7 @@ impl FunctionContext {
                 ControlScope::Iterator(scope) => scope.value,
             };
             if command == Command::Return {
-                self.emit_move(carried, value, span);
+                self.emit_completion_or_undefined(carried, value, span);
             }
             match &self.control[index] {
                 ControlScope::Finally(scope) => {
@@ -200,21 +200,16 @@ impl FunctionContext {
                 self.loops[target].continue_patches.push(jump);
             }
             Command::Return => match value {
-                Some(value) => self.emit(Op::ReturnValue, [Operand::Register(value)], span),
+                Some(value) => self.emit(Op::Return, [Operand::Register(value)], span),
                 None => self.emit(Op::ReturnUndefined, [], span),
             },
         }
     }
 
     /// `dst = src`, or `dst = undefined` without a source.
-    fn emit_move(&mut self, dst: u16, src: Option<u16>, span: (u32, u32)) {
+    fn emit_completion_or_undefined(&mut self, dst: u16, src: Option<u16>, span: (u32, u32)) {
         match src {
-            Some(src) if src == dst => {}
-            Some(src) => self.emit(
-                Op::LoadLocal,
-                [Operand::Register(dst), Operand::Imm32(i32::from(src))],
-                span,
-            ),
+            Some(src) => self.emit_move(dst, src, span),
             None => self.emit(Op::LoadUndefined, [Operand::Register(dst)], span),
         }
     }

@@ -285,7 +285,7 @@ mod tests {
             !function
                 .code
                 .iter()
-                .any(|instruction| matches!(instruction.op, Op::LoadUndefined | Op::StoreLocal)),
+                .any(|instruction| matches!(instruction.op, Op::LoadUndefined | Op::Move)),
             "register-backed var hoist should not rewrite an already-undefined frame slot"
         );
     }
@@ -326,7 +326,7 @@ mod tests {
             !function
                 .code
                 .iter()
-                .any(|instruction| instruction.op == Op::StoreLocal),
+                .any(|instruction| instruction.op == Op::Move),
             "uncaptured simple formals should need no prologue copies"
         );
     }
@@ -345,7 +345,7 @@ mod tests {
             function
                 .code
                 .iter()
-                .filter(|instruction| instruction.op == Op::StoreLocal)
+                .filter(|instruction| instruction.op == Op::Move)
                 .count(),
             0,
             "binary initializer should write the binding register directly"
@@ -371,7 +371,7 @@ mod tests {
             function
                 .code
                 .iter()
-                .filter(|instruction| instruction.op == Op::StoreLocal)
+                .filter(|instruction| instruction.op == Op::Move)
                 .count(),
             4,
             "logical and conditional branches should write only their shared destinations"
@@ -1000,7 +1000,7 @@ mod tests {
         assert_eq!(main.code.len(), 4);
         assert_eq!(main.code[0].op, Op::LoadUndefined);
         assert_eq!(main.code[1].op, Op::LoadUndefined);
-        assert_eq!(main.code[2].op, Op::StoreLocal);
+        assert_eq!(main.code[2].op, Op::Move);
         assert_eq!(main.code[3].op, Op::Return);
     }
 
@@ -1088,7 +1088,7 @@ mod tests {
         assert_eq!(main.code.len(), 4);
         assert_eq!(main.code[0].op, Op::LoadUndefined);
         assert_eq!(main.code[1].op, Op::LoadString);
-        assert_eq!(main.code[2].op, Op::StoreLocal);
+        assert_eq!(main.code[2].op, Op::Move);
         assert_eq!(main.code[3].op, Op::Return);
         assert_eq!(module.constants.len(), 1);
         let Constant::StringLiteral { utf16 } = &module.constants[0] else {

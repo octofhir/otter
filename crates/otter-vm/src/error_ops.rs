@@ -43,7 +43,7 @@ use crate::native_abi::CommittedValueError;
 
 use crate::{
     ErrorKind, ExecutionContext, Interpreter, JsString, NativeError, Value, VmError, error_classes,
-    object, read_register, symbol_dispatch, write_register,
+    object, read_register, write_register,
 };
 
 impl Interpreter {
@@ -282,25 +282,6 @@ pub(crate) fn frames_above_callee(stack: &ActivationStack, callee: Value) -> Opt
         .rev()
         .position(|frame| frame.self_value() == callee)
         .map(|index| index + 1)
-}
-
-pub(crate) fn symbol_to_vm_error(
-    interp: &crate::Interpreter,
-    err: symbol_dispatch::SymbolError,
-) -> VmError {
-    match err {
-        symbol_dispatch::SymbolError::UnknownMember(name) => {
-            interp.err_unknown_intrinsic(format!("Symbol.{name}").into())
-        }
-        symbol_dispatch::SymbolError::BadArgument { .. } => VmError::TypeMismatch,
-        symbol_dispatch::SymbolError::OutOfMemory {
-            requested_bytes,
-            heap_limit_bytes,
-        } => VmError::OutOfMemory {
-            requested_bytes,
-            heap_limit_bytes,
-        },
-    }
 }
 
 pub(crate) fn native_to_vm_error(interp: &mut crate::Interpreter, err: NativeError) -> VmError {

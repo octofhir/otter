@@ -19,7 +19,7 @@ use serde::Serialize;
 use crate::opcode_schema::OPCODE_SCHEMA;
 pub use crate::opcode_schema::{
     ControlFlow, ExceptionSuccessorSpec, FeedbackKind, MetadataStatus, OperandFormat,
-    RegisterAccess, RegisterSource, SuccessorSpec, TierSupport,
+    RegisterAccess, SuccessorSpec, TierSupport,
 };
 
 /// Exact reference to a register identifier in an operand position.
@@ -27,8 +27,6 @@ pub use crate::opcode_schema::{
 pub struct RegisterReference {
     /// Operand position in the decoded instruction.
     pub operand_index: usize,
-    /// How the operand encodes the register number.
-    pub source: RegisterSource,
     /// Consecutive registers named from that number up.
     pub width: u16,
 }
@@ -40,8 +38,6 @@ pub struct VariadicRegisterReference {
     pub start_operand_index: usize,
     /// Prefix operand containing the repeated-operand count.
     pub count_operand_index: usize,
-    /// How each tail operand encodes its register number.
-    pub source: RegisterSource,
 }
 
 /// Authority/precision markers for the audit row's metadata families.
@@ -135,9 +131,6 @@ fn register_references(
         .filter(|(_, spec)| role(spec.register_access))
         .map(|(operand_index, spec)| RegisterReference {
             operand_index,
-            source: spec
-                .register_source
-                .expect("register access always declares its source"),
             width: spec.register_access.width(),
         })
         .collect()
@@ -160,9 +153,6 @@ fn variadic_register_references(
             .expect("variadic shape has a prefix")
             .len(),
         count_operand_index,
-        source: tail
-            .register_source
-            .expect("register tail always declares its source"),
     }]
 }
 
@@ -260,7 +250,7 @@ mod tests {
     #[test]
     fn local_and_arithmetic_rows_expose_exact_register_sources() {
         let inventory = opcode_inventory();
-        let load_local = row(&inventory, "LOAD_LOCAL");
+        let load_local = row(&inventory, "MOVE");
         assert_eq!(
             load_local.authority.register_sets,
             MetadataStatus::SchemaAuthoritative
@@ -269,7 +259,7 @@ mod tests {
             load_local.register_reads_exact,
             vec![RegisterReference {
                 operand_index: 1,
-                source: RegisterSource::Imm32RegisterIndex,
+
                 width: 1,
             }]
         );
@@ -313,7 +303,7 @@ mod tests {
             load_context_slot.register_reads_exact,
             vec![RegisterReference {
                 operand_index: 1,
-                source: RegisterSource::RegisterOperand,
+
                 width: 1,
             }]
         );
@@ -359,7 +349,7 @@ mod tests {
             call.register_reads_exact,
             vec![RegisterReference {
                 operand_index: 1,
-                source: RegisterSource::RegisterOperand,
+
                 width: 1,
             }]
         );
@@ -369,7 +359,6 @@ mod tests {
             vec![VariadicRegisterReference {
                 start_operand_index: 3,
                 count_operand_index: 2,
-                source: RegisterSource::RegisterOperand,
             }]
         );
 
@@ -394,7 +383,6 @@ mod tests {
             VariadicRegisterReference {
                 start_operand_index: 2,
                 count_operand_index: 1,
-                source: RegisterSource::RegisterOperand,
             }
         );
 
@@ -459,7 +447,7 @@ mod tests {
             vec![ExceptionSuccessorSpec::HandlerTableOrCaller]
         );
 
-        for return_op in ["RETURN", "RETURN_VALUE", "RETURN_UNDEFINED"] {
+        for return_op in ["RETURN", "RETURN_UNDEFINED"] {
             let return_row = row(&inventory, return_op);
             assert!(return_row.may_throw);
             assert!(!return_row.may_allocate);

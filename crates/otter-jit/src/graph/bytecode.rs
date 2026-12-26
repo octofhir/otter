@@ -29,9 +29,7 @@
 //! - [`super::builder`] — the abstract interpreter consuming this analysis.
 //! - `otter_bytecode::opcode_schema` — the operand-role authority.
 
-use otter_bytecode::opcode_schema::{
-    OperandKind, RegisterAccess, RegisterSource, opcode_schema, operand_spec_at,
-};
+use otter_bytecode::opcode_schema::{OperandKind, RegisterAccess, opcode_schema, operand_spec_at};
 use otter_bytecode::{Op, Operand};
 use otter_vm::CodeBlock;
 use smallvec::SmallVec;
@@ -243,15 +241,8 @@ impl Analysis {
                 if spec.register_access == RegisterAccess::None {
                     continue;
                 }
-                let register = match (spec.register_source, *operand) {
-                    (Some(RegisterSource::RegisterOperand), Operand::Register(register)) => {
-                        register
-                    }
-                    (Some(RegisterSource::Imm32RegisterIndex), Operand::Imm32(register)) => {
-                        u16::try_from(register)
-                            .map_err(|_| AnalysisError::MalformedOperand { pc })?
-                    }
-                    _ => return Err(AnalysisError::MalformedOperand { pc }),
+                let Operand::Register(register) = *operand else {
+                    return Err(AnalysisError::MalformedOperand { pc });
                 };
                 let access = spec.register_access;
                 let last = u32::from(register) + u32::from(access.width()) - 1;
@@ -613,7 +604,7 @@ mod tests {
             ),
             (Op::ReturnUndefined, vec![]),
             (Op::Add, vec![Register(2), Register(70), Register(65)]),
-            (Op::ReturnValue, vec![Register(2)]),
+            (Op::Return, vec![Register(2)]),
         ];
         let instructions = instructions
             .into_iter()

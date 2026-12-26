@@ -568,7 +568,7 @@ impl DeoptFrame {
     /// Verify slot count and location bounds.
     ///
     /// Multiple slots may read the same concrete location. This is required
-    /// for ordinary aliases such as a bytecode `LoadLocal`: reconstruction
+    /// for ordinary aliases such as a bytecode `Move`: reconstruction
     /// reads an immutable machine-state snapshot before writing VM registers.
     ///
     /// [`DeoptRepr`] is a closed Rust enum, so every safely constructed value

@@ -62,7 +62,7 @@ fn call(kind: IntrinsicCallKind, construct: bool, argc: u16) -> JitCompileSnapsh
         dst + 1,
         vec![
             (if construct { Op::New } else { Op::Call }, operands),
-            (Op::ReturnValue, vec![Operand::Register(dst)]),
+            (Op::Return, vec![Operand::Register(dst)]),
         ],
     );
     prove(&mut view, kind);
@@ -115,7 +115,7 @@ fn splice_omits_only_a_dead_result_and_preserves_the_actual_argument_count() {
                 vec![
                     (Op::CallWithThis, operands),
                     (
-                        Op::ReturnValue,
+                        Op::Return,
                         vec![Register(if used { destination } else { 1 })],
                     ),
                 ],
@@ -227,7 +227,7 @@ fn intrinsic_array_births_remove_the_first_length_receiver_guard() {
                         Operand::ConstIndex(0),
                     ],
                 ),
-                (Op::ReturnValue, vec![Operand::Register(3)]),
+                (Op::Return, vec![Operand::Register(3)]),
             ],
         );
         prove(&mut view, IntrinsicCallKind::Array);
@@ -340,7 +340,7 @@ fn an_inlined_intrinsic_keeps_its_source_identity_and_evaluated_arguments() {
         3,
         vec![
             (Op::New, vec![R(2), R(0), C(1), R(1)]),
-            (Op::ReturnValue, vec![R(2)]),
+            (Op::Return, vec![R(2)]),
         ],
     );
     prove(&mut callee, IntrinsicCallKind::Array);
@@ -351,7 +351,7 @@ fn an_inlined_intrinsic_keeps_its_source_identity_and_evaluated_arguments() {
         4,
         vec![
             (Op::Call, vec![R(3), R(0), C(2), R(1), R(2)]),
-            (Op::ReturnValue, vec![R(3)]),
+            (Op::Return, vec![R(3)]),
         ],
     );
     caller.literal_allocations.realm_id = 0;
@@ -424,7 +424,7 @@ fn regexp_method_call(kind: IntrinsicCallKind, realm: u32) -> JitCompileSnapshot
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ],
     );
     prove(&mut view, kind);

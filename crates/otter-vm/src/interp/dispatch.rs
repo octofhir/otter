@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! `dispatch_loop_inner` commits exits. `dispatch_ticks` fetches bytecode,
-//! folds register operations and branches, and delegates complex opcodes to
+//! folds register operations, dense array reads and branches, and delegates to
 //! [`super::dispatch_ops`]. Both borrow the published [`DispatchFrame`].
 //!
 //! # Invariants
@@ -498,9 +498,7 @@ impl Interpreter {
                             Value::number(NumberValue::Smi(word(1) as i32))
                         ))
                     }
-                    // The `Imm32` is a local index, itself a schema register.
-                    Op::LoadLocal => commit!(write(word(0), read(word(1)))),
-                    Op::StoreLocal => commit!(write(word(1), read(word(0)))),
+                    Op::Move => commit!(write(word(0), read(word(1)))),
                     Op::Jump => take_branch!(),
                     Op::JumpIfTrue | Op::JumpIfFalse => {
                         let taken =
@@ -638,9 +636,8 @@ impl Interpreter {
                     | Op::LoadFalse
                     | Op::LoadNull
                     | Op::LoadInt32
-                    | Op::LoadLocal
-                    | Op::StoreLocal => unreachable!("committed inline"),
-                    Op::ReturnValue | Op::Return => self.op_return_value(&mut run, instruction),
+                    | Op::Move => unreachable!("committed inline"),
+                    Op::Return => self.op_return_value(&mut run, instruction),
                     Op::ReturnUndefined => self.op_return_undefined(&mut run, instruction),
                     Op::ReturnDerived => self.op_return_derived(&mut run, instruction),
                     Op::Call | Op::CallWithThis => self.op_call(&mut run, instruction),
@@ -673,7 +670,34 @@ impl Interpreter {
                     Op::CheckIteratorResult => self.op_check_iterator_result(&mut run, instruction),
                     Op::HasNamedProperty => self.op_has_named_property(&mut run, instruction),
                     Op::LoadProperty => self.op_load_property(&mut run, instruction),
-                    Op::LoadElement => self.op_load_element(&mut run, instruction),
+                    Op::LoadElement => {
+                        let (dst, base, index) = instruction.reg3();
+                        let registers = run.activation.frame().registers.cells();
+                        let receiver = registers[usize::from(base)].get();
+                        let key = registers[usize::from(index)].get();
+                        if jit_installed && let Some(feedback) = function.feedback_recorder_at(idx)
+                        {
+                            self.record_element_access_feedback(feedback, op, receiver, key);
+                        }
+                        // A present own element cannot call JavaScript. A hole
+                        // still needs prototype lookup with the original receiver.
+                        if let Some(array) = receiver.as_array()
+                            && let Some(index) = key.as_i32().and_then(|n| usize::try_from(n).ok())
+                            && let Some(value) =
+                                crate::array::plain_dense_element(array, &self.gc_heap, index)
+                        {
+                            registers[usize::from(dst)].set(value);
+                            next!();
+                        }
+                        super::dispatch_ops::OpStep::activation(self.drive_load_element(
+                            run.activation.stack(),
+                            context,
+                            function_id,
+                            dst,
+                            receiver,
+                            key,
+                        ))
+                    }
                     Op::LoadSuperProperty => self.op_load_super_property(&mut run, instruction),
                     Op::LoadSuperElement => self.op_load_super_element(&mut run, instruction),
                     Op::SetSuperProperty => self.op_set_super_property(&mut run, instruction),
@@ -696,10 +720,7 @@ impl Interpreter {
                     Op::CollectArguments => self.op_collect_arguments(&mut run, instruction),
                     Op::LoadNumber => self.op_load_number(&mut run, instruction),
                     Op::LoadString => self.op_load_string(&mut run, instruction),
-                    Op::LoadLength => self.op_load_length(&mut run, instruction),
                     Op::LogicalNot => self.op_logical_not(&mut run, instruction),
-                    Op::ToBoolean => self.op_to_boolean(&mut run, instruction),
-                    Op::GetStringIndex => self.op_get_string_index(&mut run, instruction),
                     Op::TypeOf => self.op_type_of(&mut run, instruction),
                     Op::TestTypeOf => self.op_test_type_of(&mut run, instruction),
                     Op::LoadThis => self.op_load_this(&mut run, instruction),
@@ -785,7 +806,6 @@ impl Interpreter {
                     }
                     Op::NewCollection => self.op_new_collection(&mut run, instruction),
                     Op::SymbolLoad => self.op_symbol_load(&mut run, instruction),
-                    Op::TemporalLoad => self.op_temporal_load(&mut run, instruction),
                     Op::GlobalBindingExists => self.op_global_binding_exists(&mut run, instruction),
                     Op::StoreGlobalChecked => self.op_store_global_checked(&mut run, instruction),
                     Op::Jump => self.op_jump(&mut run, instruction),
@@ -819,7 +839,6 @@ impl Interpreter {
                     | Op::LooseEqual
                     | Op::LooseNotEqual
                     | Op::SameValue => self.op_equal(&mut run, instruction),
-                    Op::ArrayLength => self.op_array_length(&mut run, instruction),
                     Op::IsEvalIntrinsic => self.op_is_eval_intrinsic(&mut run, instruction),
                     Op::MakeClosure => self.op_make_closure(&mut run, instruction),
                     Op::ArrayBufferCall => self.op_array_buffer_call(&mut run, instruction),

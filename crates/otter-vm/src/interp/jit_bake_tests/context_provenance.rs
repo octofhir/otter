@@ -53,7 +53,7 @@ fn function(operations: Vec<(Op, Vec<Operand>)>) -> Function {
 fn captured_read(mut operations: Vec<(Op, Vec<Operand>)>) -> Function {
     operations.extend([
         (Op::LoadContextSlot, vec![reg(3), reg(2), coord(0, 0)]),
-        (Op::ReturnValue, vec![reg(3)]),
+        (Op::Return, vec![reg(3)]),
     ]);
     function(operations)
 }
@@ -143,7 +143,7 @@ fn fresh_context_reads_do_not_create_captured_constants() {
     let mut operations = fresh_context();
     operations.extend([
         (Op::LoadContextSlot, vec![reg(3), reg(1), coord(0, 0)]),
-        (Op::ReturnValue, vec![reg(3)]),
+        (Op::Return, vec![reg(3)]),
     ]);
     assert_baked(
         function(operations),
@@ -179,21 +179,21 @@ fn captured_parent_and_unknown_writes_prevent_slot_baking() {
         (
             "moved captured alias",
             vec![
-                (Op::LoadLocal, vec![reg(1), Operand::Imm32(2)]),
+                (Op::Move, vec![reg(1), reg(2)]),
                 (Op::StoreContextSlot, vec![reg(0), reg(1), coord(0, 0)]),
             ],
         ),
         (
             "unknown parent coordinate",
             vec![
-                (Op::LoadLocal, vec![reg(1), Operand::Imm32(0)]),
+                (Op::Move, vec![reg(1), reg(0)]),
                 (Op::StoreContextSlot, vec![reg(0), reg(1), coord(7, 0)]),
             ],
         ),
         (
             "local-index redefinition",
             vec![
-                (Op::StoreLocal, vec![reg(2), Operand::Imm32(1)]),
+                (Op::Move, vec![reg(1), reg(2)]),
                 (Op::StoreContextSlot, vec![reg(0), reg(1), coord(7, 0)]),
             ],
         ),

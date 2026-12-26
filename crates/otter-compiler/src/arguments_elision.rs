@@ -38,8 +38,7 @@ pub(crate) struct ArgumentsReadPlan {
 fn register(operand: Operand) -> Option<usize> {
     match operand {
         Operand::Register(reg) => Some(usize::from(reg)),
-        Operand::Imm32(reg) => usize::try_from(reg).ok(),
-        Operand::ConstIndex(_) => None,
+        Operand::ConstIndex(_) | Operand::Imm32(_) => None,
     }
 }
 
@@ -107,11 +106,6 @@ pub(crate) fn analyze(
         queued[pc] = false;
         let op = code.op(pc as u32)?;
         let mut output = incoming[pc].clone();
-        let copy = match op {
-            Op::LoadLocal => Some((0, 1)),
-            Op::StoreLocal => Some((1, 0)),
-            _ => None,
-        };
         for index in 0..code.operand_count(pc as u32)? {
             let access = operand_spec_at(op, index)?.register_access;
             if access.writes() {
@@ -124,9 +118,9 @@ pub(crate) fn analyze(
         if op == Op::CollectArguments {
             let dst = register(code.operand(pc as u32, 0)?)?;
             *output.get_mut(dst)? = ARGUMENTS;
-        } else if let Some((dst, src)) = copy {
-            let dst = register(code.operand(pc as u32, dst)?)?;
-            let src = register(code.operand(pc as u32, src)?)?;
+        } else if op == Op::Move {
+            let dst = register(code.operand(pc as u32, 0)?)?;
+            let src = register(code.operand(pc as u32, 1)?)?;
             *output.get_mut(dst)? = *incoming[pc].get(src)?;
         }
         let mut flows: Vec<(usize, Vec<u8>)> = successors[pc]
@@ -178,7 +172,7 @@ pub(crate) fn analyze(
                 continue;
             }
             match (op, index) {
-                (Op::LoadLocal, 1) | (Op::StoreLocal, 0) => {}
+                (Op::Move, 1) => {}
                 (Op::LoadProperty, 1) if value == ARGUMENTS => {
                     let Operand::ConstIndex(name) = code.operand(pc as u32, 2)? else {
                         return None;
@@ -237,13 +231,13 @@ mod tests {
     fn follows_local_aliases_through_a_loop_and_register_reuse() {
         let code = body(&[
             (Op::CollectArguments, &[R(0), R(0)]),
-            (Op::StoreLocal, &[R(0), I(1)]),
-            (Op::LoadLocal, &[R(2), I(1)]),
+            (Op::Move, &[R(1), R(0)]),
+            (Op::Move, &[R(2), R(1)]),
             (Op::LoadProperty, &[R(2), R(2), K(0)]),
-            (Op::LoadLocal, &[R(3), I(1)]),
+            (Op::Move, &[R(3), R(1)]),
             (Op::LoadElement, &[R(3), R(3), R(4)]),
             (Op::JumpIfTrue, &[I(-3), R(5)]),
-            (Op::ReturnValue, &[R(3)]),
+            (Op::Return, &[R(3)]),
         ]);
         assert_eq!(
             analyze(
@@ -270,7 +264,7 @@ mod tests {
             (Op::JumpIfTrue, &[I(1), R(1)]),
             (Op::LoadNull, &[R(0)]),
             (Op::LoadProperty, &[R(2), R(0), K(0)]),
-            (Op::ReturnValue, &[R(2)]),
+            (Op::Return, &[R(2)]),
         ]);
         assert!(
             analyze(
@@ -292,7 +286,7 @@ mod tests {
             (Op::Call, vec![R(2), R(1), K(1), R(0)]),
             (Op::StoreContextSlot, vec![R(0), R(1), I(0)]),
             (Op::LoadElement, vec![R(2), R(0), R(0)]),
-            (Op::ReturnValue, vec![R(0)]),
+            (Op::Return, vec![R(0)]),
         ] {
             let code = body(&[(Op::CollectArguments, &[R(0), R(0)]), (op, &operands)]);
             assert!(analyze(&code, &[], 3, &[], &[]).is_none(), "{op:?}");
@@ -304,9 +298,9 @@ mod tests {
         let code = body(&[
             (Op::CollectArguments, &[R(0), R(0)]),
             (Op::LoadProperty, &[R(2), R(1), K(0)]),
-            (Op::StoreLocal, &[R(0), I(1)]),
+            (Op::Move, &[R(1), R(0)]),
             (Op::LoadProperty, &[R(2), R(1), K(0)]),
-            (Op::ReturnValue, &[R(2)]),
+            (Op::Return, &[R(2)]),
         ]);
         let plan = analyze(
             &code,
@@ -329,7 +323,7 @@ mod tests {
             (Op::CollectArguments, &[R(0), R(0)]),
             (Op::LoadContextSlot, &[R(1), R(0), I(0)]),
             (Op::LoadProperty, &[R(2), R(0), K(0)]),
-            (Op::ReturnValue, &[R(2)]),
+            (Op::Return, &[R(2)]),
         ]);
         let constants = [Constant::String {
             utf16: "length".encode_utf16().collect(),
@@ -344,8 +338,8 @@ mod tests {
         let code = body(&[
             (Op::CollectArguments, &[R(0), R(0)]),
             (Op::LoadNull, &[R(1)]),
-            (Op::ReturnValue, &[R(1)]),
-            (Op::ReturnValue, &[R(0)]),
+            (Op::Return, &[R(1)]),
+            (Op::Return, &[R(0)]),
         ]);
         let handler = ExceptionHandler {
             start: 1,

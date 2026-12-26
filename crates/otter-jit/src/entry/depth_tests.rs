@@ -132,7 +132,7 @@ fn snapshot() -> JitCompileSnapshot {
                 0,
                 vec![Operand::Register(3), Operand::Register(0)],
             ),
-            JitTestInstruction::new(Op::ReturnValue, 1, 4, vec![Operand::Register(3)]),
+            JitTestInstruction::new(Op::Return, 1, 4, vec![Operand::Register(3)]),
         ],
     );
     let function = std::sync::Arc::get_mut(&mut snapshot.code_block).unwrap();

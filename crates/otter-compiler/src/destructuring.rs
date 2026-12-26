@@ -52,14 +52,7 @@ pub(crate) fn apply_default_into_with_name(
         Some(name) => compile_expr_with_inferred_name(parent, default_expr, name, span)?,
         None => compile_expr(parent, default_expr, span)?,
     };
-    parent.emit(
-        Op::StoreLocal,
-        [
-            Operand::Register(default_value),
-            Operand::Imm32(value_reg as i32),
-        ],
-        span,
-    );
+    parent.emit_move(value_reg, default_value, span);
     parent.patch_branch_to_here(skip_default);
     Ok(())
 }

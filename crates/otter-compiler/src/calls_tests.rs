@@ -462,7 +462,7 @@ fn sloppy_function_self_update_returns_prefix_delta_without_a_store() {
         let (return_pc, returned) = code
             .iter()
             .enumerate()
-            .find(|(_, instruction)| instruction.op == Op::ReturnValue)
+            .find(|(_, instruction)| instruction.op == Op::Return)
             .expect("returned prefix result");
         assert_eq!(code.operand(returned, 0), code.operand(increment, 0));
         assert!(!code.iter().enumerate().any(|(pc, instruction)| {
@@ -485,7 +485,7 @@ fn sloppy_function_self_update_returns_prefix_delta_without_a_store() {
             .expect("postfix numeric value");
         let returned = code
             .iter()
-            .find(|instruction| instruction.op == Op::ReturnValue)
+            .find(|instruction| instruction.op == Op::Return)
             .expect("returned postfix result");
         assert_eq!(code.operand(returned, 0), code.operand(numeric, 0));
         let increment = code

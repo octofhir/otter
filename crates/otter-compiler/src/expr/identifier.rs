@@ -80,11 +80,7 @@ fn compile_identifier_with_envs(
         cx.patch_branch_to_here(fallback);
     }
     let fallback = compile_identifier_without_with(cx, name, span)?;
-    cx.emit(
-        Op::StoreLocal,
-        [Operand::Register(fallback), Operand::Imm32(dst as i32)],
-        span,
-    );
+    cx.emit_move(dst, fallback, span);
     if let Some(done) = with_done {
         cx.patch_branch_to_here(done);
     }
@@ -95,7 +91,7 @@ fn compile_identifier_with_envs(
 /// needs no emitted instruction at all.
 ///
 /// A [`BindingStorage::Register`] binding *is* the frame slot, so
-/// `compile_identifier` would lower a read of it to a single `LoadLocal`
+/// `compile_identifier` would lower a read of it to a single `Move`
 /// copying that slot into a temporary. An operator that reads its operands out
 /// of the register file before it coerces either one can address the slot
 /// directly instead, making the copy dead.

@@ -165,26 +165,26 @@ fn is_numeric_sub_sort_comparator_function(
     }
 
     let code = &function.code;
-    if function.op_at(0).unwrap() != Op::StoreLocal
-        || function.op_at(1).unwrap() != Op::StoreLocal
-        || function.op_at(2).unwrap() != Op::LoadLocal
-        || function.op_at(3).unwrap() != Op::LoadLocal
+    if function.op_at(0).unwrap() != Op::Move
+        || function.op_at(1).unwrap() != Op::Move
+        || function.op_at(2).unwrap() != Op::Move
+        || function.op_at(3).unwrap() != Op::Move
         || function.op_at(4).unwrap() != Op::ToPrimitive
         || function.op_at(5).unwrap() != Op::ToNumeric
         || function.op_at(6).unwrap() != Op::ToPrimitive
         || function.op_at(7).unwrap() != Op::ToNumeric
         || function.op_at(8).unwrap() != Op::Sub
-        || function.op_at(9).unwrap() != Op::ReturnValue
+        || function.op_at(9).unwrap() != Op::Return
     {
         return false;
     }
 
-    let lhs_local = context.exec_imm32(code.get(0).expect("matched callback body"), 1);
-    let rhs_local = context.exec_imm32(code.get(1).expect("matched callback body"), 1);
-    let lhs_load_local = context.exec_imm32(code.get(2).expect("matched callback body"), 1);
-    let rhs_load_local = context.exec_imm32(code.get(3).expect("matched callback body"), 1);
-    if context.exec_register(code.get(0).expect("matched callback body"), 0) != Some(0)
-        || context.exec_register(code.get(1).expect("matched callback body"), 0) != Some(1)
+    let lhs_local = context.exec_register(code.get(0).expect("matched callback body"), 0);
+    let rhs_local = context.exec_register(code.get(1).expect("matched callback body"), 0);
+    let lhs_load_local = context.exec_register(code.get(2).expect("matched callback body"), 1);
+    let rhs_load_local = context.exec_register(code.get(3).expect("matched callback body"), 1);
+    if context.exec_register(code.get(0).expect("matched callback body"), 1) != Some(0)
+        || context.exec_register(code.get(1).expect("matched callback body"), 1) != Some(1)
         || lhs_local != lhs_load_local
         || rhs_local != rhs_load_local
         || lhs_local == rhs_local
@@ -252,21 +252,21 @@ fn match_map_mul_add_callback(
         return None;
     }
     let code = &function.code;
-    if function.op_at(0).unwrap() != Op::StoreLocal
-        || function.op_at(1).unwrap() != Op::LoadLocal
+    if function.op_at(0).unwrap() != Op::Move
+        || function.op_at(1).unwrap() != Op::Move
         || function.op_at(2).unwrap() != Op::LoadInt32
         || function.op_at(3).unwrap() != Op::ToPrimitive
         || function.op_at(4).unwrap() != Op::ToNumeric
         || function.op_at(5).unwrap() != Op::Mul
         || function.op_at(6).unwrap() != Op::LoadInt32
         || function.op_at(7).unwrap() != Op::Add
-        || function.op_at(8).unwrap() != Op::ReturnValue
+        || function.op_at(8).unwrap() != Op::Return
     {
         return None;
     }
-    let local = context.exec_imm32(code.get(0).expect("matched callback body"), 1)?;
-    if context.exec_register(code.get(0).expect("matched callback body"), 0) != Some(0)
-        || context.exec_imm32(code.get(1).expect("matched callback body"), 1) != Some(local)
+    let local = context.exec_register(code.get(0).expect("matched callback body"), 0)?;
+    if context.exec_register(code.get(0).expect("matched callback body"), 1) != Some(0)
+        || context.exec_register(code.get(1).expect("matched callback body"), 1) != Some(local)
     {
         return None;
     }
@@ -302,21 +302,21 @@ fn match_filter_rem_eq_zero_callback(
         return None;
     }
     let code = &function.code;
-    if function.op_at(0).unwrap() != Op::StoreLocal
-        || function.op_at(1).unwrap() != Op::LoadLocal
+    if function.op_at(0).unwrap() != Op::Move
+        || function.op_at(1).unwrap() != Op::Move
         || function.op_at(2).unwrap() != Op::LoadInt32
         || function.op_at(3).unwrap() != Op::ToPrimitive
         || function.op_at(4).unwrap() != Op::ToNumeric
         || function.op_at(5).unwrap() != Op::Rem
         || function.op_at(6).unwrap() != Op::LoadInt32
         || function.op_at(7).unwrap() != Op::Equal
-        || function.op_at(8).unwrap() != Op::ReturnValue
+        || function.op_at(8).unwrap() != Op::Return
     {
         return None;
     }
-    let local = context.exec_imm32(code.get(0).expect("matched callback body"), 1)?;
-    if context.exec_register(code.get(0).expect("matched callback body"), 0) != Some(0)
-        || context.exec_imm32(code.get(1).expect("matched callback body"), 1) != Some(local)
+    let local = context.exec_register(code.get(0).expect("matched callback body"), 0)?;
+    if context.exec_register(code.get(0).expect("matched callback body"), 1) != Some(0)
+        || context.exec_register(code.get(1).expect("matched callback body"), 1) != Some(local)
     {
         return None;
     }
@@ -353,28 +353,28 @@ fn match_reduce_add_callback(
         return None;
     }
     let code = &function.code;
-    if function.op_at(0).unwrap() != Op::StoreLocal
-        || function.op_at(1).unwrap() != Op::StoreLocal
-        || function.op_at(2).unwrap() != Op::LoadLocal
-        || function.op_at(3).unwrap() != Op::LoadLocal
+    if function.op_at(0).unwrap() != Op::Move
+        || function.op_at(1).unwrap() != Op::Move
+        || function.op_at(2).unwrap() != Op::Move
+        || function.op_at(3).unwrap() != Op::Move
         || function.op_at(4).unwrap() != Op::ToPrimitive
         || function.op_at(5).unwrap() != Op::ToPrimitive
         || function.op_at(6).unwrap() != Op::Add
-        || function.op_at(7).unwrap() != Op::ReturnValue
+        || function.op_at(7).unwrap() != Op::Return
     {
         return None;
     }
-    let lhs_local = context.exec_imm32(code.get(0).expect("matched callback body"), 1)?;
-    let rhs_local = context.exec_imm32(code.get(1).expect("matched callback body"), 1)?;
+    let lhs_local = context.exec_register(code.get(0).expect("matched callback body"), 0)?;
+    let rhs_local = context.exec_register(code.get(1).expect("matched callback body"), 0)?;
     let lhs_loaded = context.exec_register(code.get(2).expect("matched callback body"), 0)?;
     let rhs_loaded = context.exec_register(code.get(3).expect("matched callback body"), 0)?;
     let lhs_prim = context.exec_register(code.get(4).expect("matched callback body"), 0)?;
     let rhs_prim = context.exec_register(code.get(5).expect("matched callback body"), 0)?;
     let add_dst = context.exec_register(code.get(6).expect("matched callback body"), 0)?;
-    if context.exec_register(code.get(0).expect("matched callback body"), 0) == Some(0)
-        && context.exec_register(code.get(1).expect("matched callback body"), 0) == Some(1)
-        && context.exec_imm32(code.get(2).expect("matched callback body"), 1) == Some(lhs_local)
-        && context.exec_imm32(code.get(3).expect("matched callback body"), 1) == Some(rhs_local)
+    if context.exec_register(code.get(0).expect("matched callback body"), 1) == Some(0)
+        && context.exec_register(code.get(1).expect("matched callback body"), 1) == Some(1)
+        && context.exec_register(code.get(2).expect("matched callback body"), 1) == Some(lhs_local)
+        && context.exec_register(code.get(3).expect("matched callback body"), 1) == Some(rhs_local)
         && lhs_local != rhs_local
         && context.exec_register(code.get(4).expect("matched callback body"), 1) == Some(lhs_loaded)
         && context.exec_register(code.get(5).expect("matched callback body"), 1) == Some(rhs_loaded)
@@ -4809,23 +4809,23 @@ mod tests {
         let code = vec![
             instr(
                 0,
-                Op::StoreLocal,
-                vec![Operand::Register(0), Operand::Imm32(2)],
+                Op::Move,
+                vec![Operand::Register(2), Operand::Register(0)],
             ),
             instr(
                 1,
-                Op::StoreLocal,
-                vec![Operand::Register(1), Operand::Imm32(3)],
+                Op::Move,
+                vec![Operand::Register(3), Operand::Register(1)],
             ),
             instr(
                 2,
-                Op::LoadLocal,
-                vec![Operand::Register(4), Operand::Imm32(2)],
+                Op::Move,
+                vec![Operand::Register(4), Operand::Register(2)],
             ),
             instr(
                 3,
-                Op::LoadLocal,
-                vec![Operand::Register(5), Operand::Imm32(3)],
+                Op::Move,
+                vec![Operand::Register(5), Operand::Register(3)],
             ),
             instr(
                 4,
@@ -4864,7 +4864,7 @@ mod tests {
                     Operand::Register(9),
                 ],
             ),
-            instr(9, Op::ReturnValue, vec![Operand::Register(10)]),
+            instr(9, Op::Return, vec![Operand::Register(10)]),
         ];
         let spans = code
             .iter()
@@ -4972,13 +4972,13 @@ mod tests {
             vec![
                 instr(
                     0,
-                    Op::StoreLocal,
-                    vec![Operand::Register(0), Operand::Imm32(2)],
+                    Op::Move,
+                    vec![Operand::Register(2), Operand::Register(0)],
                 ),
                 instr(
                     1,
-                    Op::LoadLocal,
-                    vec![Operand::Register(1), Operand::Imm32(2)],
+                    Op::Move,
+                    vec![Operand::Register(1), Operand::Register(2)],
                 ),
                 instr(
                     2,
@@ -5022,7 +5022,7 @@ mod tests {
                         Operand::Register(6),
                     ],
                 ),
-                instr(8, Op::ReturnValue, vec![Operand::Register(7)]),
+                instr(8, Op::Return, vec![Operand::Register(7)]),
             ],
         )
     }
@@ -5035,13 +5035,13 @@ mod tests {
             vec![
                 instr(
                     0,
-                    Op::StoreLocal,
-                    vec![Operand::Register(0), Operand::Imm32(2)],
+                    Op::Move,
+                    vec![Operand::Register(2), Operand::Register(0)],
                 ),
                 instr(
                     1,
-                    Op::LoadLocal,
-                    vec![Operand::Register(1), Operand::Imm32(2)],
+                    Op::Move,
+                    vec![Operand::Register(1), Operand::Register(2)],
                 ),
                 instr(
                     2,
@@ -5085,7 +5085,7 @@ mod tests {
                         Operand::Register(6),
                     ],
                 ),
-                instr(8, Op::ReturnValue, vec![Operand::Register(7)]),
+                instr(8, Op::Return, vec![Operand::Register(7)]),
             ],
         )
     }
@@ -5098,23 +5098,23 @@ mod tests {
             vec![
                 instr(
                     0,
-                    Op::StoreLocal,
-                    vec![Operand::Register(0), Operand::Imm32(2)],
+                    Op::Move,
+                    vec![Operand::Register(2), Operand::Register(0)],
                 ),
                 instr(
                     1,
-                    Op::StoreLocal,
-                    vec![Operand::Register(1), Operand::Imm32(3)],
+                    Op::Move,
+                    vec![Operand::Register(3), Operand::Register(1)],
                 ),
                 instr(
                     2,
-                    Op::LoadLocal,
-                    vec![Operand::Register(2), Operand::Imm32(2)],
+                    Op::Move,
+                    vec![Operand::Register(2), Operand::Register(2)],
                 ),
                 instr(
                     3,
-                    Op::LoadLocal,
-                    vec![Operand::Register(3), Operand::Imm32(3)],
+                    Op::Move,
+                    vec![Operand::Register(3), Operand::Register(3)],
                 ),
                 instr(
                     4,
@@ -5143,7 +5143,7 @@ mod tests {
                         Operand::Register(5),
                     ],
                 ),
-                instr(7, Op::ReturnValue, vec![Operand::Register(6)]),
+                instr(7, Op::Return, vec![Operand::Register(6)]),
             ],
         )
     }

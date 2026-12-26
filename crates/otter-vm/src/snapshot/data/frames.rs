@@ -162,7 +162,6 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
             | Op::NotEqual
             | Op::NotEqualImm
             | Op::LogicalNot
-            | Op::ToBoolean
             | Op::EqualImm
             | Op::Nop
             | Op::LoadUndefined
@@ -172,8 +171,7 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
             | Op::LoadString
             | Op::LoadInt32
             | Op::LoadNumber
-            | Op::LoadLocal
-            | Op::StoreLocal
+            | Op::Move
             | Op::Add
             | Op::Sub
             | Op::Mul
@@ -193,7 +191,6 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
             | Op::CallWithThis
             | Op::Return
             | Op::ReturnUndefined
-            | Op::ReturnValue
             | Op::Throw => {}
             _ => return None,
         }

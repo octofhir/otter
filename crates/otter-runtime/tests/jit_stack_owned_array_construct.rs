@@ -720,8 +720,7 @@ fn assert_complete_probe_trace(trace: &ArrayProbeTrace) {
         trace.names[fid] == "<main>" && matches!(op, Op::Call | Op::CallWithThis)
     }));
     assert!(trace.ticks.iter().any(|(fid, _, _, op)| {
-        trace.names[fid] == "<main>"
-            && matches!(op, Op::Return | Op::ReturnUndefined | Op::ReturnValue)
+        trace.names[fid] == "<main>" && matches!(op, Op::Return | Op::ReturnUndefined)
     }));
 }
 
@@ -842,8 +841,7 @@ fn assert_array_construct_at_entry(
                 | "LoadGlobalOrThrow"
                 | "LoadLookupGlobal"
                 | "LoadSelf"
-                | "LoadLocal"
-                | "StoreLocal"
+                | "Move"
                 | "LoadUndefined"
         )),
         "{module}:{function_name} must reach New after only entry setup, callee and argument loads: {prefix:?}\n{bytecode}"

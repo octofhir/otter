@@ -116,7 +116,7 @@ fn lexical_allocations_have_declared_homes_late_results_and_eager_refusal() {
                 vec![Register(3), ConstIndex(0), Register(2)],
             ),
             (Op::MakeFunction, vec![Register(4), ConstIndex(0)]),
-            (Op::ReturnValue, vec![Register(3)]),
+            (Op::Return, vec![Register(3)]),
         ],
     );
     prepare(&mut view);
@@ -205,7 +205,7 @@ fn emitted_inline_factory_uses_own_plans_receiver_and_undefined_new_target() {
                 Op::MakeClosure,
                 vec![Register(4), ConstIndex(0), Register(1)],
             ),
-            (Op::ReturnValue, vec![Register(4)]),
+            (Op::Return, vec![Register(4)]),
         ],
     );
     prepare(&mut factory);
@@ -227,7 +227,7 @@ fn emitted_inline_factory_uses_own_plans_receiver_and_undefined_new_target() {
                     Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Register(3)]),
+            (Op::Return, vec![Register(3)]),
         ],
     );
     let call_byte_pc = caller.instructions[0].byte_pc;

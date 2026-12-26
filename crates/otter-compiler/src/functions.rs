@@ -134,7 +134,7 @@ pub(crate) fn compile_named_function_expression(
 }
 
 /// Compile an arrow function. `() => expr` lowers to one
-/// `ReturnValue(expr)`; a block body lowers like any function body.
+/// `Return(expr)`; a block body lowers like any function body.
 pub(crate) fn compile_arrow_function(
     parent: &mut Compiler,
     arrow: &oxc_ast::ast::ArrowFunctionExpression<'_>,
@@ -766,7 +766,7 @@ fn compile_function_scopes(
             crate::statements::compile_tail_return(parent, expression, inner_span)?;
         } else {
             let reg = compile_expr(parent, expression, inner_span)?;
-            parent.emit(Op::ReturnValue, [Operand::Register(reg)], inner_span);
+            parent.emit(Op::Return, [Operand::Register(reg)], inner_span);
         }
         return Ok(mapped_argument_bindings);
     }

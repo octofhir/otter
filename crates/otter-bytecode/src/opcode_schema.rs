@@ -121,16 +121,6 @@ impl RegisterAccess {
     }
 }
 
-/// How a register number is represented by an operand.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum RegisterSource {
-    /// The operand is `Operand::Register`.
-    RegisterOperand,
-    /// The `Imm32` payload is a register/local index.
-    Imm32RegisterIndex,
-}
-
 /// Typed meaning of one `Imm32` operand of the context and lookup families.
 ///
 /// The verifier admits the operand only when its domain decodes it; the
@@ -182,8 +172,6 @@ pub struct OperandSpec {
     pub kind: OperandKind,
     /// Register data-flow role.
     pub register_access: RegisterAccess,
-    /// Register-number representation when this operand has a data-flow role.
-    pub register_source: Option<RegisterSource>,
     /// Typed domain of a packed `Imm32` operand, when the schema owns one.
     pub imm_domain: Option<ImmediateDomain>,
 }
@@ -193,7 +181,7 @@ impl OperandSpec {
         Self {
             kind,
             register_access: RegisterAccess::None,
-            register_source: None,
+
             imm_domain: None,
         }
     }
@@ -202,7 +190,7 @@ impl OperandSpec {
         Self {
             kind: OperandKind::Imm32,
             register_access: RegisterAccess::None,
-            register_source: None,
+
             imm_domain: Some(domain),
         }
     }
@@ -211,16 +199,7 @@ impl OperandSpec {
         Self {
             kind: OperandKind::Register,
             register_access: access,
-            register_source: Some(RegisterSource::RegisterOperand),
-            imm_domain: None,
-        }
-    }
 
-    const fn local_index(access: RegisterAccess) -> Self {
-        Self {
-            kind: OperandKind::Imm32,
-            register_access: access,
-            register_source: Some(RegisterSource::Imm32RegisterIndex),
             imm_domain: None,
         }
     }
@@ -1285,8 +1264,6 @@ opcode_schema! {
     Op::PromiseCall,
     Op::LoadTrue,
     Op::LoadFalse,
-    Op::LoadLength,
-    Op::GetStringIndex,
     Op::CallMethodValue,
     Op::Add,
     Op::Sub,
@@ -1311,13 +1288,11 @@ opcode_schema! {
     Op::GreaterEq,
     Op::LoadNull,
     Op::LogicalNot,
-    Op::ToBoolean,
     Op::Jump,
     Op::JumpIfTrue,
     Op::JumpIfFalse,
     Op::JumpIfNullish,
-    Op::LoadLocal,
-    Op::StoreLocal,
+    Op::Move,
     Op::TdzError,
     Op::MakeFunction,
     Op::MakeClosure,
@@ -1339,7 +1314,6 @@ opcode_schema! {
     Op::SuperConstructSpread,
     Op::MakeClass,
     Op::CollectRest,
-    Op::ReturnValue,
     Op::ReturnUndefined,
     Op::NewObject,
     Op::LoadProperty,
@@ -1350,7 +1324,6 @@ opcode_schema! {
     Op::NewArray,
     Op::LoadElement,
     Op::StoreElement,
-    Op::ArrayLength,
     Op::HasProperty,
     Op::Instanceof,
     Op::Eval,
@@ -1363,7 +1336,6 @@ opcode_schema! {
     Op::ImportNamespaceDynamic,
     Op::ImportNamespace,
     Op::PromiseFulfilledOf,
-    Op::TemporalLoad,
     Op::NewCollection,
     Op::NewWeakRef,
     Op::NewFinalizationRegistry,
@@ -1500,10 +1472,7 @@ pub const fn operand_spec_at(op: Op, index: usize) -> Option<OperandSpec> {
 /// Return the schema-declared register data-flow role at one operand position.
 ///
 /// `RegisterAccess::None` means the operand does not address the executing
-/// frame's register window. Anything else does, whether it is spelled as a
-/// `Register` operand or as the `Imm32` local index of `LoadLocal` /
-/// `StoreLocal` — a verifier must bound-check both against the frame's
-/// register count, and this is the single declaration of which those are.
+/// frame's register window. Every register access uses a Register operand.
 #[must_use]
 pub const fn register_access_at(op: Op, index: usize) -> RegisterAccess {
     match operand_spec_at(op, index) {
@@ -1604,8 +1573,6 @@ const ITER_W: OperandSpec = OperandSpec::register(RegisterAccess::WritePair);
 const ITER_RW: OperandSpec = OperandSpec::register(RegisterAccess::ReadWritePair);
 const IMM: OperandSpec = OperandSpec::value(OperandKind::Imm32);
 const CONST: OperandSpec = OperandSpec::value(OperandKind::ConstIndex);
-const LOCAL_R: OperandSpec = OperandSpec::local_index(RegisterAccess::Read);
-const LOCAL_W: OperandSpec = OperandSpec::local_index(RegisterAccess::Write);
 
 const EMPTY: &[OperandSpec] = &[];
 const WRITE: &[OperandSpec] = &[W];
@@ -1613,8 +1580,6 @@ const WRITE_CONST: &[OperandSpec] = &[W, CONST];
 const WRITE_IMM: &[OperandSpec] = &[W, IMM];
 const WRITE_READ: &[OperandSpec] = &[W, R];
 const WRITE_READ_READ: &[OperandSpec] = &[W, R, R];
-const LOAD_LOCAL: &[OperandSpec] = &[W, LOCAL_R];
-const STORE_LOCAL: &[OperandSpec] = &[R, LOCAL_W];
 const JUMP: &[OperandSpec] = &[IMM];
 const BRANCH: &[OperandSpec] = &[IMM, R];
 const CALL_PREFIX: &[OperandSpec] = &[W, R, CONST];
@@ -1682,7 +1647,7 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::LoadInt32 => OperandShape::Fixed(WRITE_IMM),
         Op::Jump => OperandShape::Fixed(JUMP),
         Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => OperandShape::Fixed(BRANCH),
-        Op::Return | Op::ReturnValue => OperandShape::Fixed(&[R]),
+        Op::Return => OperandShape::Fixed(&[R]),
         Op::ReturnUndefined => OperandShape::Fixed(EMPTY),
         Op::ReturnDerived => OperandShape::Fixed(STORE_CONTEXT_SLOT),
         Op::Call | Op::TailCall => OperandShape::Variadic {
@@ -1726,9 +1691,7 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::LoadProperty | Op::DeleteProperty => OperandShape::Fixed(WRITE_READ_CONST),
         Op::StoreProperty => OperandShape::Fixed(READ_CONST_READ_WRITE),
         Op::StorePropertyStrict => OperandShape::Fixed(READ_CONST_READ_WRITE),
-        Op::GetPrototype | Op::ArrayLength | Op::GetAsyncIterator => {
-            OperandShape::Fixed(WRITE_READ)
-        }
+        Op::GetPrototype | Op::GetAsyncIterator => OperandShape::Fixed(WRITE_READ),
         Op::GetIterator => OperandShape::Fixed(&[ITER_W, R]),
         Op::SetPrototype | Op::ArrayPush | Op::SpreadAppend => OperandShape::Fixed(READ_READ),
         Op::CopyDataProperties => OperandShape::Fixed(READ_READ_READ),
@@ -1769,12 +1732,8 @@ const fn operand_shape(op: Op) -> OperandShape {
             count_operand_index: 2,
             tail: R,
         },
-        Op::LoadLength | Op::TypeOf | Op::Await | Op::IsEvalIntrinsic => {
-            OperandShape::Fixed(WRITE_READ)
-        }
-        Op::GetStringIndex | Op::SameValue | Op::LooseEqual | Op::LooseNotEqual => {
-            OperandShape::Fixed(WRITE_READ_READ)
-        }
+        Op::TypeOf | Op::Await | Op::IsEvalIntrinsic => OperandShape::Fixed(WRITE_READ),
+        Op::SameValue | Op::LooseEqual | Op::LooseNotEqual => OperandShape::Fixed(WRITE_READ_READ),
         Op::TdzError => OperandShape::Fixed(&[IMM]),
         Op::MakeFunction
         | Op::LoadGlobalOrThrow
@@ -1782,7 +1741,6 @@ const fn operand_shape(op: Op) -> OperandShape {
         | Op::ImportNamespace
         | Op::ImportNamespaceDeferred
         | Op::ModuleNamespaceObject
-        | Op::TemporalLoad
         | Op::SymbolLoad
         | Op::GetTemplateObject
         | Op::NewPrivateName
@@ -1832,11 +1790,8 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::PrivateGet => OperandShape::Fixed(WRITE_READ_READ),
         Op::PrivateBrandCheck => OperandShape::Fixed(READ_READ),
         Op::GlobalBindingExists => OperandShape::Fixed(WRITE_CONST),
-        Op::LoadLocal => OperandShape::Fixed(LOAD_LOCAL),
-        Op::StoreLocal => OperandShape::Fixed(STORE_LOCAL),
-        Op::Neg | Op::BitwiseNot | Op::ToNumber | Op::LogicalNot | Op::ToBoolean => {
-            OperandShape::Fixed(WRITE_READ)
-        }
+        Op::Move => OperandShape::Fixed(WRITE_READ),
+        Op::Neg | Op::BitwiseNot | Op::ToNumber | Op::LogicalNot => OperandShape::Fixed(WRITE_READ),
         Op::Add
         | Op::Sub
         | Op::Mul
@@ -1882,7 +1837,7 @@ const fn successor_shape(op: Op) -> SuccessorShape {
         Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => {
             SuccessorShape::new(BRANCH_SUCCESSORS)
         }
-        Op::Return | Op::ReturnValue | Op::ReturnUndefined | Op::ReturnDerived => {
+        Op::Return | Op::ReturnUndefined | Op::ReturnDerived => {
             SuccessorShape::new(RETURN_SUCCESSORS)
         }
         Op::TailCall => SuccessorShape::new(TAIL_CALL_SUCCESSORS),
@@ -1912,7 +1867,7 @@ const NO_EXCEPTION_SUCCESSORS: &[ExceptionSuccessorSpec] = &[];
 const fn exception_successor_shape(op: Op) -> ExceptionSuccessorShape {
     match op {
         Op::Throw => ExceptionSuccessorShape::new(THROW_EXCEPTION_SUCCESSORS),
-        Op::Return | Op::ReturnValue | Op::ReturnUndefined | Op::ReturnDerived => {
+        Op::Return | Op::ReturnUndefined | Op::ReturnDerived => {
             ExceptionSuccessorShape::new(RETURN_EXCEPTION_SUCCESSORS)
         }
         _ if !effects(op).may_throw => ExceptionSuccessorShape::new(NO_EXCEPTION_SUCCESSORS),
@@ -1924,9 +1879,7 @@ const fn control_flow(op: Op) -> ControlFlow {
     match op {
         Op::Jump => ControlFlow::Jump,
         Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => ControlFlow::Branch,
-        Op::Return | Op::ReturnValue | Op::ReturnUndefined | Op::ReturnDerived | Op::TailCall => {
-            ControlFlow::Return
-        }
+        Op::Return | Op::ReturnUndefined | Op::ReturnDerived | Op::TailCall => ControlFlow::Return,
         Op::Throw => ControlFlow::Throw,
         Op::Await | Op::Yield | Op::YieldDelegate | Op::GeneratorStart => ControlFlow::Suspend,
         Op::Call
@@ -2105,11 +2058,9 @@ const fn feedback(op: Op) -> FeedbackKind {
         | Op::StorePropertyStrict
         | Op::HasProperty
         | Op::DeleteProperty => FeedbackKind::Property,
-        Op::LoadElement
-        | Op::StoreElement
-        | Op::StoreElementStrict
-        | Op::DeleteElement
-        | Op::ArrayLength => FeedbackKind::Element,
+        Op::LoadElement | Op::StoreElement | Op::StoreElementStrict | Op::DeleteElement => {
+            FeedbackKind::Element
+        }
         Op::Call
         | Op::CallWithThis
         | Op::CallForwardArguments
@@ -2134,8 +2085,7 @@ const fn effects(op: Op) -> OpcodeEffects {
         | Op::LoadNull
         | Op::LoadInt32
         | Op::LoadNumber
-        | Op::LoadLocal
-        | Op::StoreLocal
+        | Op::Move
         | Op::LoadNewTarget
         | Op::LoadClosureContext
         | Op::LoadSelf
@@ -2146,7 +2096,7 @@ const fn effects(op: Op) -> OpcodeEffects {
         // Allocation-free, non-reentrant leaves that own a typed exception
         // exit: `LoadThis` can hit the derived-`this` TDZ, and a return
         // completion can fail only after leaving this frame.
-        Op::LoadThis | Op::Return | Op::ReturnValue | Op::ReturnUndefined | Op::ReturnDerived => {
+        Op::LoadThis | Op::Return | Op::ReturnUndefined | Op::ReturnDerived => {
             OpcodeEffects::LEAF.throwing()
         }
         // Plain context memory: a load, and a write-barriered store. The
@@ -2193,13 +2143,11 @@ const fn baseline_support(op: Op) -> TierSupport {
         | Op::JumpIfTrue
         | Op::JumpIfFalse
         | Op::JumpIfNullish
-        | Op::LoadLocal
-        | Op::StoreLocal
+        | Op::Move
         | Op::LoadProperty
         | Op::StoreProperty
         | Op::LoadElement
         | Op::StoreElement
-        | Op::ArrayLength
         | Op::LoadArgumentsLength
         | Op::LoadArgumentsElement
         | Op::Call
@@ -2207,7 +2155,6 @@ const fn baseline_support(op: Op) -> TierSupport {
         | Op::CallForwardArguments
         | Op::CallMethodValue
         | Op::Return
-        | Op::ReturnValue
         | Op::ReturnUndefined => TierSupport::Partial,
         _ => TierSupport::Fallback,
     }
@@ -2784,7 +2731,7 @@ mod tests {
             for spec in operands {
                 assert_eq!(
                     spec.register_access == RegisterAccess::None,
-                    spec.register_source.is_none(),
+                    spec.kind != OperandKind::Register,
                     "{:?} has inconsistent register metadata",
                     schema.op
                 );
@@ -2793,7 +2740,7 @@ mod tests {
                 assert_eq!(operands[count_operand_index].kind, OperandKind::ConstIndex);
                 assert_eq!(
                     tail.register_access == RegisterAccess::None,
-                    tail.register_source.is_none(),
+                    tail.kind != OperandKind::Register,
                     "{:?} has inconsistent variadic register metadata",
                     schema.op
                 );
@@ -2825,8 +2772,8 @@ mod tests {
             Some(OperandSpec::register(RegisterAccess::Read))
         );
         assert_eq!(
-            operand_spec_at(Op::LoadLocal, 1),
-            Some(OperandSpec::local_index(RegisterAccess::Read))
+            operand_spec_at(Op::Move, 1),
+            Some(OperandSpec::register(RegisterAccess::Read))
         );
         assert_eq!(
             operand_spec_at(Op::StoreLookupSlot, 4),

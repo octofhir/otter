@@ -19,11 +19,9 @@
 //!   the close skips the job without touching its context, so a pause never
 //!   waits for a thread the scheduler has not run yet, and a job's work must
 //!   be complete with any number of helpers, none included.
-//! - A job runs only while the collecting thread is inside
-//!   [`GcThreads::run`]; `run` returns after every joined helper finished it,
-//!   so a job may borrow the caller's stack. A background job runs from
-//!   `start_background` until `join_background` returns; its context must
-//!   outlive that, and no other job starts in between.
+//! - Synchronous jobs borrow a shared callback until all participants finish.
+//!   Background jobs own their callback. Joining releases every helper's
+//!   reference before the collector can reclaim the cycle state.
 //! - A panic on any thread inside a job aborts the process: the heap is
 //!   partially collected and cannot be resumed or unwound safely.
 //! - [`WorkPool::take`] reports the end of a job only when every worker that
@@ -43,17 +41,22 @@ const HELPER_STACK_BYTES: usize = 512 * 1024;
 /// Most helpers a heap starts; the collecting thread is one more worker.
 const MAX_HELPERS: usize = 3;
 
-/// One job: a function every worker runs with its index and the job's context.
-#[derive(Clone, Copy)]
-struct Job {
-    work: unsafe fn(*const (), usize),
+/// Only synchronous jobs may borrow the collector's stack.
+#[derive(Clone)]
+enum Job {
+    Scoped(ScopedJob),
+    Background(Arc<dyn Fn() + Send + Sync>),
+}
+
+#[derive(Clone)]
+struct ScopedJob {
+    work: unsafe fn(*const ()),
     context: *const (),
 }
 
-// SAFETY: a job's context outlives every call made through it, because
-// synchronous jobs are joined in run and background callers must keep
-// their context alive through join_background.
-unsafe impl Send for Job {}
+// SAFETY: run lends a Sync callback, closes admission, and waits for
+// every participating helper before releasing the borrow.
+unsafe impl Send for ScopedJob {}
 
 #[derive(Default)]
 struct State {
@@ -104,7 +107,7 @@ impl GcThreads {
                 if let Ok(thread) = std::thread::Builder::new()
                     .name(format!("otter-gc-{index}"))
                     .stack_size(HELPER_STACK_BYTES)
-                    .spawn(move || help(&shared, index))
+                    .spawn(move || help(&shared))
                 {
                     self.threads.push(thread);
                 }
@@ -116,7 +119,7 @@ impl GcThreads {
     /// Run the collector's private work and lend a shared callback to helpers
     /// until the collector finishes. Correctness cannot depend on helpers joining.
     pub(crate) fn run<F: Fn() + Sync>(&mut self, main: impl FnOnce(), helper: F) {
-        unsafe fn invoke<F: Fn() + Sync>(context: *const (), _: usize) {
+        unsafe fn invoke<F: Fn() + Sync>(context: *const ()) {
             // SAFETY: run posts a shared reference to F and waits for every
             // joined helper before dropping F. Only this thunk reads it.
             unsafe { (&*context.cast::<F>())() }
@@ -127,10 +130,10 @@ impl GcThreads {
             abort_on_panic(main);
             return;
         }
-        let job = Job {
+        let job = Job::Scoped(ScopedJob {
             work: invoke::<F>,
             context: std::ptr::from_ref(&helper).cast(),
-        };
+        });
         // Nothing may unwind past the borrow while the job is published.
         abort_on_panic(|| {
             self.post(job);
@@ -139,25 +142,13 @@ impl GcThreads {
         });
     }
 
-    /// Run `work(context, index)` on the helpers, indices from 1, and return
-    /// at once; the number of helpers that may join it, zero when there are
-    /// none.
-    ///
-    /// # Safety
-    /// `work` must allow concurrent calls for distinct helper indices over
-    /// the same context. The context must remain valid
-    /// until [`Self::join_background`] returns, and `work` must return once
-    /// the caller asks it to through `context`.
-    pub(crate) unsafe fn start_background(
-        &mut self,
-        work: unsafe fn(*const (), usize),
-        context: *const (),
-    ) -> usize {
-        debug_assert!(!self.background, "one background job at a time");
-        self.workers();
-        let helpers = self.threads.len();
+    /// Publish an owned callback until join. Helpers may join late or skip
+    /// the job entirely. The caller arranges for each invocation to terminate.
+    pub(crate) fn start_background(&mut self, work: impl Fn() + Send + Sync + 'static) -> usize {
+        assert!(!self.background, "one background job at a time");
+        let helpers = self.workers() - 1;
         if helpers != 0 {
-            self.post(Job { work, context });
+            self.post(Job::Background(Arc::new(work)));
             self.background = true;
         }
         helpers
@@ -190,7 +181,9 @@ impl GcThreads {
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        state.job = None;
+        let job = state.job.take();
+        drop(state);
+        drop(job);
     }
 }
 
@@ -205,7 +198,7 @@ impl Drop for GcThreads {
 }
 
 /// One helper: run each new job once until the heap stops.
-fn help(shared: &Shared, index: usize) {
+fn help(shared: &Shared) {
     let mut seen = 0;
     loop {
         let job = {
@@ -219,7 +212,7 @@ fn help(shared: &Shared, index: usize) {
                     // already be gone.
                     seen = state.generation;
                     if state.open
-                        && let Some(job) = state.job
+                        && let Some(job) = state.job.clone()
                     {
                         state.active += 1;
                         break job;
@@ -231,11 +224,12 @@ fn help(shared: &Shared, index: usize) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        abort_on_panic(|| {
-            // SAFETY: both posting paths keep the context alive until this
-            // helper reports completion below.
-            unsafe { (job.work)(job.context, index) }
+        abort_on_panic(|| match &job {
+            // SAFETY: run waits for the active count below before returning.
+            Job::Scoped(call) => unsafe { (call.work)(call.context) },
+            Job::Background(work) => work(),
         });
+        drop(job);
         let mut state = shared.lock();
         state.active -= 1;
         if state.active == 0 {
@@ -336,6 +330,21 @@ impl<T> WorkPool<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_releases_background_captures_before_reuse() {
+        let mut threads = GcThreads::default();
+        for _ in 0..32 {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&calls);
+            let helpers = threads.start_background(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+            });
+            threads.join_background();
+            let calls = Arc::try_unwrap(calls).expect("job released at join");
+            assert!(calls.into_inner() <= helpers);
+        }
+    }
 
     #[test]
     fn scoped_jobs_keep_private_state_on_the_collector() {

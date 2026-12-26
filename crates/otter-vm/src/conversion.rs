@@ -11,6 +11,8 @@
 //! - Register entrypoints used by dense VM dispatch.
 //!
 //! # Invariants
+//! - Ordinary primitive conversion parks the next stage before invoking a method.
+//!   A resumed conversion never calls the same method twice.
 //! - Opcode `ToNumber` uses the same synchronous `ToPrimitive(number)` ladder
 //!   as builtin coercion before committing its destination register.
 //! - `ToString(Symbol)` is an error, while bare `String(symbol)` returns the
@@ -146,13 +148,11 @@ impl Interpreter {
     ///    (default / number) or `toString` (string) for the first
     ///    slot; the other method for the second. If callable, push
     ///    a frame with no arguments. If neither slot returns a
-    ///    primitive, raise `VmError::TypeMismatch` (task 25 will
-    ///    upgrade this to a real `TypeError` Error object).
+    ///    primitive, report a type error.
     ///
-    /// Returns `Ok(true)` when the ladder pushed a frame (the
-    /// dispatch loop must `continue` to the new top frame),
-    /// `Ok(false)` when the ladder finished synchronously and pc
-    /// advanced.
+    /// A synchronous result advances the PC. A staged call keeps the PC
+    /// here and records where to resume. Dispatch checks the activation
+    /// stack after either completion.
     ///
     /// # See also
     /// - <https://tc39.es/ecma262/#sec-toprimitive>
@@ -162,7 +162,7 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         operands: impl crate::executable::OperandSource,
-    ) -> Result<bool, CommittedValueError> {
+    ) -> Result<(), CommittedValueError> {
         let dst = register_operand(operands.first()).map_err(CommittedValueError::Fatal)?;
         let src = register_operand(operands.get(1)).map_err(CommittedValueError::Fatal)?;
         let hint_idx = const_operand(operands.get(2)).map_err(CommittedValueError::Fatal)?;
@@ -196,7 +196,7 @@ impl Interpreter {
                 stack[top_idx]
                     .advance_pc()
                     .map_err(CommittedValueError::Fatal)?;
-                return Ok(false);
+                return Ok(());
             }
             if state.stage == ToPrimitiveStage::SymbolResult {
                 if let Some(cold) = self.frame_cold_mut(&mut stack[top_idx]) {
@@ -224,7 +224,7 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            return Ok(false);
+            return Ok(());
         }
 
         if let Some(converted) = self
@@ -236,7 +236,7 @@ impl Interpreter {
             stack[top_idx]
                 .advance_pc()
                 .map_err(CommittedValueError::Fatal)?;
-            return Ok(false);
+            return Ok(());
         }
 
         // 3. Object operand — start the ladder at SymbolToPrim.
@@ -558,7 +558,7 @@ impl Interpreter {
         obj: Value,
         hint: abstract_ops::ToPrimitiveHint,
         mut stage: ToPrimitiveStage,
-    ) -> Result<bool, CommittedValueError> {
+    ) -> Result<(), CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             let receiver_root = interp.scoped_value(scope, obj);
 
@@ -598,7 +598,6 @@ impl Interpreter {
                                         hint,
                                         ToPrimitiveStage::SymbolResult,
                                         &interp.escape_scoped(callee_root),
-                                        interp.escape_scoped(receiver_root),
                                         args,
                                     )
                                     .map_err(CommittedValueError::JavaScript);
@@ -613,7 +612,12 @@ impl Interpreter {
                             }
                         }
                     }
-                    ToPrimitiveStage::OrdinaryFirst => {
+                    ToPrimitiveStage::OrdinaryFirst | ToPrimitiveStage::OrdinarySecond => {
+                        let next = if stage == ToPrimitiveStage::OrdinaryFirst {
+                            ToPrimitiveStage::OrdinarySecond
+                        } else {
+                            ToPrimitiveStage::Exhausted
+                        };
                         let method = ordinary_method_for(hint, stage);
                         let callee = interp.get_string_for_to_primitive(
                             stack,
@@ -634,9 +638,8 @@ impl Interpreter {
                                     dst,
                                     interp.escape_scoped(receiver_root),
                                     hint,
-                                    ToPrimitiveStage::OrdinarySecond,
+                                    next,
                                     callee,
-                                    interp.escape_scoped(receiver_root),
                                     args,
                                 )
                                 .map_err(CommittedValueError::JavaScript);
@@ -673,76 +676,10 @@ impl Interpreter {
                                 stack[top_idx]
                                     .advance_pc()
                                     .map_err(CommittedValueError::Fatal)?;
-                                return Ok(false);
+                                return Ok(());
                             }
                         }
-                        stage = ToPrimitiveStage::OrdinarySecond;
-                    }
-                    ToPrimitiveStage::OrdinarySecond => {
-                        let method = ordinary_method_for(hint, stage);
-                        let callee = interp.get_string_for_to_primitive(
-                            stack,
-                            context,
-                            &interp.escape_scoped(receiver_root),
-                            method,
-                        )?;
-                        if let Some(callee) = &callee
-                            && interp.is_callable_runtime(callee)
-                        {
-                            let args: SmallVec<[Value; 8]> = SmallVec::new();
-                            // After OrdinarySecond the only spec-legal
-                            // outcomes are: primitive result (resume
-                            // path writes it) or non-primitive →
-                            // throw. Park the stage as `Exhausted` so
-                            // the resume re-entry can't loop back into
-                            // this slot.
-                            return interp
-                                .push_to_primitive_call(
-                                    stack,
-                                    context,
-                                    dst,
-                                    interp.escape_scoped(receiver_root),
-                                    hint,
-                                    ToPrimitiveStage::Exhausted,
-                                    callee,
-                                    interp.escape_scoped(receiver_root),
-                                    args,
-                                )
-                                .map_err(CommittedValueError::JavaScript);
-                        }
-                        // Same prototype-intercept fallback as
-                        // OrdinaryFirst above — runs the second method
-                        // (`toString` for hint=number, `valueOf` for
-                        // hint=string) when the chain has nothing
-                        // callable.
-                        if callee.is_none()
-                            && let Some(o) = interp.escape_scoped(receiver_root).as_object()
-                        {
-                            let no_args: SmallVec<[Value; 8]> = SmallVec::new();
-                            let fn_proto = interp.function_prototype_object().ok();
-                            if let Some(v) = object_prototype_intercept(
-                                &o,
-                                method,
-                                &no_args,
-                                &mut interp.gc_heap,
-                                fn_proto,
-                            )
-                            .map_err(CommittedValueError::JavaScript)?
-                                && abstract_ops::is_primitive(&v)
-                            {
-                                let top_idx = stack.len() - 1;
-                                if let Some(cold) = interp.frame_cold_mut(&mut stack[top_idx]) {
-                                    cold.pending_to_primitive = None;
-                                }
-                                write_register(&mut stack[top_idx], dst, v)
-                                    .map_err(CommittedValueError::Fatal)?;
-                                stack[top_idx]
-                                    .advance_pc()
-                                    .map_err(CommittedValueError::Fatal)?;
-                                return Ok(false);
-                            }
-                        }
-                        stage = ToPrimitiveStage::Exhausted;
+                        stage = next;
                     }
                     ToPrimitiveStage::Exhausted => {
                         // §7.1.1.1 step 6 — the current source operation
@@ -781,9 +718,8 @@ impl Interpreter {
         hint: abstract_ops::ToPrimitiveHint,
         next_stage: ToPrimitiveStage,
         callee: &Value,
-        this_value: Value,
         args: SmallVec<[Value; 8]>,
-    ) -> Result<bool, VmError> {
+    ) -> Result<(), VmError> {
         let top_idx = stack.len() - 1;
         let pc = stack[top_idx].pc;
         self.frame_ensure_cold(&mut stack[top_idx])
@@ -797,7 +733,6 @@ impl Interpreter {
         // pc stays on the Op::ToPrimitive instruction so the
         // dispatcher re-enters the resume path after the called
         // function returns.
-        self.invoke(stack, context, callee, this_value, args, dst)?;
-        Ok(true)
+        self.invoke(stack, context, callee, obj, args, dst)
     }
 }

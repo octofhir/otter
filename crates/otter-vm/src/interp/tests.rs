@@ -6486,7 +6486,7 @@ fn arrow_closure_overrides_call_site_this() {
             },
             Instruction {
                 pc: 1,
-                op: Op::ReturnValue,
+                op: Op::Return,
                 operands: vec![Operand::Register(0)],
             },
         ]

@@ -154,11 +154,7 @@ pub(crate) fn compile_finalizer(
     let completion_restore = match cx.completion_reg {
         Some(creg) if !cx.completion_suppressed => {
             let snapshot = cx.top_mut().alloc_scratch();
-            cx.emit(
-                Op::StoreLocal,
-                [Operand::Register(creg), Operand::Imm32(snapshot as i32)],
-                fin_span,
-            );
+            cx.emit_move(snapshot, creg, fin_span);
             // UpdateEmpty(F, undefined) — an abrupt finalizer exit
             // with no own statement value must surface `undefined`,
             // never the try block's value.
@@ -176,11 +172,7 @@ pub(crate) fn compile_finalizer(
     cx.exit_scope();
     cx.top_mut().completion_suppressed = saved;
     if let Some((creg, snapshot)) = completion_restore {
-        cx.emit(
-            Op::StoreLocal,
-            [Operand::Register(snapshot), Operand::Imm32(creg as i32)],
-            fin_span,
-        );
+        cx.emit_move(creg, snapshot, fin_span);
     }
     result
 }

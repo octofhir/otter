@@ -1,7 +1,7 @@
 //! Opcode handlers for the interpreter.
 //!
 //! # Contents
-//! - [`OpStep`] — where the dispatch loop continues after one opcode.
+//! - [`OpStep`] maps committed results to the next dispatch action.
 //! - [`DispatchFrame`] — scoped access to the executing frame or its stack.
 //! - [`OpRun`] — the activation state an opcode reads: its chunk, stack,
 //!   frame, CodeBlock, floor and source-work meter.
@@ -12,7 +12,8 @@
 //!
 //! # Invariants
 //! - Each handler receives the instruction already fetched by the loop.
-//!   Pure register moves and successful numeric folds never enter a handler.
+//!   Register moves, numeric folds and plain dense reads complete in dispatch.
+//!   LoadElement feedback is recorded there before any fallback.
 //! - The fetch loop in [`super::dispatch`] publishes the frame's PC before
 //!   calling a handler and reloads it after; a handler reads and advances
 //!   the frame's PC exactly as the single-function loop did.
@@ -42,6 +43,24 @@ pub(super) enum OpStep {
     Leave(DispatchOutcome),
 }
 
+impl OpStep {
+    pub(super) fn activation(result: Result<(), CommittedValueError>) -> Result<Self, VmError> {
+        match result {
+            Ok(()) => Ok(Self::Activation),
+            Err(error) => Self::failed(error),
+        }
+    }
+
+    /// Only JavaScript errors enter the catch path. Fatal completions
+    /// leave the activation with their original error and source frames.
+    fn failed(error: CommittedValueError) -> Result<Self, VmError> {
+        match error {
+            CommittedValueError::JavaScript(error) => Err(error),
+            CommittedValueError::Fatal(error) => Ok(Self::Leave(DispatchOutcome::Fatal(error))),
+        }
+    }
+}
+
 /// The activation state an opcode reads, built once per activation run.
 pub(super) struct OpRun<'r, 'c> {
     pub(super) context: &'c ExecutionContext,
@@ -56,7 +75,7 @@ pub(super) struct OpRun<'r, 'c> {
 }
 
 impl Interpreter {
-    /// `Op::ReturnValue`, `Op::Return`.
+    /// `Op::Return`.
     #[inline(never)]
     pub(super) fn op_return_value(
         &mut self,
@@ -263,14 +282,11 @@ impl Interpreter {
         if jit_installed {
             self.record_call_attempt_feedback(function, instr.instruction_pc);
         }
-        (match self.do_call_forward_arguments_exec(run.activation.stack(), context, function, instr)
+        if let Err(error) =
+            self.do_call_forward_arguments_exec(run.activation.stack(), context, function, instr)
         {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
+            return OpStep::failed(error);
+        }
         if jit_installed
             && let Some(target) = self
                 .staged_bytecode_target(run.activation.stack())
@@ -372,12 +388,10 @@ impl Interpreter {
                 }),
             _ => None,
         };
-        match self.do_call_method_value_exec(run.activation.stack(), context, function, instr) {
-            Ok(()) => {}
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+        if let Err(error) =
+            self.do_call_method_value_exec(run.activation.stack(), context, function, instr)
+        {
+            return OpStep::failed(error);
         }
         // Resolved intrinsic shortcuts record their target before forwarding
         // to the receiver. This late observation covers requests that still
@@ -784,12 +798,8 @@ impl Interpreter {
         let awaited_result = self.do_await(run.activation.stack(), context, dst, awaited);
         let result = self.iteration_anchor(anchor);
         self.pop_iteration_anchors_to(anchor);
-        match awaited_result {
-            Ok(()) => {}
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+        if let Err(error) = awaited_result {
+            return OpStep::failed(error);
         }
         if run.activation.stack().is_at_floor(floor) {
             return Ok(OpStep::Leave(DispatchOutcome::Returned(result)));
@@ -852,12 +862,10 @@ impl Interpreter {
                 crate::generator::AsyncGeneratorState::SuspendedYield,
             );
             self.async_generator_complete_step(Some(context), &owner, Ok(yielded), false)?;
-            match self.async_generator_resume_next(run.activation.stack(), Some(context), &owner) {
-                Ok(()) => {}
-                Err(CommittedValueError::JavaScript(error)) => return Err(error),
-                Err(CommittedValueError::Fatal(error)) => {
-                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                }
+            if let Err(error) =
+                self.async_generator_resume_next(run.activation.stack(), Some(context), &owner)
+            {
+                return OpStep::failed(error);
             }
         }
         Ok(OpStep::Leave(DispatchOutcome::Returned(Value::undefined())))
@@ -903,18 +911,11 @@ impl Interpreter {
                 &mut self.gc_heap,
                 crate::generator::AsyncGeneratorState::SuspendedYield,
             );
-            (match self.async_generator_yield_awaited(
-                run.activation.stack(),
-                context,
-                &owner,
-                yielded,
-            ) {
-                Ok(value) => value,
-                Err(CommittedValueError::JavaScript(error)) => return Err(error),
-                Err(CommittedValueError::Fatal(error)) => {
-                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                }
-            });
+            if let Err(error) =
+                self.async_generator_yield_awaited(run.activation.stack(), context, &owner, yielded)
+            {
+                return OpStep::failed(error);
+            }
         }
         Ok(OpStep::Leave(DispatchOutcome::Returned(yielded)))
     }
@@ -953,10 +954,7 @@ impl Interpreter {
             function_id,
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         Ok(OpStep::Leave(DispatchOutcome::Returned(generator)))
     }
@@ -973,14 +971,13 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        (match self.run_to_number_regs(context, run.activation.stack(), top_idx, dst, src) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_to_number_regs(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            src,
+        ))
     }
 
     /// §7.1.1 `ToPrimitive` ladder. Each invocation of
@@ -1014,18 +1011,11 @@ impl Interpreter {
             run.activation.frame_mut().advance_pc()?;
             return Ok(OpStep::Activation);
         }
-        (match self.drive_to_primitive(
+        OpStep::activation(self.drive_to_primitive(
             run.activation.stack(),
             context,
             function.operand_view(instr),
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// §7.4.3 `GetIterator`. Built-in iterables fall
@@ -1041,14 +1031,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let operands = function.operand_view(instr);
-        match self.drive_get_iterator(run.activation.stack(), context, operands) {
-            Ok(()) => {}
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        }
-        Ok(OpStep::Activation)
+        OpStep::activation(self.drive_get_iterator(run.activation.stack(), context, operands))
     }
 
     /// `Op::GetAsyncIterator`.
@@ -1062,15 +1045,13 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        (match self.run_get_async_iterator_regs(context, run.activation.stack(), top_idx, dst, src)
-        {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_get_async_iterator_regs(
+            context,
+            run.activation.stack(),
+            top_idx,
+            dst,
+            src,
+        ))
     }
 
     /// §7.4.5 `IteratorNext`. Built-in iterators step
@@ -1107,10 +1088,7 @@ impl Interpreter {
                 iter_reg,
             ) {
                 Ok(step) => step,
-                Err(CommittedValueError::JavaScript(error)) => return Err(error),
-                Err(CommittedValueError::Fatal(error)) => {
-                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                }
+                Err(error) => return OpStep::failed(error),
             };
             let frame = run.activation.frame_mut();
             write_register(frame, instr.reg(0), value)?;
@@ -1160,10 +1138,7 @@ impl Interpreter {
             false,
         ) {
             Ok(()) => {}
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         }
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -1187,10 +1162,7 @@ impl Interpreter {
             true,
         ) {
             Ok(()) => {}
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         }
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -1213,10 +1185,7 @@ impl Interpreter {
         let outcome =
             match self.async_iterator_return_call(run.activation.stack(), context, iterator) {
                 Ok(value) => value,
-                Err(CommittedValueError::JavaScript(error)) => return Err(error),
-                Err(CommittedValueError::Fatal(error)) => {
-                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                }
+                Err(error) => return OpStep::failed(error),
             };
         let frame = run.activation.frame_mut();
         match outcome {
@@ -1276,7 +1245,7 @@ impl Interpreter {
             instr.instruction_pc as usize,
             crate::property_ic::PropertyIcKind::Load,
         );
-        (match self.run_has_named_property_reg(
+        OpStep::activation(self.run_has_named_property_reg(
             context,
             run.activation.stack(),
             top_idx,
@@ -1284,14 +1253,7 @@ impl Interpreter {
             instr.reg(1),
             key,
             slot,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// A named data hit cannot allocate or change the activation. Commit it
@@ -1348,87 +1310,18 @@ impl Interpreter {
         };
         if match handled {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         } {
             return Ok(OpStep::Activation);
         }
-        (match self.run_load_property_reg(
+        OpStep::activation(self.run_load_property_reg(
             context,
             run.activation.stack(),
             run.top_idx,
             dst,
             obj_reg,
             key,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::LoadElement`.
-    #[inline(never)]
-    pub(super) fn op_load_element(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let function: &CodeBlock = run.function;
-        let function_id: u32 = run.function_id;
-        let jit_installed: bool = run.jit_installed;
-        let (dst, recv_reg, key_reg) = instr.reg3();
-        let frame = run.activation.frame();
-        let (recv, key) = match (
-            read_register(frame, recv_reg),
-            read_register(frame, key_reg),
-        ) {
-            (Ok(recv), Ok(key)) => (recv, key),
-            (Err(error), _) | (_, Err(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        };
-        if jit_installed
-            && let Some(feedback) = function.feedback_recorder_at(instr.instruction_pc as usize)
-        {
-            self.record_element_access_feedback(feedback, instr.op, recv, key);
-        }
-        if recv.as_object().is_some() {
-            // The site's generated shape cache is filled from the shared table.
-            if key.is_string()
-                && let Some(slot) = context.property_feedback_slot(
-                    function_id,
-                    instr.instruction_pc,
-                    crate::property_ic::PropertyIcKind::Load,
-                )
-            {
-                slot.allocate_site_cache();
-            }
-            // Symbol and nonnegative integer keys can bind to a named site.
-            if (key.is_symbol() || key.as_i32().is_some_and(|index| index >= 0))
-                && let Some(value) =
-                    self.keyed_name_load(context, function_id, instr.instruction_pc, recv, key)
-            {
-                let frame = run.activation.frame_mut();
-                write_register(frame, dst, value)?;
-                frame.advance_pc()?;
-                return Ok(OpStep::Activation);
-            }
-        }
-        match self.drive_load_element(run.activation.stack(), context, dst, (recv, key)) {
-            Ok(()) => {}
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        }
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::LoadSuperProperty`.
@@ -1448,21 +1341,14 @@ impl Interpreter {
             .ok_or_else(|| VmError::InvalidOperand)?
             .name();
         let home = read_register(run.activation.frame(), home_reg)?;
-        (match self.run_load_super_property(
+        OpStep::activation(self.run_load_super_property(
             context,
             run.activation.stack(),
             top_idx,
             dst,
             home,
             SuperReadKey::Resolved(VmPropertyKey::String(name)),
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::LoadSuperElement`.
@@ -1477,21 +1363,14 @@ impl Interpreter {
         let (dst, home_reg, key_reg) = instr.reg3();
         let home = read_register(run.activation.frame(), home_reg)?;
         let key_raw = read_register(run.activation.frame(), key_reg)?;
-        (match self.run_load_super_property(
+        OpStep::activation(self.run_load_super_property(
             context,
             run.activation.stack(),
             top_idx,
             dst,
             home,
             SuperReadKey::Computed(key_raw),
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::SetSuperProperty`.
@@ -1513,7 +1392,7 @@ impl Interpreter {
         let home = read_register(run.activation.frame(), home_reg)?;
         let value = read_register(run.activation.frame(), value_reg)?;
         let strict = context.function_is_strict(run.activation.frame().function_id);
-        (match self.run_store_super_property(
+        OpStep::activation(self.run_store_super_property(
             context,
             run.activation.stack(),
             top_idx,
@@ -1521,14 +1400,7 @@ impl Interpreter {
             SuperReadKey::Resolved(VmPropertyKey::String(name)),
             value,
             strict,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::SetSuperElement`.
@@ -1545,7 +1417,7 @@ impl Interpreter {
         let key_raw = read_register(run.activation.frame(), key_reg)?;
         let value = read_register(run.activation.frame(), value_reg)?;
         let strict = context.function_is_strict(run.activation.frame().function_id);
-        (match self.run_store_super_property(
+        OpStep::activation(self.run_store_super_property(
             context,
             run.activation.stack(),
             top_idx,
@@ -1553,14 +1425,7 @@ impl Interpreter {
             SuperReadKey::Computed(key_raw),
             value,
             strict,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// §10.1.9 [[Set]] — accessor setter dispatch follows
@@ -1579,10 +1444,7 @@ impl Interpreter {
         let operands = function.operand_view(instr);
         if match self.drive_store_property(run.activation.stack(), context, operands, false) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         } {
             return Ok(OpStep::Activation);
         }
@@ -1592,7 +1454,7 @@ impl Interpreter {
         let key = context
             .property_atom(name_idx)
             .ok_or_else(|| VmError::InvalidOperand)?;
-        (match self.run_store_property_reg(
+        if let Err(error) = self.run_store_property_reg(
             context,
             run.activation.stack(),
             top_idx,
@@ -1601,12 +1463,8 @@ impl Interpreter {
             src,
             false,
         ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
+            return OpStep::failed(error);
+        }
         Ok(OpStep::Activation)
     }
 
@@ -1624,10 +1482,7 @@ impl Interpreter {
         let operands = function.operand_view(instr);
         if match self.drive_store_property(run.activation.stack(), context, operands, true) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         } {
             return Ok(OpStep::Activation);
         }
@@ -1637,7 +1492,7 @@ impl Interpreter {
         let key = context
             .property_atom(name_idx)
             .ok_or_else(|| VmError::InvalidOperand)?;
-        (match self.run_store_property_reg(
+        OpStep::activation(self.run_store_property_reg(
             context,
             run.activation.stack(),
             top_idx,
@@ -1645,14 +1500,7 @@ impl Interpreter {
             key,
             src,
             true,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// §15.7.1 — `StoreElementStrict` keeps strict PutValue
@@ -1704,13 +1552,10 @@ impl Interpreter {
                     // A keyed store miss may collect while trying to add a slot.
                     (receiver, key, value) = read_operands(run.activation.frame())?;
                 }
-                Err(CommittedValueError::JavaScript(error)) => return Err(error),
-                Err(CommittedValueError::Fatal(error)) => {
-                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                }
+                Err(error) => return OpStep::failed(error),
             }
         }
-        (match self.store_element_values(
+        if let Err(error) = self.store_element_values(
             run.activation.stack(),
             context,
             function_id,
@@ -1719,12 +1564,8 @@ impl Interpreter {
             value,
             strict,
         ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
+            return OpStep::failed(error);
+        }
         // The synchronous helper completed the full effect (or
         // threw), so publish exactly one resume increment.
         run.activation.frame_mut().advance_pc()?;
@@ -1750,10 +1591,7 @@ impl Interpreter {
             rhs,
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
@@ -1782,10 +1620,7 @@ impl Interpreter {
             rhs,
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
@@ -1805,10 +1640,7 @@ impl Interpreter {
         let operands = function.operand_view(instr);
         if match self.drive_delete_property_proxy(run.activation.stack(), context, operands) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         } {
             return Ok(OpStep::Activation);
         }
@@ -1835,10 +1667,7 @@ impl Interpreter {
                 key.name() != "then",
             ) {
                 Ok(value) => value,
-                Err(CommittedValueError::JavaScript(error)) => return Err(error),
-                Err(CommittedValueError::Fatal(error)) => {
-                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                }
+                Err(error) => return OpStep::failed(error),
             });
         }
         let frame = run.activation.frame_mut();
@@ -1859,10 +1688,7 @@ impl Interpreter {
         let operands = function.operand_view(instr);
         if match self.drive_delete_element_proxy(run.activation.stack(), context, operands) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         } {
             return Ok(OpStep::Activation);
         }
@@ -1885,13 +1711,10 @@ impl Interpreter {
                 !symbol_like,
             ) {
                 Ok(value) => value,
-                Err(CommittedValueError::JavaScript(error)) => return Err(error),
-                Err(CommittedValueError::Fatal(error)) => {
-                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                }
+                Err(error) => return OpStep::failed(error),
             });
         }
-        (match self.run_delete_element_regs(
+        OpStep::activation(self.run_delete_element_regs(
             context,
             run.activation.stack(),
             top_idx,
@@ -1899,14 +1722,7 @@ impl Interpreter {
             obj_reg,
             idx_reg,
             strict,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// §28.2.4.1 / .2 Proxy.[[GetPrototypeOf]] /
@@ -1931,10 +1747,7 @@ impl Interpreter {
             Value::undefined(),
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
@@ -1962,10 +1775,7 @@ impl Interpreter {
             prototype,
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -2005,10 +1815,7 @@ impl Interpreter {
             .transpose()?;
         let value = match self.read_frame_arguments(context, run.activation.stack(), top_idx, key) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         write_register(run.activation.frame_mut(), dst, value)?;
         run.activation.frame_mut().advance_pc()?;
@@ -2066,37 +1873,6 @@ impl Interpreter {
         Ok(OpStep::Activation)
     }
 
-    /// `Op::LoadLength`.
-    #[inline(never)]
-    pub(super) fn op_load_length(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let dst = instr.reg(0);
-        let src = instr.reg(1);
-        let source = read_register(run.activation.frame(), src)?;
-        let result = match self.scalar_value(
-            run.activation.stack(),
-            context,
-            crate::ScalarValueOp::LoadLength,
-            source,
-            Value::undefined(),
-            Value::undefined(),
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        };
-        let frame = run.activation.frame_mut();
-        write_register(frame, dst, result)?;
-        frame.advance_pc()?;
-        Ok(OpStep::Activation)
-    }
-
     /// `Op::LogicalNot`.
     #[inline(never)]
     pub(super) fn op_logical_not(
@@ -2110,35 +1886,6 @@ impl Interpreter {
         let truthy = read_register(frame, src)?.to_boolean(&self.gc_heap);
         write_register(frame, dst, Value::boolean(!truthy))?;
         frame.advance_pc()?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::ToBoolean`.
-    #[inline(never)]
-    pub(super) fn op_to_boolean(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let dst = instr.reg(0);
-        let src = instr.reg(1);
-        let frame = run.activation.frame_mut();
-        let truthy = read_register(frame, src)?.to_boolean(&self.gc_heap);
-        write_register(frame, dst, Value::boolean(truthy))?;
-        frame.advance_pc()?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::GetStringIndex`.
-    #[inline(never)]
-    pub(super) fn op_get_string_index(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let (dst, recv, idx) = instr.reg3();
-        let frame = run.activation.frame_mut();
-        self.run_get_string_index_regs(frame, dst, recv, idx)?;
         Ok(OpStep::Activation)
     }
 
@@ -2162,10 +1909,7 @@ impl Interpreter {
             Value::undefined(),
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
@@ -2231,10 +1975,7 @@ impl Interpreter {
             new_target,
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
@@ -2533,21 +2274,14 @@ impl Interpreter {
         let dst = instr.reg(0);
         let kind_idx = instr.const_word(1);
         let msg_reg = instr.reg(2);
-        (match self.run_new_error_regs(
+        OpStep::activation(self.run_new_error_regs(
             context,
             run.activation.stack(),
             top_idx,
             dst,
             kind_idx,
             msg_reg,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::LoadGlobalThis`.
@@ -2574,20 +2308,13 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
-        (match self.run_load_global_or_throw_reg(
+        OpStep::activation(self.run_load_global_or_throw_reg(
             context,
             run.activation.stack(),
             top_idx,
             dst,
             name_idx,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::LoadGlobalOrUndefined`.
@@ -2601,20 +2328,13 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
-        (match self.run_load_global_or_undefined_reg(
+        OpStep::activation(self.run_load_global_or_undefined_reg(
             context,
             run.activation.stack(),
             top_idx,
             dst,
             name_idx,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::DeclareGlobalVar`.
@@ -2755,10 +2475,7 @@ impl Interpreter {
             missing,
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         let frame = run.activation.frame_mut();
         write_register(frame, dst, value)?;
@@ -2789,10 +2506,7 @@ impl Interpreter {
             value,
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         });
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -2869,10 +2583,7 @@ impl Interpreter {
             value,
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         });
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -2977,21 +2688,14 @@ impl Interpreter {
         let value_reg = instr.reg(0);
         let name_idx = instr.const_word(1);
         let strict = function.imm32(instr, 2).unwrap_or(0) != 0;
-        (match self.run_store_global_binding_reg(
+        OpStep::activation(self.run_store_global_binding_reg(
             context,
             run.activation.stack(),
             top_idx,
             value_reg,
             name_idx,
             strict,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::InitGlobalLex`.
@@ -3047,10 +2751,7 @@ impl Interpreter {
             value_reg,
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         });
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -3092,21 +2793,14 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let top_idx: usize = run.top_idx;
         let (dst, obj_reg, key_reg) = instr.reg3();
-        (match self.run_private_get_reg(
+        OpStep::activation(self.run_private_get_reg(
             context,
             run.activation.stack(),
             top_idx,
             dst,
             obj_reg,
             key_reg,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// §7.3.32 PrivateSet — brand check, private methods
@@ -3121,21 +2815,14 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let top_idx: usize = run.top_idx;
         let (obj_reg, key_reg, value_reg) = instr.reg3();
-        (match self.run_private_set_reg(
+        OpStep::activation(self.run_private_set_reg(
             context,
             run.activation.stack(),
             top_idx,
             obj_reg,
             key_reg,
             value_reg,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// §7.1.3 ToNumeric: Number / BigInt pass through, an
@@ -3158,10 +2845,7 @@ impl Interpreter {
             match crate::coerce::to_numeric_or_throw(self, run.activation.stack(), context, &value)
             {
                 Ok(value) => value,
-                Err(CommittedValueError::JavaScript(error)) => return Err(error),
-                Err(CommittedValueError::Fatal(error)) => {
-                    return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                }
+                Err(error) => return OpStep::failed(error),
             }
         };
         let frame = run.activation.frame_mut();
@@ -3193,10 +2877,7 @@ impl Interpreter {
             Value::undefined(),
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
@@ -3226,10 +2907,7 @@ impl Interpreter {
             Value::undefined(),
         ) {
             Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         };
         let frame = run.activation.frame_mut();
         write_register(frame, dst, result)?;
@@ -3252,20 +2930,13 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let obj_reg = instr.reg(0);
         let brand_reg = instr.reg(1);
-        (match self.run_private_brand_check_reg(
+        OpStep::activation(self.run_private_brand_check_reg(
             context,
             run.activation.stack(),
             top_idx,
             obj_reg,
             brand_reg,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// §13.4.2 UpdateExpression numeric step — ToNumeric
@@ -3287,14 +2958,14 @@ impl Interpreter {
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let delta = function.imm32(instr, 2).unwrap_or(1);
-        (match self.run_increment_regs(&mut run.activation, context, dst, src, delta, feedback) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_increment_regs(
+            &mut run.activation,
+            context,
+            dst,
+            src,
+            delta,
+            feedback,
+        ))
     }
 
     /// `Op::ValidateGlobalDecl`.
@@ -3324,20 +2995,13 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let name_idx = instr.const_word(0);
         let value_reg = instr.reg(1);
-        (match self.run_define_global_var_reg(
+        OpStep::activation(self.run_define_global_var_reg(
             context,
             run.activation.stack(),
             top_idx,
             name_idx,
             value_reg,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::ImportNamespace`.
@@ -3511,10 +3175,7 @@ impl Interpreter {
             iterable_reg,
         ) {
             Ok(()) => {}
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
+            Err(error) => return OpStep::failed(error),
         }
         run.activation.frame_mut().advance_pc()?;
         Ok(OpStep::Activation)
@@ -3589,22 +3250,9 @@ impl Interpreter {
         let dst = instr.reg(0);
         let name_idx = instr.const_word(1);
         let frame = run.activation.frame_mut();
-        self.run_symbol_load_reg(context, frame, dst, name_idx)?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::TemporalLoad`.
-    #[inline(never)]
-    pub(super) fn op_temporal_load(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let dst = instr.reg(0);
-        let name_idx = instr.const_word(1);
-        let frame = run.activation.frame_mut();
-        self.run_temporal_load_reg(context, frame, dst, name_idx)?;
+        let value = self.symbol_load(context, name_idx)?;
+        write_register(frame, dst, value)?;
+        frame.advance_pc()?;
         Ok(OpStep::Activation)
     }
 
@@ -3620,20 +3268,13 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let name_idx = const_operand(function.operand(instr, 1))?;
-        (match self.run_global_binding_exists_reg(
+        OpStep::activation(self.run_global_binding_exists_reg(
             context,
             run.activation.stack(),
             top_idx,
             dst,
             name_idx,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::StoreGlobalChecked`.
@@ -3649,21 +3290,14 @@ impl Interpreter {
         let value_reg = instr.reg(0);
         let name_idx = const_operand(function.operand(instr, 1))?;
         let exists_reg = instr.reg(2);
-        (match self.run_store_global_checked_reg(
+        OpStep::activation(self.run_store_global_checked_reg(
             context,
             run.activation.stack(),
             top_idx,
             value_reg,
             name_idx,
             exists_reg,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::Jump`.
@@ -3828,14 +3462,7 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_add_regs(&mut run.activation, context, dst, lhs, rhs, feedback) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_add_regs(&mut run.activation, context, dst, lhs, rhs, feedback))
     }
 
     /// `Op::AddImm`.
@@ -3854,14 +3481,7 @@ impl Interpreter {
         };
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        (match self.run_add_imm(&mut run.activation, context, dst, lhs, imm, feedback) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_add_imm(&mut run.activation, context, dst, lhs, imm, feedback))
     }
 
     /// `Op::SubImm`.
@@ -3880,7 +3500,7 @@ impl Interpreter {
         };
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        (match self.run_numeric_imm(
+        OpStep::activation(self.run_numeric_imm(
             &mut run.activation,
             context,
             dst,
@@ -3889,14 +3509,7 @@ impl Interpreter {
             number::sub,
             bigint::ops::sub,
             feedback,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::BitwiseAndImm`.
@@ -3915,7 +3528,7 @@ impl Interpreter {
         };
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        (match self.run_numeric_imm(
+        OpStep::activation(self.run_numeric_imm(
             &mut run.activation,
             context,
             dst,
@@ -3924,14 +3537,7 @@ impl Interpreter {
             number::bitwise_and,
             bigint::ops::bitwise_and,
             feedback,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::LessThanImm`.
@@ -3950,14 +3556,14 @@ impl Interpreter {
         };
         let (dst, lhs) = (instr.reg(0), instr.reg(1));
         let imm = instr.imm(2);
-        (match self.run_less_than_imm(&mut run.activation, context, dst, lhs, imm, feedback) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_less_than_imm(
+            &mut run.activation,
+            context,
+            dst,
+            lhs,
+            imm,
+            feedback,
+        ))
     }
 
     /// `Op::EqualImm`.
@@ -4017,20 +3623,13 @@ impl Interpreter {
         let operation = otter_bytecode::scalar_semantics::numeric_binary_semantics(op)
             .expect("numeric dispatch group has shared semantics")
             .operation;
-        (match self.run_numeric_binary_regs(
+        OpStep::activation(self.run_numeric_binary_regs(
             &mut run.activation,
             context,
             [dst, lhs, rhs],
             operation,
             feedback,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::BitwiseAnd`.
@@ -4048,7 +3647,7 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_numeric_regs(
+        OpStep::activation(self.run_numeric_regs(
             &mut run.activation,
             context,
             dst,
@@ -4057,14 +3656,7 @@ impl Interpreter {
             number::bitwise_and,
             bigint::ops::bitwise_and,
             feedback,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::BitwiseOr`.
@@ -4082,7 +3674,7 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_numeric_regs(
+        OpStep::activation(self.run_numeric_regs(
             &mut run.activation,
             context,
             dst,
@@ -4091,14 +3683,7 @@ impl Interpreter {
             number::bitwise_or,
             bigint::ops::bitwise_or,
             feedback,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::BitwiseXor`.
@@ -4116,7 +3701,7 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_numeric_regs(
+        OpStep::activation(self.run_numeric_regs(
             &mut run.activation,
             context,
             dst,
@@ -4125,14 +3710,7 @@ impl Interpreter {
             number::bitwise_xor,
             bigint::ops::bitwise_xor,
             feedback,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::Shl`.
@@ -4150,7 +3728,7 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_numeric_regs(
+        OpStep::activation(self.run_numeric_regs(
             &mut run.activation,
             context,
             dst,
@@ -4159,14 +3737,7 @@ impl Interpreter {
             number::shl,
             bigint::ops::shl,
             feedback,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::Shr`.
@@ -4184,7 +3755,7 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_numeric_regs(
+        OpStep::activation(self.run_numeric_regs(
             &mut run.activation,
             context,
             dst,
@@ -4193,14 +3764,7 @@ impl Interpreter {
             number::shr_arith,
             bigint::ops::shr,
             feedback,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::LessThan`, `Op::LessEq`, `Op::GreaterThan`, `Op::GreaterEq`.
@@ -4219,14 +3783,15 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_compare_regs(&mut run.activation, context, dst, lhs, rhs, op, feedback) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_compare_regs(
+            &mut run.activation,
+            context,
+            dst,
+            lhs,
+            rhs,
+            op,
+            feedback,
+        ))
     }
 
     /// `Op::Ushr`.
@@ -4244,14 +3809,14 @@ impl Interpreter {
             None
         };
         let (dst, lhs, rhs) = instr.reg3();
-        (match self.run_ushr_regs(&mut run.activation, context, dst, lhs, rhs, feedback) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_ushr_regs(
+            &mut run.activation,
+            context,
+            dst,
+            lhs,
+            rhs,
+            feedback,
+        ))
     }
 
     /// `Op::Neg`.
@@ -4270,14 +3835,7 @@ impl Interpreter {
         };
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        (match self.run_neg_regs(&mut run.activation, context, dst, src, feedback) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_neg_regs(&mut run.activation, context, dst, src, feedback))
     }
 
     /// `Op::BitwiseNot`.
@@ -4290,14 +3848,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let dst = instr.reg(0);
         let src = instr.reg(1);
-        (match self.run_bitwise_not_regs(&mut run.activation, context, dst, src) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_bitwise_not_regs(&mut run.activation, context, dst, src))
     }
 
     /// `Op::Equal`, `Op::NotEqual`, `Op::LooseEqual`, `Op::LooseNotEqual`, `Op::SameValue`.
@@ -4389,37 +3940,6 @@ impl Interpreter {
         Ok(OpStep::Activation)
     }
 
-    /// `Op::ArrayLength`.
-    #[inline(never)]
-    pub(super) fn op_array_length(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let dst = instr.reg(0);
-        let src = instr.reg(1);
-        let source = read_register(run.activation.frame(), src)?;
-        let result = match self.scalar_value(
-            run.activation.stack(),
-            context,
-            crate::ScalarValueOp::ArrayLength,
-            source,
-            Value::undefined(),
-            Value::undefined(),
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        };
-        let frame = run.activation.frame_mut();
-        write_register(frame, dst, result)?;
-        frame.advance_pc()?;
-        Ok(OpStep::Activation)
-    }
-
     /// `Op::IsEvalIntrinsic`.
     #[inline(never)]
     pub(super) fn op_is_eval_intrinsic(
@@ -4502,14 +4022,7 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let operands = function.operand_view(instr);
-        (match self.run_for_in_keys_operands(context, run.activation.stack(), operands) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_for_in_keys_operands(context, run.activation.stack(), operands))
     }
 
     /// `Op::CopyDataProperties`.
@@ -4522,14 +4035,11 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let operands = function.operand_view(instr);
-        (match self.run_copy_data_properties_operands(context, run.activation.stack(), operands) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_copy_data_properties_operands(
+            context,
+            run.activation.stack(),
+            operands,
+        ))
     }
 
     /// `Op::StarReexport`.
@@ -4542,14 +4052,11 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let operands = function.operand_view(instr);
-        (match self.run_star_reexport_operands(context, run.activation.stack(), operands) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_star_reexport_operands(
+            context,
+            run.activation.stack(),
+            operands,
+        ))
     }
 
     /// `Op::DefineOwnProperty`.
@@ -4562,14 +4069,11 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let operands = function.operand_view(instr);
-        (match self.run_define_own_property_operands(context, run.activation.stack(), operands) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_define_own_property_operands(
+            context,
+            run.activation.stack(),
+            operands,
+        ))
     }
 
     /// `Op::DefineMember`.
@@ -4586,7 +4090,7 @@ impl Interpreter {
             .imm32(instr, 3)
             .and_then(otter_bytecode::MemberDefinition::from_imm32)
             .ok_or(VmError::InvalidOperand)?;
-        (match self.run_define_member_regs(
+        OpStep::activation(self.run_define_member_regs(
             context,
             run.activation.stack(),
             top_idx,
@@ -4594,14 +4098,7 @@ impl Interpreter {
             instr.reg(1),
             instr.reg(2),
             definition,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::PromiseNew`.
@@ -4628,14 +4125,11 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let operands = function.operand_view(instr);
-        match self.run_promise_call_operands(context, run.activation.stack(), operands) {
-            Ok(()) => {}
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        }
-        Ok(OpStep::Activation)
+        OpStep::activation(self.run_promise_call_operands(
+            context,
+            run.activation.stack(),
+            operands,
+        ))
     }
 
     /// `Op::ImportNamespaceDynamic`.
@@ -4649,19 +4143,12 @@ impl Interpreter {
         let function: &CodeBlock = run.function;
         let top_idx: usize = run.top_idx;
         let operands = function.operand_view(instr);
-        (match self.run_import_namespace_dynamic_operands(
+        OpStep::activation(self.run_import_namespace_dynamic_operands(
             context,
             run.activation.stack(),
             top_idx,
             operands,
-        ) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        ))
     }
 
     /// `Op::BindFunction`.
@@ -4674,13 +4161,6 @@ impl Interpreter {
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let operands = function.operand_view(instr);
-        (match self.drive_bind_function(run.activation.stack(), context, operands) {
-            Ok(value) => value,
-            Err(CommittedValueError::JavaScript(error)) => return Err(error),
-            Err(CommittedValueError::Fatal(error)) => {
-                return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-            }
-        });
-        Ok(OpStep::Activation)
+        OpStep::activation(self.drive_bind_function(run.activation.stack(), context, operands))
     }
 }

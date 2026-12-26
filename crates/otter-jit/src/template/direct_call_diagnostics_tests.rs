@@ -58,7 +58,7 @@ fn view(method: bool) -> JitCompileSnapshot {
         4,
         vec![
             JitTestInstruction::new(op, CALL_PC, CALL_BYTE_PC, operands),
-            JitTestInstruction::new(Op::ReturnValue, 1, 32, vec![Operand::Register(0)]),
+            JitTestInstruction::new(Op::Return, 1, 32, vec![Operand::Register(0)]),
         ],
     );
     // A syntactic method guard needs the cage base; no emitted code is run.
@@ -474,7 +474,7 @@ fn spread_constructor_refusals_preserve_super_and_derived_semantics() {
                         Operand::Register(2),
                     ],
                 ),
-                JitTestInstruction::new(Op::ReturnValue, 1, 32, vec![Operand::Register(0)]),
+                JitTestInstruction::new(Op::Return, 1, 32, vec![Operand::Register(0)]),
             ],
         );
         let mut target = target(11, 91, NativeFrameKind::Baseline);
@@ -533,7 +533,7 @@ fn constructor_known_linkage_uses_constructor_plans_and_exact_semantics() {
                         Operand::Register(2),
                     ],
                 ),
-                JitTestInstruction::new(Op::ReturnValue, 1, 32, vec![Operand::Register(0)]),
+                JitTestInstruction::new(Op::Return, 1, 32, vec![Operand::Register(0)]),
             ],
         );
         let mut target = target(11, 91, NativeFrameKind::Baseline);

@@ -42,12 +42,12 @@ fn view(calls: bool) -> JitCompileSnapshot {
                     Operand::ConstIndex(0),
                 ],
             ),
-            JitTestInstruction::new(Op::ReturnValue, 2, 24, vec![Operand::Register(2)]),
+            JitTestInstruction::new(Op::Return, 2, 24, vec![Operand::Register(2)]),
         ]
     } else {
         vec![
             JitTestInstruction::new(Op::LoadUndefined, 0, 0, vec![Operand::Register(0)]),
-            JitTestInstruction::new(Op::ReturnValue, 1, 4, vec![Operand::Register(0)]),
+            JitTestInstruction::new(Op::Return, 1, 4, vec![Operand::Register(0)]),
         ]
     };
     JitCompileSnapshot::without_feedback(7, 0, 8, instructions)

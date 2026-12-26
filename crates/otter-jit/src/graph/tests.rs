@@ -285,7 +285,7 @@ fn load_hole_keeps_the_internal_sentinel_without_a_generic_operation() {
         1,
         vec![
             (Op::LoadHole, vec![Operand::Register(0)]),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ],
     );
     assert_eq!(returned(run(&view, &[]).0), tag::VALUE_HOLE);
@@ -341,7 +341,7 @@ fn captured_splices_report_exact_nested_source_owners_and_budget_bytes() {
                     Operand::ConstIndex(0),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
+            (Op::Return, vec![Operand::Register(1)]),
         ],
     );
     give_id(&mut middle, 92);
@@ -360,7 +360,7 @@ fn captured_splices_report_exact_nested_source_owners_and_budget_bytes() {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ],
     );
     offer(&mut root, middle.clone());
@@ -430,7 +430,7 @@ fn int32_add_returns_boxed_sum() {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ],
     );
     seed(&mut view, &[0], ARITH_INT32);
@@ -464,7 +464,7 @@ fn float64_mul_boxes_canonically() {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ],
     );
     seed(&mut view, &[0], ARITH_INT32 | ARITH_FLOAT64);
@@ -527,7 +527,7 @@ fn sum_loop() -> JitCompileSnapshot {
                 ],
             ),
             (Op::Jump, vec![Operand::Imm32(-5)]),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
+            (Op::Return, vec![Operand::Register(1)]),
         ],
     );
     seed(&mut view, &[2, 4, 5], ARITH_INT32);
@@ -555,7 +555,7 @@ fn affine_loops_charge_every_iteration_and_exit_at_scalar_overflow() {
                 ),
                 (Op::AddImm, vec![Register(0), Register(0), Imm32(step)]),
                 (Op::Jump, vec![Imm32(-5)]),
-                (Op::ReturnValue, vec![Register(2)]),
+                (Op::Return, vec![Register(2)]),
             ],
         );
         seed(&mut view, &[0, 2, 3], ARITH_INT32);
@@ -619,8 +619,8 @@ fn a_sign_bit_branch_preserves_the_masked_value_on_its_taken_edge() {
             (Op::LoadInt32, vec![Register(2), Imm32(0)]),
             (Op::Equal, vec![Register(3), Register(1), Register(2)]),
             (Op::JumpIfTrue, vec![Imm32(1), Register(3)]),
-            (Op::ReturnValue, vec![Register(1)]),
-            (Op::ReturnValue, vec![Register(0)]),
+            (Op::Return, vec![Register(1)]),
+            (Op::Return, vec![Register(0)]),
         ],
     );
     seed(&mut view, &[0, 2], ARITH_INT32);
@@ -648,9 +648,9 @@ fn branches_merge_through_phis() {
                 Op::JumpIfFalse,
                 vec![Operand::Imm32(2), Operand::Register(3)],
             ),
-            (Op::LoadLocal, vec![Operand::Register(2), Operand::Imm32(0)]),
+            (Op::Move, vec![Operand::Register(2), Operand::Register(0)]),
             (Op::Jump, vec![Operand::Imm32(1)]),
-            (Op::LoadLocal, vec![Operand::Register(2), Operand::Imm32(1)]),
+            (Op::Move, vec![Operand::Register(2), Operand::Register(1)]),
             (
                 Op::AddImm,
                 vec![
@@ -659,7 +659,7 @@ fn branches_merge_through_phis() {
                     Operand::Imm32(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ],
     );
     seed(&mut view, &[0, 5], ARITH_INT32);
@@ -704,7 +704,7 @@ fn int32_overflow_deopts_before_the_add() {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ],
     );
     seed(&mut view, &[0], ARITH_INT32);
@@ -797,7 +797,7 @@ fn nested_loops() -> JitCompileSnapshot {
                 ],
             ),
             (Op::Jump, vec![Operand::Imm32(-10)]),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ],
     );
     seed(&mut view, &[2, 5, 7, 8, 10], ARITH_INT32);

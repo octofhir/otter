@@ -115,7 +115,7 @@ impl BindingInfo {
 /// Where a binding lives in the running frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BindingStorage {
-    /// Plain register. Read with `LoadLocal`, written with `StoreLocal`.
+    /// Plain frame register.
     Register { reg: u16 },
     /// Slot `slot` of the owning scope's context, held in `ctx`.
     Slot { ctx: CtxReg, slot: u16 },
@@ -512,11 +512,7 @@ impl FunctionContext {
         span: (u32, u32),
     ) {
         match storage {
-            BindingStorage::Register { reg } => self.emit(
-                Op::LoadLocal,
-                [Operand::Register(dst), Operand::Imm32(reg as i32)],
-                span,
-            ),
+            BindingStorage::Register { reg } => self.emit_move(dst, reg, span),
             BindingStorage::Slot { ctx, slot } => self.emit_ctx(
                 Op::LoadContextSlot,
                 [
@@ -565,15 +561,7 @@ impl FunctionContext {
         span: (u32, u32),
     ) {
         match storage {
-            BindingStorage::Register { reg } => {
-                if src != reg {
-                    self.emit(
-                        Op::StoreLocal,
-                        [Operand::Register(src), Operand::Imm32(reg as i32)],
-                        span,
-                    );
-                }
-            }
+            BindingStorage::Register { reg } => self.emit_move(reg, src, span),
             BindingStorage::Slot { ctx, slot } => self.emit_ctx(
                 Op::StoreContextSlot,
                 [

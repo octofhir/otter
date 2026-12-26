@@ -71,7 +71,7 @@ fn fixture(closure: bool, shadow: bool) -> (Interpreter, ExecutionContext, u32) 
             reg(2),
         ],
     );
-    main.push(Op::ReturnValue, &[reg(3)]);
+    main.push(Op::Return, &[reg(3)]);
     let mut leaf = FunctionCodeBuilder::new();
     leaf.push(Op::LoadGlobalOrThrow, &[reg(0), Operand::ConstIndex(2)]);
     leaf.push(Op::Call, &[reg(1), reg(0), Operand::ConstIndex(0)]);
@@ -79,7 +79,7 @@ fn fixture(closure: bool, shadow: bool) -> (Interpreter, ExecutionContext, u32) 
     leaf.push(Op::Throw, &[reg(1)]);
     let mut replacement = FunctionCodeBuilder::new();
     replacement.push(Op::LoadInt32, &[reg(0), Operand::Imm32(42)]);
-    replacement.push(Op::ReturnValue, &[reg(0)]);
+    replacement.push(Op::Return, &[reg(0)]);
     module.functions = vec![
         Function {
             id: 0,

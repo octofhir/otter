@@ -44,7 +44,7 @@ fn fixture_module() -> BytecodeModule {
             Operand::Register(1),
         ],
     );
-    load.push(Op::ReturnValue, &[Operand::Register(2)]);
+    load.push(Op::Return, &[Operand::Register(2)]);
 
     let mut sum = FunctionCodeBuilder::new();
     sum.push(Op::LoadInt32, &[Operand::Register(2), Operand::Imm32(0)]);
@@ -84,7 +84,7 @@ fn fixture_module() -> BytecodeModule {
         ],
     );
     sum.push(Op::Jump, &[Operand::Imm32(-6)]);
-    sum.push(Op::ReturnValue, &[Operand::Register(3)]);
+    sum.push(Op::Return, &[Operand::Register(3)]);
 
     let mut float_sum = FunctionCodeBuilder::new();
     float_sum.push(Op::LoadInt32, &[Operand::Register(2), Operand::Imm32(0)]);
@@ -127,7 +127,7 @@ fn fixture_module() -> BytecodeModule {
         ],
     );
     float_sum.push(Op::Jump, &[Operand::Imm32(-6)]);
-    float_sum.push(Op::ReturnValue, &[Operand::Register(3)]);
+    float_sum.push(Op::Return, &[Operand::Register(3)]);
 
     let mut many = FunctionCodeBuilder::new();
     many.push(Op::LoadInt32, &[Operand::Register(5), Operand::Imm32(0)]);
@@ -169,7 +169,7 @@ fn fixture_module() -> BytecodeModule {
         ],
     );
     many.push(Op::Jump, &[Operand::Imm32(-12)]);
-    many.push(Op::ReturnValue, &[Operand::Register(6)]);
+    many.push(Op::Return, &[Operand::Register(6)]);
 
     BytecodeModule {
         module: "optimizing-load-element.js".to_string(),

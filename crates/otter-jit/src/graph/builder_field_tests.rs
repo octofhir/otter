@@ -114,7 +114,7 @@ fn own_fields_keep_the_bank_in_a_single_access_and_barrier_the_receiver() {
                 3,
                 vec![
                     JitTestInstruction::new(op, 0, 0, operands),
-                    JitTestInstruction::new(Op::ReturnValue, 1, 4, vec![Operand::Register(2)]),
+                    JitTestInstruction::new(Op::Return, 1, 4, vec![Operand::Register(2)]),
                 ],
             );
             view.property_programs.insert(
@@ -442,7 +442,7 @@ fn prior_receiver_proofs_select_own_banks_and_preserve_uncovered_shape_checks() 
             vec![
                 load_instruction(0, 1),
                 load_instruction(1, 2),
-                JitTestInstruction::new(Op::ReturnValue, 2, 8, vec![Operand::Register(2)]),
+                JitTestInstruction::new(Op::Return, 2, 8, vec![Operand::Register(2)]),
             ],
         );
         let mut anchors = vec![load_program(128, FieldLocation::inline(0), false)];
@@ -508,7 +508,7 @@ fn selected_named_programs_remove_only_exact_receiver_guards() {
         instructions.extend([
             load_instruction(second, 2),
             JitTestInstruction::new(
-                Op::ReturnValue,
+                Op::Return,
                 second + 1,
                 (second + 1) * 4,
                 vec![Operand::Register(2)],
@@ -569,7 +569,7 @@ fn inlined_named_selection_uses_its_source_bank_and_full_eager_chain() {
             Operand::ConstIndex(0),
         ],
     );
-    bytes.push(Op::ReturnValue, &[Operand::Register(1)]);
+    bytes.push(Op::Return, &[Operand::Register(1)]);
     let mut entry = FunctionCodeBuilder::new();
     entry.push(Op::ReturnUndefined, &[]);
     let context = ExecutionContext::from_module(
@@ -632,7 +632,7 @@ fn inlined_named_selection_uses_its_source_bank_and_full_eager_chain() {
                     Operand::Register(0),
                 ],
             ),
-            JitTestInstruction::new(Op::ReturnValue, 2, 8, vec![Operand::Register(3)]),
+            JitTestInstruction::new(Op::Return, 2, 8, vec![Operand::Register(3)]),
         ],
     );
     assert_eq!(caller.instructions[0].byte_pc, body_pc);
@@ -729,7 +729,7 @@ fn array_expando_fields_use_tagged_storage_while_eager_state_keeps_array() {
                         0,
                         operands,
                     ),
-                    JitTestInstruction::new(Op::ReturnValue, 1, 4, vec![Operand::Register(2)]),
+                    JitTestInstruction::new(Op::Return, 1, 4, vec![Operand::Register(2)]),
                 ],
             );
             view.array_layout = otter_vm::jit::JitArrayLayout::current();
@@ -852,7 +852,7 @@ fn complete_shape_lookup_survives_old_shape_bails_but_backs_off_its_own_miss() {
                         Operand::ConstIndex(0),
                     ],
                 ),
-                JitTestInstruction::new(Op::ReturnValue, 1, 4, vec![Operand::Register(1)]),
+                JitTestInstruction::new(Op::Return, 1, 4, vec![Operand::Register(1)]),
             ],
         );
         view.property_accesses.insert(
@@ -912,7 +912,7 @@ fn number_field_bounds_select_raw_int32_double_and_mixed_reads() {
             3,
             vec![
                 load_instruction(0, 2),
-                JitTestInstruction::new(Op::ReturnValue, 1, 4, vec![Operand::Register(2)]),
+                JitTestInstruction::new(Op::Return, 1, 4, vec![Operand::Register(2)]),
             ],
         );
         view.property_programs
@@ -997,7 +997,7 @@ fn selected_inline_append_keeps_numeric_source_and_recovery() {
                         Operand::Register(2),
                     ],
                 ),
-                JitTestInstruction::new(Op::ReturnValue, 3, 12, vec![Operand::Register(1)]),
+                JitTestInstruction::new(Op::Return, 3, 12, vec![Operand::Register(1)]),
             ],
         );
         if numeric {

@@ -55,7 +55,7 @@ fn number_source(vm: &mut Interpreter, name: &str, number: f64) -> ExecutionCont
         Op::LoadNumber,
         &[Operand::Register(0), Operand::ConstIndex(0)],
     );
-    code.push(Op::ReturnValue, &[Operand::Register(0)]);
+    code.push(Op::Return, &[Operand::Register(0)]);
     module.functions[0].code = code.finish();
     vm.link_module(module, crate::source_registry::SourceRegistry::default())
         .expect("actual verifier-valid source")
@@ -860,7 +860,7 @@ fn generator_source(vm: &mut Interpreter, asynchronous: bool) -> ExecutionContex
         Op::LoadNumber,
         &[Operand::Register(0), Operand::ConstIndex(0)],
     );
-    code.push(Op::ReturnValue, &[Operand::Register(0)]);
+    code.push(Op::Return, &[Operand::Register(0)]);
     module.functions[0].code = code.finish();
     module.functions[0].is_generator = true;
     module.functions[0].is_async = asynchronous;

@@ -59,7 +59,7 @@ fn method_module() -> otter_bytecode::BytecodeModule {
                     ],
                 );
             }
-            code.push(Op::ReturnValue, &[Operand::Register(1)]);
+            code.push(Op::Return, &[Operand::Register(1)]);
             Function {
                 id,
                 name: format!("method{id}"),

@@ -2272,7 +2272,7 @@ impl<'a> Builder<'a> {
                 self.prove_ordinary_object(value);
                 self.write(instruction.writes[0], value);
             }
-            Op::LoadLocal | Op::StoreLocal => {
+            Op::Move => {
                 let value = self.read(instruction.reads[0]);
                 self.write(instruction.writes[0], value);
             }
@@ -2483,7 +2483,7 @@ impl<'a> Builder<'a> {
             Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => {
                 self.visit_branch(instruction);
             }
-            Op::Return | Op::ReturnValue => {
+            Op::Return => {
                 let value = self.read(instruction.reads[0]);
                 if self.inline.is_some() {
                     return self.inline_return(value);
@@ -2548,30 +2548,22 @@ impl<'a> Builder<'a> {
             Op::CallWithThis => self.visit_call_with_this(instruction),
             Op::CallMethodValue => self.visit_call_method(instruction),
             Op::CallForwardArguments => self.visit_call_forward(instruction),
-            Op::LogicalNot | Op::ToBoolean => {
+            Op::LogicalNot => {
                 let value = self.read(instruction.reads[0]);
                 let value = self.tagged(value);
-                let kind = if instruction.op == Op::LogicalNot {
-                    Kind::LogicalNot
+                let result = if self.graph.node(value).kind.produces_array_or_null() {
+                    let null = self.constant_tagged(tag::VALUE_NULL);
+                    self.add(
+                        Kind::StrictEqual {
+                            negate: false,
+                            same_value: false,
+                        },
+                        &[value, null],
+                        Repr::Tagged,
+                    )
                 } else {
-                    Kind::ToBoolean
+                    self.add(Kind::LogicalNot, &[value], Repr::Tagged)
                 };
-                let result =
-                    if kind == Kind::ToBoolean && self.graph.node(value).kind.produces_boolean() {
-                        value
-                    } else if self.graph.node(value).kind.produces_array_or_null() {
-                        let null = self.constant_tagged(tag::VALUE_NULL);
-                        self.add(
-                            Kind::StrictEqual {
-                                negate: kind == Kind::ToBoolean,
-                                same_value: false,
-                            },
-                            &[value, null],
-                            Repr::Tagged,
-                        )
-                    } else {
-                        self.add(kind, &[value], Repr::Tagged)
-                    };
                 self.write(instruction.writes[0], result);
             }
             Op::LoadRegExp

@@ -34,6 +34,7 @@
 //!
 //! # Invariants
 //!
+//! - Only initialized pages expose a header. Each owns a single cage run.
 //! - Header mutation requires an exclusive page borrow. Initializing a fresh
 //!   or reserved page writes a complete header before borrowing it.
 //! - Page size is power-of-two so `page_base_of` is a single
@@ -251,91 +252,65 @@ const _: () = assert!(PAGE_HEADER_SIZE < PAGE_SIZE);
 /// Owning handle to a cage page. Drops the page back to the cage
 /// free-list when the value goes out of scope.
 pub struct Page {
-    /// Raw page-base pointer (within the cage).
-    base: *mut u8,
-    /// Cage offset of the page base.
-    cage_offset: u32,
-    /// Consecutive cage pages this region owns.
-    span_pages: u32,
+    run: CagePage,
+    // A heap may move between threads, but shared header access across
+    // threads requires the collector's phase-specific synchronization.
+    exclusive: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
-// SAFETY: The page is logically owned by a single GcHeap which is
-// itself !Sync. Implementing Send is required so a heap can be
-// transferred between threads when an isolate is reassigned. Sync is
-// *not* implemented.
-unsafe impl Send for Page {}
-
 impl Page {
-    /// Carve a region of `span_pages` consecutive cage pages.
-    ///
-    /// One body larger than a single page lives here; the header sits at
-    /// the start of the first page and the payload runs through the rest.
+    /// Claim and initialize a contiguous region with a single header.
     pub fn new_spanning(space: SpaceKind, span_pages: u32) -> Option<Self> {
-        if span_pages == 0 {
-            return None;
-        }
-        if span_pages == 1 {
-            return Self::new(space);
-        }
-        let CagePage { base, offset } = Cage::alloc_contiguous_pages(span_pages as usize)?;
-        let page = Self {
-            base,
-            cage_offset: offset,
-            span_pages,
-        };
-        Some(page.initialize(space))
+        let run = Cage::alloc_contiguous_pages(span_pages)?;
+        Some(Self::initialize(run, space))
     }
 
-    /// Carve a fresh single page out of the cage and initialise its
-    /// header for the given space.
+    /// Claim and initialize one page.
     pub fn new(space: SpaceKind) -> Option<Self> {
-        let CagePage { base, offset } = Cage::alloc_page()?;
-        let page = Self {
-            base,
-            cage_offset: offset,
-            span_pages: 1,
-        };
-        Some(page.initialize(space))
+        Self::new_spanning(space, 1)
     }
 
-    fn initialize(self, space: SpaceKind) -> Self {
-        let header = PageHeader::new(space, self.cage_offset, self.span_pages);
-        // SAFETY: this owner has exclusive use of an aligned cage region.
-        // Old bytes need not represent a valid PageHeader or SpaceKind.
-        unsafe { self.base.cast::<PageHeader>().write(header) };
-        self
+    fn initialize(run: CagePage, space: SpaceKind) -> Self {
+        let header = PageHeader::new(space, run.offset(), run.count());
+        let page = Self {
+            run,
+            exclusive: std::marker::PhantomData,
+        };
+        // SAFETY: the owned run is exclusive and aligned. Write before any header borrow.
+        unsafe { page.base_ptr().cast::<PageHeader>().write(header) };
+        page
     }
 
     /// Returns the page-base pointer.
     #[inline]
     pub fn base_ptr(&self) -> *mut u8 {
-        self.base
+        cage_base().wrapping_add(self.run.offset() as usize)
     }
 
     /// Returns the cage offset of the page base.
     #[inline]
     pub fn cage_offset(&self) -> u32 {
-        self.cage_offset
+        self.run.offset()
     }
 
     /// Consecutive cage pages this region owns.
     #[inline]
     pub fn span_pages(&self) -> u32 {
-        self.span_pages
+        self.run.count()
     }
 
     /// Shared header reference.
     #[inline]
     pub fn header(&self) -> &PageHeader {
-        // SAFETY: `self.base` is a valid initialised page header.
-        unsafe { &*(self.base as *const PageHeader) }
+        // SAFETY: `self.base_ptr()` is a valid initialised page header.
+        unsafe { &*(self.base_ptr() as *const PageHeader) }
     }
 
     /// Mutating the header excludes all other page borrows.
     #[inline]
     pub(crate) fn header_mut(&mut self) -> &mut PageHeader {
         // SAFETY: this live page owns its initialized header exclusively.
-        unsafe { &mut *self.base.cast::<PageHeader>() }
+        unsafe { &mut *self.base_ptr().cast::<PageHeader>() }
     }
 
     /// Mark a byte offset within the page as a dirty card.
@@ -352,7 +327,7 @@ impl Page {
         if size == 0 || !size.is_multiple_of(CELL_SIZE) {
             return None;
         }
-        let header = self.base.cast::<PageHeader>();
+        let header = self.base_ptr().cast::<PageHeader>();
         // SAFETY: the owner alone advances these fields. During evacuation
         // other workers may read the space tag, so do not borrow the whole
         // header exclusively here.
@@ -360,12 +335,12 @@ impl Page {
             let cursor = &mut *std::ptr::addr_of_mut!((*header).bump_cursor);
             let start = *cursor;
             let end = start.checked_add(size)?;
-            if end > self.span_pages as usize * PAGE_SIZE {
+            if end > self.run.count() as usize * PAGE_SIZE {
                 return None;
             }
             *cursor = end;
             (*header).allocated_bytes += size;
-            Some(self.cage_offset + start as u32)
+            Some(self.run.offset() + start as u32)
         }
     }
 
@@ -400,7 +375,7 @@ impl Page {
     /// true for a page returned by [`Page::new`] which has only
     /// ever been written through [`Page::bump_alloc`]).
     pub unsafe fn for_each_object<F: FnMut(*mut GcHeader, usize)>(&self, mut visitor: F) {
-        let base = self.base;
+        let base = self.base_ptr();
         let mut offset = PAGE_HEADER_SIZE;
         let limit = self.header().bump_cursor;
         while offset < limit {
@@ -421,8 +396,7 @@ impl Page {
     /// belongs to (O(1) bitmask).
     #[inline]
     pub fn page_base_of(ptr: *const u8) -> *mut u8 {
-        let addr = ptr as usize;
-        (addr & !(PAGE_SIZE - 1)) as *mut u8
+        ptr.map_addr(|addr| addr & !(PAGE_SIZE - 1)).cast_mut()
     }
 
     /// The space owning the page that contains `ptr`, read without forming
@@ -456,54 +430,22 @@ impl Page {
 
 /// A cage slot reserved for promotion without reading or writing its header.
 /// Dropping it returns the slot exactly as dropping an initialized page does.
-pub(crate) struct ReservedPage(Page);
+pub(crate) struct ReservedPage(CagePage);
 
 impl ReservedPage {
     /// Atomically claim the requested slots before forwarding any objects.
     pub(crate) fn reserve_many(count: usize) -> Option<Vec<Self>> {
-        let slots = Cage::alloc_pages(count)?;
-        Some(
-            slots
-                .into_iter()
-                .map(|CagePage { base, offset }| {
-                    Self(Page {
-                        base,
-                        cage_offset: offset,
-                        span_pages: 1,
-                    })
-                })
-                .collect(),
-        )
+        Some(Cage::alloc_pages(count)?.into_iter().map(Self).collect())
     }
 
     #[cfg(test)]
     pub(crate) fn cage_offset(&self) -> u32 {
-        self.0.cage_offset
+        self.0.offset()
     }
 
     /// Initialize the first touched bytes and turn the slot into a live page.
     pub(crate) fn activate(self, space: SpaceKind) -> Page {
-        self.0.initialize(space)
-    }
-}
-
-impl Drop for Page {
-    fn drop(&mut self) {
-        if self.span_pages > 1 {
-            // Give the whole run back at once: released as separate pages it
-            // could never satisfy another multi-page request.
-            // SAFETY: this region owns exactly these consecutive pages.
-            unsafe {
-                Cage::free_pages_run(self.cage_offset, self.span_pages);
-            }
-            return;
-        }
-        // SAFETY: caller of Page::new owned the page; nothing
-        // else holds Gc<T> into it (GcHeap drops its pages only
-        // after collection completes).
-        unsafe {
-            Cage::free_page(self.cage_offset);
-        }
+        Page::initialize(self.0, space)
     }
 }
 
@@ -511,7 +453,7 @@ impl std::fmt::Debug for Page {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let h = self.header();
         f.debug_struct("Page")
-            .field("cage_offset", &format_args!("0x{:x}", self.cage_offset))
+            .field("cage_offset", &format_args!("0x{:x}", self.run.offset()))
             .field("space", &h.space)
             .field("bump_cursor", &h.bump_cursor)
             .field("allocated_bytes", &h.allocated_bytes)
@@ -548,6 +490,30 @@ mod tests {
     }
 
     #[test]
+    fn spanning_page_transfers_one_claim_between_threads() {
+        let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
+        ensure_cage();
+        let page = Page::new_spanning(SpaceKind::Old, 3).unwrap();
+        let offset = page.cage_offset();
+        let address = page.base_ptr().addr();
+        std::thread::spawn(move || {
+            let mut page = page;
+            assert_eq!(page.base_ptr().addr(), address);
+            assert_eq!(page.span_pages(), 3);
+            for index in 0..3 {
+                assert!(!Cage::is_free_page(offset + index * PAGE_SIZE as u32));
+            }
+            assert_eq!(
+                page.bump_alloc(PAGE_SIZE * 2),
+                Some(offset + PAGE_HEADER_SIZE as u32)
+            );
+            assert!(page.bump_alloc(PAGE_SIZE).is_none());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn page_alloc_and_bump() {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         ensure_cage();
@@ -579,7 +545,7 @@ mod tests {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         ensure_cage();
         let p = Page::new(SpaceKind::Old).expect("page");
-        let mid = unsafe { p.base_ptr().add(PAGE_SIZE / 2) };
+        let mid = p.base_ptr().wrapping_add(PAGE_SIZE / 2);
         assert_eq!(Page::page_base_of(mid), p.base_ptr());
     }
 
@@ -600,16 +566,14 @@ mod tests {
     }
 
     #[test]
-    fn page_drop_returns_to_cage() {
+    fn reserved_page_transfers_its_claim_to_the_live_page() {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         ensure_cage();
-        // Other tests share the cage, so the page itself is observed, not
-        // the global free count.
-        let offset = {
-            let page = Page::new(SpaceKind::NewFrom).expect("page");
-            assert!(!Cage::is_free_page(page.cage_offset()));
-            page.cage_offset()
-        };
-        assert!(Cage::is_free_page(offset));
+        let reserved = ReservedPage::reserve_many(1).unwrap().pop().unwrap();
+        let offset = reserved.cage_offset();
+        assert!(!Cage::is_free_page(offset));
+        let page = reserved.activate(SpaceKind::Old);
+        assert_eq!(page.cage_offset(), offset);
+        assert!(!Cage::is_free_page(offset));
     }
 }

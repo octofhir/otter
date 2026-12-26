@@ -56,7 +56,7 @@ fn guarded_source() -> BytecodeModule {
                 Operand::Register(if number_first { 1 } else { number }),
             ],
         );
-        code.push(Op::ReturnValue, &[Operand::Register(5)]);
+        code.push(Op::Return, &[Operand::Register(5)]);
         module.functions.push(Function {
             id: module.functions.len() as u32,
             name: format!("guardedConcat{number_first}"),

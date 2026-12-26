@@ -147,7 +147,7 @@ fn snapshot() -> JitCompileSnapshot {
         3,
         4,
         vec![JitTestInstruction::new(
-            Op::ReturnValue,
+            Op::Return,
             0,
             0,
             vec![Operand::Register(2)],

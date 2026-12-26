@@ -365,14 +365,7 @@ pub(crate) fn compile_for_in_statement(
         ],
         span,
     );
-    cx.emit(
-        Op::StoreLocal,
-        [
-            Operand::Register(next_index),
-            Operand::Imm32(i32::from(index_reg)),
-        ],
-        span,
-    );
+    cx.emit_move(index_reg, next_index, span);
 
     // Deleted-during-enumeration skip (§14.7.5.10): absent keys loop
     // straight back to the next snapshot entry.

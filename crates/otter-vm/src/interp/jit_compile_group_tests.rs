@@ -28,7 +28,7 @@ fn production_literal_snapshot_freezes_current_heap_group_capability() {
         Op::NewArray,
         &[Operand::Register(1), Operand::ConstIndex(0)],
     );
-    code.push(Op::ReturnValue, &[Operand::Register(0)]);
+    code.push(Op::Return, &[Operand::Register(0)]);
     module.functions[0].code = code.finish();
     let context = vm
         .link_module(module, crate::source_registry::SourceRegistry::default())

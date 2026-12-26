@@ -24,7 +24,7 @@ fn narrowed_operations_emit_no_reference_to_an_omitted_cold_exit() {
         1,
         3,
         vec![JitTestInstruction::new(
-            Op::ReturnValue,
+            Op::Return,
             0,
             0,
             vec![Operand::Register(0)],

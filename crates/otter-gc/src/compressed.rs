@@ -22,15 +22,15 @@
 //! # Invariants
 //!
 //! - `cage_base() + offset` is always within the cage for any
-//!   `Gc<T>` produced by `Cage::alloc_page`. Decompression of an
+//!   `Gc<T>` produced by `Cage::alloc_contiguous_pages`. Decompression of an
 //!   offset that came from this cage never reads OOB.
 //! - `Gc::null()` has offset 0; offset 0 corresponds to the cage's
 //!   first byte which is reserved (page 0 is never handed out as a
 //!   valid GC page).
 //! - The cage is initialised at most once per process; subsequent
 //!   `init_cage_with_size` calls return [`CageError::AlreadyInit`].
-//! - Page allocation from the cage is single-mutex-protected; one
-//!   isolate per process today, so contention is zero.
+//! - Page allocation is serialized across heaps. The reservation never grows
+//!   after publication and owns all bytes until process exit.
 //! - A released page keeps its memory and its stale bytes until it is
 //!   reused or aged out: [`crate::page::Page`] rewrites every header
 //!   field on reuse and every allocator initializes each byte it hands
@@ -43,7 +43,6 @@
 //! - GC architecture plan §1.2 NF9 (pointer-compression invariants),
 //!   §2.3 ("Pointer compression — add in Phase 1").
 
-use std::alloc::{Layout, alloc, dealloc};
 use std::marker::PhantomData;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
@@ -52,9 +51,10 @@ use std::time::{Duration, Instant};
 use crate::page::PAGE_SIZE;
 
 pub(crate) mod discard;
+mod reservation;
 
 /// Default cage size when [`init_cage_with_size`] has not been
-/// called: 256 MiB on 64-bit hosts.
+/// called: 2 GiB on 64-bit hosts.
 ///
 /// Production embedders that want the full 4 GiB cage
 /// must call `init_cage_with_size(4 * 1024 * 1024 * 1024)` before
@@ -506,20 +506,8 @@ const _: () = assert!(std::mem::size_of::<RawGc>() == 4, "RawGc must be 4 bytes"
 /// page free-list. The mutex is taken on page alloc / free only;
 /// hot-path bump alloc inside a page does not touch it.
 pub(crate) struct Cage {
-    /// Cage base pointer — 4 GiB-aligned (see [`CAGE_ALIGN_BYTES`]).
-    /// Lives until process exit. This is the address handed out by
-    /// [`cage_base`]; it is carved from the interior of
-    /// `reservation` so that `base & 0xFFFF_FFFF == 0`.
-    base: *mut u8,
-    /// Cage size in bytes (multiple of [`PAGE_SIZE`]).
-    size: usize,
-    /// Raw allocation pointer returned by the host allocator, kept so
-    /// the over-aligned reservation can be returned with the exact
-    /// layout it was requested with. `base` points at or after this.
-    reservation: *mut u8,
-    /// Layout the reservation was allocated with — required for a
-    /// sound `dealloc`.
-    reservation_layout: Layout,
+    /// Fixed, aligned backing storage. Only the published base is shared.
+    reservation: reservation::Reservation,
     /// Released page runs, keyed by first index and coalesced with their
     /// neighbours on release. A run list rather than a list of loose
     /// indices because a body larger than one page needs consecutive
@@ -528,7 +516,7 @@ pub(crate) struct Cage {
     free_runs: std::collections::BTreeMap<u32, u32>,
     /// Bump cursor over never-used pages. Page 0 is reserved so `Gc<T>(0)`
     /// stays null, so this starts at 1; released pages come back through
-    /// [`Cage::free_page`] into `free_runs` instead.
+    /// [`CagePage`] on drop into `free_runs` instead.
     next_fresh: u32,
     /// Total page count (`size / PAGE_SIZE`).
     page_count: u32,
@@ -543,14 +531,6 @@ pub(crate) struct Cage {
     /// When the next aging step is due; `None` while the pool is empty.
     next_aging: Option<Instant>,
 }
-
-// SAFETY: Cage is mutex-protected at the call site (CAGE_GUARD).
-// The internal raw pointer is only ever dereferenced for offset
-// arithmetic, never as a Rust reference, so the !Send/!Sync of
-// `*mut u8` is conservative — Cage itself is logically safe to
-// share if the mutex protects it.
-unsafe impl Send for Cage {}
-unsafe impl Sync for Cage {}
 
 static CAGE_GUARD: Mutex<Option<Cage>> = Mutex::new(None);
 
@@ -584,33 +564,18 @@ impl Cage {
             }
             return Ok(());
         }
-        // Over-allocate by one full alignment so a 4 GiB-aligned base
-        // is guaranteed to exist inside the reservation, then carve
-        // the aligned cage from its interior. The 4 GiB alignment is
-        // what lets a full `cage_base + offset` address keep its
-        // 32-bit offset in the low word (see [`CAGE_ALIGN_BYTES`]).
-        // The reservation is virtual until faulted, so the extra
-        // alignment slack costs address space, not physical pages.
-        //
-        // SAFETY: Layout is built from a non-zero size we just
-        // validated; `alloc` obtains the region without eagerly
-        // zeroing it. Individual pages initialise their headers in
-        // `Page::new`; nothing reads the bytes a reused page held before.
-        let reservation_size = size_bytes + CAGE_ALIGN_BYTES;
-        let reservation_layout = Layout::from_size_align(reservation_size, PAGE_SIZE)
-            .map_err(|_| CageError::InvalidSize(size_bytes))?;
-        let reservation = unsafe { alloc(reservation_layout) };
-        if reservation.is_null() {
-            return Err(CageError::AllocFailed);
-        }
-        let base_addr = (reservation as usize)
-            .checked_add(CAGE_ALIGN_BYTES - 1)
-            .map(|a| a & !(CAGE_ALIGN_BYTES - 1))
-            .expect("cage base alignment overflow");
-        // SAFETY: `base_addr` lies within `[reservation, reservation +
-        // reservation_size - size_bytes]` by construction, so the
-        // aligned cage of `size_bytes` is fully inside the reservation.
-        let ptr = base_addr as *mut u8;
+        let mut cage = Self::new(size_bytes)?;
+        let ptr = cage.reservation.page_ptr(0);
+        CAGE_BASE.store(ptr, Ordering::Release);
+        CAGE_SIZE.store(size_bytes, Ordering::Release);
+        *guard = Some(cage);
+        Ok(())
+    }
+
+    fn new(size_bytes: usize) -> Result<Self, CageError> {
+        let mut reservation = reservation::Reservation::new(size_bytes)?;
+        let ptr = reservation.page_ptr(0);
+        let base_addr = ptr.addr();
         // The pointer-cheap value encoding requires the cage to sit in
         // the low-48-bit virtual-address window (so heap pointers have
         // their top 16 bits clear) and to be 4 GiB-aligned (so the low
@@ -628,14 +593,10 @@ impl Cage {
         );
         let page_count = (size_bytes / PAGE_SIZE) as u32;
         // Page 0 is reserved so that Gc<T>(0) stays null.
-        // Page 0 stays reserved so `Gc<T>(0)` is null.
         let free_runs: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
         let words = (page_count as usize).div_ceil(64);
-        let cage = Cage {
-            base: ptr,
-            size: size_bytes,
+        Ok(Self {
             reservation,
-            reservation_layout,
             free_runs,
             next_fresh: 1,
             page_count,
@@ -643,27 +604,6 @@ impl Cage {
             aging: vec![0; words],
             retained_count: 0,
             next_aging: None,
-        };
-        CAGE_BASE.store(ptr, Ordering::Release);
-        CAGE_SIZE.store(size_bytes, Ordering::Release);
-        *guard = Some(cage);
-        Ok(())
-    }
-
-    /// Pop a free page index. Returns `None` if the cage is
-    /// exhausted; the caller surfaces this as
-    /// [`crate::oom::OutOfMemory`].
-    pub(crate) fn alloc_page() -> Option<CagePage> {
-        let mut guard = CAGE_GUARD.lock().expect("cage mutex poisoned");
-        let cage = guard.as_mut().expect("cage not initialised");
-        let idx = cage.take_run(1)?;
-        // SAFETY: `idx < page_count` by construction of `free_pages`,
-        // and `cage.base + idx * PAGE_SIZE` is therefore inside the
-        // cage region.
-        let page_ptr = unsafe { cage.base.add(idx as usize * PAGE_SIZE) };
-        Some(CagePage {
-            base: page_ptr,
-            offset: idx * (PAGE_SIZE as u32),
         })
     }
 
@@ -681,38 +621,23 @@ impl Cage {
         let mut pages = Vec::with_capacity(count);
         for _ in 0..count {
             let idx = cage.take_run(1).expect("availability checked above");
-            // SAFETY: every free-list index is inside the cage.
-            let page_ptr = unsafe { cage.base.add(idx as usize * PAGE_SIZE) };
             pages.push(CagePage {
-                base: page_ptr,
-                offset: idx * (PAGE_SIZE as u32),
+                first: idx,
+                count: 1,
             });
         }
         Some(pages)
     }
 
-    /// Carve `count` **consecutive** pages and return the first.
-    ///
-    /// A body larger than one page needs its bytes contiguous. Runs come
-    /// from the cage's never-used tail rather than from the free list: the
-    /// list holds pages in release order, so satisfying a run from it would
-    /// mean searching for a gap, and the whole point of a bump cursor is
-    /// that fresh space is already contiguous. The cage is a reservation
-    /// with a bump cursor for new chunks and a free list for recycled ones.
-    ///
-    /// Returns `None` when the tail cannot cover the run; a single-page
-    /// caller still recycles through the free list.
-    pub(crate) fn alloc_contiguous_pages(count: usize) -> Option<CagePage> {
-        debug_assert!(count > 0);
+    /// Claim a nonempty contiguous run. A single page prefers retained memory.
+    pub(crate) fn alloc_contiguous_pages(count: u32) -> Option<CagePage> {
+        if count == 0 {
+            return None;
+        }
         let mut guard = CAGE_GUARD.lock().expect("cage mutex poisoned");
         let cage = guard.as_mut().expect("cage not initialised");
-        let first = cage.take_run(u32::try_from(count).ok()?)?;
-        // SAFETY: the run lies below `page_count`, so it is inside the cage.
-        let page_ptr = unsafe { cage.base.add(first as usize * PAGE_SIZE) };
-        Some(CagePage {
-            base: page_ptr,
-            offset: first * (PAGE_SIZE as u32),
-        })
+        let first = cage.take_run(count)?;
+        Some(CagePage { first, count })
     }
 
     /// Pages available to hand out: released runs plus the untouched tail.
@@ -832,7 +757,7 @@ impl Cage {
             // it and the mutex makes the cage the range's only owner.
             unsafe {
                 release_memory(
-                    self.base.add(start as usize * PAGE_SIZE),
+                    self.reservation.page_ptr(start),
                     (end - start) as usize * PAGE_SIZE,
                 );
             }
@@ -890,39 +815,6 @@ impl Cage {
         self.free_runs.insert(start, count);
     }
 
-    /// Return `count` consecutive pages starting at `offset` to the
-    /// free-list, their memory pooled for reuse.
-    ///
-    /// # Safety
-    ///
-    /// Same contract as [`Cage::free_page`], for every page in the run.
-    pub(crate) unsafe fn free_pages_run(offset: u32, count: u32) {
-        let mut guard = CAGE_GUARD.lock().expect("cage mutex poisoned");
-        let cage = guard.as_mut().expect("cage not initialised");
-        debug_assert!(offset.is_multiple_of(PAGE_SIZE as u32));
-        let idx = offset / (PAGE_SIZE as u32);
-        debug_assert!(idx + count <= cage.page_count);
-        cage.retain(idx, count);
-        cage.release_run(idx, count);
-    }
-
-    /// Return a page to the cage free-list, its memory pooled for reuse.
-    ///
-    /// # Safety
-    ///
-    /// The caller must guarantee no live `Gc<T>` still references
-    /// any object on this page. Returning a still-referenced page
-    /// will manifest as a use-after-free on the next alloc.
-    pub(crate) unsafe fn free_page(offset: u32) {
-        let mut guard = CAGE_GUARD.lock().expect("cage mutex poisoned");
-        let cage = guard.as_mut().expect("cage not initialised");
-        debug_assert!(offset.is_multiple_of(PAGE_SIZE as u32));
-        debug_assert!(offset / (PAGE_SIZE as u32) < cage.page_count);
-        let idx = offset / (PAGE_SIZE as u32);
-        cage.retain(idx, 1);
-        cage.release_run(idx, 1);
-    }
-
     /// Whether the page at cage offset `offset` is free: in a released run
     /// or the untouched tail.
     #[cfg(test)]
@@ -947,7 +839,7 @@ impl Cage {
                 .saturating_sub(free_pages)
                 .saturating_sub(reserved_pages);
             CageStats {
-                size_bytes: c.size,
+                size_bytes: c.page_count as usize * PAGE_SIZE,
                 total_pages: c.page_count,
                 free_pages,
                 allocated_pages,
@@ -973,33 +865,37 @@ unsafe fn release_memory(ptr: *mut u8, len: usize) {
     let _ = unsafe { discard::remap_zeroed(ptr, len) };
 }
 
-impl Drop for Cage {
-    fn drop(&mut self) {
-        // Cage lives for process lifetime; this Drop only fires if
-        // the static guard is reset (test harness teardown). Free
-        // the backing region so leak sanitiser is happy.
-        if !self.reservation.is_null() {
-            // SAFETY: `reservation` / `reservation_layout` are the exact
-            // pointer and layout returned by `alloc` in `ensure_inner`
-            // and have not been freed yet. `base` is an interior,
-            // aligned slice of this reservation and must NOT be freed
-            // directly.
-            unsafe {
-                dealloc(self.reservation, self.reservation_layout);
-            }
-            self.reservation = core::ptr::null_mut();
-            self.base = core::ptr::null_mut();
-        }
+/// Exclusive claim on a nonempty run, including any uninitialized pages.
+/// Only the cage can create a claim. Moving it transfers the release obligation.
+pub(crate) struct CagePage {
+    first: u32,
+    count: u32,
+}
+
+impl CagePage {
+    pub(crate) fn offset(&self) -> u32 {
+        self.first * PAGE_SIZE as u32
+    }
+    pub(crate) fn count(&self) -> u32 {
+        self.count
     }
 }
 
-/// Owning handle to a freshly-carved cage page. Returned by
-/// [`Cage::alloc_page`]; the [`crate::page::Page`] wrapper takes
-/// ownership and ensures the page is returned via
-/// [`Cage::free_page`] on drop.
-pub(crate) struct CagePage {
-    pub(crate) base: *mut u8,
-    pub(crate) offset: u32,
+impl Drop for CagePage {
+    fn drop(&mut self) {
+        let mut guard = CAGE_GUARD.lock().expect("cage mutex poisoned");
+        let cage = guard.as_mut().expect("cage not initialised");
+        cage.retain(self.first, self.count);
+        cage.release_run(self.first, self.count);
+        // A different heap can reclaim any page as soon as the lock drops.
+        #[cfg(test)]
+        assert!(
+            cage.free_runs
+                .range(..=self.first)
+                .next_back()
+                .is_some_and(|(&first, &count)| first + count >= self.first + self.count)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1030,61 +926,44 @@ mod tests {
     fn cage_initialises_and_hands_out_pages() {
         let _guard = CAGE_TEST_LOCK.lock().expect("cage test lock");
         ensure_cage();
-        let p1 = Cage::alloc_page().expect("page 1");
-        let p2 = Cage::alloc_page().expect("page 2");
-        assert_ne!(p1.offset, p2.offset);
-        assert!(p1.offset >= PAGE_SIZE as u32);
-        assert!(p2.offset >= PAGE_SIZE as u32);
-        // SAFETY: we have not stored any Gc<T> referencing these
-        // pages, so it is safe to free them.
-        unsafe {
-            Cage::free_page(p1.offset);
-            Cage::free_page(p2.offset);
-        }
+        let p1 = Cage::alloc_contiguous_pages(1).expect("page 1");
+        let p2 = Cage::alloc_contiguous_pages(1).expect("page 2");
+        assert_ne!(p1.offset(), p2.offset());
+        assert!(p1.offset() >= PAGE_SIZE as u32);
+        assert!(p2.offset() >= PAGE_SIZE as u32);
+        assert!(Cage::alloc_contiguous_pages(0).is_none());
     }
 
-    /// A private cage of `pages` pages, outside the process-global one.
-    fn local_cage(pages: u32) -> Cage {
-        let size = pages as usize * PAGE_SIZE;
-        let layout = Layout::from_size_align(size, PAGE_SIZE).expect("layout");
-        // SAFETY: the layout has a non-zero size.
-        let reservation = unsafe { alloc(layout) };
-        assert!(!reservation.is_null());
-        let words = (pages as usize).div_ceil(64);
-        Cage {
-            base: reservation,
-            size,
-            reservation,
-            reservation_layout: layout,
-            free_runs: std::collections::BTreeMap::new(),
-            next_fresh: 1,
-            page_count: pages,
-            retained: vec![0; words],
-            aging: vec![0; words],
-            retained_count: 0,
-            next_aging: None,
-        }
+    #[test]
+    fn adjacent_releases_restore_the_entire_run() {
+        let mut cage = Cage::new(7 * PAGE_SIZE).unwrap();
+        let first = cage.take_run(1).unwrap();
+        let middle = cage.take_run(3).unwrap();
+        let last = cage.take_run(2).unwrap();
+        assert!(cage.take_run(1).is_none());
+        cage.release_run(first, 1);
+        cage.release_run(last, 2);
+        cage.release_run(middle, 3);
+        assert_eq!(cage.take_run(6), Some(first));
+        assert_eq!(cage.available_pages(), 0);
     }
 
     #[test]
     fn released_pages_are_reused_committed_and_age_out() {
-        let mut cage = local_cage(8);
-        let byte = |cage: &Cage, page: u32| {
-            // SAFETY: the page lies inside the local cage's reservation.
-            unsafe { cage.base.add(page as usize * PAGE_SIZE + 64) }
-        };
+        let mut cage = Cage::new(8 * PAGE_SIZE).unwrap();
+        let byte = |cage: &mut Cage, page: u32| cage.reservation.page_ptr(page).wrapping_add(64);
         let pages: Vec<u32> = (0..3).map(|_| cage.take_run(1).expect("page")).collect();
         assert_eq!(pages, [1, 2, 3]);
         for &page in &pages {
             // SAFETY: as above; the page is owned by this test.
-            unsafe { byte(&cage, page).write(0xa5) };
+            unsafe { byte(&mut cage, page).write(0xa5) };
         }
         cage.retain(2, 1);
         cage.release_run(2, 1);
         // A single page comes back from the pool with its memory.
         assert_eq!(cage.take_run(1), Some(2));
         // SAFETY: as above.
-        assert_eq!(unsafe { byte(&cage, 2).read() }, 0xa5);
+        assert_eq!(unsafe { byte(&mut cage, 2).read() }, 0xa5);
         assert_eq!(cage.retained_count, 0);
 
         cage.retain(2, 2);
@@ -1095,14 +974,14 @@ mod tests {
         // The first step only ages what the pool held.
         assert_eq!(cage.retained_count, 2);
         // SAFETY: as above.
-        assert_eq!(unsafe { byte(&cage, 3).read() }, 0xa5);
+        assert_eq!(unsafe { byte(&mut cage, 3).read() }, 0xa5);
         cage.age_retained(start + RETAINED_PAGE_WINDOW * 2);
         assert_eq!(cage.retained_count, 0);
         assert!(cage.next_aging.is_none());
         #[cfg(unix)]
         for page in [2, 3] {
             // SAFETY: as above; the remap left the range readable.
-            assert_eq!(unsafe { byte(&cage, page).read() }, 0);
+            assert_eq!(unsafe { byte(&mut cage, page).read() }, 0);
         }
         // A run taken across retained pages leaves none of them pooled.
         cage.retain(1, 1);

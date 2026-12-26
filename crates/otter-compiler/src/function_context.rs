@@ -487,7 +487,7 @@ impl FunctionContext {
     /// crossed `finally` blocks.
     pub(crate) fn emit(&mut self, op: Op, operands: impl AsRef<[Operand]>, span: (u32, u32)) {
         if let Some(derived) = self.derived_this
-            && matches!(op, Op::Return | Op::ReturnValue | Op::ReturnUndefined)
+            && matches!(op, Op::Return | Op::ReturnUndefined)
         {
             let value = match operands.as_ref().first() {
                 Some(Operand::Register(reg)) => *reg,
@@ -567,7 +567,7 @@ impl FunctionContext {
     /// The destination is written exactly when the result would have been,
     /// on the instruction's success, as the copy it replaces would.
     pub(crate) fn retarget_last_write(&mut self, result: u16, destination: u16) -> bool {
-        use otter_bytecode::opcode_schema::{RegisterAccess, RegisterSource, operand_spec_at};
+        use otter_bytecode::opcode_schema::{RegisterAccess, operand_spec_at};
         let next = self.next_pc();
         let Some(pc) = next.checked_sub(1) else {
             return false;
@@ -585,16 +585,8 @@ impl FunctionContext {
             else {
                 return false;
             };
-            let register = match (spec.register_source, operand) {
-                (Some(RegisterSource::RegisterOperand), Operand::Register(reg)) => reg,
-                (Some(RegisterSource::Imm32RegisterIndex), Operand::Imm32(index)) => {
-                    let Ok(reg) = u16::try_from(index) else {
-                        return false;
-                    };
-                    reg
-                }
-                (None, _) => continue,
-                _ => return false,
+            let Operand::Register(register) = operand else {
+                continue;
             };
             if register == destination {
                 return false;
@@ -602,7 +594,6 @@ impl FunctionContext {
             if spec.register_access.writes() {
                 if written.is_some()
                     || spec.register_access != RegisterAccess::Write
-                    || spec.register_source != Some(RegisterSource::RegisterOperand)
                     || register != result
                 {
                     return false;
@@ -645,6 +636,17 @@ impl FunctionContext {
         Some(reg)
     }
 
+    /// Copy between frame slots. Locals and temporaries share one register window.
+    pub(crate) fn emit_move(&mut self, dst: u16, src: u16, span: (u32, u32)) {
+        if dst != src {
+            self.emit(
+                Op::Move,
+                [Operand::Register(dst), Operand::Register(src)],
+                span,
+            );
+        }
+    }
+
     /// Record one non-empty body completion into a form's running `V`.
     pub(crate) fn store_completion(
         &mut self,
@@ -652,30 +654,15 @@ impl FunctionContext {
         value_reg: u16,
         span: (u32, u32),
     ) {
-        if let Some(reg) = completion
-            && reg != value_reg
-        {
-            self.emit(
-                Op::StoreLocal,
-                [Operand::Register(value_reg), Operand::Imm32(reg as i32)],
-                span,
-            );
+        if let Some(reg) = completion {
+            self.emit_move(reg, value_reg, span);
         }
     }
 
     /// Statement-list `V` threading.
     pub(crate) fn emit_completion_value(&mut self, value_reg: u16, span: (u32, u32)) {
-        if self.completion_suppressed {
-            return;
-        }
-        if let Some(reg) = self.completion_reg
-            && reg != value_reg
-        {
-            self.emit(
-                Op::StoreLocal,
-                [Operand::Register(value_reg), Operand::Imm32(reg as i32)],
-                span,
-            );
+        if !self.completion_suppressed {
+            self.store_completion(self.completion_reg, value_reg, span);
         }
     }
 

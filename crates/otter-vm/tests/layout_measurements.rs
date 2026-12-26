@@ -121,7 +121,7 @@ fn representative_fixed_width_function() -> Function {
             },
             Instruction {
                 pc: 6,
-                op: Op::ReturnValue,
+                op: Op::Return,
                 operands: vec![Register(2)],
             },
         ]

@@ -148,7 +148,7 @@ fn boxed_load_proves_own_presence_as_it_reads_and_recovers_its_exact_pc() {
         90,
         2,
         5,
-        vec![load(4), (Op::ReturnValue, vec![Operand::Register(4)])],
+        vec![load(4), (Op::Return, vec![Operand::Register(4)])],
     );
     seed_elements(&mut view, JitElementRepr::Boxed, &[0]);
     let transitions = crate::entry::TransitionTable::resolve();
@@ -253,7 +253,7 @@ fn boxed_and_numeric_bases_expire_at_every_collecting_kind() {
                     (*op, operands.clone()),
                     load(6),
                     store(),
-                    (Op::ReturnValue, vec![Operand::Register(6)]),
+                    (Op::Return, vec![Operand::Register(6)]),
                 ],
             );
             seed_elements(&mut view, element, &[0, 2, 3]);
@@ -299,7 +299,7 @@ fn a_collecting_branch_invalidates_the_base_at_the_join() {
                 (Op::Jump, vec![Operand::Imm32(0)]),
                 load(6),
                 store(),
-                (Op::ReturnValue, vec![Operand::Register(6)]),
+                (Op::Return, vec![Operand::Register(6)]),
             ],
         );
         seed_elements(&mut view, element, &[0, 4, 5]);
@@ -342,7 +342,7 @@ fn loop_bases_move_to_the_preheader_across_the_no_alloc_poll() {
                         Op::JumpIfTrue,
                         vec![Operand::Imm32(-3), Operand::Register(2)],
                     ),
-                    (Op::ReturnValue, vec![Operand::Register(5)]),
+                    (Op::Return, vec![Operand::Register(5)]),
                 ],
             );
             seed_elements(&mut view, element, &[0, 1, 2]);

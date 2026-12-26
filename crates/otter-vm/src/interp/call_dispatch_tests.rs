@@ -52,7 +52,7 @@ fn context(catch_parent: Option<u32>) -> ExecutionContext {
                         },
                         Instruction {
                             pc: 1,
-                            op: Op::ReturnValue,
+                            op: Op::Return,
                             operands: vec![Operand::Register(2)],
                         },
                     ]
@@ -70,12 +70,12 @@ fn context(catch_parent: Option<u32>) -> ExecutionContext {
                         },
                         Instruction {
                             pc: 1,
-                            op: Op::ReturnValue,
+                            op: Op::Return,
                             operands: vec![Operand::Register(0)],
                         },
                         Instruction {
                             pc: 2,
-                            op: Op::ReturnValue,
+                            op: Op::Return,
                             operands: vec![Operand::Register(1)],
                         },
                     ]

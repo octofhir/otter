@@ -1347,14 +1347,10 @@ fn verify_function(
                     .expect("checked wordcode arity");
                 let access = spec.register_access;
                 if access != RegisterAccess::None {
-                    let register = if spec.kind == OperandKind::Imm32 {
-                        i64::from(word as i32)
-                    } else {
-                        i64::from(word)
-                    };
+                    let register = i64::from(word);
                     // A register pair's second register must be in the window too.
                     let last = register + i64::from(access.width()) - 1;
-                    if register < 0 || last >= i64::from(register_count) {
+                    if last >= i64::from(register_count) {
                         return Err(BytecodeVerifyError::RegisterOperand {
                             function_index,
                             instruction_pc,
@@ -1589,7 +1585,7 @@ fn verify_instruction_semantics(
                 op: instruction.op,
             })
         }
-        Op::Return | Op::ReturnValue | Op::ReturnUndefined if derived_this_slot => {
+        Op::Return | Op::ReturnUndefined if derived_this_slot => {
             Err(BytecodeVerifyError::DerivedConstructorReturn {
                 function_index,
                 instruction_pc,

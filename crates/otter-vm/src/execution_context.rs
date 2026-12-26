@@ -972,7 +972,7 @@ mod tests {
                             Op::LoadNumber,
                             [Operand::Register(0), Operand::ConstIndex(0)],
                         ),
-                        instr(1, Op::ReturnValue, [Operand::Register(0)]),
+                        instr(1, Op::Return, [Operand::Register(0)]),
                     ],
                     vec![Constant::Number {
                         bits: 17.25_f64.to_bits(),

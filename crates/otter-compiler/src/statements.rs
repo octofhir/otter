@@ -33,10 +33,10 @@ use crate::*;
 /// comma operator, and parentheses. Always ends every control path in a
 /// return opcode, so the caller emits nothing further.
 ///
-/// Each emitted tail call is followed by an `Op::ReturnValue` reading
+/// Each emitted tail call is followed by an `Op::Return` reading
 /// the call's dst: in the optimised path the dispatcher discards the
 /// current frame and never reaches it, but if the runtime must fall
-/// back to an ordinary call (constructor / async) that `ReturnValue`
+/// back to an ordinary call (constructor / async) that `Return`
 /// performs the normal return. Callers lower only a `return` that no
 /// enclosing construct observes this way.
 pub(crate) fn compile_tail_return(
@@ -80,16 +80,8 @@ pub(crate) fn compile_tail_return(
             // Branch to the right operand (itself in tail position) when
             // the operator does not short-circuit on `left`; the
             // fall-through path returns `left` directly.
-            //   a && b → take b when left is truthy
-            //   a || b → take b when left is falsy
-            //   a ?? b → take b when left is nullish
-            let to_right_op = match l.operator {
-                LogicalOperator::And => Op::JumpIfTrue,
-                LogicalOperator::Or => Op::JumpIfFalse,
-                LogicalOperator::Coalesce => Op::JumpIfNullish,
-            };
-            let to_right = cx.emit_branch_placeholder(to_right_op, Some(left), span);
-            cx.emit(Op::ReturnValue, [Operand::Register(left)], span);
+            let to_right = crate::expr::emit_logical_rhs_branch(cx, l.operator, left, span);
+            cx.emit(Op::Return, [Operand::Register(left)], span);
             cx.patch_branch_to_here(to_right);
             compile_tail_return(cx, &l.right, span)
         }
@@ -100,15 +92,15 @@ pub(crate) fn compile_tail_return(
                 // shadowing value.
                 let callee = &call.callee;
                 let dst = crate::calls::emit_guarded_eval(cx, call, callee, span, true)?;
-                cx.emit(Op::ReturnValue, [Operand::Register(dst)], span);
+                cx.emit(Op::Return, [Operand::Register(dst)], span);
                 Ok(())
             } else if let Some(callee) = crate::calls::tail_eligible_free_callee(cx, call) {
                 let dst = crate::calls::emit_tail_free_call(cx, call, callee, span)?;
-                cx.emit(Op::ReturnValue, [Operand::Register(dst)], span);
+                cx.emit(Op::Return, [Operand::Register(dst)], span);
                 Ok(())
             } else {
                 let reg = compile_expr(cx, expr, span)?;
-                cx.emit(Op::ReturnValue, [Operand::Register(reg)], span);
+                cx.emit(Op::Return, [Operand::Register(reg)], span);
                 Ok(())
             }
         }
@@ -117,7 +109,7 @@ pub(crate) fn compile_tail_return(
             // call; `compile_tagged_template` emits `Op::TailCall` and we
             // append the fallback return.
             let dst = crate::template::compile_tagged_template(cx, t, true)?;
-            cx.emit(Op::ReturnValue, [Operand::Register(dst)], span);
+            cx.emit(Op::Return, [Operand::Register(dst)], span);
             Ok(())
         }
         _ => {
@@ -125,7 +117,7 @@ pub(crate) fn compile_tail_return(
                 Some(reg) => reg,
                 None => compile_expr(cx, expr, span)?,
             };
-            cx.emit(Op::ReturnValue, [Operand::Register(reg)], span);
+            cx.emit(Op::Return, [Operand::Register(reg)], span);
             Ok(())
         }
     }

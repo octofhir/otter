@@ -51,7 +51,7 @@
 //! - [`crate::heap::GcHeap`] — when cycles start and how they finish.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::compressed::{RawGc, cage_base};
@@ -80,7 +80,7 @@ pub struct MarkingState {
     /// `true` while a marking cycle is active: the insertion barrier shades.
     is_marking: bool,
     /// The concurrent drain, while helpers run it.
-    concurrent: Option<Box<Concurrent>>,
+    concurrent: Option<Arc<Concurrent>>,
     /// Old cells the final pause visits: black ones the mutator changed
     /// without a barrier, and those born during the cycle whose type the
     /// concurrent marker does not visit.
@@ -342,7 +342,7 @@ impl MarkingState {
         threads: &mut GcThreads,
     ) -> bool {
         debug_assert!(self.is_marking && self.concurrent.is_none());
-        let concurrent = Box::new(Concurrent {
+        let concurrent = Arc::new(Concurrent {
             entries: trace_table.concurrent_entries(),
             pool: Mutex::new(Vec::new()),
             wake: Condvar::new(),
@@ -352,10 +352,8 @@ impl MarkingState {
             helpers: AtomicUsize::new(0),
             live_bytes: AtomicUsize::new(0),
         });
-        let context = (&raw const *concurrent).cast::<()>();
-        // SAFETY: the box stays alive in `self.concurrent` until
-        // `stop_concurrent` joins every helper.
-        let helpers = unsafe { threads.start_background(concurrent_worker, context) };
+        let job = Arc::clone(&concurrent);
+        let helpers = threads.start_background(move || concurrent_worker(&job));
         if helpers == 0 {
             return false;
         }
@@ -453,13 +451,7 @@ impl Concurrent {
 
 /// One helper of a concurrent drain: visit gray headers until stopped,
 /// waiting for the mutator to publish more while there are none.
-///
-/// # Safety
-///
-/// `context` is the live [`Concurrent`] of an active marking cycle.
-unsafe fn concurrent_worker(context: *const (), _index: usize) {
-    // SAFETY: per docstring.
-    let job = unsafe { &*context.cast::<Concurrent>() };
+fn concurrent_worker(job: &Concurrent) {
     let mut local: Vec<usize> = Vec::new();
     let mut set_aside: Vec<usize> = Vec::new();
     let mut live = 0usize;

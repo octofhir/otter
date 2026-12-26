@@ -111,7 +111,7 @@ fn concat_number_conversion_requires_a_current_string_guard() {
                         Operand::Register(pair[1]),
                     ],
                 ),
-                JitTestInstruction::new(Op::ReturnValue, 2, 8, vec![Operand::Register(3)]),
+                JitTestInstruction::new(Op::Return, 2, 8, vec![Operand::Register(3)]),
             ],
         );
         view.seed_arith_feedback_for_test(1, ArithFeedback::from_bits(ARITH_INT32 | ARITH_STRING));

@@ -56,7 +56,7 @@ fn views() -> Vec<JitCompileSnapshot> {
                     &[
                         (Op::LoadGlobalOrThrow, vec![R(0), C(0)]),
                         (Op::Call, vec![R(1), R(0), C(0)]),
-                        (Op::ReturnValue, vec![R(1)]),
+                        (Op::Return, vec![R(1)]),
                     ],
                 ),
                 function(
@@ -65,14 +65,14 @@ fn views() -> Vec<JitCompileSnapshot> {
                         (Op::LoadGlobalOrUndefined, vec![R(0), C(1)]),
                         (Op::Call, vec![R(1), R(0), C(0)]),
                         (Op::LoadGlobalOrThrow, vec![R(2), C(2)]),
-                        (Op::ReturnValue, vec![R(1)]),
+                        (Op::Return, vec![R(1)]),
                     ],
                 ),
                 function(
                     3,
                     &[
                         (Op::LoadGlobalOrThrow, vec![R(0), C(2)]),
-                        (Op::ReturnValue, vec![R(0)]),
+                        (Op::Return, vec![R(0)]),
                     ],
                 ),
             ],

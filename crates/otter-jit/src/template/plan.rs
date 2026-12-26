@@ -144,8 +144,8 @@ pub(crate) enum TemplateOp {
         target: u32,
         back_edge: bool,
     },
-    /// `r<dst> = ToBoolean(r<src>)`, inverted when `negate` is set.
-    Truthiness { dst: u16, src: u16, negate: bool },
+    /// `r<dst> = !ToBoolean(r<src>)`.
+    LogicalNot { dst: u16, src: u16 },
     /// A maximal run of numeric-only arithmetic whose intermediates are dead,
     /// executed as one unboxed-double computation. Every leaf operand is
     /// number-guarded and unboxed once into a vector register; the chain
@@ -509,16 +509,6 @@ pub(crate) enum TemplateOp {
     /// Private accessor getters/setters fire in the VM. `arg0`/`arg1`/`arg2`
     /// name the operand registers per opcode.
     PrivateOp {
-        opcode: u8,
-        arg0: u64,
-        arg1: u64,
-        arg2: u64,
-    },
-    /// Complete one static value-load opcode (`SymbolLoad`,
-    /// `TemporalLoad`, `GetStringIndex`) through the shared
-    /// reentrant value-load transition. `arg0`/`arg1`/`arg2` name the
-    /// destination plus a constant name index or receiver/index registers.
-    ValueLoadOp {
         opcode: u8,
         arg0: u64,
         arg1: u64,
@@ -940,18 +930,11 @@ impl TemplatePlan {
                     dst: lowered.destination_operands()?.dst,
                     bits: value_tag::VALUE_HOLE,
                 },
-                Op::LoadLocal => {
-                    let operands = lowered.local_operands()?;
+                Op::Move => {
+                    let operands = lowered.unary_operands()?;
                     TemplateOp::Move {
-                        dst: operands.value,
-                        src: operands.local,
-                    }
-                }
-                Op::StoreLocal => {
-                    let operands = lowered.local_operands()?;
-                    TemplateOp::Move {
-                        dst: operands.local,
-                        src: operands.value,
+                        dst: operands.dst,
+                        src: operands.src,
                     }
                 }
                 Op::Jump => {
@@ -978,20 +961,11 @@ impl TemplatePlan {
                         back_edge: operands.target <= pc,
                     }
                 }
-                Op::ToBoolean => {
-                    let operands = lowered.unary_operands()?;
-                    TemplateOp::Truthiness {
-                        dst: operands.dst,
-                        src: operands.src,
-                        negate: false,
-                    }
-                }
                 Op::LogicalNot => {
                     let operands = lowered.unary_operands()?;
-                    TemplateOp::Truthiness {
+                    TemplateOp::LogicalNot {
                         dst: operands.dst,
                         src: operands.src,
-                        negate: true,
                     }
                 }
                 Op::Add => {
@@ -1427,24 +1401,12 @@ impl TemplatePlan {
                         arg2: 0,
                     }
                 }
-                Op::SymbolLoad | Op::TemporalLoad => {
-                    let operands = lowered.constant_operands()?;
-                    TemplateOp::ValueLoadOp {
-                        opcode: lowered.op as u8,
-                        arg0: u64::from(operands.dst),
-                        arg1: u64::from(operands.constant),
-                        arg2: 0,
-                    }
-                }
-                Op::GetStringIndex => {
-                    let operands = lowered.triple_operands()?;
-                    TemplateOp::ValueLoadOp {
-                        opcode: Op::GetStringIndex as u8,
-                        arg0: u64::from(operands.first),
-                        arg1: u64::from(operands.second),
-                        arg2: u64::from(operands.third),
-                    }
-                }
+                Op::SymbolLoad => TemplateOp::ScalarValue {
+                    operation: ScalarValueOp::SymbolLoad,
+                    result: lowered.constant_operands()?.dst,
+                    value0: None,
+                    value1: None,
+                },
                 Op::CollectRest => {
                     let dst = lowered.destination_operands()?.dst;
                     TemplateOp::ConstructOp {
@@ -1697,19 +1659,12 @@ impl TemplatePlan {
                         arg2: u64::from(operands.third),
                     }
                 }
-                Op::ToObject
-                | Op::ToPropertyKey
-                | Op::TypeOf
-                | Op::ArrayLength
-                | Op::LoadLength
-                | Op::LoadArgumentsElement => {
+                Op::ToObject | Op::ToPropertyKey | Op::TypeOf | Op::LoadArgumentsElement => {
                     let operands = lowered.unary_operands()?;
                     let operation = match lowered.op {
                         Op::ToObject => ScalarValueOp::ToObject,
                         Op::ToPropertyKey => ScalarValueOp::ToPropertyKey,
                         Op::TypeOf => ScalarValueOp::TypeOf,
-                        Op::ArrayLength => ScalarValueOp::ArrayLength,
-                        Op::LoadLength => ScalarValueOp::LoadLength,
                         Op::LoadArgumentsElement => ScalarValueOp::LoadArgumentsElement,
                         _ => unreachable!("scalar unary opcode group"),
                     };
@@ -1840,7 +1795,7 @@ impl TemplatePlan {
                         hint: operands.hint,
                     }
                 }
-                Op::Return | Op::ReturnValue => TemplateOp::Return {
+                Op::Return => TemplateOp::Return {
                     src: lowered.source_operands()?.src,
                 },
                 Op::ReturnUndefined => TemplateOp::ReturnUndefined,
@@ -1917,9 +1872,7 @@ fn fusable_arith(op: &TemplateOp) -> Option<(FusedArithKind, u16, u16, u16)> {
 }
 
 /// Register numbers one instruction reads, decoded from the authoritative
-/// CodeBlock via the operand-access schema. A `LoadLocal`-style local index
-/// (an `Imm32` operand with a read role) names a register exactly like a
-/// `Register` operand, so both are reported.
+/// CodeBlock via the operand-access schema.
 fn read_registers_at(view: &JitCompileSnapshot, instruction_pc: u32, out: &mut Vec<u16>) {
     out.clear();
     let Some(meta) = view.instructions.get(instruction_pc as usize) else {
@@ -1933,13 +1886,8 @@ fn read_registers_at(view: &JitCompileSnapshot, instruction_pc: u32, out: &mut V
         if !access.reads() {
             continue;
         }
-        let register = match operands.get(index) {
-            Some(Operand::Register(value)) => value,
-            Some(Operand::Imm32(value)) => match u16::try_from(value) {
-                Ok(register) => register,
-                Err(_) => continue,
-            },
-            _ => continue,
+        let Some(Operand::Register(register)) = operands.get(index) else {
+            continue;
         };
         out.extend((0..access.width()).map(|offset| register + offset));
     }
@@ -2425,7 +2373,7 @@ mod tests {
                     Operand::Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(4)]),
+            (Op::Return, vec![Operand::Register(4)]),
         ]);
         let plan = TemplatePlan::build(&source).expect("current typed lexical plan");
         let ids: Vec<_> = plan
@@ -2484,7 +2432,7 @@ mod tests {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
         ]);
         let numeric = ArithFeedback::from_bits(ARITH_INT32 | ARITH_FLOAT64);
         v.seed_arith_feedback_for_test(0, numeric);
@@ -2545,7 +2493,7 @@ mod tests {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
         ]);
         let plan = TemplatePlan::build(&v).expect("plan");
         assert!(
@@ -2570,7 +2518,7 @@ mod tests {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ]);
         v.seed_arith_feedback_for_test(0, ArithFeedback::from_bits(ARITH_INT32));
         let plan = TemplatePlan::build(&v).expect("plan");
@@ -2625,7 +2573,7 @@ mod tests {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
         ];
         let handler = otter_bytecode::ExceptionHandler {
             start: 0,
@@ -2670,11 +2618,8 @@ mod tests {
                 Op::JumpIfFalse,
                 vec![Operand::Imm32(1), Operand::Register(2)],
             ),
-            (
-                Op::StoreLocal,
-                vec![Operand::Register(0), Operand::Imm32(3)],
-            ),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Move, vec![Operand::Register(3), Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ]);
         let plan = TemplatePlan::build(&v).expect("plan");
         assert_eq!(plan.register_count, 8);
@@ -2694,11 +2639,7 @@ mod tests {
         );
         assert_eq!(
             plan.instructions[2].op,
-            TemplateOp::Truthiness {
-                dst: 2,
-                src: 1,
-                negate: true,
-            }
+            TemplateOp::LogicalNot { dst: 2, src: 1 }
         );
         assert_eq!(
             plan.instructions[3].op,
@@ -2949,7 +2890,7 @@ mod tests {
                     Operand::Register(3),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ]);
         let plan = TemplatePlan::build(&v).expect("plan");
         match plan.instructions[0].op {
@@ -3018,7 +2959,7 @@ mod tests {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ]);
         let plan = TemplatePlan::build(&v).expect("plan");
         let TemplateOp::AddGeneric {
@@ -3054,7 +2995,7 @@ mod tests {
                     Operand::Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
+            (Op::Return, vec![Operand::Register(1)]),
         ]);
         let proof = otter_vm::JitIntrinsicCallProof {
             kind: otter_vm::IntrinsicCallKind::Array,
@@ -3140,7 +3081,7 @@ mod tests {
                 Op::BitwiseNot,
                 vec![Operand::Register(3), Operand::Register(2)],
             ),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
         ]);
         let plan = TemplatePlan::build(&v).expect("plan");
         assert_eq!(

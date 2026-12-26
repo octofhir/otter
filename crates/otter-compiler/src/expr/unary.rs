@@ -746,11 +746,7 @@ fn update_register_binding(
         (UpdateUse::Value, true) => {
             increment(cx, reg);
             let value = cx.alloc_scratch();
-            cx.emit(
-                Op::LoadLocal,
-                [Operand::Register(value), Operand::Imm32(i32::from(reg))],
-                span,
-            );
+            cx.emit_move(value, reg, span);
             value
         }
         (UpdateUse::Value, false) => {

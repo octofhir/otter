@@ -398,7 +398,7 @@ fn mandatory_literal_refusal_does_not_refuse_an_optional_graph_literal() {
             otter_bytecode::Operand::ConstIndex(0),
         ],
     );
-    code.push(Op::ReturnValue, &[otter_bytecode::Operand::Register(0)]);
+    code.push(Op::Return, &[otter_bytecode::Operand::Register(0)]);
     module.functions[0].code = code.finish();
     let context = vm
         .link_module(module, crate::source_registry::SourceRegistry::default())

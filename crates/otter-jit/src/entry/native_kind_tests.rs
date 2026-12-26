@@ -242,7 +242,7 @@ fn same_source_whole_compilation_exposes_both_hit_and_miss_code_cost() {
                         Operand::Register(3),
                     ],
                 ),
-                JitTestInstruction::new(Op::ReturnValue, 1, 24, vec![Operand::Register(4)]),
+                JitTestInstruction::new(Op::Return, 1, 24, vec![Operand::Register(4)]),
             ],
         );
         std::sync::Arc::get_mut(&mut view.code_block)

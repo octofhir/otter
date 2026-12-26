@@ -451,10 +451,6 @@ pub(crate) fn runtime_stub_bindings() -> Vec<otter_vm::JitRuntimeStubBinding> {
             jit_private_op_stub as *const () as usize,
         ),
         binding(
-            abi::STUB_JIT_VALUE_LOAD_OP,
-            jit_value_load_op_stub as *const () as usize,
-        ),
-        binding(
             abi::STUB_JIT_CONSTRUCT_OP,
             jit_construct_op_stub as *const () as usize,
         ),
@@ -581,7 +577,7 @@ mod tests {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
+            (Op::Return, vec![Operand::Register(2)]),
         ]);
         let plan = BaselinePlan::build(&v).expect("plan");
         let id = plan
@@ -642,10 +638,7 @@ mod tests {
                 ],
             ),
             (Op::Neg, vec![Operand::Register(3), Operand::Register(2)]),
-            (
-                Op::StoreLocal,
-                vec![Operand::Register(3), Operand::Imm32(7)],
-            ),
+            (Op::Move, vec![Operand::Register(7), Operand::Register(3)]),
             (
                 Op::LoadElement,
                 vec![
@@ -662,7 +655,7 @@ mod tests {
                     Operand::Register(3),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
         ]);
         let plan = BaselinePlan::build(&v).expect("plan");
 
@@ -684,9 +677,9 @@ mod tests {
         let neg = plan.instructions[3].unary_operands().expect("Neg operands");
         assert_eq!((neg.dst, neg.src), (3, 2));
         let store = plan.instructions[4]
-            .local_operands()
-            .expect("StoreLocal operands");
-        assert_eq!((store.value, store.local), (3, 7));
+            .unary_operands()
+            .expect("Move operands");
+        assert_eq!((store.src, store.dst), (3, 7));
         let load_element = plan.instructions[5]
             .element_load_operands()
             .expect("LoadElement operands");
@@ -726,7 +719,7 @@ mod tests {
                     Operand::Register(1),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ]);
         let plan = TemplatePlan::build(&view).expect("object-spread template");
         assert!(matches!(
@@ -751,7 +744,7 @@ mod tests {
                     Operand::ConstIndex(7),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(1)]),
+            (Op::Return, vec![Operand::Register(1)]),
         ]);
         let plan = BaselinePlan::build(&v).expect("plan");
         let operands = plan.instructions[0]
@@ -808,7 +801,7 @@ mod tests {
                 Op::DefineGlobalVar,
                 vec![Operand::ConstIndex(7), Operand::Register(4)],
             ),
-            (Op::ReturnValue, vec![Operand::Register(4)]),
+            (Op::Return, vec![Operand::Register(4)]),
         ]);
         let plan = BaselinePlan::build(&v).expect("plan");
 
@@ -878,7 +871,7 @@ mod tests {
                     Operand::Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ]);
         let plan = BaselinePlan::build(&v).expect("plan");
 
@@ -995,7 +988,7 @@ mod tests {
                     Operand::Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(0)]),
+            (Op::Return, vec![Operand::Register(0)]),
         ]);
         let plan = BaselinePlan::build(&v).expect("plan");
 

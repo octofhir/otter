@@ -115,14 +115,6 @@ pub(crate) struct LoadInt32Operands {
     pub(crate) value: i32,
 }
 
-/// Typed local-window transfer operands. `value` is the loaded destination or
-/// stored source according to the opcode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LocalOperands {
-    pub(crate) value: u16,
-    pub(crate) local: u16,
-}
-
 /// Typed two-register operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UnaryOperands {
@@ -400,7 +392,6 @@ enum LoweredOperands {
     Constant(ConstantOperands),
     ConstantOnly(ConstantOnlyOperands),
     LoadInt32(LoadInt32Operands),
-    Local(LocalOperands),
     Unary(UnaryOperands),
     ToPrimitive(ToPrimitiveOperands),
     Binary(BinaryOperands),
@@ -476,13 +467,6 @@ impl LoweredInstr {
         match self.operands {
             LoweredOperands::LoadInt32(operands) => Ok(operands),
             _ => Err(Unsupported::OperandShape("lowered LoadInt32 operands")),
-        }
-    }
-
-    pub(crate) fn local_operands(self) -> Result<LocalOperands, Unsupported> {
-        match self.operands {
-            LoweredOperands::Local(operands) => Ok(operands),
-            _ => Err(Unsupported::OperandShape("lowered local operands")),
         }
     }
 
@@ -824,7 +808,6 @@ impl BaselinePlan {
                 | Op::NewArrayBoilerplate
                 | Op::LoadBigInt
                 | Op::SymbolLoad
-                | Op::TemporalLoad
                 | Op::GetTemplateObject
                 | Op::NewPrivateName
                 | Op::ImportNamespace
@@ -841,7 +824,7 @@ impl BaselinePlan {
                     module_url: const_index(operands, 1)?,
                     binding_name: const_index(operands, 2)?,
                 }),
-                Op::Return | Op::ReturnValue => LoweredOperands::Source(SourceOperands {
+                Op::Return => LoweredOperands::Source(SourceOperands {
                     src: reg(operands, 0)?,
                 }),
                 Op::LoadInt32 => LoweredOperands::LoadInt32(LoadInt32Operands {
@@ -856,20 +839,16 @@ impl BaselinePlan {
                 | Op::LoadFalse => LoweredOperands::Destination(DestinationOperands {
                     dst: reg(operands, 0)?,
                 }),
-                Op::LoadLocal | Op::StoreLocal => LoweredOperands::Local(LocalOperands {
-                    value: reg(operands, 0)?,
-                    local: local_index(operands, 1)?,
-                }),
                 Op::ToPrimitive => LoweredOperands::ToPrimitive(ToPrimitiveOperands {
                     dst: reg(operands, 0)?,
                     src: reg(operands, 1)?,
                     hint: const_index(operands, 2)?,
                 }),
-                Op::ToNumeric
+                Op::Move
+                | Op::ToNumeric
                 | Op::ToNumber
                 | Op::Neg
                 | Op::BitwiseNot
-                | Op::ToBoolean
                 | Op::LogicalNot
                 | Op::GetIterator
                 | Op::GetAsyncIterator
@@ -878,9 +857,7 @@ impl BaselinePlan {
                 | Op::ToObject
                 | Op::ToPropertyKey
                 | Op::TypeOf
-                | Op::ArrayLength
                 | Op::LoadArgumentsElement
-                | Op::LoadLength
                 | Op::PrivateBrandCheck
                 | Op::ArrayPush
                 | Op::SpreadAppend
@@ -1104,7 +1081,6 @@ impl BaselinePlan {
                 | Op::SetSuperElement
                 | Op::PrivateGet
                 | Op::PrivateSet
-                | Op::GetStringIndex
                 | Op::NewSpread
                 | Op::SuperConstructSpread => {
                     let (first, second, third) = reg3(operands)?;
@@ -1371,11 +1347,6 @@ pub(crate) fn imm32(operands: impl WordOperands, i: usize) -> Result<i32, Unsupp
         Some(Operand::Imm32(v)) => Ok(v),
         _ => Err(Unsupported::OperandShape("expected imm32")),
     }
-}
-
-/// Decode a local index carried by an inline immediate.
-pub(crate) fn local_index(operands: impl WordOperands, i: usize) -> Result<u16, Unsupported> {
-    u16::try_from(imm32(operands, i)?).map_err(|_| Unsupported::OperandShape("local index"))
 }
 
 /// Decode a constant-pool index operand.

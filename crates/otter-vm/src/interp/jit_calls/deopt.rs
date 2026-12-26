@@ -411,7 +411,7 @@ mod tests {
                                 Instruction {
                                     pc: 1,
                                     op: if returns_target {
-                                        Op::ReturnValue
+                                        Op::Return
                                     } else {
                                         Op::ReturnUndefined
                                     },
@@ -434,7 +434,7 @@ mod tests {
                                 },
                                 Instruction {
                                     pc: 1,
-                                    op: Op::ReturnValue,
+                                    op: Op::Return,
                                     operands: vec![Operand::Register(0)],
                                 },
                             ]

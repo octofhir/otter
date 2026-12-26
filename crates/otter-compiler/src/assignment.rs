@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - plain and compound assignment
-//! - logical assignment
+//! - logical assignment with a single evaluation of the target reference
 //! - array and object pattern assignment
 //! - strict assignment-target validation
 //!
@@ -404,11 +404,7 @@ pub(crate) fn compile_assignment_with(
             AssignUse::Discarded => reg,
             AssignUse::Value => {
                 let value = cx.alloc_scratch();
-                cx.emit(
-                    Op::LoadLocal,
-                    [Operand::Register(value), Operand::Imm32(i32::from(reg))],
-                    span,
-                );
+                cx.emit_move(value, reg, span);
                 value
             }
         });
@@ -465,7 +461,7 @@ pub(crate) fn compile_logical_assignment(
         },
         Prepared(PreparedAssignmentTarget),
     }
-    let (target, cur) = match &a.left {
+    let (target, result) = match &a.left {
         AssignmentTarget::AssignmentTargetIdentifier(id) => {
             let name = id.name.as_str().to_string();
             let load = cx.alloc_scratch();
@@ -612,83 +608,15 @@ pub(crate) fn compile_logical_assignment(
             });
         }
     };
-    // Compute the test condition. For `&&=`, jump-if-false skips
-    // the assignment. For `||=`, the `!` inverts so we use
-    // jump-if-true. For `??=`, test "cur is null or undefined".
-    let test_reg = match a.operator {
-        AssignmentOperator::LogicalAnd => {
-            let bool_r = cx.alloc_scratch();
-            cx.emit(
-                Op::ToBoolean,
-                [Operand::Register(bool_r), Operand::Register(cur)],
-                span,
-            );
-            bool_r
-        }
-        AssignmentOperator::LogicalOr => {
-            let bool_r = cx.alloc_scratch();
-            cx.emit(
-                Op::ToBoolean,
-                [Operand::Register(bool_r), Operand::Register(cur)],
-                span,
-            );
-            let not_r = cx.alloc_scratch();
-            cx.emit(
-                Op::LogicalNot,
-                [Operand::Register(not_r), Operand::Register(bool_r)],
-                span,
-            );
-            not_r
-        }
-        AssignmentOperator::LogicalNullish => {
-            let undef_r = cx.alloc_scratch();
-            cx.emit(Op::LoadUndefined, [Operand::Register(undef_r)], span);
-            let null_r = cx.alloc_scratch();
-            cx.emit(Op::LoadNull, [Operand::Register(null_r)], span);
-            let eq_undef = cx.alloc_scratch();
-            cx.emit(
-                Op::Equal,
-                [
-                    Operand::Register(eq_undef),
-                    Operand::Register(cur),
-                    Operand::Register(undef_r),
-                ],
-                span,
-            );
-            let eq_null = cx.alloc_scratch();
-            cx.emit(
-                Op::Equal,
-                [
-                    Operand::Register(eq_null),
-                    Operand::Register(cur),
-                    Operand::Register(null_r),
-                ],
-                span,
-            );
-            let merged = cx.alloc_scratch();
-            cx.emit(
-                Op::ToBoolean,
-                [Operand::Register(merged), Operand::Register(eq_undef)],
-                span,
-            );
-            let jump_if_true = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(merged), span);
-            cx.emit(
-                Op::StoreLocal,
-                [Operand::Register(eq_null), Operand::Imm32(merged as i32)],
-                span,
-            );
-            cx.patch_branch_to_here(jump_if_true);
-            merged
-        }
+    // Every target loaded its value into a private scratch register.
+    // Keep that snapshot on a short circuit and reuse it for the RHS on the assignment path.
+    let operator = match a.operator {
+        AssignmentOperator::LogicalAnd => LogicalOperator::And,
+        AssignmentOperator::LogicalOr => LogicalOperator::Or,
+        AssignmentOperator::LogicalNullish => LogicalOperator::Coalesce,
         _ => unreachable!("non-logical operator in compile_logical_assignment"),
     };
-    let result = cx.alloc_scratch();
-    cx.emit(
-        Op::StoreLocal,
-        [Operand::Register(cur), Operand::Imm32(result as i32)],
-        span,
-    );
-    let skip = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(test_reg), span);
+    let skip = crate::expr::emit_short_circuit(cx, operator, result, span);
     // §13.15.2 step 4/6 — `IdentifierRef op= AnonymousFunction`
     // performs NamedEvaluation; member targets store through the
     // ALREADY-EVALUATED Reference.
@@ -702,19 +630,15 @@ pub(crate) fn compile_logical_assignment(
             compile_expr(cx, &a.right, span)?
         }
     };
+    crate::expr::place_expression_result(cx, new_value, result, span);
     match target {
         LogicalTarget::Ident { target, .. } => {
-            store_prepared_identifier(cx, target, new_value, span);
+            store_prepared_identifier(cx, target, result, span);
         }
         LogicalTarget::Prepared(prepared) => {
-            assign_prepared_target(cx, prepared, new_value, span)?;
+            assign_prepared_target(cx, prepared, result, span)?;
         }
     }
-    cx.emit(
-        Op::StoreLocal,
-        [Operand::Register(new_value), Operand::Imm32(result as i32)],
-        span,
-    );
     cx.patch_branch_to_here(skip);
     Ok(result)
 }
@@ -1344,18 +1268,10 @@ pub(crate) fn apply_default_with_name(
         Some(name) => compile_expr_with_inferred_name(cx, init, name, span)?,
         None => compile_expr(cx, init, span)?,
     };
-    cx.emit(
-        Op::StoreLocal,
-        [Operand::Register(init_val), Operand::Imm32(result as i32)],
-        span,
-    );
+    cx.emit_move(result, init_val, span);
     let jump_to_end = cx.emit_branch_placeholder(Op::Jump, None, span);
     cx.patch_branch_to_here(jump_to_use_value);
-    cx.emit(
-        Op::StoreLocal,
-        [Operand::Register(value_reg), Operand::Imm32(result as i32)],
-        span,
-    );
+    cx.emit_move(result, value_reg, span);
     cx.patch_branch_to_here(jump_to_end);
     Ok(result)
 }
@@ -1605,6 +1521,34 @@ pub(crate) fn validate_strict_assignment_target_maybe_default(
             } else {
                 Ok(())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logical_assignment_branches_on_the_loaded_value() {
+        for (operator, branch) in [
+            ("&&=", Op::JumpIfFalse),
+            ("||=", Op::JumpIfTrue),
+            ("??=", Op::JumpIfNullish),
+        ] {
+            let source = format!("function f(o) {{ return o.x {operator} 7; }}");
+            let module =
+                compile_script_source(&source, SyntaxSourceKind::JavaScript, "test.js").unwrap();
+            crate::context_tests::assert_verified(&module);
+            let f = module.functions.iter().find(|f| f.name == "f").unwrap();
+            let ops: Vec<_> = f.code.iter().map(|instr| instr.op).collect();
+            let load = ops.iter().position(|op| *op == Op::LoadProperty).unwrap();
+            assert_eq!(ops[load + 1], branch, "{ops:?}");
+            assert_eq!(
+                f.code.operand(&f.code[load], 0),
+                f.code.operand(&f.code[load + 1], 1)
+            );
+            assert!(!ops[load..].contains(&Op::Move), "{ops:?}");
         }
     }
 }

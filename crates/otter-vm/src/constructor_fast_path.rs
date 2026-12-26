@@ -26,10 +26,7 @@
 //! - [`crate::call_ops`]
 //! - [`crate::object::ShapeRuntime`]
 
-use otter_bytecode::{
-    Op,
-    opcode_schema::{RegisterSource, opcode_schema},
-};
+use otter_bytecode::{Op, opcode_schema::opcode_schema};
 
 use crate::ExecutionContext;
 use crate::executable::CodeBlock;
@@ -90,23 +87,10 @@ pub(crate) fn match_simple_constructor_init(
                 let dst = context.exec_register(instr, 0)? as usize;
                 *registers.get_mut(dst)? = RegisterValue::This;
             }
-            Op::StoreLocal => {
-                let src = context.exec_register(instr, 0)? as usize;
-                let local = context.exec_imm32(instr, 1)?;
-                if local < 0 {
-                    return None;
-                }
-                let value = *registers.get(src)?;
-                *registers.get_mut(local as usize)? = value;
-            }
-            Op::LoadLocal => {
-                let dst = context.exec_register(instr, 0)? as usize;
-                let local = context.exec_imm32(instr, 1)?;
-                if local < 0 {
-                    return None;
-                }
-                let value = *registers.get(local as usize)?;
-                *registers.get_mut(dst)? = value;
+            Op::Move => {
+                let dst = usize::from(context.exec_register(instr, 0)?);
+                let src = usize::from(context.exec_register(instr, 1)?);
+                *registers.get_mut(dst)? = *registers.get(src)?;
             }
             Op::LoadInt32 => {
                 let dst = context.exec_register(instr, 0)? as usize;
@@ -174,34 +158,16 @@ pub(crate) fn match_constructor_shape_stores(
                 }
                 continue;
             }
-            Op::StoreLocal => {
-                let Some(src) = context.exec_register(instr, 0) else {
-                    continue;
-                };
-                let Some(local) = context.exec_imm32(instr, 1) else {
-                    continue;
-                };
-                if local >= 0 {
-                    let value = registers
-                        .get(src as usize)
-                        .copied()
-                        .unwrap_or(RegisterValue::Unknown);
-                    if let Some(slot) = registers.get_mut(local as usize) {
-                        *slot = value;
-                    }
-                }
-                continue;
-            }
-            Op::LoadLocal => {
-                let (Some(dst), Some(local)) = (
+            Op::Move => {
+                let (Some(dst), Some(src)) = (
                     context.exec_register(instr, 0),
-                    context.exec_imm32(instr, 1),
+                    context.exec_register(instr, 1),
                 ) else {
                     continue;
                 };
-                let value = usize::try_from(local)
-                    .ok()
-                    .and_then(|local| registers.get(local).copied())
+                let value = registers
+                    .get(usize::from(src))
+                    .copied()
                     .unwrap_or(RegisterValue::Unknown);
                 if let Some(slot) = registers.get_mut(dst as usize) {
                     *slot = value;
@@ -232,15 +198,7 @@ pub(crate) fn match_constructor_shape_stores(
                 if !spec.register_access.writes() {
                     continue;
                 }
-                let register = match spec.register_source {
-                    Some(RegisterSource::RegisterOperand) => {
-                        context.exec_register(instr, operand).map(usize::from)
-                    }
-                    Some(RegisterSource::Imm32RegisterIndex) => context
-                        .exec_imm32(instr, operand)
-                        .and_then(|value| usize::try_from(value).ok()),
-                    None => None,
-                };
+                let register = context.exec_register(instr, operand).map(usize::from);
                 if let Some(register) = register {
                     let width = usize::from(spec.register_access.width());
                     for slot in registers.iter_mut().skip(register).take(width) {
@@ -371,10 +329,10 @@ mod tests {
     #[test]
     fn matches_point_style_field_initializer() {
         let context = context_for(vec![
-            instr(0, Op::StoreLocal, [Operand::Register(0), Operand::Imm32(2)]),
-            instr(1, Op::StoreLocal, [Operand::Register(1), Operand::Imm32(3)]),
+            instr(0, Op::Move, [Operand::Register(2), Operand::Register(0)]),
+            instr(1, Op::Move, [Operand::Register(3), Operand::Register(1)]),
             instr(2, Op::LoadThis, [Operand::Register(4)]),
-            instr(3, Op::LoadLocal, [Operand::Register(5), Operand::Imm32(2)]),
+            instr(3, Op::Move, [Operand::Register(5), Operand::Register(2)]),
             instr(
                 4,
                 Op::StoreProperty,
@@ -386,7 +344,7 @@ mod tests {
                 ],
             ),
             instr(5, Op::LoadThis, [Operand::Register(7)]),
-            instr(6, Op::LoadLocal, [Operand::Register(8), Operand::Imm32(3)]),
+            instr(6, Op::Move, [Operand::Register(8), Operand::Register(3)]),
             instr(
                 7,
                 Op::StoreProperty,
@@ -424,7 +382,7 @@ mod tests {
     fn rejects_duplicate_field_initializers() {
         let context = context_for(vec![
             instr(0, Op::LoadThis, [Operand::Register(2)]),
-            instr(1, Op::LoadLocal, [Operand::Register(3), Operand::Imm32(0)]),
+            instr(1, Op::Move, [Operand::Register(3), Operand::Register(0)]),
             instr(
                 2,
                 Op::StoreProperty,

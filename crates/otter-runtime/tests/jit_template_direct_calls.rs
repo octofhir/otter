@@ -231,7 +231,7 @@ impl Harness {
                 .ticks
                 .iter()
                 .any(|(fid, op)| trace.names[fid] == "<main>"
-                    && matches!(op, Op::Return | Op::ReturnUndefined | Op::ReturnValue))
+                    && matches!(op, Op::Return | Op::ReturnUndefined))
         );
         for name in native {
             assert!(

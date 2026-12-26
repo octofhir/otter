@@ -165,8 +165,7 @@ impl GcHeap {
     }
 
     /// The heap's external-reference table.
-    #[must_use]
-    pub fn external_refs(&self) -> &ExternalRefTable {
+    pub fn external_refs(&self) -> std::sync::RwLockReadGuard<'_, ExternalRefTable> {
         self.external_refs.get()
     }
 

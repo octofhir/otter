@@ -114,7 +114,7 @@ fn native_call_trampoline_enters_available_compiled_tiers_on_child_and_current_f
         1,
         1,
         vec![JitTestInstruction::new(
-            Op::ReturnValue,
+            Op::Return,
             0,
             0,
             vec![Operand::Register(0)],

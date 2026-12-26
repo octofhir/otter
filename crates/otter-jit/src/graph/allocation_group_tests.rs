@@ -35,7 +35,7 @@ fn consecutive_shells_keep_original_ids_first_eager_state_and_tagged_projections
     for index in 1..=9 {
         code.push((Op::NewObject, vec![Operand::Register(index)]));
     }
-    code.push((Op::ReturnValue, vec![Operand::Register(9)]));
+    code.push((Op::Return, vec![Operand::Register(9)]));
     let v = view(code);
     let mut built = graph(&v);
     let ids: Vec<_> = built
@@ -103,7 +103,7 @@ fn an_intervening_source_effect_cannot_fold_its_surrounding_allocations() {
             vec![Operand::Register(0), Operand::Register(1)],
         ),
         (Op::NewObject, vec![Operand::Register(3)]),
-        (Op::ReturnValue, vec![Operand::Register(3)]),
+        (Op::Return, vec![Operand::Register(3)]),
     ]);
     let mut built = graph(&v);
     allocation_groups::fold(&mut built.graph, &built.layout, &v, &built.inline_views);
@@ -123,7 +123,7 @@ fn actual_emission_records_one_group_probe_and_exact_first_source_eager_recovery
     let v = view(vec![
         (Op::NewObject, vec![Operand::Register(1)]),
         (Op::NewObject, vec![Operand::Register(2)]),
-        (Op::ReturnValue, vec![Operand::Register(1)]),
+        (Op::Return, vec![Operand::Register(1)]),
     ]);
     let transitions = crate::entry::TransitionTable::resolve();
     let compiled = crate::graph::compile(
@@ -176,7 +176,7 @@ fn disabled_and_unprepared_source_snapshots_keep_standalone_native_allocations()
     let mut v = view(vec![
         (Op::NewObject, vec![Operand::Register(1)]),
         (Op::NewObject, vec![Operand::Register(2)]),
-        (Op::ReturnValue, vec![Operand::Register(1)]),
+        (Op::Return, vec![Operand::Register(1)]),
     ]);
     v.literal_allocations.group_allowed = false;
     let transitions = crate::entry::TransitionTable::resolve();
@@ -217,7 +217,7 @@ fn grouping_uses_the_exact_inline_source_capability_instead_of_the_root_capabili
     let mut root = view(vec![
         (Op::NewObject, vec![Operand::Register(1)]),
         (Op::NewObject, vec![Operand::Register(2)]),
-        (Op::ReturnValue, vec![Operand::Register(1)]),
+        (Op::Return, vec![Operand::Register(1)]),
     ]);
     let mut inline = root.clone();
     inline.literal_allocations.group_allowed = false;

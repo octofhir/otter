@@ -87,7 +87,7 @@ fn call(id: abi::RuntimeStubId, count: u8) -> JitCompileSnapshot {
         4,
         vec![
             (Op::CallWithThis, operands),
-            (Op::ReturnValue, vec![Register(3)]),
+            (Op::Return, vec![Register(3)]),
         ],
     );
     prepare(&mut view, 0, target(id, count));
@@ -451,14 +451,14 @@ fn native_leaf_calls_home_eager_only_gp_fp_and_cfg_live_values_on_both_targets()
 }
 #[test]
 fn nested_native_leaf_has_its_own_descriptor_source_and_complete_miss_recipe() {
-    use Operand::{ConstIndex, Imm32, Register};
+    use Operand::{ConstIndex, Register};
     let mut body = snapshot(
         703,
         3,
         4,
         vec![
-            (Op::LoadLocal, vec![Register(3), Imm32(2)]),
-            (Op::LoadLocal, vec![Register(3), Imm32(1)]),
+            (Op::Move, vec![Register(3), Register(2)]),
+            (Op::Move, vec![Register(3), Register(1)]),
             (
                 Op::CallWithThis,
                 vec![
@@ -469,7 +469,7 @@ fn nested_native_leaf_has_its_own_descriptor_source_and_complete_miss_recipe() {
                     Register(2),
                 ],
             ),
-            (Op::ReturnValue, vec![Register(3)]),
+            (Op::Return, vec![Register(3)]),
         ],
     );
     prepare(&mut body, 2, target(abi::STUB_STRING_INDEX_OF_LEAF.id, 1));
@@ -490,7 +490,7 @@ fn nested_native_leaf_has_its_own_descriptor_source_and_complete_miss_recipe() {
                     Register(3),
                 ],
             ),
-            (Op::ReturnValue, vec![Register(4)]),
+            (Op::Return, vec![Register(4)]),
         ],
     );
     root.instructions[0].call_attempted = true;

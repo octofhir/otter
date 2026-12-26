@@ -415,7 +415,7 @@ mod tests {
                 11,
                 vec![Operand::Register(1), Operand::Register(0)],
             ),
-            JitTestInstruction::new(Op::ReturnValue, 1, 29, vec![Operand::Register(1)]),
+            JitTestInstruction::new(Op::Return, 1, 29, vec![Operand::Register(1)]),
         ];
         let view = JitCompileSnapshot::without_feedback(17, 1, 2, instructions);
         let result = compile_optimized(

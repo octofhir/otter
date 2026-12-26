@@ -203,27 +203,13 @@ pub(crate) fn compile_method_call(
                 &name,
                 span,
             );
-            cx.emit(
-                Op::StoreLocal,
-                [
-                    Operand::Register(probe.object_reg),
-                    Operand::Imm32(this_reg as i32),
-                ],
-                span,
-            );
+            cx.emit_move(this_reg, probe.object_reg, span);
             with_done = Some(cx.emit_branch_placeholder(Op::Jump, None, span));
             cx.patch_branch_to_here(fallback);
         }
         let fallback_value =
             crate::expr::identifier::compile_identifier_without_with(cx, &name, span)?;
-        cx.emit(
-            Op::StoreLocal,
-            [
-                Operand::Register(fallback_value),
-                Operand::Imm32(callee_reg as i32),
-            ],
-            span,
-        );
+        cx.emit_move(callee_reg, fallback_value, span);
         if let Some(done) = with_done {
             cx.patch_branch_to_here(done);
         }
@@ -513,7 +499,7 @@ pub(crate) fn tail_eligible_free_callee<'a>(
 }
 
 /// Emit an `Op::TailCall` for a free call leaf, returning the dst
-/// register the fallback `Op::ReturnValue` reads. Mirrors the free-call
+/// register the fallback `Op::Return` reads. Mirrors the free-call
 /// arm of [`compile_method_call`] but with the tail opcode.
 pub(crate) fn emit_tail_free_call(
     cx: &mut Compiler,

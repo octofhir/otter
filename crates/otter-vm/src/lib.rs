@@ -255,7 +255,6 @@ pub mod snapshot;
 pub mod source_registry;
 pub mod startup_image;
 mod static_call_ops;
-mod static_load_ops;
 pub mod string;
 pub mod swar;
 pub mod symbol;
@@ -299,7 +298,7 @@ pub use run_control::{
 };
 pub use runtime_activation::{
     BackedgePollOutcome, BinaryOperator, ClassRuntimeOp, CommittedValueError,
-    IteratorRuntimeOutcome, ObjectProtocolValueOp, RuntimeCall, ScalarValueOp, ValueLoadRuntimeOp,
+    IteratorRuntimeOutcome, ObjectProtocolValueOp, RuntimeCall, ScalarValueOp,
 };
 
 #[cfg(test)]
@@ -307,7 +306,7 @@ use otter_bytecode::ArgumentsObjectKind;
 use otter_bytecode::{BytecodeModule, Op};
 use smallvec::SmallVec;
 
-pub(crate) use error_ops::{native_to_vm_error, native_to_vm_error_with_stack, symbol_to_vm_error};
+pub(crate) use error_ops::{native_to_vm_error, native_to_vm_error_with_stack};
 pub use executable::code_block_cfg::CodeBlockControlFlowView;
 pub use executable::{CodeBlock, CodeBlockInstruction, OperandView};
 use operand_decode::{apply_branch, const_operand, register_operand};

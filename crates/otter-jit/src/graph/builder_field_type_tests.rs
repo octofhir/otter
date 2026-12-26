@@ -74,7 +74,7 @@ fn strict_branches_use_identity_under_an_object_or_nullish_field_guard() {
                         ],
                     ),
                     (jump, vec![Operand::Imm32(1), Operand::Register(3)]),
-                    (Op::ReturnValue, vec![Operand::Register(0)]),
+                    (Op::Return, vec![Operand::Register(0)]),
                     (Op::ReturnUndefined, vec![]),
                 ],
                 field_type::NULL as u8,
@@ -118,7 +118,7 @@ fn polymorphic_fields_prove_truthiness_without_assuming_target_layouts() {
                 vec![Operand::Imm32(2), Operand::Register(2)],
             ),
             field_load(3, 2),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
             (Op::ReturnUndefined, vec![]),
         ],
         field_type::NULL as u8,
@@ -170,10 +170,7 @@ fn exact_int32_fields_load_the_payload_under_their_owner_proof() {
         field_type::TOP,
     ] {
         let mut view = field_type_view(
-            vec![
-                field_load(2, 0),
-                (Op::ReturnValue, vec![Operand::Register(2)]),
-            ],
+            vec![field_load(2, 0), (Op::Return, vec![Operand::Register(2)])],
             0,
         );
         let record = view
@@ -237,10 +234,7 @@ fn numeric_field_constants_require_agreement_from_every_receiver_owner() {
         field_type::INT32,
     ] {
         let mut view = field_type_view(
-            vec![
-                field_load(2, 0),
-                (Op::ReturnValue, vec![Operand::Register(2)]),
-            ],
+            vec![field_load(2, 0), (Op::Return, vec![Operand::Register(2)])],
             0,
         );
         for (receiver, expected) in [(128, field_type::int32_sample(7)), (256, other)] {
@@ -358,7 +352,7 @@ fn semantic_integer_proofs_do_not_claim_a_tagged_parameters_physical_encoding() 
                         Operand::Register(3),
                     ],
                 ),
-                (Op::ReturnValue, vec![Operand::Register(2)]),
+                (Op::Return, vec![Operand::Register(2)]),
             ],
             0,
         );
@@ -417,10 +411,7 @@ fn semantic_integer_proofs_do_not_claim_a_tagged_parameters_physical_encoding() 
 #[test]
 fn a_returned_field_does_not_require_its_owner_guard() {
     let mut view = field_type_view(
-        vec![
-            field_load(2, 0),
-            (Op::ReturnValue, vec![Operand::Register(2)]),
-        ],
+        vec![field_load(2, 0), (Op::Return, vec![Operand::Register(2)])],
         3,
     );
     view.property_programs
@@ -460,7 +451,7 @@ fn nullish_comparisons_reuse_consumed_bounds_without_demanding_owner_guards() {
         if consumed {
             ops.push(field_load(5, 2));
         }
-        ops.push((Op::ReturnValue, vec![Operand::Register(4)]));
+        ops.push((Op::Return, vec![Operand::Register(4)]));
         let mut view = field_type_view(ops, 3);
         view.property_programs
             .insert(0, vec![load_program(128, FieldLocation::inline(0), false)]);
@@ -504,7 +495,7 @@ fn nullish_comparison_of_a_proved_receiver_needs_no_owner_guard() {
                     Operand::Register(3),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(4)]),
+            (Op::Return, vec![Operand::Register(4)]),
         ],
         3,
     );
@@ -534,7 +525,7 @@ fn a_later_consumed_load_retains_the_first_receivers_guard_and_source_frame() {
             field_load(2, 0),
             field_load(3, 1),
             field_load(4, 3),
-            (Op::ReturnValue, vec![Operand::Register(4)]),
+            (Op::Return, vec![Operand::Register(4)]),
         ],
         0,
     );
@@ -567,11 +558,11 @@ fn a_non_loop_phi_keeps_pending_fields_and_current_stable_receiver_arms() {
                     Op::JumpIfFalse,
                     vec![Operand::Imm32(2), Operand::Register(1)],
                 ),
-                (Op::LoadLocal, vec![Operand::Register(3), Operand::Imm32(2)]),
+                (Op::Move, vec![Operand::Register(3), Operand::Register(2)]),
                 (Op::Jump, vec![Operand::Imm32(1)]),
-                (Op::LoadLocal, vec![Operand::Register(3), Operand::Imm32(0)]),
+                (Op::Move, vec![Operand::Register(3), Operand::Register(0)]),
                 field_load(4, 3),
-                (Op::ReturnValue, vec![Operand::Register(4)]),
+                (Op::Return, vec![Operand::Register(4)]),
             ],
             0,
         );
@@ -634,7 +625,7 @@ fn caller_consumption_keeps_an_inlined_loads_original_eager_chain() {
             Operand::ConstIndex(0),
         ],
     );
-    bytes.push(Op::ReturnValue, &[Operand::Register(1)]);
+    bytes.push(Op::Return, &[Operand::Register(1)]);
     let mut entry = FunctionCodeBuilder::new();
     entry.push(Op::ReturnUndefined, &[]);
     let context = ExecutionContext::from_module(
@@ -699,7 +690,7 @@ fn caller_consumption_keeps_an_inlined_loads_original_eager_chain() {
                 ],
             ),
             field_load(3, 2),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
         ],
         0,
     );
@@ -757,7 +748,7 @@ fn field_summary_proofs_remove_target_checks_after_a_nullable_guard() {
                 field_load(1, 0),
                 field_load(2, 1),
                 field_load(3, 1),
-                (Op::ReturnValue, vec![Operand::Register(3)]),
+                (Op::Return, vec![Operand::Register(3)]),
             ],
             mask,
         );
@@ -827,7 +818,7 @@ fn js_effects_repeat_owner_and_target_guards_without_rechecking_targets() {
                 effect,
                 field_load(3, 0),
                 field_load(4, 3),
-                (Op::ReturnValue, vec![Operand::Register(4)]),
+                (Op::Return, vec![Operand::Register(4)]),
             ],
             0,
         );
@@ -910,7 +901,7 @@ fn strict_null_refinement_keeps_undefined_while_loose_null_removes_it() {
                     vec![Operand::Imm32(2), Operand::Register(3)],
                 ),
                 field_load(4, 1),
-                (Op::ReturnValue, vec![Operand::Register(4)]),
+                (Op::Return, vec![Operand::Register(4)]),
                 (Op::ReturnUndefined, vec![]),
             ],
             3,
@@ -982,7 +973,7 @@ fn strict_nullish_refinement_preserves_polarity_and_live_comparison_values() {
                         (jump, vec![Operand::Imm32(2), Operand::Register(3)]),
                         field_load(4, 1),
                         (
-                            Op::ReturnValue,
+                            Op::Return,
                             vec![Operand::Register(if result_live { 3 } else { 4 })],
                         ),
                         (Op::ReturnUndefined, vec![]),
@@ -1249,7 +1240,7 @@ fn loop_headers_recheck_target_bytes_checked_on_the_forward_path() {
                 ],
             ),
             (Op::Jump, vec![Operand::Imm32(-6)]),
-            (Op::ReturnValue, vec![Operand::Register(3)]),
+            (Op::Return, vec![Operand::Register(3)]),
         ],
         0,
     );
@@ -1517,7 +1508,7 @@ fn literal_fields_select_records_before_the_collecting_birth() {
                     Operand::Register(0),
                 ],
             ),
-            (Op::ReturnValue, vec![Operand::Register(5)]),
+            (Op::Return, vec![Operand::Register(5)]),
         ]
         .into_iter()
         .enumerate()

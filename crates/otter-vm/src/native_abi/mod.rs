@@ -52,7 +52,7 @@ pub use source_work::*;
 // generated-code entry points import one ABI namespace.
 pub use crate::runtime_activation::{
     BinaryOperator, ClassRuntimeOp, CommittedValueError, IteratorRuntimeOutcome,
-    ObjectProtocolValueOp, RuntimeCall, ScalarValueOp, ValueLoadRuntimeOp,
+    ObjectProtocolValueOp, RuntimeCall, ScalarValueOp,
 };
 pub use crate::{ActiveFrameMut, ActiveFrameRef};
 

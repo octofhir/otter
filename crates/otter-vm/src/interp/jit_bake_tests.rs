@@ -182,7 +182,7 @@ fn prewarm_publishes_one_shared_stable_cell_for_all_literal_sites() {
                 },
                 Instruction {
                     pc: 2,
-                    op: Op::ReturnValue,
+                    op: Op::Return,
                     operands: vec![Operand::Register(1)],
                 },
             ]
@@ -277,7 +277,7 @@ fn caller_snapshot_survives_forced_gc_then_nested_target_prewarm() {
             },
             Instruction {
                 pc: 1,
-                op: Op::ReturnValue,
+                op: Op::Return,
                 operands: vec![Operand::Register(0)],
             },
         ]

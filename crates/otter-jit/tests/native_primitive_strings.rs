@@ -112,13 +112,13 @@ fn source() -> BytecodeModule {
                 ],
             );
             let bad_right = code.push(Op::JumpIfFalse, &[Operand::Imm32(0), Operand::Register(30)]);
-            code.push(Op::ReturnValue, &[Operand::Register(5)]);
+            code.push(Op::Return, &[Operand::Register(5)]);
             let bad = code.push(Op::ReturnUndefined, &[]);
             for at in [bad_left, bad_right] {
                 assert!(code.set_operand(at, 0, Operand::Imm32((bad - at - 1) as i32)));
             }
         } else {
-            code.push(Op::ReturnValue, &[Operand::Register(5)]);
+            code.push(Op::Return, &[Operand::Register(5)]);
         }
         functions.push(Function {
             id: index as u32 + 1,
@@ -148,7 +148,7 @@ fn source() -> BytecodeModule {
                 Operand::Register(4),
             ],
         );
-        code.push(Op::ReturnValue, &[Operand::Register(6)]);
+        code.push(Op::Return, &[Operand::Register(6)]);
         functions.push(Function {
             id: 9 + index,
             name: format!("bridge{index}"),

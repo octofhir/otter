@@ -1198,19 +1198,14 @@ fn spawn_error_result(
         set_null(&mut scope, object, "pid")?;
         set_null(&mut scope, object, "status")?;
         set_null(&mut scope, object, "signal")?;
-        let stdout = scope.string("")?;
-        scope.set(object, "stdout", stdout)?;
-        let stderr = scope.string("")?;
-        scope.set(object, "stderr", stderr)?;
+        // A failed spawn has no output streams to decode.
+        set_null(&mut scope, object, "stdout")?;
+        set_null(&mut scope, object, "stderr")?;
         let error = scope.string(&message)?;
         scope.set(object, "error", error)?;
         let error_code = scope.string(code)?;
         scope.set(object, "errorCode", error_code)?;
-        let list = scope.array(streams.len())?;
-        for (slot, fd) in streams.iter().enumerate() {
-            let value = scope.number(f64::from(*fd));
-            scope.set_index(list, slot, value)?;
-        }
+        let list = scope.array_from_iter(streams, |scope, fd| Ok(scope.number(f64::from(*fd))))?;
         scope.set(object, "stdio", list)?;
         Ok(scope.finish(object))
     })

@@ -91,6 +91,10 @@ fn node_module_builders_preserve_shapes_and_values() {
         if (!stats.isDirectory() || typeof stats.size !== "number") {{
             throw new Error("fs stats record");
         }}
+        const names = fs.readdirSync({directory});
+        if (!Array.isArray(names) || !names.includes("entry.txt") || !names.includes("main.js")) {{
+            throw new Error("fs directory names");
+        }}
         const entries = fs.readdirSync({directory}, {{ withFileTypes: true }});
         const entry = entries.find((item) => item.name === "entry.txt");
         if (!entry || !entry.isFile() || entry.isDirectory()) {{

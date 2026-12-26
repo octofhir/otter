@@ -925,19 +925,12 @@ fn readdir_path(
         }
     }
     ctx.scope(|mut scope| {
-        let list = scope.array(names.len())?;
-        for (index, name) in names.iter().enumerate() {
-            let text = scope.string(name)?;
-            scope.set_index(list, index, text)?;
-        }
+        let list = scope.string_array(names)?;
         if !with_types {
             return Ok(scope.finish(list));
         }
-        let types = scope.array(kinds.len())?;
-        for (index, kind) in kinds.iter().enumerate() {
-            let number = scope.number(f64::from(*kind));
-            scope.set_index(types, index, number)?;
-        }
+        let types =
+            scope.array_from_iter(kinds, |scope, kind| Ok(scope.number(f64::from(kind))))?;
         let pair = scope.array(2)?;
         scope.set_index(pair, 0, list)?;
         scope.set_index(pair, 1, types)?;

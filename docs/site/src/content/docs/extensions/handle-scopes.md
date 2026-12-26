@@ -23,9 +23,7 @@ fn build_config(ctx: &mut NativeCtx<'_>, port: u16) -> Result<Value, NativeError
         let port_value = scope.number(f64::from(port));
         scope.set(obj, "port", port_value)?;
 
-        let items = scope.array(2)?;
-        let first = scope.string("a")?;
-        scope.set_index(items, 0, first)?;
+        let items = scope.string_array(["a", "b"])?;
         scope.set(obj, "items", items)?;
 
         Ok(scope.finish(obj))                                    // hand off to the VM
@@ -39,9 +37,13 @@ resolving to the current location of its object.
 
 ## Build records in a loop
 
-Prepare a layout once for each ordered key list. Keep the layout in the
-interpreter that issued it. Each row can use a short child scope, while
-the result array stays rooted in the parent.
+Use `string_array` for Rust strings and `array_from_iter` for rows built
+from an exact-size iterator. The array stays rooted in the parent scope.
+Each row gets its own child scope. The builder stores the result before
+releasing that row’s temporary handles. An error stops iteration immediately.
+
+Prepare a layout once for each ordered key list. Keep it in the interpreter
+that issued it.
 
 ```rust
 use otter_vm::{NativeCtx, NativeError, Value};
@@ -49,14 +51,10 @@ use otter_vm::{NativeCtx, NativeError, Value};
 fn rows(ctx: &mut NativeCtx<'_>, names: &[String]) -> Result<Value, NativeError> {
     ctx.scope(|mut scope| {
         let layout = scope.object_layout(&["name"])?;
-        let out = scope.array(names.len())?;
-        for (index, name) in names.iter().enumerate() {
-            scope.scope(|mut row| {
-                let name = row.string(name)?;
-                let object = row.object_with_layout(layout, &[name])?;
-                row.set_index(out, index, object)
-            })?;
-        }
+        let out = scope.array_from_iter(names, |row, name| {
+            let name = row.string(name)?;
+            row.object_with_layout(layout, &[name])
+        })?;
         Ok(scope.finish(out))
     })
 }

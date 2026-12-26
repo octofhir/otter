@@ -1880,6 +1880,44 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         result.map_err(|error| self.vm_error(error, "NativeScope::array"))
     }
 
+    /// Build a JS array from an exact-size Rust iterator. Each mapper runs
+    /// in its own child scope. Its result is stored before that scope closes,
+    /// so only the array stays rooted in the parent even for large inputs.
+    /// Errors stop iteration and the partial array is never returned.
+    pub fn array_from_iter<I>(
+        &mut self,
+        items: I,
+        mut map: impl for<'item> FnMut(
+            &mut NativeScope<'item, 'rt>,
+            I::Item,
+        ) -> Result<Local<'item>, NativeError>,
+    ) -> Result<Local<'scope>, NativeError>
+    where
+        I: IntoIterator,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let items = items.into_iter();
+        let array = self.array(items.len())?;
+        for (index, item) in items.enumerate() {
+            self.scope(|mut element| {
+                let value = map(&mut element, item)?;
+                element.set_index(array, index, value)
+            })?;
+        }
+        Ok(array)
+    }
+
+    /// Build a rooted JS array from Rust strings. Each temporary string handle
+    /// expires after its element is stored, so the handle stack stays bounded.
+    pub fn string_array<I, S>(&mut self, items: I) -> Result<Local<'scope>, NativeError>
+    where
+        I: IntoIterator<Item = S>,
+        I::IntoIter: ExactSizeIterator,
+        S: AsRef<str>,
+    {
+        self.array_from_iter(items, |scope, item| scope.string(item.as_ref()))
+    }
+
     /// Allocate an array holding `elements` at their indices.
     pub(crate) fn array_from(
         &mut self,

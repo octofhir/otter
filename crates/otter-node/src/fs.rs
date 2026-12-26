@@ -456,13 +456,7 @@ fn fs_readdir_raw(
     require_read(&path, caps).map_err(fs_error)?;
     let entries = read_dir_names(&path).map_err(|e| fs_error(io_error(&path, &e)))?;
     ctx.scope(|mut scope| {
-        let array = scope.array(entries.len())?;
-        for (index, name) in entries.iter().enumerate() {
-            scope.scope(|mut item_scope| {
-                let value = item_scope.string(name)?;
-                item_scope.set_index(array, index, value)
-            })?;
-        }
+        let array = scope.string_array(&entries)?;
         Ok(scope.finish(array))
     })
 }
@@ -487,18 +481,15 @@ fn fs_readdir_types(
         ));
     }
     ctx.scope(|mut scope| {
-        let array = scope.array(rows.len())?;
-        for (index, (name, is_dir, is_file, is_link)) in rows.iter().enumerate() {
-            scope.scope(|mut row_scope| {
-                let row = row_scope.object()?;
-                let name = row_scope.string(name)?;
-                row_scope.set(row, "name", name)?;
-                set_bool(&mut row_scope, row, "isDir", *is_dir)?;
-                set_bool(&mut row_scope, row, "isFile", *is_file)?;
-                set_bool(&mut row_scope, row, "isSymlink", *is_link)?;
-                row_scope.set_index(array, index, row)
-            })?;
-        }
+        let array = scope.array_from_iter(rows, |scope, (name, is_dir, is_file, is_link)| {
+            let row = scope.object()?;
+            let name = scope.string(&name)?;
+            scope.set(row, "name", name)?;
+            set_bool(scope, row, "isDir", is_dir)?;
+            set_bool(scope, row, "isFile", is_file)?;
+            set_bool(scope, row, "isSymlink", is_link)?;
+            Ok(row)
+        })?;
         Ok(scope.finish(array))
     })
 }

@@ -275,12 +275,7 @@ where
     I::IntoIter: ExactSizeIterator,
 {
     ctx.scope(|mut scope| {
-        let items = items.into_iter();
-        let result = scope.array(items.len())?;
-        for (index, item) in items.enumerate() {
-            let item = scope.string(item)?;
-            scope.set_index(result, index, item)?;
-        }
+        let result = scope.string_array(items)?;
         Ok(scope.finish(result))
     })
 }

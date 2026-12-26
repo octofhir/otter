@@ -635,11 +635,7 @@ pub(crate) fn to_string(
 /// Build a JS `Array` of strings on one scoped handle range.
 fn string_array(ctx: &mut NativeCtx<'_>, items: &[String]) -> Result<Value, NativeError> {
     ctx.scope(|mut scope| {
-        let array = scope.array(items.len())?;
-        for (index, item) in items.iter().enumerate() {
-            let value = scope.string(item)?;
-            scope.set_index(array, index, value)?;
-        }
+        let array = scope.string_array(items)?;
         Ok(scope.finish(array))
     })
 }

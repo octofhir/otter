@@ -222,7 +222,8 @@ impl<'a> CodeBlockInstruction<'a> {
     }
     #[inline]
     pub(crate) fn reg3(self) -> (u16, u16, u16) {
-        (self.reg(0), self.reg(1), self.reg(2))
+        let words = self.words();
+        (words[0] as u16, words[1] as u16, words[2] as u16)
     }
     #[inline]
     pub(crate) fn const_word(self, index: usize) -> u32 {

@@ -1,6 +1,7 @@
 //! Intrinsic `.call` observations before any compiled body executes.
 //!
 //! # Contents
+//! - Both method dispatch and an explicit property load followed by CallWithThis.
 //! - Exact bytecode targets recorded before a collecting, throwing callee.
 //! - Own-method replacements that must not acquire an intrinsic target fact.
 //!
@@ -11,7 +12,7 @@
 //! - Existing runtime regressions separately prove exact generated linkage.
 
 use super::*;
-use crate::{ExecutionContext, NativeError, Value, VmError, jit};
+use crate::{ExecutionContext, NativeCall, Value, VmError, jit};
 use otter_bytecode::{Constant, Function, FunctionCodeBuilder, Op, Operand};
 use std::sync::{
     Arc, Mutex,
@@ -33,7 +34,7 @@ fn reg(index: u16) -> Operand {
     Operand::Register(index)
 }
 
-fn fixture(closure: bool, shadow: bool) -> (Interpreter, ExecutionContext, u32) {
+fn fixture(closure: bool, shadow: bool, explicit: bool) -> (Interpreter, ExecutionContext, u32) {
     let mut module = crate::test_support::minimal_bytecode_module("interpreted-call-feedback.js");
     module.constants = vec![
         Constant::FunctionId { index: 1 },
@@ -63,17 +64,24 @@ fn fixture(closure: bool, shadow: bool) -> (Interpreter, ExecutionContext, u32) 
             &[reg(1), Operand::ConstIndex(1), reg(4), reg(5)],
         );
     }
-    let call_pc = if shadow { 5 } else { 3 };
-    main.push(
-        Op::CallMethodValue,
-        &[
-            reg(3),
-            reg(1),
-            Operand::ConstIndex(1),
-            Operand::ConstIndex(1),
-            reg(2),
-        ],
-    );
+    let call_pc = if explicit {
+        main.push(Op::LoadProperty, &[reg(4), reg(1), Operand::ConstIndex(1)]);
+        main.push(
+            Op::CallWithThis,
+            &[reg(3), reg(4), reg(1), Operand::ConstIndex(1), reg(2)],
+        )
+    } else {
+        main.push(
+            Op::CallMethodValue,
+            &[
+                reg(3),
+                reg(1),
+                Operand::ConstIndex(1),
+                Operand::ConstIndex(1),
+                reg(2),
+            ],
+        )
+    };
     main.push(Op::Return, &[reg(3)]);
     let mut leaf = FunctionCodeBuilder::new();
     leaf.push(Op::LoadGlobalOrThrow, &[reg(0), Operand::ConstIndex(2)]);
@@ -119,8 +127,8 @@ fn fixture(closure: bool, shadow: bool) -> (Interpreter, ExecutionContext, u32) 
 
 #[test]
 fn intrinsic_call_records_exact_target_before_collecting_throw() {
-    for closure in [false, true] {
-        let (mut vm, context, call_pc) = fixture(closure, false);
+    for (closure, explicit) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut vm, context, call_pc) = fixture(closure, false, explicit);
         let caller = context.code_block_arc(context.function_base()).unwrap();
         assert!(caller.call_distribution_at(call_pc as usize).is_none());
         let calls = Arc::new(AtomicUsize::new(0));
@@ -133,19 +141,16 @@ fn intrinsic_call_records_exact_target_before_collecting_throw() {
         let observations = Arc::new(Mutex::new(Vec::new()));
         let native_observations = observations.clone();
         let observed_caller = caller.clone();
-        let observer = crate::native_function::native_value(
-            vm.gc_heap_mut(),
+        vm.install_native_global(
             "observeColdCall",
-            move |ctx, args, _captures| {
+            0,
+            NativeCall::Dynamic(Arc::new(move |ctx, args, _captures| {
                 assert!(args.is_empty());
                 let before = observed_caller.call_distribution_at(call_pc as usize);
                 observed_calls.fetch_add(1, Ordering::Relaxed);
                 let minor = ctx.heap_mut().gc_stats().minor_gc_cycles;
-                ctx.heap_mut().set_gc_stress(1, false);
-                ctx.scope(|mut scope| {
-                    let child = scope.array(0)?;
-                    Ok::<_, NativeError>(scope.finish(child))
-                })?;
+                // Force exactly one scavenge without changing the caller's stress policy.
+                ctx.interp_mut().collect_minor_tracing_runtime_roots();
                 native_observations.lock().unwrap().push((
                     before,
                     observed_caller.call_distribution_at(call_pc as usize),
@@ -153,10 +158,9 @@ fn intrinsic_call_records_exact_target_before_collecting_throw() {
                     ctx.heap_mut().gc_stats().minor_gc_cycles,
                 ));
                 Ok(Value::undefined())
-            },
+            })),
         )
         .unwrap();
-        vm.set_global("observeColdCall", observer).unwrap();
         let error = vm.run(&context).expect_err("callee throws once");
         assert!(matches!(error.error, VmError::Uncaught));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -185,21 +189,20 @@ fn intrinsic_call_records_exact_target_before_collecting_throw() {
 
 #[test]
 fn shadowed_call_does_not_record_the_intrinsic_receiver_target() {
-    for closure in [false, true] {
-        let (mut vm, context, call_pc) = fixture(closure, true);
+    for (closure, explicit) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut vm, context, call_pc) = fixture(closure, true, explicit);
         let caller = context.code_block_arc(context.function_base()).unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let observed_calls = calls.clone();
-        let observer = crate::native_function::native_value(
-            vm.gc_heap_mut(),
+        vm.install_native_global(
             "observeColdCall",
-            move |_ctx, _args, _captures| {
+            0,
+            NativeCall::Dynamic(Arc::new(move |_ctx, _args, _captures| {
                 observed_calls.fetch_add(1, Ordering::Relaxed);
                 Ok(Value::undefined())
-            },
+            })),
         )
         .unwrap();
-        vm.set_global("observeColdCall", observer).unwrap();
         assert_eq!(vm.run(&context).unwrap(), Value::number_i32(42));
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         match caller.call_distribution_at(call_pc as usize) {

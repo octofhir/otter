@@ -148,42 +148,29 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
         let function: &CodeBlock = run.function;
-        let top_idx: usize = run.top_idx;
-        let jit_installed: bool = run.jit_installed;
-        let op = run.function.op(instr);
-        // Both forms already own the loaded callable. Record its
-        // exact native identity before execution can collect;
-        // bytecode dispatch still supplies the resolved frame id.
-        if jit_installed {
+        let with_this = function.op(instr) == Op::CallWithThis;
+        // Resolve the identity before execution can collect. Only the
+        // feedback target survives the call, never a borrowed register.
+        let loaded_target = if run.jit_installed {
             self.record_call_attempt_feedback(function, instr.instruction_pc);
-        }
-        // `f.call(this, ...)` loaded as a value runs `f`: the site
-        // records that function, read before the call can collect.
-        let function_call_target = (jit_installed && op == Op::CallWithThis)
-            .then(|| {
-                let frame = run.activation.stack().get(top_idx)?;
-                let register = |index| {
-                    register_operand(function.operand(instr, index))
-                        .ok()
-                        .and_then(|r| frame.registers.get(r as usize))
-                };
-                self.function_prototype_call_target(register(1)?, register(2)?)
+            let frame = run.activation.frame();
+            let register = |index| {
+                let reg = function.register(instr, index)?;
+                frame.registers.get(reg as usize)
+            };
+            register(1).and_then(|callee| {
+                if with_this
+                    && let Some(receiver) = register(2)
+                    && let Some(target) = self.function_prototype_call_target(callee, receiver)
+                {
+                    return Some(target);
+                }
+                self.native_call_target(callee)
             })
-            .flatten();
-        let native_target = if jit_installed {
-            register_operand(function.operand(instr, 1))
-                .ok()
-                .and_then(|register| {
-                    run.activation
-                        .stack()
-                        .get(top_idx)
-                        .and_then(|frame| frame.registers.get(register as usize))
-                })
-                .and_then(|callee| self.native_call_target(callee))
         } else {
             None
         };
-        if op == Op::CallWithThis {
+        if with_this {
             self.do_call_with_this_exec(run.activation.stack(), function, instr)?;
         } else {
             self.do_call_exec(&mut run.activation, function, instr)?;
@@ -193,15 +180,11 @@ impl Interpreter {
         // complete synchronously and therefore leave stack depth
         // unchanged. A native callee is the site's target even when
         // it forwarded to the function it staged.
-        if jit_installed
-            && let Some(target) = if function_call_target.is_some() {
-                function_call_target
-            } else if native_target.is_some() {
-                native_target
-            } else {
+        if run.jit_installed
+            && let Some(target) = loaded_target.or_else(|| {
                 self.staged_bytecode_target(run.activation.stack())
                     .map(crate::feedback::OrdinaryCallTarget::Bytecode)
-            }
+            })
         {
             let _ = self.record_ordinary_call_feedback(function, instr.instruction_pc, target);
         }

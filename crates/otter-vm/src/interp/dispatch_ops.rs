@@ -436,272 +436,59 @@ impl Interpreter {
         Ok(OpStep::Activation)
     }
 
-    /// `Op::New`.
+    /// Resolve a constructor once, before any allocation or user code.
+    /// Only a scalar target can cross the call. A forwarding constructor
+    /// must not teach this site the identity of a different staged frame.
     #[inline(never)]
-    pub(super) fn op_new(
+    pub(super) fn op_construct(
         &mut self,
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
-        let function: &CodeBlock = run.function;
-        let top_idx: usize = run.top_idx;
-        let jit_installed: bool = run.jit_installed;
-        let native_target = jit_installed
-            .then(|| {
-                function
-                    .register(instr, 1)
-                    .and_then(|register| run.activation.frame().registers.get(register as usize))
-                    .and_then(|callee| self.native_construct_target(callee))
-            })
-            .flatten();
-        if jit_installed {
-            self.record_call_attempt_feedback(function, instr.instruction_pc);
-        }
-        let direct_construct_fid = if jit_installed {
-            register_operand(function.operand(instr, 1))
-                .ok()
-                .and_then(|register| {
-                    run.activation
-                        .stack()
-                        .get(top_idx)
-                        .and_then(|frame| frame.registers.get(register as usize))
-                })
-                .and_then(|value| {
-                    value
-                        .as_function()
-                        .or_else(|| {
-                            value
-                                .as_closure(&self.gc_heap)
-                                .map(|closure| closure.function_id())
-                        })
-                        .or_else(|| {
-                            value.as_class_constructor().and_then(|class| {
-                                let ctor = class.ctor(&self.gc_heap);
-                                ctor.as_function().or_else(|| {
-                                    ctor.as_closure(&self.gc_heap)
-                                        .map(|closure| closure.function_id())
-                                })
-                            })
-                        })
+        use crate::feedback::OrdinaryCallTarget;
+        let function = run.function;
+        let op = function.op(instr);
+        let target = if run.jit_installed {
+            if op == Op::New {
+                self.record_call_attempt_feedback(function, instr.instruction_pc);
+            }
+            function
+                .register(instr, 1)
+                .and_then(|reg| run.activation.frame().registers.get(reg as usize))
+                .and_then(|callee| {
+                    if callee.as_native_function().is_some() {
+                        return if op == Op::New {
+                            self.native_construct_target(callee)
+                        } else {
+                            Some(OrdinaryCallTarget::Native)
+                        };
+                    }
+                    let ctor = callee
+                        .as_class_constructor()
+                        .map_or(callee, |class| class.ctor(&self.gc_heap));
+                    ctor.as_function()
+                        .or_else(|| ctor.as_closure(&self.gc_heap).map(|c| c.function_id()))
+                        .map(OrdinaryCallTarget::Bytecode)
                 })
         } else {
             None
         };
-        self.do_construct_exec(run.activation.stack(), function, instr)?;
-        // Tier-up hook, mirroring `Op::Call`: a bytecode
-        // constructor frame pushed by `new` can enter JIT at pc=0.
-        if jit_installed
-            && let Some(function_id) = self.staged_bytecode_target(run.activation.stack())
-            && direct_construct_fid == Some(function_id)
-        {
-            let _ = self.record_ordinary_call_feedback(
-                function,
-                instr.instruction_pc,
-                crate::feedback::OrdinaryCallTarget::Bytecode(function_id),
-            );
+        let stack = run.activation.stack();
+        match op {
+            Op::New => self.do_construct_exec(stack, function, instr)?,
+            Op::SuperConstruct => self.do_super_construct_exec(stack, function, instr)?,
+            Op::NewSpread => self.do_construct_spread(stack, function.operand_view(instr))?,
+            Op::SuperConstructSpread => {
+                self.do_super_construct_spread(stack, function.operand_view(instr))?
+            }
+            _ => unreachable!("constructor dispatch"),
         }
-
-        if let Some(target) = native_target {
-            let _ = self.record_ordinary_call_feedback(function, instr.instruction_pc, target);
-        }
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::SuperConstruct`.
-    #[inline(never)]
-    pub(super) fn op_super_construct(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let function: &CodeBlock = run.function;
-        let top_idx: usize = run.top_idx;
-        let jit_installed: bool = run.jit_installed;
-        let native_target = jit_installed
-            .then(|| {
-                function
-                    .register(instr, 1)
-                    .and_then(|register| run.activation.frame().registers.get(register as usize))
-                    .and_then(|callee| {
-                        callee
-                            .as_native_function()
-                            .map(|_| crate::feedback::OrdinaryCallTarget::Native)
-                    })
-            })
-            .flatten();
-        let direct_construct_fid = if jit_installed {
-            register_operand(function.operand(instr, 1))
-                .ok()
-                .and_then(|register| {
-                    run.activation
-                        .stack()
-                        .get(top_idx)
-                        .and_then(|frame| frame.registers.get(register as usize))
-                })
-                .and_then(|value| {
-                    value
-                        .as_function()
-                        .or_else(|| {
-                            value
-                                .as_closure(&self.gc_heap)
-                                .map(|closure| closure.function_id())
-                        })
-                        .or_else(|| {
-                            value.as_class_constructor().and_then(|class| {
-                                let ctor = class.ctor(&self.gc_heap);
-                                ctor.as_function().or_else(|| {
-                                    ctor.as_closure(&self.gc_heap)
-                                        .map(|closure| closure.function_id())
-                                })
-                            })
-                        })
-                })
-        } else {
-            None
-        };
-        self.do_super_construct_exec(run.activation.stack(), function, instr)?;
-        if jit_installed
-            && let Some(function_id) = self.staged_bytecode_target(run.activation.stack())
-            && direct_construct_fid == Some(function_id)
-        {
-            let _ = self.record_ordinary_call_feedback(
-                function,
-                instr.instruction_pc,
-                crate::feedback::OrdinaryCallTarget::Bytecode(function_id),
-            );
-        }
-
-        if let Some(target) = native_target {
-            let _ = self.record_ordinary_call_feedback(function, instr.instruction_pc, target);
-        }
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::NewSpread`.
-    #[inline(never)]
-    pub(super) fn op_new_spread(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let function: &CodeBlock = run.function;
-        let jit_installed: bool = run.jit_installed;
-        let native_target = jit_installed
-            .then(|| {
-                function
-                    .register(instr, 1)
-                    .and_then(|register| run.activation.frame().registers.get(register as usize))
-                    .and_then(|callee| {
-                        callee
-                            .as_native_function()
-                            .map(|_| crate::feedback::OrdinaryCallTarget::Native)
-                    })
-            })
-            .flatten();
-        let direct_construct_fid = if jit_installed {
-            register_operand(function.operand(instr, 1))
-                .ok()
-                .and_then(|register| run.activation.frame().registers.get(register as usize))
-                .and_then(|value| {
-                    value
-                        .as_function()
-                        .or_else(|| {
-                            value
-                                .as_closure(&self.gc_heap)
-                                .map(|closure| closure.function_id())
-                        })
-                        .or_else(|| {
-                            value.as_class_constructor().and_then(|class| {
-                                let ctor = class.ctor(&self.gc_heap);
-                                ctor.as_function().or_else(|| {
-                                    ctor.as_closure(&self.gc_heap)
-                                        .map(|closure| closure.function_id())
-                                })
-                            })
-                        })
-                })
-        } else {
-            None
-        };
-        let operands = function.operand_view(instr);
-        self.do_construct_spread(run.activation.stack(), operands)?;
-        if jit_installed
-            && let Some(function_id) = self.staged_bytecode_target(run.activation.stack())
-            && direct_construct_fid == Some(function_id)
-        {
-            let _ = self.record_ordinary_call_feedback(
-                function,
-                instr.instruction_pc,
-                crate::feedback::OrdinaryCallTarget::Bytecode(function_id),
-            );
-        }
-
-        if let Some(target) = native_target {
-            let _ = self.record_ordinary_call_feedback(function, instr.instruction_pc, target);
-        }
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::SuperConstructSpread`.
-    #[inline(never)]
-    pub(super) fn op_super_construct_spread(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let function: &CodeBlock = run.function;
-        let jit_installed: bool = run.jit_installed;
-        let native_target = jit_installed
-            .then(|| {
-                function
-                    .register(instr, 1)
-                    .and_then(|register| run.activation.frame().registers.get(register as usize))
-                    .and_then(|callee| {
-                        callee
-                            .as_native_function()
-                            .map(|_| crate::feedback::OrdinaryCallTarget::Native)
-                    })
-            })
-            .flatten();
-        let direct_construct_fid = if jit_installed {
-            register_operand(function.operand(instr, 1))
-                .ok()
-                .and_then(|register| run.activation.frame().registers.get(register as usize))
-                .and_then(|value| {
-                    value
-                        .as_function()
-                        .or_else(|| {
-                            value
-                                .as_closure(&self.gc_heap)
-                                .map(|closure| closure.function_id())
-                        })
-                        .or_else(|| {
-                            value.as_class_constructor().and_then(|class| {
-                                let ctor = class.ctor(&self.gc_heap);
-                                ctor.as_function().or_else(|| {
-                                    ctor.as_closure(&self.gc_heap)
-                                        .map(|closure| closure.function_id())
-                                })
-                            })
-                        })
-                })
-        } else {
-            None
-        };
-        let operands = function.operand_view(instr);
-        self.do_super_construct_spread(run.activation.stack(), operands)?;
-        if jit_installed
-            && let Some(function_id) = self.staged_bytecode_target(run.activation.stack())
-            && direct_construct_fid == Some(function_id)
-        {
-            let _ = self.record_ordinary_call_feedback(
-                function,
-                instr.instruction_pc,
-                crate::feedback::OrdinaryCallTarget::Bytecode(function_id),
-            );
-        }
-
-        if let Some(target) = native_target {
+        if let Some(target) = target {
+            if let OrdinaryCallTarget::Bytecode(id) = target
+                && self.staged_bytecode_target(stack) != Some(id)
+            {
+                return Ok(OpStep::Activation);
+            }
             let _ = self.record_ordinary_call_feedback(function, instr.instruction_pc, target);
         }
         Ok(OpStep::Activation)

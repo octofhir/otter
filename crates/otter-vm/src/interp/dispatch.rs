@@ -644,11 +644,8 @@ impl Interpreter {
                     }
                     Op::CallMethodValue => self.op_call_method_value(&mut run, instruction),
                     Op::CallSpread => self.op_call_spread(&mut run, instruction),
-                    Op::New => self.op_new(&mut run, instruction),
-                    Op::SuperConstruct => self.op_super_construct(&mut run, instruction),
-                    Op::NewSpread => self.op_new_spread(&mut run, instruction),
-                    Op::SuperConstructSpread => {
-                        self.op_super_construct_spread(&mut run, instruction)
+                    Op::New | Op::SuperConstruct | Op::NewSpread | Op::SuperConstructSpread => {
+                        self.op_construct(&mut run, instruction)
                     }
                     Op::BindThisValue => self.op_bind_this_value(&mut run, instruction),
                     Op::Throw => self.op_throw(&mut run, instruction),

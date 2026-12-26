@@ -1867,7 +1867,6 @@ impl Interpreter {
             crate::ScalarValueOp::TypeOf,
             source,
             Value::undefined(),
-            Value::undefined(),
         ) {
             Ok(value) => value,
             Err(error) => return OpStep::failed(error),
@@ -1931,7 +1930,6 @@ impl Interpreter {
             run.activation.stack(),
             context,
             crate::ScalarValueOp::LoadNewTarget,
-            Value::undefined(),
             Value::undefined(),
             new_target,
         ) {
@@ -2835,7 +2833,6 @@ impl Interpreter {
             crate::ScalarValueOp::ToObject,
             source,
             Value::undefined(),
-            Value::undefined(),
         ) {
             Ok(value) => value,
             Err(error) => return OpStep::failed(error),
@@ -2864,7 +2861,6 @@ impl Interpreter {
             context,
             crate::ScalarValueOp::ToPropertyKey,
             source,
-            Value::undefined(),
             Value::undefined(),
         ) {
             Ok(value) => value,
@@ -3754,7 +3750,7 @@ impl Interpreter {
         OpStep::activation(self.run_bitwise_not_regs(&mut run.activation, context, dst, src))
     }
 
-    /// `Op::Equal`, `Op::NotEqual`, `Op::LooseEqual`, `Op::LooseNotEqual`, `Op::SameValue`.
+    /// `Op::Equal`, `Op::NotEqual`, `Op::LooseEqual`, `Op::LooseNotEqual`.
     #[inline(never)]
     pub(super) fn op_equal(
         &mut self,
@@ -3814,29 +3810,6 @@ impl Interpreter {
                         return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
                     }
                 });
-            }
-            Op::SameValue => {
-                let lhs = read_register(run.activation.frame(), lhs)?;
-                let rhs = read_register(run.activation.frame(), rhs)?;
-                let result = match self.scalar_value(
-                    run.activation.stack(),
-                    context,
-                    crate::ScalarValueOp::SameValue,
-                    lhs,
-                    rhs,
-                    Value::undefined(),
-                ) {
-                    Ok(value) => value,
-                    Err(CommittedValueError::JavaScript(error)) => {
-                        return Err(error);
-                    }
-                    Err(CommittedValueError::Fatal(error)) => {
-                        return Ok(OpStep::Leave(DispatchOutcome::Fatal(error)));
-                    }
-                };
-                let frame = run.activation.frame_mut();
-                write_register(frame, dst, result)?;
-                frame.advance_pc_fast();
             }
             _ => unreachable!("equality opcode group"),
         }

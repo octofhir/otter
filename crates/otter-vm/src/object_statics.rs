@@ -455,11 +455,6 @@ native_object_static!(native_get_own_property_symbols, GetOwnPropertySymbols);
 native_object_static!(native_group_by, GroupBy);
 
 /// §20.1.2.13 `Object.is(value1, value2)` — direct §7.2.11 SameValue.
-///
-/// Mirrors the compile-time `Op::SameValue` lowering so callers that
-/// read the property as a value (e.g.
-/// `Object.getOwnPropertyDescriptor(Object, "is").value`) and then
-/// invoke it through `.call` / `Reflect.apply` see the spec result.
 pub(crate) fn native_is(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,

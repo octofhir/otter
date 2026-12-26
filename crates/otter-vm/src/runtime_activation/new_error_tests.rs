@@ -175,7 +175,7 @@ fn inline_error_uses_its_source_kind_across_chunks() {
             assert_eq!(call.function_id(), outer_id);
             assert_eq!(call.semantic_source().unwrap().0, inner_id);
             let error = call
-                .scalar_values(Value::undefined(), Value::undefined())
+                .scalar_values(Value::undefined())
                 .expect("source-owned intrinsic error");
             call.write(0, error).expect("root returned error");
         }

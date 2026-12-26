@@ -79,7 +79,7 @@ fn descriptor_arguments(descriptor: RuntimeStubDescriptor) -> Arguments {
         | S::CommittedValue2 => Arguments::Words(3),
         S::MutatingLeafValue3 | S::ReentrantValue3 | S::ReentrantNamedStore => Arguments::Words(4),
         S::AllocValue3 => Arguments::Words(5),
-        S::RouteThrow1 => Arguments::Words(2),
+        S::CommittedValue1 | S::RouteThrow1 => Arguments::Words(2),
         S::Float64Leaf2 => Arguments::Float64(2),
         S::Float64MathLeaf3 => Arguments::WordFloat64,
         S::Float64ToWordLeaf1 => Arguments::Float64(1),

@@ -237,6 +237,7 @@ fn runtime_stub_signature_name(signature: RuntimeStubSignature) -> &'static str 
         RuntimeStubSignature::ReentrantNamedLoad => "reentrantNamedLoad",
         RuntimeStubSignature::ReentrantNamedStore => "reentrantNamedStore",
         RuntimeStubSignature::ReentrantValueSpan => "reentrantValueSpan",
+        RuntimeStubSignature::CommittedValue1 => "committedValue1",
         RuntimeStubSignature::CommittedValue2 => "committedValue2",
         RuntimeStubSignature::RouteThrow1 => "routeThrow1",
         RuntimeStubSignature::ExecutionEntry0 => "executionEntry0",

@@ -32,7 +32,7 @@
 //!
 //! # See also
 //! - `crate::native_abi::RuntimeStubSignature::ContextWords`
-//! - `crate::native_abi::RuntimeStubSignature::CommittedValue2`
+//! - `crate::native_abi::RuntimeStubSignature::CommittedValue1`
 //! - `crate::function_ops::Interpreter::instanceof_operator`
 //! - `crate::object_internal_ops::Interpreter::ordinary_has_property_value`
 
@@ -40,7 +40,7 @@
 
 use otter_bytecode::Op;
 
-use crate::{Interpreter, Value, VmError, VmPropertyKey, abstract_ops};
+use crate::{Interpreter, Value, VmError, VmPropertyKey};
 
 use super::RuntimeCall;
 
@@ -275,8 +275,6 @@ pub enum ScalarValueOp {
     TypeOf,
     /// Read the activation's `new.target` binding.
     LoadNewTarget,
-    /// ECMAScript `SameValue`.
-    SameValue,
     /// Well-known symbol named by the published constant.
     SymbolLoad,
     /// Read the activation's implicit arguments length.
@@ -298,7 +296,6 @@ impl ScalarValueOp {
             Op::ToPropertyKey => Ok(Self::ToPropertyKey),
             Op::TypeOf => Ok(Self::TypeOf),
             Op::LoadNewTarget => Ok(Self::LoadNewTarget),
-            Op::SameValue => Ok(Self::SameValue),
             Op::LoadArgumentsLength => Ok(Self::LoadArgumentsLength),
             Op::LoadArgumentsElement => Ok(Self::LoadArgumentsElement),
             Op::Throw => Ok(Self::PrepareThrow),
@@ -443,7 +440,6 @@ impl Interpreter {
         context: &crate::ExecutionContext,
         operation: ScalarValueOp,
         value0: Value,
-        value1: Value,
         new_target: Value,
     ) -> Result<Value, CommittedValueError> {
         let result = match operation {
@@ -473,9 +469,6 @@ impl Interpreter {
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?
             }
             ScalarValueOp::LoadNewTarget => new_target,
-            ScalarValueOp::SameValue => {
-                Value::boolean(abstract_ops::same_value(&value0, &value1, &self.gc_heap))
-            }
         };
         Ok(result)
     }
@@ -538,11 +531,7 @@ impl RuntimeCall<'_> {
     }
 
     /// Complete the exact published scalar site over boxed values.
-    pub fn scalar_values(
-        &mut self,
-        value0: Value,
-        value1: Value,
-    ) -> Result<Value, CommittedValueError> {
+    pub fn scalar_values(&mut self, value0: Value) -> Result<Value, CommittedValueError> {
         let opcode = self
             .published_opcode()
             .map_err(CommittedValueError::Fatal)?;
@@ -611,7 +600,6 @@ impl RuntimeCall<'_> {
             &self.source.context,
             operation,
             value0,
-            value1,
             new_target,
         )
     }

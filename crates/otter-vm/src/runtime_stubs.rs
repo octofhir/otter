@@ -5160,6 +5160,7 @@ mod tests {
                         | crate::native_abi::RuntimeStubSignature::ReentrantNamedLoad
                         | crate::native_abi::RuntimeStubSignature::ReentrantNamedStore
                         | crate::native_abi::RuntimeStubSignature::ReentrantValueSpan
+                        | crate::native_abi::RuntimeStubSignature::CommittedValue1
                         | crate::native_abi::RuntimeStubSignature::CommittedValue2
                         | crate::native_abi::RuntimeStubSignature::RouteThrow1
                         | crate::native_abi::RuntimeStubSignature::ExecutionEntry0

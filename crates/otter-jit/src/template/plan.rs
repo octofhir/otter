@@ -491,7 +491,6 @@ pub(crate) enum TemplateOp {
         operation: ScalarValueOp,
         result: u16,
         value0: Option<u16>,
-        value1: Option<u16>,
     },
     /// Complete one `super` property access (`LoadSuperProperty`,
     /// `LoadSuperElement`, `SetSuperProperty`, `SetSuperElement`) through the
@@ -1385,7 +1384,6 @@ impl TemplatePlan {
                     operation: ScalarValueOp::SymbolLoad,
                     result: lowered.constant_operands()?.dst,
                     value0: None,
-                    value1: None,
                 },
                 Op::CollectRest => {
                     let dst = lowered.destination_operands()?.dst;
@@ -1429,7 +1427,6 @@ impl TemplatePlan {
                         value0: Some(u16::try_from(operands.extra).map_err(|_| {
                             Unsupported::OperandShape("native error message register")
                         })?),
-                        value1: None,
                     }
                 }
                 Op::BindThisValue => {
@@ -1438,7 +1435,6 @@ impl TemplatePlan {
                         operation: ScalarValueOp::BindThisValue,
                         result: operands.value,
                         value0: Some(operands.value),
-                        value1: None,
                     }
                 }
                 Op::ClassCheck | Op::SetFunctionName => {
@@ -1615,7 +1611,6 @@ impl TemplatePlan {
                         operation,
                         result: operands.dst,
                         value0: Some(operands.src),
-                        value1: None,
                     }
                 }
                 Op::LoadNewTarget | Op::LoadArgumentsLength => {
@@ -1628,16 +1623,6 @@ impl TemplatePlan {
                         },
                         result: dst,
                         value0: None,
-                        value1: None,
-                    }
-                }
-                Op::SameValue => {
-                    let operands = lowered.triple_operands()?;
-                    TemplateOp::ScalarValue {
-                        operation: ScalarValueOp::SameValue,
-                        result: operands.first,
-                        value0: Some(operands.second),
-                        value1: Some(operands.third),
                     }
                 }
                 Op::LessThan

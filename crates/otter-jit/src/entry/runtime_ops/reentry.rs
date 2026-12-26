@@ -579,21 +579,20 @@ pub(crate) extern "C" fn jit_super_op_stub(
     )
 }
 
-/// Complete the exact published scalar operation from two boxed values.
+/// Complete the exact published scalar operation from one boxed value.
 ///
 /// Function/PC identity selects the typed operation. No opcode, destination,
 /// register index, materialized frame, miss, or replay state crosses this ABI.
 pub(crate) extern "C" fn jit_scalar_value_stub(
     ctx: *mut JitCtx,
     value0: Value,
-    value1: Value,
 ) -> NativeResultPair {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
     let result = ctx
         .runtime_call()
         .map_err(CommittedValueError::Fatal)
-        .and_then(|mut runtime| runtime.scalar_values(value0, value1));
+        .and_then(|mut runtime| runtime.scalar_values(value0));
     committed_value_result(ctx, result)
 }
 
@@ -1175,7 +1174,7 @@ mod tests {
     #[test]
     fn invalid_committed_activation_is_fatal_not_javascript_throw() {
         with_frameless_ctx(|ctx| {
-            let result = jit_scalar_value_stub(ctx, Value::undefined(), Value::undefined());
+            let result = jit_scalar_value_stub(ctx, Value::undefined());
             assert_eq!(
                 result.validate(NativeResultDomain::Committed),
                 Some(otter_vm::native_abi::NativeResultStatus::Fatal)

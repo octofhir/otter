@@ -59,7 +59,6 @@ pub(super) fn emit_scalar_value(
     operation: abi::ScalarValueOp,
     result: u16,
     value0: Option<u16>,
-    value1: Option<u16>,
     committed_throw: DynamicLabel,
     fatal: DynamicLabel,
 ) -> Result<(), Unsupported> {
@@ -96,11 +95,6 @@ pub(super) fn emit_scalar_value(
         emit_load_reg(ops, 1, value0)?;
     } else {
         emit_load_u64(ops, 1, VALUE_UNDEFINED);
-    }
-    if let Some(value1) = value1 {
-        emit_load_reg(ops, 2, value1)?;
-    } else {
-        emit_load_u64(ops, 2, VALUE_UNDEFINED);
     }
     emit_load_runtime_stub(
         ops,

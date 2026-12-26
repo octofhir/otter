@@ -469,18 +469,14 @@ mod tests {
             )
         }
         .expect("runtime call");
-        assert_eq!(
-            call.scalar_values(bound, Value::undefined())
-                .expect("committed bind"),
-            bound
-        );
+        assert_eq!(call.scalar_values(bound).expect("committed bind"), bound);
         assert_eq!(unsafe { (*native).header.pc }, 0);
         assert_eq!(stack[0].pc, 0);
         assert_eq!(unsafe { (*native).this_value() }, bound);
         assert_eq!(stack[0].this_value(), bound);
 
         assert!(matches!(
-            call.scalar_values(Value::number_i32(42), Value::undefined()),
+            call.scalar_values(Value::number_i32(42)),
             Err(CommittedValueError::JavaScript(VmError::ThisUninitialized))
         ));
         assert_eq!(unsafe { (*native).header.pc }, 0);
@@ -558,7 +554,7 @@ mod tests {
         // non-derived frame is a catchable error and the outer binding stays
         // in its TDZ.
         assert!(matches!(
-            call.scalar_values(bound, Value::undefined()),
+            call.scalar_values(bound),
             Err(CommittedValueError::JavaScript(VmError::ThisUninitialized))
         ));
         assert_eq!(unsafe { (*native).header.pc }, 0);
@@ -594,7 +590,7 @@ mod tests {
         }
         .expect("runtime call");
         assert!(matches!(
-            call.scalar_values(Value::number_i32(9), Value::undefined()),
+            call.scalar_values(Value::number_i32(9)),
             Err(CommittedValueError::Fatal(VmError::InvalidOperand))
         ));
         assert_eq!(native.header.pc, 0);

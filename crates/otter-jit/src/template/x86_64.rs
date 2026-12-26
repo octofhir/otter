@@ -2124,7 +2124,6 @@ fn emit_scalar_value(
     transitions: &crate::entry::TransitionTable,
     result: u16,
     value0: Option<u16>,
-    value1: Option<u16>,
     throw_value: DynamicLabel,
     fatal: DynamicLabel,
 ) {
@@ -2132,11 +2131,6 @@ fn emit_scalar_value(
         emit_load_reg(ops, 6, value0);
     } else {
         emit_load_u64(ops, 6, VALUE_UNDEFINED);
-    }
-    if let Some(value1) = value1 {
-        emit_load_reg(ops, 2, value1);
-    } else {
-        emit_load_u64(ops, 2, VALUE_UNDEFINED);
     }
     dynasm!(ops
         ; .arch x64

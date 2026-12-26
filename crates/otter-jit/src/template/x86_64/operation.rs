@@ -1187,7 +1187,6 @@ pub(crate) fn emit_operation(
                 transitions,
                 src,
                 Some(src),
-                None,
                 committed_throw,
                 fatal,
             );
@@ -1198,7 +1197,6 @@ pub(crate) fn emit_operation(
             operation,
             result,
             value0,
-            value1,
         } => {
             let slow = ops.new_dynamic_label();
             let done = ops.new_dynamic_label();
@@ -1236,7 +1234,6 @@ pub(crate) fn emit_operation(
                 transitions,
                 result,
                 value0,
-                value1,
                 committed_throw,
                 fatal,
             );

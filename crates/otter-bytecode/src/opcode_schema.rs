@@ -1337,7 +1337,6 @@ opcode_schema! {
     Op::TypeOf,
     Op::DeleteElement,
     Op::Await,
-    Op::SameValue,
     Op::LooseEqual,
     Op::LooseNotEqual,
     Op::Yield,
@@ -1710,7 +1709,7 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::DeclareEvalVar => OperandShape::Fixed(DECLARE_EVAL_VAR),
         Op::StoreVarScope => OperandShape::Fixed(STORE_VAR_SCOPE),
         Op::TypeOf | Op::Await | Op::IsEvalIntrinsic => OperandShape::Fixed(WRITE_READ),
-        Op::SameValue | Op::LooseEqual | Op::LooseNotEqual => OperandShape::Fixed(WRITE_READ_READ),
+        Op::LooseEqual | Op::LooseNotEqual => OperandShape::Fixed(WRITE_READ_READ),
         Op::TdzError => OperandShape::Fixed(&[IMM]),
         Op::MakeFunction
         | Op::LoadGlobalOrThrow

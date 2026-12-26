@@ -1768,7 +1768,6 @@ pub(crate) fn emit_operation<'a>(
                 otter_vm::native_abi::ScalarValueOp::PrepareThrow,
                 src,
                 Some(src),
-                None,
                 committed_throw,
                 fatal,
             )?;
@@ -1930,7 +1929,6 @@ pub(crate) fn emit_operation<'a>(
             operation,
             result,
             value0,
-            value1,
         } => {
             scalar::emit_scalar_value(
                 ops,
@@ -1939,7 +1937,6 @@ pub(crate) fn emit_operation<'a>(
                 operation,
                 result,
                 value0,
-                value1,
                 committed_throw,
                 fatal,
             )?;

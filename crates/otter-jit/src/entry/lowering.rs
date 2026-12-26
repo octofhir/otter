@@ -1036,7 +1036,6 @@ impl BaselinePlan {
                 | Op::Instanceof
                 | Op::HasProperty
                 | Op::DeleteElement
-                | Op::SameValue
                 | Op::LoadSuperElement
                 | Op::SetSuperElement
                 | Op::PrivateGet

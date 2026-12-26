@@ -880,16 +880,6 @@ pub enum Op {
     /// runtime simply uses the surrounding frame's async-state to
     /// decide where the suspension point's settlement lands.
     Await,
-    /// `r<dst> = Object.is(r<x>, r<y>)`. Operands:
-    /// `Register(dst), Register(x), Register(y)`. Dispatches to
-    /// ECMA-262 §7.2.11 `SameValue` via
-    /// [`otter_vm::abstract_ops::same_value`]. Distinguishes
-    /// `+0` / `-0` and treats `NaN` as equal to itself.
-    ///
-    /// # See also
-    /// - <https://tc39.es/ecma262/#sec-samevalue>
-    /// - <https://tc39.es/ecma262/#sec-object.is>
-    SameValue,
     /// `r<dst> = (r<x> == r<y>)`. Operands:
     /// `Register(dst), Register(x), Register(y)`. Implements
     /// ECMA-262 §7.2.13 `IsLooselyEqual` over operands the
@@ -1439,7 +1429,6 @@ impl Op {
             Op::TypeOf => "TYPEOF",
             Op::TestTypeOf => "TEST_TYPEOF",
             Op::DeleteElement => "DELETE_ELEMENT",
-            Op::SameValue => "SAME_VALUE",
             Op::ToPrimitive => "TO_PRIMITIVE",
             Op::LooseEqual => "LOOSE_EQ",
             Op::LooseNotEqual => "LOOSE_NEQ",

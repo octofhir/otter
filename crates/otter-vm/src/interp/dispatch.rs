@@ -828,11 +828,9 @@ impl Interpreter {
                     Op::Ushr => self.op_ushr(&mut run, instruction),
                     Op::Neg => self.op_neg(&mut run, instruction),
                     Op::BitwiseNot => self.op_bitwise_not(&mut run, instruction),
-                    Op::Equal
-                    | Op::NotEqual
-                    | Op::LooseEqual
-                    | Op::LooseNotEqual
-                    | Op::SameValue => self.op_equal(&mut run, instruction),
+                    Op::Equal | Op::NotEqual | Op::LooseEqual | Op::LooseNotEqual => {
+                        self.op_equal(&mut run, instruction)
+                    }
                     Op::IsEvalIntrinsic => self.op_is_eval_intrinsic(&mut run, instruction),
                     Op::MakeClosure => self.op_make_closure(&mut run, instruction),
                     Op::ForInKeys => self.op_for_in_keys(&mut run, instruction),

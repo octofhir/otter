@@ -247,6 +247,8 @@ pub enum RuntimeStubSignature {
     /// throws or reenters JavaScript, so the call site publishes no safepoint
     /// and keeps its values in registers. A miss precedes every effect.
     IsolateLeafValue2 = 19,
+    /// `(jit_ctx, value) -> NativeResultPair` for a published scalar operation.
+    CommittedValue1 = 20,
 }
 
 /// Safepoint requirement encoded in the descriptor.
@@ -707,12 +709,12 @@ runtime_stubs! {
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, StatusWord, None;
 
-    /// Complete the exact published scalar value operation from two boxed values.
+    /// Complete the exact published scalar operation from one boxed value.
     /// Function/PC identity selects the typed coercion/query or derived-`this`
     /// bind; a result register is committed by generated code only after the
     /// returned `Ok(value)`.
     STUB_JIT_SCALAR_VALUE = 39 => "jit_scalar_value",
-        Reentrant, CommittedValue2, 2, RuntimeStubEffects::reentrant(true),
+        Reentrant, CommittedValue1, 1, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
     /// Completes `super` property reads and writes (`LoadSuperProperty`,
@@ -1537,6 +1539,16 @@ pub const fn validate_stub_descriptor(
                 NativeResultDomain::Committed
             )
         ),
+        RuntimeStubSignature::CommittedValue1 => {
+            desc.argument_count == 1
+                && matches!(
+                    (desc.result_abi, desc.result_domain),
+                    (
+                        RuntimeStubResultAbi::NativePair,
+                        NativeResultDomain::Committed
+                    )
+                )
+        }
         RuntimeStubSignature::RouteThrow1 => matches!(
             (desc.result_abi, desc.result_domain),
             (
@@ -1864,6 +1876,10 @@ mod tests {
             "jit_scalar_value"
         );
 
+        let mut wrong_arity = STUB_JIT_SCALAR_VALUE;
+        wrong_arity.argument_count = 2;
+        assert!(!validate_stub_descriptor(wrong_arity, 0));
+
         for (descriptor, signature, arguments) in [
             (
                 STUB_JIT_OBJECT_PROTOCOL_VALUE,
@@ -1872,8 +1888,8 @@ mod tests {
             ),
             (
                 STUB_JIT_SCALAR_VALUE,
-                RuntimeStubSignature::CommittedValue2,
-                2,
+                RuntimeStubSignature::CommittedValue1,
+                1,
             ),
         ] {
             assert_eq!(descriptor.signature, signature);

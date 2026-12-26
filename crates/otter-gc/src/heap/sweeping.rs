@@ -56,7 +56,7 @@ pub(super) struct SweepCycle {
     /// Pages applied so far.
     applied: usize,
     /// Bases of the applied pages without survivors.
-    dead: Vec<usize>,
+    dead: Vec<u32>,
     /// Free ranges held back until the cycle's end, when it releases memory.
     deferred_ranges: Option<Vec<(u32, usize)>>,
     goal: FullGcGoal,
@@ -243,7 +243,9 @@ impl GcHeap {
     fn apply_swept(&mut self, cycle: &mut SweepCycle) {
         for page in cycle.sweep.take_swept() {
             for &(header, tag) in &page.reclaim {
-                let h = header as *mut GcHeader;
+                let h = crate::compressed::cage_base()
+                    .wrapping_add(header as usize)
+                    .cast::<GcHeader>();
                 // SAFETY: a dead cell of a page no allocation reached yet;
                 // its payload is intact and its hooks run once.
                 unsafe {
@@ -264,8 +266,12 @@ impl GcHeap {
                 cycle.dead.push(page.base);
                 continue;
             }
-            self.old_space
-                .apply_swept_page(page.base, page.bump_cursor, page.allocated);
+            self.old_space.apply_swept_page(
+                page.base,
+                page.bump_cursor,
+                page.allocated,
+                &page.free_ranges,
+            );
             match &mut cycle.deferred_ranges {
                 Some(deferred) => deferred.extend(page.free_ranges),
                 None => {

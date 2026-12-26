@@ -387,7 +387,10 @@ impl OldSpace {
     }
 
     fn alloc_inner(&mut self, size_aligned: usize) -> Result<u32, OutOfMemory> {
-        if size_aligned > PAGE_PAYLOAD_SIZE {
+        if size_aligned == 0
+            || !size_aligned.is_multiple_of(CELL_SIZE)
+            || size_aligned > PAGE_PAYLOAD_SIZE
+        {
             return Err(OutOfMemory::AllocationTooLarge {
                 requested_bytes: size_aligned as u64,
                 max_bytes: PAGE_PAYLOAD_SIZE as u64,
@@ -405,37 +408,7 @@ impl OldSpace {
             None => self.free_list.take(size_aligned),
         };
         if let Some(entry) = range {
-            let remainder = (entry.size as usize)
-                .checked_sub(size_aligned)
-                .expect("a free-list range is only handed out for a request it fits");
-            debug_assert!(remainder == 0 || remainder >= CELL_SIZE);
-            if remainder > 0 {
-                // Cap the rest with a fresh filler so the page's linear
-                // header walk stays intact; it stays the linear area.
-                let tail_offset = entry.offset + size_aligned as u32;
-                let tail_ptr = crate::page::page_base_from_offset(tail_offset);
-                let in_page = tail_offset as usize & (crate::page::PAGE_SIZE - 1);
-                // SAFETY: the tail lies inside the same live old page the
-                // free entry covered; fillers are never traced.
-                unsafe {
-                    let header_ptr = tail_ptr.add(in_page) as *mut crate::header::GcHeader;
-                    std::ptr::write(
-                        header_ptr,
-                        crate::header::GcHeader::new_free(remainder as u32),
-                    );
-                }
-                self.lab = Some(FreeEntry {
-                    offset: tail_offset,
-                    size: remainder as u32,
-                });
-            }
-            // SAFETY: the entry names an in-cage old page carved by this
-            // space; account the reused bytes on that page.
-            let page_header = unsafe {
-                &mut *(crate::page::page_base_from_offset(entry.offset)
-                    as *mut crate::page::PageHeader)
-            };
-            page_header.allocated_bytes += size_aligned;
+            self.lab = self.reuse_range(entry, size_aligned);
             return Ok(entry.offset);
         }
         // Probe only pages that still have bump room, newest first. A page
@@ -445,20 +418,12 @@ impl OldSpace {
         while index > 0 {
             index -= 1;
             let page_offset = self.open[index];
-            // SAFETY: `open` names only live old pages owned by this space;
-            // `reap_dead_pages` drops the offsets of every page it releases.
-            let header = unsafe {
-                &mut *(crate::page::page_base_from_offset(page_offset)
-                    as *mut crate::page::PageHeader)
-            };
-            let cursor = header.bump_cursor;
-            if cursor + size_aligned <= header.span_bytes() {
-                header.bump_cursor = cursor + size_aligned;
-                header.allocated_bytes += size_aligned;
-                return Ok(page_offset + cursor as u32);
+            let page = self.pages.page_mut(page_offset);
+            if let Some(offset) = page.bump_alloc(size_aligned) {
+                return Ok(offset);
             }
-            if header.span_bytes() - cursor < OPEN_PAGE_MIN_ROOM {
-                Self::retire_bump_tail(&mut self.free_list, page_offset, header);
+            if page.header().bump_remaining() < OPEN_PAGE_MIN_ROOM {
+                Self::retire_bump_tail(&mut self.free_list, page);
                 self.open.swap_remove(index);
             }
         }
@@ -508,51 +473,24 @@ impl OldSpace {
             .or_else(|| self.free_list.take(min))
         {
             let len = (entry.size as usize).min(max);
-            let rest = entry.size as usize - len;
-            if rest != 0 {
-                let rest_offset = entry.offset + len as u32;
-                let in_page = rest_offset as usize & (PAGE_SIZE - 1);
-                // SAFETY: the rest lies inside the same filler-capped range
-                // of a live page of this space; capping it keeps the page
-                // walkable and lists it again.
-                unsafe {
-                    std::ptr::write(
-                        crate::page::page_base_from_offset(rest_offset)
-                            .add(in_page)
-                            .cast::<crate::header::GcHeader>(),
-                        crate::header::GcHeader::new_free(rest as u32),
-                    );
-                    self.free_list.push(rest_offset, rest);
-                }
+            if let Some(rest) = self.reuse_range(entry, len) {
+                self.push_free_range(rest.offset, rest.size as usize);
             }
-            // SAFETY: the entry names a range of a live page of this space;
-            // account the handed-out bytes on that page.
-            let page_header = unsafe {
-                &mut *(crate::page::page_base_from_offset(entry.offset)
-                    as *mut crate::page::PageHeader)
-            };
-            page_header.allocated_bytes += len;
             return Ok((entry.offset, len));
         }
         while let Some(&page_offset) = self.open.last() {
-            // SAFETY: `open` names only live old pages owned by this space.
-            let header = unsafe {
-                &mut *(crate::page::page_base_from_offset(page_offset)
-                    as *mut crate::page::PageHeader)
-            };
-            let cursor = header.bump_cursor;
-            let room = header.span_bytes() - cursor;
+            let page = self.pages.page_mut(page_offset);
+            let room = page.header().bump_remaining();
             if room >= min {
                 let len = room.min(max);
-                header.bump_cursor = cursor + len;
-                header.allocated_bytes += len;
-                if header.span_bytes() - header.bump_cursor < OPEN_PAGE_MIN_ROOM {
-                    Self::retire_bump_tail(&mut self.free_list, page_offset, header);
+                let offset = page.bump_alloc(len).expect("aligned LAB fits page");
+                if room - len < OPEN_PAGE_MIN_ROOM {
+                    Self::retire_bump_tail(&mut self.free_list, page);
                     self.open.pop();
                 }
-                return Ok((page_offset + cursor as u32, len));
+                return Ok((offset, len));
             }
-            Self::retire_bump_tail(&mut self.free_list, page_offset, header);
+            Self::retire_bump_tail(&mut self.free_list, page);
             self.open.pop();
         }
         let mut page = match self.standby.pop() {
@@ -580,51 +518,47 @@ impl OldSpace {
         if size == 0 {
             return;
         }
-        let in_page = offset as usize & (PAGE_SIZE - 1);
-        let base = crate::page::page_base_from_offset(offset);
-        // SAFETY: the range is the unallocated tail of an area this space
-        // carved from one of its live pages; no object was written there.
-        unsafe {
-            std::ptr::write(
-                base.add(in_page).cast::<crate::header::GcHeader>(),
-                crate::header::GcHeader::new_free(size as u32),
-            );
-            let page_header = &mut *(base as *mut crate::page::PageHeader);
-            page_header.allocated_bytes -= size;
-            self.free_list.push(offset, size);
-        }
+        let page = self.pages.page_mut(offset);
+        // SAFETY: the unused LAB tail was never handed out to a cell.
+        unsafe { page.write_filler(offset, size) };
+        *page.allocation_fields().1 -= size;
         self.allocated -= size;
+        self.push_free_range(offset, size);
     }
 
-    /// Close a page's bump area: cap the unused tail with a free filler so the
-    /// page's linear header walk stays intact, hand the tail to the free
-    /// list, and move the cursor to the end.
-    fn retire_bump_tail(
-        free_list: &mut OldFreeList,
-        page_offset: u32,
-        header: &mut crate::page::PageHeader,
-    ) {
-        let end = header.span_bytes();
-        let cursor = header.bump_cursor;
-        if cursor >= end {
+    /// Both individual allocations and LABs consume a prefix of an
+    /// unlisted range. The remaining filler stays walkable until reused.
+    #[inline]
+    fn reuse_range(&mut self, entry: FreeEntry, len: usize) -> Option<FreeEntry> {
+        let page = self.pages.page_mut(entry.offset);
+        let rest = (entry.size as usize)
+            .checked_sub(len)
+            .expect("free range fits");
+        *page.allocation_fields().1 += len;
+        if rest == 0 {
+            return None;
+        }
+        let offset = entry.offset + len as u32;
+        // SAFETY: the unlisted range is exclusive and its suffix is unused.
+        unsafe { page.write_filler(offset, rest) };
+        Some(FreeEntry {
+            offset,
+            size: rest as u32,
+        })
+    }
+
+    fn retire_bump_tail(free_list: &mut OldFreeList, page: &mut Page) {
+        let remaining = page.header().bump_remaining();
+        if remaining == 0 {
             return;
         }
-        let remaining = end - cursor;
-        let tail_offset = page_offset + cursor as u32;
-        // SAFETY: `[cursor, end)` is the page's unallocated tail inside its
-        // own live mapping; fillers are never traced.
+        let offset = page.cage_offset() + page.header().bump_cursor as u32;
+        *page.allocation_fields().0 += remaining;
+        // SAFETY: the entire unallocated tail now belongs to the free list.
         unsafe {
-            let header_ptr = crate::page::page_base_from_offset(tail_offset).add(cursor)
-                as *mut crate::header::GcHeader;
-            std::ptr::write(
-                header_ptr,
-                crate::header::GcHeader::new_free(remaining as u32),
-            );
+            page.write_filler(offset, remaining);
+            free_list.push(offset, remaining);
         }
-        header.bump_cursor = end;
-        // SAFETY: the page tail was just capped above, is exclusively
-        // owned by this space and stays live until the list is cleared.
-        unsafe { free_list.push(tail_offset, remaining) };
     }
 
     /// Close every page to allocation for a sweep: no free range and no bump
@@ -641,18 +575,25 @@ impl OldSpace {
         self.recount_allocated();
     }
 
-    /// Give the walked page at `base` its new bump cursor and allocated
-    /// bytes, and reopen its bump room when real room remains. Its free
-    /// ranges are listed separately, after its dead cells' hooks ran.
-    pub(crate) fn apply_swept_page(&mut self, base: usize, bump_cursor: usize, allocated: usize) {
-        // SAFETY: `base` is a live old page of this space whose walk ended;
-        // only this thread writes its header from here on.
-        let header = unsafe { &mut *(base as *mut crate::page::PageHeader) };
+    /// Apply a finished sweep before reopening this page for allocation.
+    pub(crate) fn apply_swept_page(
+        &mut self,
+        base: u32,
+        bump_cursor: usize,
+        allocated: usize,
+        ranges: &[(u32, usize)],
+    ) {
+        let page = self.pages.page_mut(base);
+        for &(offset, size) in ranges {
+            // SAFETY: all hooks have returned and no range is listed yet.
+            unsafe { page.write_filler(offset, size) };
+        }
+        let header = page.header_mut();
         self.allocated = self.allocated - header.allocated_bytes + allocated;
         header.allocated_bytes = allocated;
         header.bump_cursor = bump_cursor;
-        if header.span_bytes() - bump_cursor >= OPEN_PAGE_MIN_ROOM {
-            self.open.push(header.cage_offset);
+        if header.bump_remaining() >= OPEN_PAGE_MIN_ROOM {
+            self.open.push(base);
         }
     }
 
@@ -664,9 +605,8 @@ impl OldSpace {
 
     /// Account the walked page at `base` as holding nothing. It stays closed
     /// to allocation until [`Self::reap_swept_pages`] returns it.
-    pub(crate) fn apply_dead_page(&mut self, base: usize) {
-        // SAFETY: as in `apply_swept_page`.
-        let header = unsafe { &mut *(base as *mut crate::page::PageHeader) };
+    pub(crate) fn apply_dead_page(&mut self, base: u32) {
+        let header = self.pages.page_mut(base).header_mut();
         self.allocated -= header.allocated_bytes;
         header.allocated_bytes = 0;
     }
@@ -674,16 +614,15 @@ impl OldSpace {
     /// Return the pages a sweep found without survivors, and every unused
     /// standby page, to the cage. No free range lies in them: their walks
     /// listed none and the sweep closed every page first.
-    pub(crate) fn reap_swept_pages(&mut self, dead: &[usize]) -> usize {
+    pub(crate) fn reap_swept_pages(&mut self, dead: &[u32]) -> usize {
         let before = self.pages.len();
         let mut dead = dead.to_vec();
         dead.sort_unstable();
         self.pages
-            .retain(|page| dead.binary_search(&(page.base_ptr() as usize)).is_err());
+            .retain(|page| dead.binary_search(&page.cage_offset()).is_err());
         self.standby.clear();
         let pages = &self.pages;
-        self.open
-            .retain(|offset| pages.iter().any(|page| page.cage_offset() == *offset));
+        self.open.retain(|offset| pages.contains(*offset));
         self.recount_allocated();
         before - self.pages.len()
     }
@@ -961,11 +900,11 @@ mod tests {
     /// Reap, as a sweep would, every old page no mark reached.
     fn reap_unmarked(old: &mut OldSpace) -> usize {
         old.begin_sweep();
-        let dead: Vec<usize> = old
+        let dead: Vec<u32> = old
             .pages()
             .iter()
             .filter(|page| page.header().live_bytes == 0)
-            .map(|page| page.base_ptr() as usize)
+            .map(Page::cage_offset)
             .collect();
         old.reap_swept_pages(&dead)
     }

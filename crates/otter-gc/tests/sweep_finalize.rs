@@ -68,17 +68,16 @@ fn sweep_invokes_safe_finalize_for_dead_bodies() {
     let scope = HandleScope::new(heap.handle_stack());
     let live = heap.alloc_old(RegisteredFinalizerBody(0)).unwrap();
     let _root = scope.local(live);
-    // Allocate a second body directly in old space and keep no
-    // root → dead at the next full GC sweep.
-    let _dead = heap.alloc_old(RegisteredFinalizerBody(0)).unwrap();
+    // Two adjacent dead cells between roots become one interior filler.
+    heap.alloc_old(RegisteredFinalizerBody(1)).unwrap();
+    heap.alloc_old(RegisteredFinalizerBody(2)).unwrap();
+    let _last = scope.local(heap.alloc_old(RegisteredFinalizerBody(3)).unwrap());
 
     heap.collect_full(&mut |_| {}).expect("full GC");
+    assert_eq!(FINALIZE_COUNT_REGISTERED.load(Ordering::SeqCst), 2);
 
-    let observed = FINALIZE_COUNT_REGISTERED.load(Ordering::SeqCst);
-    assert_eq!(
-        observed, 1,
-        "finalize should fire exactly once for the unrooted body (saw {observed})",
-    );
+    heap.collect_full(&mut |_| {}).expect("rescan filler");
+    assert_eq!(FINALIZE_COUNT_REGISTERED.load(Ordering::SeqCst), 2);
 }
 
 #[test]

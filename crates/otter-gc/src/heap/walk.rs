@@ -47,19 +47,17 @@ impl SpaceView<'_> {
             // SAFETY: census_spaces synchronized the allocation buffers. The
             // borrowed heap owns all headers up to the published bump cursor
             // and cannot move or reclaim them during the callback.
-            unsafe {
-                page.for_each_object(|ptr, _| {
-                    let header = &*ptr;
-                    if header.type_tag() == FREE_TAG {
-                        fillers += u64::from(header.size_bytes());
-                    } else if !header.is_swept() && !header.is_forwarded() {
-                        visit(LivePayload {
-                            header,
-                            payload: ptr.add(1).cast(),
-                            table: self.table,
-                        });
-                    }
-                });
+            for cell in unsafe { page.cells() } {
+                let header = cell.header;
+                if header.type_tag() == FREE_TAG {
+                    fillers += u64::from(header.size_bytes());
+                } else if !header.is_swept() && !header.is_forwarded() {
+                    visit(LivePayload {
+                        header,
+                        payload: cell.payload(),
+                        table: self.table,
+                    });
+                }
             }
         }
         (allocated, fillers)

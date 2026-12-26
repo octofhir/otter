@@ -28,6 +28,7 @@
 //! - [`SpaceKind`] — which space currently owns the page.
 //! - [`PageFlags`] — per-page bitfield (swept, evacuation
 //!   candidate, has-pinned, …).
+//! - [`PageCells`] — bounded scan of a published page payload.
 //! - [`PageHeader`] — the metadata block at the page base.
 //! - [`Page`] — owning handle that returns the cage page on `Drop`.
 //! - [`ReservedPage`] — an owned slot initialized only when attached to a space.
@@ -327,21 +328,49 @@ impl Page {
         if size == 0 || !size.is_multiple_of(CELL_SIZE) {
             return None;
         }
-        let header = self.base_ptr().cast::<PageHeader>();
-        // SAFETY: the owner alone advances these fields. During evacuation
-        // other workers may read the space tag, so do not borrow the whole
-        // header exclusively here.
-        unsafe {
-            let cursor = &mut *std::ptr::addr_of_mut!((*header).bump_cursor);
-            let start = *cursor;
-            let end = start.checked_add(size)?;
-            if end > self.run.count() as usize * PAGE_SIZE {
-                return None;
-            }
-            *cursor = end;
-            (*header).allocated_bytes += size;
-            Some(self.run.offset() + start as u32)
+        let base = self.run.offset();
+        let capacity = self.run.count() as usize * PAGE_SIZE;
+        let (cursor, allocated) = self.allocation_fields();
+        let start = *cursor;
+        let end = start.checked_add(size)?;
+        if end > capacity {
+            return None;
         }
+        *cursor = end;
+        *allocated += size;
+        Some(base + start as u32)
+    }
+
+    /// Borrow just the owner-written fields. Other workers can read the
+    /// disjoint space tag while the allocator advances this page.
+    #[inline]
+    pub(crate) fn allocation_fields(&mut self) -> (&mut usize, &mut usize) {
+        let header = self.base_ptr().cast::<PageHeader>();
+        // SAFETY: the run owns an initialized header. Only this owner
+        // accesses these fields during allocation, never through a full
+        // mutable header reference while a parallel visitor can read space.
+        unsafe { (&mut (*header).bump_cursor, &mut (*header).allocated_bytes) }
+    }
+
+    /// Cap a free range inside the published payload of this page.
+    ///
+    /// # Safety
+    /// The range is exclusively owned by the allocator and contains no live cell.
+    #[inline]
+    pub(crate) unsafe fn write_filler(&mut self, offset: u32, size: usize) {
+        let start = offset
+            .checked_sub(self.cage_offset())
+            .expect("range before page") as usize;
+        assert!(start >= PAGE_HEADER_SIZE && start.is_multiple_of(CELL_SIZE));
+        assert!(size >= size_of::<GcHeader>() && size.is_multiple_of(CELL_SIZE));
+        assert!(start + size <= self.header().bump_cursor);
+        // SAFETY: the checked range fits in the page and belongs to the caller.
+        unsafe {
+            self.base_ptr()
+                .add(start)
+                .cast::<GcHeader>()
+                .write(GcHeader::new_free(size as u32))
+        };
     }
 
     /// Reset the bump cursor — called by the scavenger when the
@@ -371,24 +400,27 @@ impl Page {
     ///
     /// # Safety
     ///
-    /// Every header up to `bump_cursor` must be valid (always
-    /// true for a page returned by [`Page::new`] which has only
-    /// ever been written through [`Page::bump_alloc`]).
+    /// The payload must contain initialized headers through the cursor.
+    /// A callback must leave all subsequent headers valid until visited.
     pub unsafe fn for_each_object<F: FnMut(*mut GcHeader, usize)>(&self, mut visitor: F) {
-        let base = self.base_ptr();
-        let mut offset = PAGE_HEADER_SIZE;
-        let limit = self.header().bump_cursor;
-        while offset < limit {
-            // SAFETY: offset is in-range; bytes were initialised by
-            // the matching `bump_alloc` plus the writer of the
-            // GcHeader.
-            let header_ptr = unsafe { base.add(offset) as *mut GcHeader };
-            let size = unsafe { (*header_ptr).size_bytes() } as usize;
-            if size == 0 {
-                break;
-            }
-            visitor(header_ptr, offset);
-            offset += align_up(size, CELL_SIZE);
+        // SAFETY: the caller guarantees a walkable payload. Derive mutable
+        // pointers from the page itself, never from a shared header borrow.
+        for cell in unsafe { self.cells() } {
+            visitor(cell.ptr, cell.offset);
+        }
+    }
+
+    /// # Safety
+    /// Every cell up to the cursor must be initialized and remain live
+    /// for the walk. Only the header is borrowed, never the payload.
+    pub(crate) unsafe fn cells(&self) -> PageCells<'_> {
+        // SAFETY: this page owns the mapping and the caller guarantees the cells.
+        unsafe {
+            PageCells::new(
+                self.base_ptr(),
+                self.header(),
+                self.span_pages() as usize * PAGE_SIZE,
+            )
         }
     }
 
@@ -425,6 +457,88 @@ impl Page {
         // SAFETY: caller contract; from-space headers are not written during
         // a scavenge.
         unsafe { std::ptr::addr_of!((*base).age_mark).read() }
+    }
+}
+
+/// One initialized header with its region-relative position and aligned size.
+pub(crate) struct PageCell<'a> {
+    ptr: *mut GcHeader,
+    pub(crate) header: &'a GcHeader,
+    pub(crate) offset: usize,
+    pub(crate) aligned: usize,
+}
+
+impl PageCell<'_> {
+    pub(crate) fn payload(&self) -> *const u8 {
+        self.ptr.wrapping_add(1).cast()
+    }
+}
+
+/// A walk stops at the published cursor, including for multi-page regions.
+pub(crate) struct PageCells<'a> {
+    base: *mut u8,
+    pub(crate) metadata: &'a PageHeader,
+    next: usize,
+    limit: usize,
+}
+
+impl<'a> PageCells<'a> {
+    /// # Safety
+    /// Base and metadata describe the same live mapping of capacity bytes.
+    /// Each header reached by its predecessor's aligned size is initialized
+    /// and remains valid for the duration of its borrow.
+    unsafe fn new(base: *mut u8, metadata: &'a PageHeader, capacity: usize) -> Self {
+        let limit = metadata.bump_cursor;
+        assert!((PAGE_HEADER_SIZE..=capacity).contains(&limit) && limit.is_multiple_of(CELL_SIZE));
+        Self {
+            base,
+            metadata,
+            next: PAGE_HEADER_SIZE,
+            limit,
+        }
+    }
+
+    /// # Safety
+    /// The caller has claimed a live single-page old region with initialized
+    /// cells. It stays closed to allocation and reclamation throughout `'a`.
+    pub(crate) unsafe fn claimed_old_page(offset: u32) -> Self {
+        let base = cage_base().wrapping_add(offset as usize);
+        // SAFETY: the sweep pins this page and its metadata until application.
+        let metadata = unsafe { &*base.cast::<PageHeader>() };
+        debug_assert_eq!(metadata.space, SpaceKind::Old);
+        debug_assert_eq!(metadata.cage_offset, offset);
+        // SAFETY: the exclusive sweep claim keeps the region walkable.
+        unsafe { Self::new(base, metadata, PAGE_SIZE) }
+    }
+}
+
+impl<'a> Iterator for PageCells<'a> {
+    type Item = PageCell<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let offset = self.next;
+        if offset == self.limit {
+            return None;
+        }
+        const _: () = assert!(CELL_SIZE >= size_of::<GcHeader>());
+        let ptr = self.base.wrapping_add(offset).cast::<GcHeader>();
+        // SAFETY: both offsets are cell-aligned and at least one full cell
+        // remains. The walk contract guarantees an initialized header here.
+        let header = unsafe { &*ptr };
+        let size = header.size_bytes() as usize;
+        assert!(
+            (size_of::<GcHeader>()..=self.limit - offset).contains(&size),
+            "invalid cell extent"
+        );
+        let aligned = align_up(size, CELL_SIZE);
+        self.next += aligned;
+        Some(PageCell {
+            ptr,
+            header,
+            offset,
+            aligned,
+        })
     }
 }
 

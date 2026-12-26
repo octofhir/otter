@@ -1,12 +1,12 @@
-//! Page ownership checks for erased handles in tenured and large spaces.
+//! Indexed ownership of old and large cage regions.
 //!
 //! # Contents
-//! - [OwnedPages] keeps the allocation order and a bit for every region start.
+//! - [OwnedPages] keeps allocation order and a sparse page-to-vector index.
 //!
 //! # Invariants
-//! - Only the first page of a spanning region can carry an object header.
-//! - Removal clears ownership before releasing a page to the shared cage.
-//! - Lookups never read the candidate address.
+//! - Only the first page of a spanning region can carry a cell header.
+//! - Lookups validate the owning page before touching any candidate memory.
+//! - Retaining pages repairs indices when survivors change positions.
 //!
 //! # See also
 //! - [crate::heap::GcHeap::cast_raw_if_type] for the Rust type check.
@@ -15,51 +15,68 @@
 
 use crate::page::{PAGE_SIZE, Page};
 
-const WORDS: usize = (u32::MAX as usize / PAGE_SIZE + 1) / 64;
-type Bitmap = [u64; WORDS];
+// Allocate one 256-byte block per occupied 32 MiB of the cage.
+const BLOCK: usize = 128;
+const _: () = assert!(u32::MAX as usize / PAGE_SIZE < u16::MAX as usize);
 
 #[derive(Default)]
 pub(super) struct OwnedPages {
     pages: Vec<Page>,
-    starts: Option<Box<Bitmap>>,
+    index: Vec<Option<Box<[u16; BLOCK]>>>,
 }
 
-fn bit(offset: u32) -> (usize, u64) {
-    let index = offset as usize / PAGE_SIZE;
-    (index / 64, 1 << (index % 64))
+fn position(offset: u32) -> (usize, usize) {
+    let number = offset as usize / PAGE_SIZE;
+    (number / BLOCK, number % BLOCK)
 }
 
 impl OwnedPages {
     #[inline]
+    fn find(&self, offset: u32) -> Option<usize> {
+        let (block, slot) = position(offset);
+        let index = self.index.get(block)?.as_ref()?[slot] as usize;
+        let page = self.pages.get(index)?;
+        (page.cage_offset() == offset & !(PAGE_SIZE as u32 - 1)).then_some(index)
+    }
+
+    #[inline]
     pub(super) fn contains(&self, offset: u32) -> bool {
-        let (word, mask) = bit(offset);
-        self.starts
-            .as_ref()
-            .is_some_and(|bits| bits[word] & mask != 0)
+        self.find(offset).is_some()
+    }
+
+    #[inline]
+    pub(super) fn page_mut(&mut self, offset: u32) -> &mut Page {
+        let index = self.find(offset).expect("offset outside owned pages");
+        &mut self.pages[index]
     }
 
     pub(super) fn push(&mut self, page: Page) {
-        let (word, mask) = bit(page.cage_offset());
-        let bits = self.starts.get_or_insert_with(|| Box::new([0; WORDS]));
+        let (block, slot) = position(page.cage_offset());
+        if self.index.len() <= block {
+            self.index.resize_with(block + 1, || None);
+        }
+        let entries = self.index[block].get_or_insert_with(|| Box::new([u16::MAX; BLOCK]));
+        entries[slot] = self.pages.len() as u16;
         self.pages.push(page);
-        bits[word] |= mask;
     }
 
     pub(super) fn retain(&mut self, mut keep: impl FnMut(&Page) -> bool) {
+        let mut next = 0;
         self.pages.retain(|page| {
-            if keep(page) {
-                return true;
+            let (block, slot) = position(page.cage_offset());
+            let entry = &mut self.index[block].as_mut().expect("owned page")[slot];
+            if !keep(page) {
+                *entry = u16::MAX;
+                return false;
             }
-            let (word, mask) = bit(page.cage_offset());
-            self.starts.as_mut().expect("owned page")[word] &= !mask;
-            false
+            *entry = next;
+            next += 1;
+            true
         });
     }
 
     pub(super) fn drain(&mut self) -> impl Iterator<Item = Page> + '_ {
-        if !self.pages.is_empty() {
-            self.starts.as_mut().expect("owned pages").fill(0);
-        }
+        self.index.clear();
         self.pages.drain(..)
     }
 
@@ -73,5 +90,28 @@ impl std::ops::Deref for OwnedPages {
 
     fn deref(&self) -> &Self::Target {
         &self.pages
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{compressed::Cage, page::SpaceKind};
+
+    #[test]
+    fn ownership_follows_compaction_and_excludes_continuation_pages() {
+        Cage::ensure_default().unwrap();
+        let mut pages = OwnedPages::default();
+        let first = Page::new(SpaceKind::Large).unwrap();
+        let second = Page::new_spanning(SpaceKind::Large, 2).unwrap();
+        let (a, b) = (first.cage_offset(), second.cage_offset());
+        pages.push(first);
+        pages.push(second);
+        pages.retain(|page| page.cage_offset() != a);
+        assert!(!pages.contains(a));
+        assert!(!pages.contains(b + PAGE_SIZE as u32));
+        assert_eq!(pages.page_mut(b + 128).cage_offset(), b);
+        drop(pages.drain());
+        assert!(!pages.contains(b));
     }
 }

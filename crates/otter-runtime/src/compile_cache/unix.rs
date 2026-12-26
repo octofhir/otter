@@ -16,6 +16,7 @@
 //! - Opens are nonblocking, so a FIFO or other substituted special file cannot
 //!   stall a runtime before its type is rejected.
 //! - One nonblocking root lock covers a complete scan/prune and publication.
+//!   The writer releases it explicitly even if a child inherited the descriptor.
 //!   An incomplete or over-budget scan never creates a temporary file and
 //!   never publishes the requested entry.
 //! - The lock file holds exactly one size record. It is updated before the
@@ -27,7 +28,7 @@ use std::collections::BinaryHeap;
 use std::ffi::{CStr, CString};
 use std::fs::{DirBuilder, File};
 use std::io::Write;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, FileExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +36,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nix::dir::Dir;
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, FlockArg, OFlag, open, openat, renameat};
+use nix::fcntl::{AtFlags, OFlag, open, openat, renameat};
 use nix::sys::stat::{FileStat, Mode, SFlag, fchmod, fstat, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, geteuid, unlinkat};
 
@@ -219,6 +220,14 @@ struct RootLock {
     file: File,
 }
 
+impl Drop for RootLock {
+    fn drop(&mut self) {
+        // A concurrent spawn may still hold a duplicate until exec. Closing
+        // our descriptor alone would keep the next writer locked out.
+        let _ = self.file.unlock();
+    }
+}
+
 impl RootLock {
     fn acquire(root: &OwnedFd) -> Option<Self> {
         let descriptor = openat(
@@ -235,11 +244,9 @@ impl RootLock {
         if !validate_descriptor(&descriptor, SFlag::S_IFREG) {
             return None;
         }
-        #[allow(deprecated)]
-        nix::fcntl::flock(descriptor.as_raw_fd(), FlockArg::LockExclusiveNonblock).ok()?;
-        Some(Self {
-            file: File::from(descriptor),
-        })
+        let file = File::from(descriptor);
+        file.try_lock().ok()?;
+        Some(Self { file })
     }
 
     /// The recorded tree size, unless the record is missing or malformed.
@@ -759,6 +766,21 @@ mod tests {
         let key = key("bounded scan");
         cache.store(&key, &compiled("1 + 1"));
         assert!(cache.load(&key, "").is_none());
+    }
+
+    #[test]
+    fn completed_store_releases_lock_even_with_a_duplicate_descriptor() {
+        let root = private_tempdir();
+        let directory = open_root(root.path(), false).unwrap();
+        let lock = RootLock::acquire(&directory).unwrap();
+        // Model the shared file description between fork and exec.
+        let duplicate = lock.file.try_clone().unwrap();
+        assert!(RootLock::acquire(&directory).is_none());
+        drop(lock);
+        let next = RootLock::acquire(&directory).expect("previous writer finished");
+        drop(duplicate);
+        assert!(RootLock::acquire(&directory).is_none());
+        drop(next);
     }
 
     #[test]

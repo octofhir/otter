@@ -19,9 +19,9 @@
 //!   the close skips the job without touching its context, so a pause never
 //!   waits for a thread the scheduler has not run yet, and a job's work must
 //!   be complete with any number of helpers, none included.
-//! - Synchronous jobs borrow a shared callback until all participants finish.
-//!   Background jobs own their callback. Joining releases every helper's
-//!   reference before the collector can reclaim the cycle state.
+//! - Helpers receive only owned callbacks. The collector may borrow local
+//!   state in its own callback. Join releases all worker references before
+//!   the collector reclaims job state.
 //! - A panic on any thread inside a job aborts the process: the heap is
 //!   partially collected and cannot be resumed or unwound safely.
 //! - [`WorkPool::take`] reports the end of a job only when every worker that
@@ -32,6 +32,8 @@
 //! # See also
 //! - [`crate::scavenger`] — the parallel copying collection that uses them.
 
+#![forbid(unsafe_code)]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -41,30 +43,11 @@ const HELPER_STACK_BYTES: usize = 512 * 1024;
 /// Most helpers a heap starts; the collecting thread is one more worker.
 const MAX_HELPERS: usize = 3;
 
-/// Only synchronous jobs may borrow the collector's stack.
-#[derive(Clone)]
-enum Job {
-    Scoped(ScopedJob),
-    Background(Arc<dyn Fn() + Send + Sync>),
-}
-
-#[derive(Clone)]
-struct ScopedJob {
-    work: unsafe fn(*const ()),
-    context: *const (),
-}
-
-// SAFETY: run lends a Sync callback, closes admission, and waits for
-// every participating helper before releasing the borrow.
-unsafe impl Send for ScopedJob {}
-
 #[derive(Default)]
 struct State {
     /// Incremented once per job.
     generation: u64,
-    job: Option<Job>,
-    /// Helpers may still join the current job.
-    open: bool,
+    job: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Helpers that joined the current job and have not finished it.
     active: usize,
     stopping: bool,
@@ -116,29 +99,12 @@ impl GcThreads {
         self.threads.len() + 1
     }
 
-    /// Run the collector's private work and lend a shared callback to helpers
-    /// until the collector finishes. Correctness cannot depend on helpers joining.
-    pub(crate) fn run<F: Fn() + Sync>(&mut self, main: impl FnOnce(), helper: F) {
-        unsafe fn invoke<F: Fn() + Sync>(context: *const ()) {
-            // SAFETY: run posts a shared reference to F and waits for every
-            // joined helper before dropping F. Only this thunk reads it.
-            unsafe { (&*context.cast::<F>())() }
-        }
-
-        assert!(!self.background, "a background job holds the helpers");
-        if self.threads.is_empty() {
-            abort_on_panic(main);
-            return;
-        }
-        let job = Job::Scoped(ScopedJob {
-            work: invoke::<F>,
-            context: std::ptr::from_ref(&helper).cast(),
-        });
-        // Nothing may unwind past the borrow while the job is published.
+    /// Only the caller may borrow local state. A late helper can skip the job.
+    pub(crate) fn run(&mut self, main: impl FnOnce(), helper: impl Fn() + Send + Sync + 'static) {
         abort_on_panic(|| {
-            self.post(job);
+            self.start_background(helper);
             main();
-            self.close_and_wait();
+            self.join_background();
         });
     }
 
@@ -148,7 +114,7 @@ impl GcThreads {
         assert!(!self.background, "one background job at a time");
         let helpers = self.workers() - 1;
         if helpers != 0 {
-            self.post(Job::Background(Arc::new(work)));
+            self.post(Arc::new(work));
             self.background = true;
         }
         helpers
@@ -162,18 +128,17 @@ impl GcThreads {
         }
     }
 
-    fn post(&self, job: Job) {
+    fn post(&self, job: Arc<dyn Fn() + Send + Sync>) {
         let mut state = self.shared.lock();
         state.generation += 1;
         state.job = Some(job);
-        state.open = true;
         drop(state);
         self.shared.start.notify_all();
     }
 
     fn close_and_wait(&self) {
         let mut state = self.shared.lock();
-        state.open = false;
+        let job = state.job.take();
         while state.active != 0 {
             state = self
                 .shared
@@ -181,7 +146,6 @@ impl GcThreads {
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        let job = state.job.take();
         drop(state);
         drop(job);
     }
@@ -211,9 +175,7 @@ fn help(shared: &Shared) {
                     // A closed job is over for this helper: its context may
                     // already be gone.
                     seen = state.generation;
-                    if state.open
-                        && let Some(job) = state.job.clone()
-                    {
+                    if let Some(job) = state.job.clone() {
                         state.active += 1;
                         break job;
                     }
@@ -224,11 +186,7 @@ fn help(shared: &Shared) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        abort_on_panic(|| match &job {
-            // SAFETY: run waits for the active count below before returning.
-            Job::Scoped(call) => unsafe { (call.work)(call.context) },
-            Job::Background(work) => work(),
-        });
+        abort_on_panic(|| job());
         drop(job);
         let mut state = shared.lock();
         state.active -= 1;
@@ -238,10 +196,10 @@ fn help(shared: &Shared) {
     }
 }
 
-fn abort_on_panic(work: impl FnOnce()) {
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
-        std::process::abort();
-    }
+/// A partially evacuated heap must never return to the mutator.
+pub(crate) fn abort_on_panic<R>(work: impl FnOnce() -> R) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| std::process::abort())
 }
 
 /// Chunks of work the workers of one parallel job hand each other.
@@ -352,17 +310,18 @@ mod tests {
         let workers = threads.workers();
         let mut private = Vec::new();
         for generation in 0..64 {
-            let calls = AtomicUsize::new(0);
-            let record = || {
-                calls.fetch_add(1, Ordering::Relaxed);
-            };
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&calls);
             threads.run(
                 || {
                     private.push(std::cell::Cell::new(generation));
-                    record();
+                    calls.fetch_add(1, Ordering::Relaxed);
                 },
-                record,
+                move || {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                },
             );
+            let calls = Arc::try_unwrap(calls).expect("no helper retains a completed job");
             assert!((1..=workers).contains(&calls.into_inner()));
         }
         assert_eq!(private.last().unwrap().get(), 63);

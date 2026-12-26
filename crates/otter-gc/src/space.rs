@@ -244,8 +244,8 @@ impl NewSpace {
         &mut self.from
     }
 
-    /// Lend the destination pages exclusively until evacuation completes.
-    pub(crate) fn to_pages_mut(&mut self) -> &mut [Page] {
+    /// Evacuation takes this buffer and returns all pages before the flip.
+    pub(crate) fn to_pages_mut(&mut self) -> &mut Vec<Page> {
         &mut self.to
     }
 

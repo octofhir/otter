@@ -81,18 +81,22 @@ fn natural_major_pressure_includes_nested_minor_and_accounting_in_one_event() {
     heap.set_initial_old_generation_size(8 * 1024 * 1024);
     heap.start_gc_pause_capture(32).expect("capture");
     let before = heap.gc_stats().clone();
-    // Each dead tenured large cell consumes an actual old large page. This
-    // crosses the configured initial old-generation limit; there is no manual
-    // collection or stress tick.
-    for i in 0..80u64 {
+    // Stop at the first full service. Even if no marker gets scheduled,
+    // allow enough traffic to cross the 8 MiB limit plus the 32 MiB
+    // concurrent overshoot margin and trigger the next allocation check.
+    const PAYLOAD: usize = 200 * 1024;
+    for i in 0..(40 * 1024 * 1024 / PAYLOAD + 2) as u64 {
         heap.alloc_trailing_at_site_with_roots_initialized(
             OpaqueLeaf { payload: i },
-            200 * 1024,
+            PAYLOAD,
             otter_gc::SitePlacement::Old,
             &mut |_| {},
             |_| {},
         )
         .expect("dead large traffic");
+        if heap.gc_stats().gc_cycles > before.gc_cycles {
+            break;
+        }
     }
     let after = heap.gc_stats().clone();
     let capture = heap.take_gc_pause_capture().expect("take");

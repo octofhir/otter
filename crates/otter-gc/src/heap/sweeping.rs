@@ -169,10 +169,15 @@ impl GcHeap {
             } else if cycle.sweep.page_count() >= PARALLEL_SWEEP_MIN_PAGES
                 && self.gc_threads.workers() > 1
             {
-                let sweep = || {
-                    cycle.sweep.sweep_pages(usize::MAX);
-                };
-                self.gc_threads.run(sweep, sweep);
+                let helper = Arc::clone(&cycle.sweep);
+                self.gc_threads.run(
+                    || {
+                        cycle.sweep.sweep_pages(usize::MAX);
+                    },
+                    move || {
+                        helper.sweep_pages(usize::MAX);
+                    },
+                );
             } else {
                 cycle.sweep.sweep_pages(usize::MAX);
             }

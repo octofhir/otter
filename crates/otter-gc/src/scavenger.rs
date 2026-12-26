@@ -35,7 +35,7 @@
 //! flag bits in one compare-and-swap, copies it, writes the forwarding offset
 //! and clears the copying bit with release ordering; a worker that loses the
 //! claim waits for that and rewrites its slot to the published copy. Each
-//! worker copies into to-space pages it borrows exclusively and promotes small
+//! worker copies into to-space pages it owns exclusively and promotes small
 //! cells into old-space linear areas of its own; larger promotions and
 //! area refills take the old space's lock. A copied body enters exactly one
 //! worklist, so every body is traced by exactly one worker.
@@ -69,6 +69,8 @@
 //!
 //! # Invariants
 //!
+//! - The evacuation job owns to-space and the promotion allocator until all
+//!   helpers join. The collector alone visits roots and resolves weak slots.
 //! - Roots and newly copied bodies receive complete strong-slot walks.
 //! - Remembered old parents may use type-owned mutation ranges, but every
 //!   remaining young edge is retained for the following collection.
@@ -90,7 +92,7 @@
 //! - [`crate::gc_threads`] — the helper threads.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::compressed::{RawGc, cage_base};
 use crate::gc_threads::{GcThreads, WorkPool};
@@ -171,26 +173,50 @@ type Entry = u32;
 const PROMOTED_ENTRY: u32 = 1;
 const _: () = assert!(CELL_SIZE > 1);
 
-/// Shared borrows end before the semispace flip. Each worker takes a
-/// distinct mutable page from the iterator and bumps it without a lock.
-struct Shared<'heap> {
+/// Returned pages form a prefix, followed by pages available for copying.
+/// Moving a page to a worker transfers its exclusive bump cursor. Returning it
+/// never grows the original vector or makes that page claimable again.
+struct Destinations {
+    pages: Vec<Page>,
+    returned: usize,
+}
+
+impl Destinations {
+    fn put(&mut self, page: Page) {
+        let last = self.pages.len();
+        self.pages.push(page);
+        self.pages.swap(self.returned, last);
+        self.returned += 1;
+    }
+
+    fn take(&mut self) -> Option<Page> {
+        if self.pages.len() == self.returned {
+            None
+        } else {
+            self.pages.pop()
+        }
+    }
+}
+
+/// State shared only for the duration of the evacuation pause.
+struct Shared {
     verify: bool,
     /// An old-generation marking cycle is active: promoted copies are born
     /// gray and listed for the marker.
     marking: bool,
-    trace_table: &'heap TraceTable,
-    to_pages: Mutex<std::slice::IterMut<'heap, Page>>,
-    old_space: Mutex<&'heap mut OldSpace>,
+    trace_table: Arc<TraceTable>,
+    to_pages: Mutex<Destinations>,
+    old_space: Mutex<OldSpace>,
     remembered: Vec<RawGc>,
     next_remembered: AtomicUsize,
-    sites: &'heap crate::pretenuring::SiteDirectory,
+    sites: Arc<crate::pretenuring::SiteDirectory>,
     pool: WorkPool<Entry>,
     /// What each helper hands back when its part ends.
     finished: Mutex<Vec<WorkerOutput>>,
 }
 
-impl<'heap> Shared<'heap> {
-    fn old_space(&self) -> MutexGuard<'_, &'heap mut OldSpace> {
+impl Shared {
+    fn old_space(&self) -> MutexGuard<'_, OldSpace> {
         self.old_space
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -209,12 +235,12 @@ struct WorkerOutput {
 }
 
 /// One thread's part of a scavenge.
-struct Worker<'s, 'heap> {
-    shared: &'s Shared<'heap>,
+struct Worker<'s> {
+    shared: &'s Shared,
     cage: *mut u8,
     local: Vec<Entry>,
     /// Retained until full or until this worker finishes.
-    to_page: Option<&'heap mut Page>,
+    to_page: Option<Page>,
     to_exhausted: bool,
     /// Old-space linear area `[cursor, end)` this worker promotes into.
     lab_cursor: u32,
@@ -266,7 +292,7 @@ use crate::trace::RelocationSlot;
 pub unsafe fn scavenge(
     new_space: &mut NewSpace,
     old_space: &mut OldSpace,
-    trace_table: &TraceTable,
+    trace_table: &Arc<TraceTable>,
     visit_cells: impl FnOnce(&mut dyn FnMut(&std::cell::Cell<RawGc>)),
     visit_roots: &mut PendingRoots<'_>,
     tables: &mut [RawGc],
@@ -334,73 +360,102 @@ pub unsafe fn scavenge(
     // — the card model's "snapshot dirty cards, clear them, re-dirty
     // survivors", object-granular and find-cost-free.
     let snapshot_remembered: Vec<RawGc> = std::mem::take(remembered_parents);
-    let shared = Shared {
-        verify: gc_verify_enabled(),
-        marking: promoted_gray.is_some(),
-        trace_table,
-        to_pages: Mutex::new(new_space.to_pages_mut().iter_mut()),
-        old_space: Mutex::new(old_space),
-        remembered: snapshot_remembered,
-        next_remembered: AtomicUsize::new(0),
-        sites: sites.directory_ref(),
-        pool: WorkPool::new(),
-        finished: Mutex::new(Vec::new()),
-    };
-    let mut main = Worker::new(&shared);
+    let (main_output, helper_outputs) = crate::gc_threads::abort_on_panic(|| {
+        let shared = Shared {
+            verify: gc_verify_enabled(),
+            marking: promoted_gray.is_some(),
+            trace_table: Arc::clone(trace_table),
+            to_pages: Mutex::new(Destinations {
+                pages: std::mem::take(new_space.to_pages_mut()),
+                returned: 0,
+            }),
+            old_space: Mutex::new(std::mem::take(old_space)),
+            remembered: snapshot_remembered,
+            next_remembered: AtomicUsize::new(0),
+            sites: sites.directory(),
+            pool: WorkPool::new(),
+            finished: Mutex::new(Vec::new()),
+        };
+        let evacuate = |shared: &Shared, helper: Option<Arc<Shared>>| {
+            let mut main = Worker::new(shared);
 
-    // 1) Visit all roots before dispatching helpers.
-    let mut root = |slot: RelocationSlot<'_>| {
-        main.stats.root_slots_scanned += 1;
-        // SAFETY: roots name live targets of this stopped heap.
-        unsafe { main.visit(slot, None) };
-    };
-    visit_cells(&mut |cell| root(RelocationSlot::compressed(cell)));
-    visit_roots(&mut crate::trace::body_tracer(&mut root));
+            // 1) Visit all roots before dispatching helpers.
+            let mut root = |slot: RelocationSlot<'_>| {
+                main.stats.root_slots_scanned += 1;
+                // SAFETY: roots name live targets of this stopped heap.
+                unsafe { main.visit(slot, None) };
+            };
+            visit_cells(&mut |cell| root(RelocationSlot::compressed(cell)));
+            visit_roots(&mut crate::trace::body_tracer(&mut root));
 
-    // 2) Remembered parents and every copied body, on every worker.
-    if workers > 1 {
-        threads.run(
-            // SAFETY: STW; only the collecting thread can borrow main.
-            || unsafe { main.drain() },
-            || {
-                shared.pool.join();
-                let mut worker = Worker::new(&shared);
-                // SAFETY: STW; each helper owns its worker and takes
-                // distinct work from the shared pool.
-                unsafe { worker.drain() };
-                let output = worker.finish();
-                shared
-                    .finished
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(output);
-            },
-        );
-    } else {
-        // SAFETY: STW; the collecting thread is the only worker.
-        unsafe { main.drain() };
-    }
+            // 2) Remembered parents and every copied body, on every worker.
+            if let Some(shared) = helper {
+                threads.run(
+                    // SAFETY: STW; only the collecting thread can borrow main.
+                    || unsafe { main.drain() },
+                    move || {
+                        shared.pool.join();
+                        let mut worker = Worker::new(&shared);
+                        // SAFETY: STW; each helper owns its worker and takes
+                        // distinct work from the shared pool.
+                        unsafe { worker.drain() };
+                        let output = worker.finish();
+                        shared
+                            .finished
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(output);
+                    },
+                );
+            } else {
+                // SAFETY: STW; the collecting thread is the only worker.
+                unsafe { main.drain() };
+            }
 
-    // 3) Minor-GC ephemeron processing. This may evacuate values for keys
-    // that were already kept alive by ordinary reachability. Then rewrite
-    // non-root weak registry entries after all strong and ephemeron
-    // reachability has been evacuated, but before from-space is recycled by
-    // the flip below.
-    // SAFETY: registry slots are valid non-root slots supplied by the heap;
-    // the helpers are idle.
-    unsafe {
-        main.process_ephemeron_fixpoint(tables);
-        for entry in weak_registry.handles_mut() {
-            *entry = main.resolve_observation(*entry).unwrap_or(RawGc::NULL);
-        }
-        process_weak(&mut |raw| main.resolve_observation(raw));
-    }
+            // 3) Minor-GC ephemeron processing. This may evacuate values for keys
+            // that were already kept alive by ordinary reachability. Then rewrite
+            // non-root weak registry entries after all strong and ephemeron
+            // reachability has been evacuated, but before from-space is recycled by
+            // the flip below.
+            // SAFETY: registry slots are valid non-root slots supplied by the heap;
+            // the helpers are idle.
+            unsafe {
+                main.process_ephemeron_fixpoint(tables);
+                for entry in weak_registry.handles_mut() {
+                    *entry = main.resolve_observation(*entry).unwrap_or(RawGc::NULL);
+                }
+                process_weak(&mut |raw| main.resolve_observation(raw));
+            }
 
-    let main_output = main.finish();
-    let helper_outputs = shared
-        .finished
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
+            main.finish()
+        };
+        // A serial minor collection keeps the job on the stack.
+        let (shared, main_output) = if workers > 1 {
+            let shared = Arc::new(shared);
+            let output = evacuate(&shared, Some(Arc::clone(&shared)));
+            (
+                Arc::into_inner(shared).expect("all evacuation helpers joined"),
+                output,
+            )
+        } else {
+            let output = evacuate(&shared, None);
+            (shared, output)
+        };
+        *old_space = shared
+            .old_space
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        *new_space.to_pages_mut() = shared
+            .to_pages
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pages;
+        let helper_outputs = shared
+            .finished
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        (main_output, helper_outputs)
+    });
     let mut stats = ScavengeStats {
         workers: 1 + helper_outputs.len(),
         ..ScavengeStats::default()
@@ -580,8 +635,8 @@ unsafe fn verify_child_slot(
     }
 }
 
-impl<'s, 'heap> Worker<'s, 'heap> {
-    fn new(shared: &'s Shared<'heap>) -> Self {
+impl<'s> Worker<'s> {
+    fn new(shared: &'s Shared) -> Self {
         Self {
             shared,
             local: Vec::new(),
@@ -606,7 +661,14 @@ impl<'s, 'heap> Worker<'s, 'heap> {
             self.shared.old_space().return_lab(self.lab_cursor, unused);
             self.lab_cursor = self.lab_end;
         }
-        self.found.flush(self.shared.sites);
+        if let Some(page) = self.to_page.take() {
+            self.shared
+                .to_pages
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .put(page);
+        }
+        self.found.flush(&self.shared.sites);
         WorkerOutput {
             remembered: std::mem::take(&mut self.remembered),
             promoted_gray: std::mem::take(&mut self.promoted_gray),
@@ -640,7 +702,7 @@ impl<'s, 'heap> Worker<'s, 'heap> {
             let header_ptr = self.cage.add(raw as usize) as *mut GcHeader;
             if self.shared.verify {
                 verify_child_slot(
-                    self.shared.trace_table,
+                    &self.shared.trace_table,
                     slot.address(),
                     raw,
                     header_ptr,
@@ -752,7 +814,7 @@ impl<'s, 'heap> Worker<'s, 'heap> {
             let offset = (header as usize - self.cage as usize) as u32;
             let site = (*header).allocation_site();
             if site != 0 {
-                self.found.record(site, self.shared.sites);
+                self.found.record(site, &self.shared.sites);
                 GcHeader::set_allocation_site(header, 0);
             }
             if self.shared.marking {
@@ -815,7 +877,7 @@ impl<'s, 'heap> Worker<'s, 'heap> {
             // A site-tagged cell is found once: its copy drops the tag.
             let site = (*header).allocation_site();
             if site != 0 {
-                self.found.record(site, self.shared.sites);
+                self.found.record(site, &self.shared.sites);
                 GcHeader::set_allocation_site(dest_header, 0);
             }
             if promoted {
@@ -850,12 +912,15 @@ impl<'s, 'heap> Worker<'s, 'heap> {
             if self.to_exhausted {
                 return None;
             }
-            self.to_page = self
+            let mut pages = self
                 .shared
                 .to_pages
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .next();
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(page) = self.to_page.take() {
+                pages.put(page);
+            }
+            self.to_page = pages.take();
             if self.to_page.is_none() {
                 self.to_exhausted = true;
                 return None;
@@ -1016,7 +1081,7 @@ impl<'s, 'heap> Worker<'s, 'heap> {
         // SAFETY: per docstring; the trace table registers the type tag.
         unsafe {
             self.parent_old = is_old_body(header);
-            let table = self.shared.trace_table;
+            let table = &self.shared.trace_table;
             let mut visitor = |slot: RelocationSlot<'_>| self.visit(slot, Some(header));
             let mut visitor = crate::trace::body_tracer(&mut visitor);
             match kind {
@@ -1134,7 +1199,7 @@ impl<'s, 'heap> Worker<'s, 'heap> {
     unsafe fn trace_ephemeron_table(&mut self, header: *mut GcHeader) -> bool {
         // SAFETY: per docstring.
         unsafe {
-            let table = self.shared.trace_table;
+            let table = &self.shared.trace_table;
             self.parent_old = is_old_body(header);
             let mut pending = false;
             let mut visitor =
@@ -1235,6 +1300,34 @@ mod tests {
     use crate::space::{NewSpace, OldSpace};
     use crate::trace::{BodyTracer, SafeTraceable, TraceTable};
 
+    #[test]
+    fn returned_pages_stay_out_of_the_copy_pool_until_flip() {
+        Cage::ensure_default().expect("cage");
+        let mut pool = Destinations {
+            pages: (0..4)
+                .map(|_| Page::new(SpaceKind::NewTo).unwrap())
+                .collect(),
+            returned: 0,
+        };
+        let mut original: Vec<_> = pool.pages.iter().map(Page::cage_offset).collect();
+        let first = pool.take().unwrap();
+        let second = pool.take().unwrap();
+        let offset = second.cage_offset();
+        pool.put(second);
+        let third = pool.take().unwrap();
+        pool.put(first);
+        let fourth = pool.take().unwrap();
+        assert!(pool.take().is_none());
+        pool.put(fourth);
+        pool.put(third);
+        assert!(pool.take().is_none());
+        assert_eq!(pool.pages[0].cage_offset(), offset);
+        let mut restored: Vec<_> = pool.pages.iter().map(Page::cage_offset).collect();
+        original.sort_unstable();
+        restored.sort_unstable();
+        assert_eq!(restored, original);
+    }
+
     #[derive(Debug)]
     struct SelfRelativeSlot {
         cached_slot: *mut RawGc,
@@ -1331,7 +1424,7 @@ mod tests {
             scavenge(
                 &mut new_space,
                 &mut old_space,
-                &trace_table,
+                &Arc::new(trace_table),
                 |visit| visit(&root),
                 &mut |_| {},
                 &mut [],

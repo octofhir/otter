@@ -80,7 +80,7 @@ fn promotion_preflight_oom_leaves_heap_unmodified() {
         scavenge(
             &mut new_space,
             &mut old_space,
-            &trace_table,
+            &std::sync::Arc::new(trace_table),
             |visit| visit(&root),
             &mut |_| {},
             &mut [],

@@ -1260,8 +1260,6 @@ opcode_schema! {
     Op::LoadInt32,
     Op::LoadBigInt,
     Op::LoadRegExp,
-    Op::PromiseNew,
-    Op::PromiseCall,
     Op::LoadTrue,
     Op::LoadFalse,
     Op::CallMethodValue,
@@ -1581,7 +1579,6 @@ const CALL_FORWARD_ARGUMENTS: &[OperandSpec] = &[W, R, R, R, R];
 const COUNTED_VALUES_PREFIX: &[OperandSpec] = &[W, CONST];
 const OBJECT_LITERAL_PREFIX: &[OperandSpec] = &[W, CONST, CONST];
 const METHOD_CALL_PREFIX: &[OperandSpec] = &[W, R, CONST, CONST];
-const NAMESPACE_CALL_PREFIX: &[OperandSpec] = &[W, CONST, CONST];
 const WRITE_READ_CONST: &[OperandSpec] = &[W, R, CONST];
 const WRITE_CONST_CONST: &[OperandSpec] = &[W, CONST, CONST];
 const READ_CONST_READ_WRITE: &[OperandSpec] = &[R, CONST, R, W];
@@ -1590,7 +1587,6 @@ const READ_READ_READ: &[OperandSpec] = &[R, R, R];
 const WRITE_WRITE_READ: &[OperandSpec] = &[W, W, R];
 const READ_CONST: &[OperandSpec] = &[R, CONST];
 const CONST_READ: &[OperandSpec] = &[CONST, R];
-const WRITE_READ_WRITE: &[OperandSpec] = &[W, R, W];
 const WRITE_READ_READ_READ: &[OperandSpec] = &[W, R, R, R];
 const WRITE_FOUR_READS: &[OperandSpec] = &[W, R, R, R, R];
 const WRITE_READ_IMM: &[OperandSpec] = &[W, R, IMM];
@@ -1715,12 +1711,6 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::StoreRef => OperandShape::Fixed(STORE_REF),
         Op::DeclareEvalVar => OperandShape::Fixed(DECLARE_EVAL_VAR),
         Op::StoreVarScope => OperandShape::Fixed(STORE_VAR_SCOPE),
-        Op::PromiseNew => OperandShape::Fixed(WRITE_READ_WRITE),
-        Op::PromiseCall => OperandShape::Variadic {
-            prefix: NAMESPACE_CALL_PREFIX,
-            count_operand_index: 2,
-            tail: R,
-        },
         Op::TypeOf | Op::Await | Op::IsEvalIntrinsic => OperandShape::Fixed(WRITE_READ),
         Op::SameValue | Op::LooseEqual | Op::LooseNotEqual => OperandShape::Fixed(WRITE_READ_READ),
         Op::TdzError => OperandShape::Fixed(&[IMM]),
@@ -1877,8 +1867,7 @@ const fn control_flow(op: Op) -> ControlFlow {
         | Op::NewSpread
         | Op::SuperConstruct
         | Op::SuperConstructSpread
-        | Op::Eval
-        | Op::PromiseCall => ControlFlow::Call,
+        | Op::Eval => ControlFlow::Call,
         _ => ControlFlow::Fallthrough,
     }
 }

@@ -1,7 +1,7 @@
 //! Production template-tier intrinsic-call coverage.
 //!
 //! # Contents
-//! - `ArrayBuffer`, `SharedArrayBuffer`, `DataView`, `BigInt` and `Promise.resolve` calls
+//! - `ArrayBuffer`, `SharedArrayBuffer`, `DataView`, `BigInt` and Promise calls
 //!   from loop OSR.
 //!
 //! # Invariants
@@ -15,6 +15,11 @@
 use otter_runtime::{JitSelection, Runtime, SourceInput};
 
 const SOURCE: &str = r#"
+let executions = 0;
+const pending = new Promise(resolve => { executions++; resolve(7); });
+const attempted = Promise.try(() => { executions++; return pending; });
+if (executions !== 2 || !(attempted instanceof Promise)) throw new Error("Promise calls");
+
 function intrinsics(rounds) {
   let acc = 0;
   for (let round = 0; round < rounds; round++) {

@@ -118,24 +118,6 @@ pub enum Op {
     /// load time; subsequent loads of the same constant share the
     /// compiled engine via the constant pool slot.
     LoadRegExp,
-    /// `r<dst> = new Promise(executor)`. Operands: `dst,
-    /// executor_reg, scratch_dst`.
-    ///
-    /// Builds a fresh pending promise, materialises native
-    /// `resolve` / `reject` closures that capture the promise,
-    /// writes the promise into `dst`, then invokes `executor` with
-    /// `[resolve, reject]`. The executor's return value lands in
-    /// `scratch_dst` (and is ignored). If the executor throws
-    /// synchronously the throw propagates as a runtime error
-    /// today; spec-faithful "reject the promise" treatment lands
-    /// when try/catch around native calls is wired.
-    PromiseNew,
-    /// `r<dst> = Promise.<name>(args...)`. Operands:
-    /// `dst, name_const, argc, args...`. Variadic, same shape as
-    /// the other namespace-call shortcuts. Resolves `<name>` against
-    /// the Promise statics dispatcher; unknown names surface as
-    /// `UnknownIntrinsic`.
-    PromiseCall,
     /// `r<dst> = true`.
     LoadTrue,
     /// `r<dst> = false`.
@@ -1357,8 +1339,6 @@ impl Op {
             Op::LoadInt32 => "LOAD_INT32",
             Op::LoadBigInt => "LOAD_BIGINT",
             Op::LoadRegExp => "LOAD_REGEXP",
-            Op::PromiseNew => "PROMISE_NEW",
-            Op::PromiseCall => "PROMISE_CALL",
             Op::LoadTrue => "LOAD_TRUE",
             Op::LoadFalse => "LOAD_FALSE",
             Op::CallMethodValue => "CALL_METHOD_VALUE",
@@ -1632,12 +1612,6 @@ impl Op {
             // [dst, count, first_key_const, values...]; the key run moves
             // with the constant pool as one block.
             Op::NewObjectLiteral => pos == 2,
-            // Variadic *Call shapes whose pos=1 is a method-id enum
-            // (e.g. `PromiseMethod::from_u32`), **not** a
-            // constant-pool reference. The linker must NOT
-            // offset these slots — doing so silently rebinds the
-            // call to a different builtin method after merge.
-            Op::PromiseCall => false,
             // No constant-pool refs in any other operand position.
             _ => false,
         }

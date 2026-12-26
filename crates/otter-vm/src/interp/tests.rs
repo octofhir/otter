@@ -4260,10 +4260,10 @@ fn host_rooted_object_and_array_helpers_use_young_allocation() {
 #[test]
 fn builtin_constructors_use_the_ordinary_new_window() {
     use Operand::{ConstIndex as K, Register as R};
-    for name in ["WeakRef", "FinalizationRegistry", "Map"] {
+    for name in ["WeakRef", "FinalizationRegistry", "Map", "Promise"] {
         let (op, operands) = match name {
             "WeakRef" => (Op::NewObject, vec![R(1)]),
-            "FinalizationRegistry" => (Op::MakeFunction, vec![R(1), K(1)]),
+            "FinalizationRegistry" | "Promise" => (Op::MakeFunction, vec![R(1), K(1)]),
             _ => (Op::LoadUndefined, vec![R(1)]),
         };
         let mut module = module_with(
@@ -4297,7 +4297,7 @@ fn builtin_constructors_use_the_ordinary_new_window() {
         if op == Op::MakeFunction {
             module
                 .functions
-                .push(test_function(1, "cleanup", 1, 1, vec![]));
+                .push(test_function(1, "callback", 1, 1, vec![]));
             module.constants.push(Constant::FunctionId { index: 1 });
         }
         let mut interp = Interpreter::new().unwrap();
@@ -4310,6 +4310,7 @@ fn builtin_constructors_use_the_ordinary_new_window() {
             match name {
                 "WeakRef" => result.is_weak_ref(),
                 "FinalizationRegistry" => result.is_finalization_registry(),
+                "Promise" => result.is_promise(),
                 _ => result.as_map().is_some(),
             },
             "{name}"
@@ -4647,49 +4648,6 @@ fn await_non_promise_queues_its_resumption_at_once() {
         "Await of a non-promise queues its resumption at once"
     );
     assert!(stack.is_empty(), "await should park the active frame");
-}
-
-#[test]
-fn promise_new_uses_stack_rooted_capability_allocation() {
-    fn executor(_: &mut NativeCtx<'_>, _: ValueWindow<'_>) -> Result<Value, NativeError> {
-        Ok(Value::undefined())
-    }
-
-    let module = module_with(Vec::new(), 3);
-    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let context = interp
-        .link_module(
-            module.clone(),
-            crate::source_registry::SourceRegistry::default(),
-        )
-        .expect("valid bytecode fixture");
-    let executor_value =
-        native_value_static(interp.gc_heap_mut(), "executor", 2, executor).expect("executor");
-    let mut stack: crate::test_support::FrameChainFixture =
-        crate::test_support::FrameChainFixture::new();
-    let mut frame = interp
-        .test_frame_for_function(&module.functions[0])
-        .unwrap();
-    frame.registers.set(1, executor_value).unwrap();
-    stack.push(frame);
-    let operands = vec![
-        Operand::Register(0),
-        Operand::Register(1),
-        Operand::Register(2),
-    ];
-    let before = interp.gc_heap_mut().stats().new_allocated_bytes;
-
-    with_test_runtime_turn(&mut interp, &mut stack, |interp, stack| {
-        interp.run_promise_new_operands(&context, stack, operands.as_slice())
-    })
-    .expect("PromiseNew");
-
-    let after = interp.gc_heap_mut().stats().new_allocated_bytes;
-    assert!(
-        after > before,
-        "PromiseNew should allocate its promise/capability through stack-rooted young allocation"
-    );
-    assert!(stack[0].registers.get(0).unwrap().is_promise());
 }
 
 #[test]

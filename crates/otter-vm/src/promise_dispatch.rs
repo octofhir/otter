@@ -2,10 +2,7 @@
 //!
 //! Connects source-admitted capability construction, settlement and jobs:
 //!
-//! - The bytecode-side opcodes ([`otter_bytecode::Op::PromiseNew`],
-//!   [`otter_bytecode::Op::PromiseCall`]) and the universal
-//!   [`otter_bytecode::Op::CallMethodValue`] when its receiver is
-//!   a [`crate::Value::Promise`].
+//! - Native constructor, static and prototype entries installed by bootstrap.
 //! - The value-level state machine implemented by
 //!   [`crate::JsPromiseHandle`] / [`crate::PurePromise`].
 //! - The microtask queue: settlement reactions land on the queue as plain

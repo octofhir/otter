@@ -2,8 +2,7 @@
 //!
 //! # Contents
 //! - Derived-constructor `super()` binding (BindThisValue) from a hot
-//!   instantiation loop; class heritage/naming validated by the conformance
-//!   gates.
+//!   instantiation loop and strict property stores inside computed class keys.
 //!
 //! # Invariants
 //! - `BindThisValue` completes through the shared committed boxed-value
@@ -15,6 +14,17 @@
 use otter_runtime::{JitSelection, Runtime, SourceInput};
 
 const SOURCE: &str = r#"
+// Both writes share a sloppy source frame. Only the class key is strict.
+const locked = Object.defineProperty({}, "x", { value: 0, writable: false });
+locked.x = 1;
+let strictFailure = false;
+try {
+  class Key { [locked.x = 2]() {} }
+} catch (e) {
+  strictFailure = e instanceof TypeError;
+}
+if (!strictFailure || locked.x !== 0) throw new Error("class key store");
+
 function classes(rounds) {
   class Base {
     greet() { return 1; }

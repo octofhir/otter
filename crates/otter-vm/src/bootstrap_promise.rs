@@ -21,9 +21,7 @@
 //! - `Promise()` (no `new`) throws a `TypeError` per §27.2.3.1.
 //! - All statics + prototype methods reuse
 //!   [`crate::promise_dispatch::statics_call`] /
-//!   [`crate::promise_dispatch::prototype_call`] so the
-//!   microtask queue semantics stay identical to the dedicated
-//!   `Op::PromiseCall` opcode path.
+//!   [`crate::promise_dispatch::prototype_call`] for reaction scheduling.
 //!
 //! # See also
 //! - <https://tc39.es/ecma262/#sec-promise-constructor>

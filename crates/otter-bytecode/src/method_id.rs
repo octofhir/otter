@@ -191,7 +191,7 @@ method_id_enum! {
 }
 
 method_id_enum! {
-    /// Methods reached through [`Op::PromiseCall`](crate::Op::PromiseCall).
+    /// Native `Promise` dispatch identifiers.
     PromiseMethod {
         Resolve = 0 => "resolve",
         Reject = 1 => "reject",

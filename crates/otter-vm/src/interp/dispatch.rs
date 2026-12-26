@@ -702,8 +702,9 @@ impl Interpreter {
                     Op::LoadSuperElement => self.op_load_super_element(&mut run, instruction),
                     Op::SetSuperProperty => self.op_set_super_property(&mut run, instruction),
                     Op::SetSuperElement => self.op_set_super_element(&mut run, instruction),
-                    Op::StoreProperty => self.op_store_property(&mut run, instruction),
-                    Op::StorePropertyStrict => self.op_store_property_strict(&mut run, instruction),
+                    Op::StoreProperty | Op::StorePropertyStrict => {
+                        self.op_store_property(&mut run, instruction)
+                    }
                     Op::StoreElement | Op::StoreElementStrict => {
                         self.op_store_element(&mut run, instruction)
                     }
@@ -841,8 +842,6 @@ impl Interpreter {
                     Op::StarReexport => self.op_star_reexport(&mut run, instruction),
                     Op::DefineOwnProperty => self.op_define_own_property(&mut run, instruction),
                     Op::DefineMember => self.op_define_member(&mut run, instruction),
-                    Op::PromiseNew => self.op_promise_new(&mut run, instruction),
-                    Op::PromiseCall => self.op_promise_call(&mut run, instruction),
                     Op::ImportNamespaceDynamic => {
                         self.op_import_namespace_dynamic(&mut run, instruction)
                     }

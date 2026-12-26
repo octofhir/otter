@@ -23,7 +23,7 @@ use std::sync::{
 };
 
 #[test]
-fn direct_regexp_and_promise_opcodes_never_rebuild_completed_materialization_oom() {
+fn iterator_and_promise_calls_never_rebuild_completed_materialization_oom() {
     const CAP: u64 = 4 * 1024 * 1024;
     for mode in [0, 1, 2] {
         let promise = mode == 1;
@@ -31,15 +31,19 @@ fn direct_regexp_and_promise_opcodes_never_rebuild_completed_materialization_oom
         vm.gc_heap_mut().set_gc_stress(0, true);
         let mut module = crate::test_support::minimal_bytecode_module("completed-semantic-opcode");
         let function = &mut module.functions[0];
-        function.param_count = 1;
-        function.locals = 3;
+        function.param_count = if promise { 2 } else { 1 };
+        function.locals = 4 - function.param_count;
         let mut code = FunctionCodeBuilder::new();
         if promise {
+            module.constants = vec![otter_bytecode::Constant::String {
+                utf16: "try".encode_utf16().collect(),
+            }];
             code.push(
-                Op::PromiseCall,
+                Op::CallMethodValue,
                 &[
                     Operand::Register(1),
-                    Operand::ConstIndex(otter_bytecode::method_id::PromiseMethod::Try as u32),
+                    Operand::Register(1),
+                    Operand::ConstIndex(0),
                     Operand::ConstIndex(1),
                     Operand::Register(0),
                 ],
@@ -181,7 +185,13 @@ fn direct_regexp_and_promise_opcodes_never_rebuild_completed_materialization_oom
                     };
                     let function = scope.value(Value::function(context.main().id));
                     let receiver = scope.undefined();
-                    let returned = scope.call(function, receiver, &[argument])?;
+                    let returned = if promise {
+                        let constructor =
+                            scope.global("Promise").ok_or(NativeError::InvalidOperand)?;
+                        scope.call(function, receiver, &[argument, constructor])?
+                    } else {
+                        scope.call(function, receiver, &[argument])?
+                    };
                     Ok(scope.finish(returned))
                 })
             },

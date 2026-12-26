@@ -1428,59 +1428,20 @@ impl Interpreter {
         ))
     }
 
-    /// §10.1.9 [[Set]] — accessor setter dispatch follows
-    /// the same pattern as `LoadProperty`. Non-writable
-    /// and non-extensible rejections surface here too.
-    /// <https://tc39.es/ecma262/#sec-ordinaryset>
+    /// §10.1.9 and §15.7.1. Class heritage and computed keys require
+    /// strict PutValue even in a sloppy frame, including accessor dispatch.
     #[inline(never)]
     pub(super) fn op_store_property(
         &mut self,
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, VmError> {
+        let strict = instr.op == Op::StorePropertyStrict;
         let context: &ExecutionContext = run.context;
         let function: &CodeBlock = run.function;
         let top_idx: usize = run.top_idx;
         let operands = function.operand_view(instr);
-        if match self.drive_store_property(run.activation.stack(), context, operands, false) {
-            Ok(value) => value,
-            Err(error) => return OpStep::failed(error),
-        } {
-            return Ok(OpStep::Activation);
-        }
-        let obj_reg = instr.reg(0);
-        let name_idx = instr.const_word(1);
-        let src = instr.reg(2);
-        let key = context
-            .property_atom(name_idx)
-            .ok_or_else(|| VmError::InvalidOperand)?;
-        if let Err(error) = self.run_store_property_reg(
-            context,
-            run.activation.stack(),
-            top_idx,
-            obj_reg,
-            key,
-            src,
-            false,
-        ) {
-            return OpStep::failed(error);
-        }
-        Ok(OpStep::Activation)
-    }
-
-    /// §15.7.1 — class heritage / computed-key stores keep
-    /// strict PutValue semantics inside a sloppy frame.
-    #[inline(never)]
-    pub(super) fn op_store_property_strict(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let function: &CodeBlock = run.function;
-        let top_idx: usize = run.top_idx;
-        let operands = function.operand_view(instr);
-        if match self.drive_store_property(run.activation.stack(), context, operands, true) {
+        if match self.drive_store_property(run.activation.stack(), context, operands, strict) {
             Ok(value) => value,
             Err(error) => return OpStep::failed(error),
         } {
@@ -1499,7 +1460,7 @@ impl Interpreter {
             obj_reg,
             key,
             src,
-            true,
+            strict,
         ))
     }
 
@@ -3998,37 +3959,6 @@ impl Interpreter {
             instr.reg(1),
             instr.reg(2),
             definition,
-        ))
-    }
-
-    /// `Op::PromiseNew`.
-    #[inline(never)]
-    pub(super) fn op_promise_new(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let function: &CodeBlock = run.function;
-        let operands = function.operand_view(instr);
-        self.run_promise_new_operands(context, run.activation.stack(), operands)?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::PromiseCall`.
-    #[inline(never)]
-    pub(super) fn op_promise_call(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let function: &CodeBlock = run.function;
-        let operands = function.operand_view(instr);
-        OpStep::activation(self.run_promise_call_operands(
-            context,
-            run.activation.stack(),
-            operands,
         ))
     }
 

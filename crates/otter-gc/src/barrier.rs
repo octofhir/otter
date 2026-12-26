@@ -38,7 +38,7 @@
 //!   remembered-parent insertion boundary.
 
 use crate::compressed::{RawGc, cage_base};
-use crate::header::{GcHeader, MarkColor};
+use crate::header::GcHeader;
 use crate::marking::MarkingState;
 
 /// Single write-barrier entry point.
@@ -86,12 +86,8 @@ pub unsafe fn write_barrier(
         // 2) Insertion barrier — only fires when a marking
         // cycle is in progress. The STW marker leaves
         // `is_marking` false at the call site.
-        if marking.is_marking() && !child.is_null() {
-            // SAFETY: child offset is valid in-cage.
-            let child_header = cage_base().add(child.0 as usize) as *mut GcHeader;
-            if matches!((*child_header).mark_color(), MarkColor::White) {
-                marking.shade_gray(child_header);
-            }
+        if marking.is_marking() {
+            marking.shade_target(child);
         }
     }
 }

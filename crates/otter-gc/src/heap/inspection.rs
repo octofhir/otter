@@ -13,7 +13,6 @@
 
 use super::GcHeap;
 use crate::compressed::{Gc, RawGc};
-use crate::header::GcHeader;
 use crate::page::{PAGE_HEADER_SIZE, page_base_from_offset};
 use crate::trace::SafeTraceable;
 
@@ -117,12 +116,13 @@ impl GcHeap {
     ///
     /// # Safety
     ///
-    /// `header` is a valid live header registered in the trace
+    /// `raw` names a valid live header registered in the trace
     /// table.
-    pub(crate) unsafe fn trace_one(&self, header: *mut GcHeader, visitor: impl FnMut(RawGc)) {
+    pub(crate) unsafe fn trace_one(&self, raw: RawGc, visitor: impl FnMut(RawGc)) {
         // SAFETY: per docstring.
         unsafe {
-            self.trace_table.edges(header, visitor);
+            self.trace_table
+                .edges(&mut crate::trace::TraceBody::resolve(&raw), visitor);
         }
     }
 

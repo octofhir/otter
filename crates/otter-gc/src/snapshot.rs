@@ -200,12 +200,11 @@ impl GcHeap {
         let mut edges: Vec<(RawGc, RawGc)> = Vec::new();
         for parent_idx in 0..objects.len() {
             let parent_raw = objects[parent_idx].raw;
-            let header_ptr = parent_raw.as_header_ptr();
             // SAFETY: STW pause; type tag is registered
             // (otherwise the object would not have been
             // traceable — alloc<T> registers `T` lazily).
             unsafe {
-                self.trace_one(header_ptr, |child| {
+                self.trace_one(parent_raw, |child| {
                     if child.is_null() {
                         return;
                     }

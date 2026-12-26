@@ -19,25 +19,107 @@ use crate::header::{FREE_TAG, GcHeader};
 use crate::host_refs::HostRefTable;
 use crate::page::PageCell;
 
+/// An initialized header pinned by a page borrow or a collector phase.
+/// Retain the original mapping provenance for payload writes. A shared
+/// header reference alone cannot authorize access to the adjacent bytes.
+pub(crate) struct TraceBody<'a> {
+    ptr: std::ptr::NonNull<GcHeader>,
+    pin: std::marker::PhantomData<&'a GcHeader>,
+}
+
+impl<'a> TraceBody<'a> {
+    /// # Safety
+    /// The offset names an initialized header pinned until this borrow ends.
+    #[inline]
+    pub(crate) unsafe fn resolve(raw: &'a RawGc) -> Self {
+        Self {
+            ptr: std::ptr::NonNull::new(raw.as_header_ptr()).expect("null trace target"),
+            pin: std::marker::PhantomData,
+        }
+    }
+
+    /// # Safety
+    /// A non-null target lies on a pinned heap page. During concurrent
+    /// marking a young header may still be under construction.
+    #[inline]
+    pub(crate) unsafe fn old_target(raw: &'a RawGc, concurrent: bool) -> Option<Self> {
+        use crate::page::{Page, SpaceKind};
+        let ptr = std::ptr::NonNull::new(raw.as_header_ptr())?;
+        // SAFETY: the cycle pins the page. Filter nursery addresses before
+        // borrowing a header the mutator might still be writing.
+        if concurrent
+            && matches!(
+                unsafe { Page::space_of(ptr.as_ptr().cast()) },
+                SpaceKind::NewFrom | SpaceKind::NewTo | SpaceKind::NewLarge
+            )
+        {
+            return None;
+        }
+        let body = Self {
+            ptr,
+            pin: std::marker::PhantomData,
+        };
+        (concurrent || !body.header().is_young()).then_some(body)
+    }
+
+    #[inline]
+    pub(crate) fn space(&self) -> crate::page::SpaceKind {
+        // SAFETY: the mapping is pinned by this body.
+        unsafe { crate::page::Page::space_of(self.ptr.as_ptr().cast()) }
+    }
+
+    fn from_cell(cell: &PageCell<'a>) -> Self {
+        Self {
+            ptr: std::ptr::NonNull::new(cell.as_ptr()).expect("page cell"),
+            pin: std::marker::PhantomData,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn header(&self) -> &'a GcHeader {
+        // SAFETY: resolution pins the initialized header for this lifetime.
+        unsafe { self.ptr.as_ref() }
+    }
+
+    #[inline]
+    pub(crate) fn account_live(&self) -> usize {
+        // SAFETY: the pinned cell starts on the owning page.
+        unsafe { crate::page::Page::account_live(self.ptr.as_ptr()) }
+    }
+
+    #[inline]
+    pub(super) fn snapshot_ptr<T: super::SafeTraceable>(&self) -> *const T {
+        debug_assert_eq!(self.header().type_tag(), T::TYPE_TAG);
+        self.ptr.as_ptr().wrapping_add(1).cast()
+    }
+
+    #[inline]
+    pub(super) fn payload<T: super::SafeTraceable>(&mut self) -> *mut T {
+        debug_assert_eq!(self.header().type_tag(), T::TYPE_TAG);
+        self.ptr.as_ptr().wrapping_add(1).cast()
+    }
+}
+
 /// A registered payload borrowed exclusively during a stopped page walk.
 pub(crate) struct TraceCell<'a> {
-    cell: PageCell<'a>,
+    body: TraceBody<'a>,
+    offset: usize,
     trace: super::TraceFn,
 }
 
 impl<'a> TraceCell<'a> {
     pub(crate) fn header(&self) -> &'a GcHeader {
-        self.cell.header
+        self.body.header()
     }
 
     pub(crate) fn offset(&self) -> usize {
-        self.cell.offset
+        self.offset
     }
 
     #[inline]
     pub(crate) fn trace(&mut self, visitor: &mut BodyTracer<'_>) {
         // SAFETY: the registration and exclusive borrow were established together.
-        unsafe { (self.trace)(self.cell.as_ptr(), visitor) }
+        unsafe { (self.trace)(&mut self.body, visitor) }
     }
 
     #[inline]
@@ -61,7 +143,11 @@ impl TraceTable {
                 return None;
             }
             let trace = self.get(header.type_tag()).expect("registered live cell");
-            Some(TraceCell { cell, trace })
+            Some(TraceCell {
+                body: TraceBody::from_cell(&cell),
+                offset: cell.offset,
+                trace,
+            })
         })
     }
 
@@ -77,7 +163,7 @@ impl TraceTable {
             return false;
         };
         // SAFETY: the image owner supplies matching payload and relocation map.
-        unsafe { trace(cell.as_ptr(), relocation) };
+        unsafe { trace(&mut TraceBody::from_cell(cell), relocation) };
         true
     }
 
@@ -85,7 +171,12 @@ impl TraceTable {
     /// The caller owns the restored body exclusively after relocation.
     pub(crate) unsafe fn retrace_cell(&self, cell: PageCell<'_>) {
         // SAFETY: the image owner retained this registered cell through relocation.
-        unsafe { self.trace(cell.as_ptr(), &mut super::body_tracer(&mut |_| {})) };
+        unsafe {
+            self.trace(
+                &mut TraceBody::from_cell(&cell),
+                &mut super::body_tracer(&mut |_| {}),
+            )
+        };
     }
 
     /// # Safety
@@ -93,16 +184,16 @@ impl TraceTable {
     /// this table. A sweep queue entry must be consumed exactly once.
     pub(crate) unsafe fn reclaim(&self, raw: RawGc, hosts: &mut HostRefTable) {
         // SAFETY: the caller owns this dead cell until all hooks finish.
-        unsafe { self.run_cleanup(raw.as_header_ptr(), Some(hosts)) }
+        unsafe { self.run_cleanup(TraceBody::resolve(&raw), Some(hosts)) }
     }
 
     /// # Safety
     /// The heap is shutting down. All workers have stopped and the page or
     /// restored disposal index still owns this initialized cell.
     pub(crate) unsafe fn dispose(&self, raw: RawGc) {
-        let ptr = raw.as_header_ptr();
-        // SAFETY: terminal heap ownership keeps this header initialized.
-        let header = unsafe { &*ptr };
+        // SAFETY: the terminal walk retains the initialized page.
+        let body = unsafe { TraceBody::resolve(&raw) };
+        let header = body.header();
         let tag = header.type_tag();
         if tag != FREE_TAG
             && self.needs_disposal(tag)
@@ -110,30 +201,30 @@ impl TraceTable {
             && !header.is_forwarded()
         {
             // SAFETY: the heap retains the host table through terminal disposal.
-            unsafe { self.run_cleanup(ptr, None) }
+            unsafe { self.run_cleanup(body, None) }
         }
     }
 
     /// # Safety
     /// Exclusive ownership of a registered, initialized, unforwarded payload.
     /// The swept bit may already be set by the worker that queued it.
-    unsafe fn run_cleanup(&self, ptr: *mut GcHeader, hosts: Option<&mut HostRefTable>) {
+    unsafe fn run_cleanup(&self, mut body: TraceBody<'_>, hosts: Option<&mut HostRefTable>) {
         // SAFETY: all three hooks use the original registration. Claim before
         // invoking user code so unwinding cannot cause a second disposal.
         unsafe {
-            let header = &*ptr;
+            let header = body.header();
             let tag = header.type_tag() as usize;
             if !header.is_swept() {
                 header.set_swept();
             }
             if let (Some(hosts), Some(release)) = (hosts, self.host_release_table[tag]) {
-                release(ptr, hosts);
+                release(&mut body, hosts);
             }
             if let Some(finalize) = self.finalize_table[tag] {
-                finalize(ptr);
+                finalize(&mut body);
             }
             if let Some(drop_body) = self.drop_table[tag] {
-                drop_body(ptr);
+                drop_body(&mut body);
             }
         }
     }

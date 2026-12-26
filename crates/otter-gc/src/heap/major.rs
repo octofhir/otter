@@ -678,3 +678,77 @@ fn raw_is_marked(raw: RawGc) -> bool {
         header.is_young() || header.is_marked()
     }
 }
+
+#[test]
+fn stopping_markers_returns_every_deferred_body_once() {
+    use crate::test_support::OpaqueLeaf;
+    let _guard = crate::compressed::CAGE_TEST_LOCK.lock().unwrap();
+    let mut heap = GcHeap::new().unwrap();
+    heap.set_gc_stress(0, false);
+    let scope = crate::HandleScope::new(heap.handle_stack());
+    let roots: Vec<_> = (0..1025)
+        .map(|payload| scope.local(heap.alloc_old(OpaqueLeaf { payload }).unwrap()))
+        .collect();
+    // These bodies require a stopped visit. Whether a helper has taken a
+    // chunk yet or not, joining must return every offset to the mutator.
+    heap.start_concurrent_marking_work(&mut |_| {}).unwrap();
+    heap.marking.stop_concurrent(&mut heap.gc_threads);
+    assert_eq!(heap.marking.pending(), roots.len());
+    heap.collect_full(&mut |_| {}).unwrap();
+    for (index, root) in roots.iter().enumerate() {
+        heap.read_payload(root.get(), |leaf| assert_eq!(leaf.payload, index as u64));
+    }
+}
+
+#[test]
+fn changed_black_body_reenters_the_stopped_drain_once() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static VISITED: AtomicBool = AtomicBool::new(false);
+    struct Probe(u64);
+    impl crate::SafeTraceable for Probe {
+        const TYPE_TAG: u8 = 0x71;
+        const CONCURRENT_MARKING: bool = true;
+        const LAYOUT_LOCKED: bool = true;
+
+        fn trace_slots_safe(&mut self, _: &mut crate::BodyTracer<'_>) {}
+        unsafe fn trace_concurrent_snapshot(
+            _: *const Self,
+            _: &mut crate::trace::ConcurrentSlotVisitor<'_>,
+        ) -> bool {
+            // No outgoing slots. Signal after the marker claimed this body black.
+            VISITED.store(true, Ordering::Release);
+            true
+        }
+    }
+
+    let _guard = crate::compressed::CAGE_TEST_LOCK.lock().unwrap();
+    let mut heap = GcHeap::new().unwrap();
+    heap.set_gc_stress(0, false);
+    if heap.gc_threads.workers() <= 1 {
+        return;
+    }
+    let scope = crate::HandleScope::new(heap.handle_stack());
+    let root = scope.local(heap.alloc_old(Probe(0)).unwrap());
+    heap.start_concurrent_marking_work(&mut |_| {}).unwrap();
+    let start = Instant::now();
+    while !VISITED.load(Ordering::Acquire) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "marker did not claim the probe"
+        );
+        std::thread::yield_now();
+    }
+    // Relayout takes the same lock as the marker. Only the first
+    // black-to-regray transition queues a final visit.
+    heap.with_payload_relayout(root.get(), |probe| probe.0 = 40);
+    heap.with_payload_relayout(root.get(), |probe| probe.0 += 1);
+    heap.marking.stop_concurrent(&mut heap.gc_threads);
+    let live = heap.marking.live_bytes;
+    assert!(live > 0);
+    heap.marking.take_final_visits();
+    assert_eq!(heap.marking.pending(), 1);
+    heap.finish_incremental_mark_phase(&mut |_| {}).unwrap();
+    assert_eq!(heap.marking.live_bytes, live);
+    heap.sweep_phase();
+    heap.read_payload(root.get(), |probe| assert_eq!(probe.0, 41));
+}

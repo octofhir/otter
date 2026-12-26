@@ -5,8 +5,8 @@
 //! # Algorithm
 //!
 //! 1. Roots → shade each old target gray and enqueue it.
-//! 2. Drain: pop a gray header, trace its slots, shade each white old child
-//!    gray and enqueue it, paint the parent black. Repeat until empty.
+//! 2. Drain: claim a gray cell black, trace its slots, shade each white old
+//!    child gray and enqueue it. Repeat until empty.
 //! 3. After the drain every reachable old object is black; whatever is still
 //!    white is garbage.
 //!
@@ -32,7 +32,7 @@
 //!
 //! - `is_marking == true` only between [`MarkingState::start_cycle`] and
 //!   [`MarkingState::finish_cycle`]; the insertion barrier is live then.
-//! - A worklist holds only gray old or large headers. Shading is a
+//! - Worklists hold compressed offsets of gray old or large cells. Shading is a
 //!   compare-and-swap from white to gray, so exactly one thread enqueues and
 //!   traces each object.
 //! - Concurrent visits receive compressed offsets from snapshots and never
@@ -54,11 +54,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::compressed::{RawGc, cage_base};
+use crate::compressed::RawGc;
 use crate::gc_threads::{GcThreads, WorkPool};
-use crate::header::GcHeader;
 use crate::header::MarkColor;
-use crate::page::{Page, SpaceKind};
+use crate::trace::TraceBody;
 use crate::trace::{ConcurrentTraceFn, TraceTable};
 
 /// Worklist length past which a marking thread hands half to idle threads.
@@ -73,7 +72,7 @@ const IDLE_WAIT: Duration = Duration::from_millis(1);
 
 /// Worklist + book-keeping for a marking cycle.
 pub struct MarkingState {
-    worklist: Vec<*mut GcHeader>,
+    worklist: Vec<RawGc>,
     /// Bytes covered by black objects discovered so far this
     /// cycle. The sweeper consults this for live-set accounting.
     pub live_bytes: usize,
@@ -84,7 +83,7 @@ pub struct MarkingState {
     /// Old cells the final pause visits: black ones the mutator changed
     /// without a barrier, and those born during the cycle whose type the
     /// concurrent marker does not visit.
-    final_visits: Vec<*mut GcHeader>,
+    final_visits: Vec<RawGc>,
     /// The mutator runs inside an active cycle: it is neither in the pause
     /// that started it nor in the one finishing it.
     mutator_phase: bool,
@@ -121,21 +120,20 @@ impl MarkingState {
         self.mutator_phase = running;
     }
 
-    /// After the mutator changed `header`'s body without a barrier: a black
+    /// After the mutator changed a body without a barrier: a black
     /// old cell is re-grayed for the final pause to visit again.
     ///
     /// # Safety
     ///
-    /// `header` is a live cell's header.
+    /// `raw` names a live cell's header.
     #[inline]
-    pub unsafe fn regray_changed(&mut self, header: *mut GcHeader) {
+    pub(crate) unsafe fn regray_changed(&mut self, raw: RawGc) {
         // Pairs with the fence after a concurrent visit claims a header.
         std::sync::atomic::fence(Ordering::SeqCst);
-        // SAFETY: per docstring.
-        unsafe {
-            if !(*header).is_young() && (*header).try_regray() {
-                self.final_visits.push(header);
-            }
+        // SAFETY: the mutator still owns the changed cell.
+        let body = unsafe { TraceBody::resolve(&raw) };
+        if !body.header().is_young() && body.header().try_regray() {
+            self.final_visits.push(raw);
         }
     }
 
@@ -146,14 +144,15 @@ impl MarkingState {
     ///
     /// # Safety
     ///
-    /// `header` is a live old cell the caller just wrote.
+    /// `raw` names a live old cell the caller just wrote.
     #[inline]
-    pub(crate) unsafe fn record_old_birth(&mut self, header: *mut GcHeader) {
+    pub(crate) unsafe fn record_old_birth(&mut self, raw: RawGc) {
         if self.is_marking {
             // SAFETY: per docstring.
             unsafe {
-                (*header).set_mark_color(MarkColor::Black);
-                self.live_bytes += Page::account_live(header);
+                let body = TraceBody::resolve(&raw);
+                body.header().set_mark_color(MarkColor::Black);
+                self.live_bytes += body.account_live();
             }
         }
     }
@@ -163,10 +162,10 @@ impl MarkingState {
     ///
     /// # Safety
     ///
-    /// `header` is the free filler covering the extent, inside a live page.
-    pub(crate) unsafe fn count_live_extent(&mut self, header: *mut GcHeader) {
+    /// `raw` names the free filler covering the extent, inside a live page.
+    pub(crate) unsafe fn count_live_extent(&mut self, raw: RawGc) {
         // SAFETY: per docstring.
-        unsafe { Page::account_live(header) };
+        unsafe { TraceBody::resolve(&raw).account_live() };
     }
 
     /// Move the cells queued for the final pause onto the worklist.
@@ -190,36 +189,18 @@ impl MarkingState {
         std::ptr::from_ref(&self.is_marking).cast::<u8>()
     }
 
-    /// Shade `header` gray and enqueue it when it is a white old cell.
-    /// Young cells are left alone: the finishing collection visits them.
+    /// Shade a white old target and publish a full chunk to waiting helpers.
     ///
     /// # Safety
-    ///
-    /// `header` must point to a live, valid `GcHeader`.
-    #[inline]
-    pub unsafe fn shade_gray(&mut self, header: *mut GcHeader) {
-        // SAFETY: caller guarantees liveness of header.
-        unsafe {
-            let h = &*header;
-            if h.is_young() || !h.try_shade_gray() {
-                return;
-            }
-        }
-        self.worklist.push(header);
-        if self.worklist.len() >= PUBLISH_THRESHOLD {
-            self.publish();
-        }
-    }
-
-    /// Shade a compressed reference during the stopped marking pass.
-    ///
-    /// # Safety
-    /// The target must be null or a live cell of this heap.
+    /// The target is null or a live cell of this heap.
     #[inline]
     pub(crate) unsafe fn shade_target(&mut self, target: RawGc) {
-        if !target.is_null() {
-            // SAFETY: the root or tracer supplied a live compressed offset.
-            unsafe { self.shade_gray(target.as_header_ptr()) };
+        // SAFETY: roots and mutator stores name initialized cells.
+        if unsafe { shade_old(target, false) } {
+            self.worklist.push(target);
+            if self.worklist.len() >= PUBLISH_THRESHOLD {
+                self.publish();
+            }
         }
     }
 
@@ -227,9 +208,9 @@ impl MarkingState {
     ///
     /// # Safety
     ///
-    /// `header` is a live old cell that was just painted gray, by the caller.
-    pub(crate) unsafe fn push_gray(&mut self, header: *mut GcHeader) {
-        self.worklist.push(header);
+    /// `raw` names a live old cell that was just painted gray, by the caller.
+    pub(crate) unsafe fn push_gray(&mut self, raw: RawGc) {
+        self.worklist.push(raw);
     }
 
     /// Begin a marking cycle.
@@ -376,7 +357,7 @@ impl MarkingState {
         if self.worklist.is_empty() {
             return;
         }
-        let chunk: Vec<usize> = self.worklist.drain(..).map(|h| h as usize).collect();
+        let chunk = std::mem::take(&mut self.worklist);
         concurrent.lock_pool().push(chunk);
         concurrent.wake.notify_one();
     }
@@ -402,17 +383,14 @@ impl MarkingState {
         concurrent.stop.store(true, Ordering::Release);
         concurrent.wake.notify_all();
         threads.join_background();
-        for chunk in concurrent.lock_pool().drain(..) {
-            self.worklist
-                .extend(chunk.into_iter().map(|h| h as *mut GcHeader));
+        for mut chunk in concurrent.lock_pool().drain(..) {
+            self.worklist.append(&mut chunk);
         }
-        self.worklist.extend(
-            concurrent
+        self.worklist.append(
+            &mut concurrent
                 .set_aside
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .drain(..)
-                .map(|h| h as *mut GcHeader),
+                .unwrap_or_else(PoisonError::into_inner),
         );
         self.live_bytes += concurrent.live_bytes.load(Ordering::Relaxed);
     }
@@ -433,10 +411,10 @@ struct Concurrent {
     /// as registered when the drain started.
     entries: [Option<(ConcurrentTraceFn, bool)>; 256],
     /// Chunks of gray headers waiting for a helper.
-    pool: Mutex<Vec<Vec<usize>>>,
+    pool: Mutex<Vec<Vec<RawGc>>>,
     wake: Condvar,
     /// Gray bodies the final pause visits.
-    set_aside: Mutex<Vec<usize>>,
+    set_aside: Mutex<Vec<RawGc>>,
     stop: AtomicBool,
     /// Helpers waiting for work.
     idle: AtomicUsize,
@@ -445,7 +423,7 @@ struct Concurrent {
 }
 
 impl Concurrent {
-    fn lock_pool(&self) -> MutexGuard<'_, Vec<Vec<usize>>> {
+    fn lock_pool(&self) -> MutexGuard<'_, Vec<Vec<RawGc>>> {
         self.pool.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -457,16 +435,14 @@ impl Concurrent {
 /// One helper of a concurrent drain: visit gray headers until stopped,
 /// waiting for the mutator to publish more while there are none.
 fn concurrent_worker(job: &Concurrent) {
-    let mut local: Vec<usize> = Vec::new();
-    let mut set_aside: Vec<usize> = Vec::new();
+    let mut local: Vec<RawGc> = Vec::new();
+    let mut set_aside: Vec<RawGc> = Vec::new();
     let mut live = 0usize;
     'drain: loop {
         let mut visited = 0usize;
         while let Some(header) = local.pop() {
             // SAFETY: entries are gray headers of live old objects.
-            live += unsafe {
-                visit_concurrent(header as *mut GcHeader, job, &mut local, &mut set_aside)
-            };
+            live += unsafe { visit_concurrent(header, job, &mut local, &mut set_aside) };
             if local.len() > SHARE_THRESHOLD && job.idle.load(Ordering::Relaxed) != 0 {
                 let half = local.len() / 2;
                 job.lock_pool().push(local.drain(..half).collect());
@@ -507,23 +483,34 @@ fn concurrent_worker(job: &Concurrent) {
     job.live_bytes.fetch_add(live, Ordering::Relaxed);
 }
 
+/// # Safety
+/// A non-null target belongs to this heap. A concurrent visitor can see
+/// a nursery offset before the mutator finishes initializing its header.
+#[inline]
+unsafe fn shade_old(target: RawGc, concurrent: bool) -> bool {
+    // SAFETY: the cycle pins the target's page for this visit.
+    unsafe { TraceBody::old_target(&target, concurrent) }
+        .is_some_and(|body| body.header().try_shade_gray())
+}
+
 /// Visit one gray header concurrently, or set it aside for the final pause
 /// when its type did not opt in. Returns the bytes it marked live.
 ///
 /// # Safety
 ///
-/// `header` is a gray header of a live old object only this thread visits.
+/// `raw` names a gray header of a live old object only this thread visits.
 unsafe fn visit_concurrent(
-    header: *mut GcHeader,
+    raw: RawGc,
     job: &Concurrent,
-    local: &mut Vec<usize>,
-    set_aside: &mut Vec<usize>,
+    local: &mut Vec<RawGc>,
+    set_aside: &mut Vec<RawGc>,
 ) -> usize {
     // SAFETY: per docstring.
     unsafe {
-        let h = &*header;
+        let body = TraceBody::resolve(&raw);
+        let h = body.header();
         let Some((trace, locked)) = job.entries[usize::from(h.type_tag())] else {
-            set_aside.push(header as usize);
+            set_aside.push(raw);
             return 0;
         };
         let Some(first) = h.try_begin_visit() else {
@@ -533,26 +520,15 @@ unsafe fn visit_concurrent(
         // see: either this visit reads the new word, or the mutator finds
         // the header black and re-grays it.
         std::sync::atomic::fence(Ordering::SeqCst);
-        let base = cage_base();
-        let mut visitor = |RawGc(raw)| {
-            if raw == 0 {
-                return;
-            }
-            let child = base.add(raw as usize) as *mut GcHeader;
-            // The page, not the header, tells a young cell apart: a nursery
-            // cell's header may still be in the mutator's hands.
-            if !matches!(
-                Page::space_of(child as *const u8),
-                SpaceKind::NewFrom | SpaceKind::NewTo | SpaceKind::NewLarge
-            ) && (*child).try_shade_gray()
-            {
-                local.push(child as usize);
+        let mut visitor = |child| {
+            if shade_old(child, true) {
+                local.push(child);
             }
         };
         let visited = if locked {
-            h.with_layout_lock(|| trace(header, &mut visitor))
+            h.with_layout_lock(|| trace(&body, &mut visitor))
         } else {
-            trace(header, &mut visitor)
+            trace(&body, &mut visitor)
         };
         if !visited {
             // Its layout is in flux: wait for the final pause, in the color
@@ -562,17 +538,17 @@ unsafe fn visit_concurrent(
             } else {
                 MarkColor::Regray
             });
-            set_aside.push(header as usize);
+            set_aside.push(raw);
             return 0;
         }
-        if first { Page::account_live(header) } else { 0 }
+        if first { body.account_live() } else { 0 }
     }
 }
 
 /// One parallel drain.
 struct ParallelMark {
     trace_table: Arc<TraceTable>,
-    pool: WorkPool<usize>,
+    pool: WorkPool<RawGc>,
     live_bytes: AtomicUsize,
 }
 
@@ -582,7 +558,7 @@ struct ParallelMark {
 ///
 /// The mutator is stopped. Local and shared work consists of gray headers
 /// of live objects whose trace callbacks are object-local.
-unsafe fn mark_worker(job: &ParallelMark, local: &mut Vec<*mut GcHeader>) {
+unsafe fn mark_worker(job: &ParallelMark, local: &mut Vec<RawGc>) {
     let mut live = 0usize;
     loop {
         while let Some(header) = local.pop() {
@@ -590,12 +566,11 @@ unsafe fn mark_worker(job: &ParallelMark, local: &mut Vec<*mut GcHeader>) {
             live += unsafe { mark_one(header, &job.trace_table, local) };
             if local.len() > SHARE_THRESHOLD && job.pool.has_idle() {
                 let half = local.len() / 2;
-                job.pool
-                    .share(local.drain(..half).map(|h| h as usize).collect());
+                job.pool.share(local.drain(..half).collect());
             }
         }
         match job.pool.take(|| true) {
-            Some(chunk) => local.extend(chunk.into_iter().map(|h| h as *mut GcHeader)),
+            Some(chunk) => *local = chunk,
             None => break,
         }
     }
@@ -607,29 +582,19 @@ unsafe fn mark_worker(job: &ParallelMark, local: &mut Vec<*mut GcHeader>) {
 ///
 /// # Safety
 ///
-/// `header` is a gray header of a live object only this thread traces.
-unsafe fn mark_one(
-    header: *mut GcHeader,
-    trace_table: &TraceTable,
-    local: &mut Vec<*mut GcHeader>,
-) -> usize {
+/// `raw` names a gray header of a live object only this thread traces.
+unsafe fn mark_one(raw: RawGc, trace_table: &TraceTable, local: &mut Vec<RawGc>) -> usize {
     // SAFETY: per docstring.
     unsafe {
-        let Some(first) = (*header).try_begin_visit() else {
+        let mut body = TraceBody::resolve(&raw);
+        let Some(first) = body.header().try_begin_visit() else {
             return 0;
         };
-        let base = cage_base();
-        let visitor = |edge: RawGc| {
-            let raw = edge.0;
-            if raw == 0 {
-                return;
-            }
-            let child = base.add(raw as usize) as *mut GcHeader;
-            if !(*child).is_young() && (*child).try_shade_gray() {
+        trace_table.edges(&mut body, |child| {
+            if shade_old(child, false) {
                 local.push(child);
             }
-        };
-        trace_table.edges(header, visitor);
-        if first { Page::account_live(header) } else { 0 }
+        });
+        if first { body.account_live() } else { 0 }
     }
 }

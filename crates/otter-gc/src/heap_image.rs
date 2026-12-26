@@ -467,7 +467,7 @@ impl GcHeap {
             page.cells().for_each(|cell| {
                 let offset = cell.offset;
                 let tag = cell.header.type_tag();
-                let sever = self.trace_table().get_sever_restored(tag).is_some();
+                let sever = self.trace_table().has_sever_restored(tag);
                 if tag != FREE_TAG && (sever || self.trace_table().needs_disposal(tag)) {
                     let offset = u32::try_from(offset).expect("page offset fits the cage");
                     debug_assert_eq!(offset & 1, 0);
@@ -641,22 +641,16 @@ impl GcHeap {
                 // these offsets. Placement preserves the entire page prefix,
                 // and the restore contract requires identical registrations.
                 unsafe {
-                    let header = page
-                        .base_ptr()
-                        .add(offset)
-                        .cast::<crate::header::GcHeader>();
-                    let tag = (*header).type_tag();
-                    if sever_required {
-                        let sever = self
-                            .trace_table()
-                            .get_sever_restored(tag)
-                            .ok_or(ImageError::UnregisteredTypeTag { type_tag: tag })?;
-                        sever(header);
+                    let raw = RawGc(page.cage_offset() + offset as u32);
+                    let mut body = crate::trace::TraceBody::resolve(&raw);
+                    let tag = body.header().type_tag();
+                    if sever_required && !self.trace_table().sever_restored(&mut body) {
+                        return Err(ImageError::UnregisteredTypeTag { type_tag: tag });
                     }
                     if self.trace_table().needs_disposal(tag) {
                         indexed += 1;
                         if page.header().space == SpaceKind::Old {
-                            disposal.push(RawGc(page.cage_offset() + offset as u32));
+                            disposal.push(raw);
                         }
                     }
                 }

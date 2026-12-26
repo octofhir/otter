@@ -579,7 +579,7 @@ unsafe fn verify_child_slot(
     slot: usize,
     raw: u32,
     header_ptr: *const GcHeader,
-    parent_header: Option<*mut GcHeader>,
+    parent_header: Option<&GcHeader>,
 ) {
     // SAFETY: `header_ptr` is an in-cage address by construction; reading the
     // header word is safe even if the object is stale (still mapped memory).
@@ -594,18 +594,19 @@ unsafe fn verify_child_slot(
         "root (out-of-cage: register/anchor/handle stack)"
     };
     let (parent_offset, parent_size, parent_tag) = parent_header.map_or((0, 0, 0), |parent| {
-        // SAFETY: a parent supplied by the tracer points at the live object
-        // whose side-storage slot is being visited.
-        unsafe {
-            (
-                (parent as usize).wrapping_sub(cage_base() as usize) as u32,
-                (*parent).size_bytes(),
-                (*parent).type_tag(),
-            )
-        }
+        (
+            std::ptr::from_ref(parent)
+                .addr()
+                .wrapping_sub(cage_base().addr()) as u32,
+            parent.size_bytes(),
+            parent.type_tag(),
+        )
     });
     let parent_slot = parent_header.map_or(String::new(), |parent| {
-        format!(" slot_in_parent={}", slot.wrapping_sub(parent as usize))
+        format!(
+            " slot_in_parent={}",
+            slot.wrapping_sub(std::ptr::from_ref(parent).addr())
+        )
     });
     eprintln!(
         "OTTER_GC_VERIFY: corrupt slot -> raw_offset={raw:#x} target_size={size} target_tag={tag} \
@@ -666,7 +667,7 @@ impl<'s> Worker<'s> {
     ///
     /// The target and optional parent are live in this worker's heap.
     #[inline(always)]
-    unsafe fn visit(&mut self, slot: RelocationSlot<'_>, parent_header: Option<*mut GcHeader>) {
+    unsafe fn visit(&mut self, slot: RelocationSlot<'_>, parent_header: Option<&GcHeader>) {
         // SAFETY: slot is dereferenceable per precondition.
         unsafe {
             // Roots are visited before workers scan any parent. Keep
@@ -728,7 +729,7 @@ impl<'s> Worker<'s> {
             if self.parent_old
                 && let Some(parent) = parent_header
             {
-                self.remember(&*parent);
+                self.remember(parent);
             }
         }
     }
@@ -947,7 +948,7 @@ impl<'s> Worker<'s> {
                 // belt-and-suspenders.
                 if (*header).size_bytes() != 0 && !(*header).is_swept_settled() {
                     self.stats.objects_retraced += 1;
-                    self.trace_one(header, TraceKind::Remembered);
+                    self.trace_one(parent, TraceKind::Remembered);
                 }
             }
         }
@@ -969,8 +970,7 @@ impl<'s> Worker<'s> {
         self.in_dirty_scan = entry.promoted();
         // SAFETY: per docstring.
         unsafe {
-            let header = self.cage.add(offset as usize) as *mut GcHeader;
-            self.trace_one(header, TraceKind::Full);
+            self.trace_one(RawGc(offset), TraceKind::Full);
         }
         self.in_dirty_scan = false;
     }
@@ -982,17 +982,19 @@ impl<'s> Worker<'s> {
     ///
     /// # Safety
     ///
-    /// `header` is a live, valid GcHeader this worker alone traces.
-    unsafe fn trace_one(&mut self, header: *mut GcHeader, kind: TraceKind) {
+    /// `raw` names a live body this worker alone traces.
+    unsafe fn trace_one(&mut self, raw: RawGc, kind: TraceKind) {
         // SAFETY: per docstring; the trace table registers the type tag.
         unsafe {
-            self.parent_old = is_old_body(header);
+            let mut body = crate::trace::TraceBody::resolve(&raw);
+            let header = body.header();
+            self.parent_old = is_old_body(&body);
             let table = &self.shared.trace_table;
             let mut visitor = |slot: RelocationSlot<'_>| self.visit(slot, Some(header));
             let mut visitor = crate::trace::body_tracer(&mut visitor);
             match kind {
-                TraceKind::Full => table.trace(header, &mut visitor),
-                TraceKind::Remembered => table.trace_remembered(header, &mut visitor),
+                TraceKind::Full => table.trace(&mut body, &mut visitor),
+                TraceKind::Remembered => table.trace_remembered(&mut body, &mut visitor),
             }
         }
     }
@@ -1062,7 +1064,7 @@ impl<'s> Worker<'s> {
                     // A later table may make this table or its keys reachable.
                     if let Some(raw) = self.resolve_observation(*entry) {
                         *entry = raw;
-                        pending_keys |= self.trace_ephemeron_table(raw.as_header_ptr());
+                        pending_keys |= self.trace_ephemeron_table(raw);
                     }
                 }
 
@@ -1080,7 +1082,7 @@ impl<'s> Worker<'s> {
                         *entry = self.resolve_observation(*entry).unwrap_or(RawGc::NULL);
                         if pending_keys && !entry.is_null() {
                             self.shared.trace_table.trace_ephemerons(
-                                entry.as_header_ptr(),
+                                &mut crate::trace::TraceBody::resolve(entry),
                                 &mut |key, _| {
                                     if !key.is_null() && self.forwarded_target(*key).is_none() {
                                         *key = RawGc::NULL;
@@ -1100,13 +1102,15 @@ impl<'s> Worker<'s> {
     ///
     /// # Safety
     ///
-    /// `header` is a live table header whose type tag is registered; no
+    /// `raw` names a live table header whose type tag is registered; no
     /// other worker runs.
-    unsafe fn trace_ephemeron_table(&mut self, header: *mut GcHeader) -> bool {
+    unsafe fn trace_ephemeron_table(&mut self, raw: RawGc) -> bool {
         // SAFETY: per docstring.
         unsafe {
             let table = &self.shared.trace_table;
-            self.parent_old = is_old_body(header);
+            let mut body = crate::trace::TraceBody::resolve(&raw);
+            let header = body.header();
+            self.parent_old = is_old_body(&body);
             let mut pending = false;
             let mut visitor =
                 |key: &mut RawGc, values: &mut crate::trace::EphemeronValueVisitor<'_>| {
@@ -1124,24 +1128,18 @@ impl<'s> Worker<'s> {
                         );
                     });
                 };
-            table.trace_ephemerons(header, &mut visitor);
+            table.trace_ephemerons(&mut body, &mut visitor);
             pending
         }
     }
 }
 
-/// Whether `header` lives on an old or large page.
-///
-/// # Safety
-///
-/// `header` is a live object header inside a heap page.
+/// A young large object can be promoted before its page changes spaces.
 #[inline]
-unsafe fn is_old_body(header: *const GcHeader) -> bool {
-    // SAFETY: per docstring, the page header precedes the object.
-    match unsafe { Page::space_of(header.cast::<u8>()) } {
+fn is_old_body(body: &crate::trace::TraceBody<'_>) -> bool {
+    match body.space() {
         SpaceKind::Old | SpaceKind::Large => true,
-        // Promoted in place earlier in this scavenge.
-        SpaceKind::NewLarge => unsafe { !(*header).is_young() },
+        SpaceKind::NewLarge => !body.header().is_young(),
         _ => false,
     }
 }

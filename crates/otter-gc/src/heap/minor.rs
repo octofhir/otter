@@ -161,7 +161,7 @@ impl GcHeap {
         }?;
         for raw in promoted_gray {
             // SAFETY: the scavenge promoted this cell gray just now.
-            unsafe { self.marking.push_gray(raw.as_header_ptr()) };
+            unsafe { self.marking.push_gray(raw) };
         }
         let released_large = self.finish_young_large();
         stats.reclaimed_bytes += released_large;

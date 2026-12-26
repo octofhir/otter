@@ -78,11 +78,12 @@ pub fn write_heap_snapshot<W: Write>(heap: &GcHeap, writer: &mut W) -> io::Resul
     let mut first = true;
     write_node(&mut out, &mut first, [9, 1, 0, 0, 0, 0, 0])?;
     for (index, &offset) in offsets.iter().enumerate() {
-        let header = raw_to_header(offset);
+        let raw = crate::compressed::RawGc(offset);
         // SAFETY: every offset came from the live-object walk above and the
         // single-mutator borrow keeps the object in place for the full export.
-        let (tag, size) = unsafe { ((*header).type_tag(), (*header).size_bytes()) };
-        let outgoing = object_edge_count(heap, header, &offsets)?;
+        let body = unsafe { crate::trace::TraceBody::resolve(&raw) };
+        let (tag, size) = (body.header().type_tag(), body.header().size_bytes());
+        let outgoing = object_edge_count(heap, raw, &offsets)?;
         let id = u64::try_from(index + 1)
             .map_err(|_| io::Error::other("heap snapshot node id overflow"))?;
         write_node(
@@ -159,7 +160,7 @@ fn tag_name_indices(used_tags: &[bool; 256]) -> [u32; 256] {
 fn count_edges(heap: &GcHeap, offsets: &[u32]) -> io::Result<u64> {
     let mut total = 0_u64;
     for &offset in offsets {
-        let count = object_edge_count(heap, raw_to_header(offset), offsets)?;
+        let count = object_edge_count(heap, crate::compressed::RawGc(offset), offsets)?;
         total = total
             .checked_add(count)
             .ok_or_else(|| io::Error::other("heap snapshot edge count overflow"))?;
@@ -169,15 +170,15 @@ fn count_edges(heap: &GcHeap, offsets: &[u32]) -> io::Result<u64> {
 
 fn object_edge_count(
     heap: &GcHeap,
-    header: *mut crate::header::GcHeader,
+    raw: crate::compressed::RawGc,
     offsets: &[u32],
 ) -> io::Result<u64> {
     let mut count = 0_u64;
     let mut overflowed = false;
-    // SAFETY: `header` came from the live-object index and its registered trace
+    // SAFETY: `raw` came from the live-object index and its registered trace
     // callback is invoked under the same STW-equivalent heap borrow.
     unsafe {
-        heap.trace_one(header, |edge| {
+        heap.trace_one(raw, |edge| {
             let child = edge.0;
             if child != 0 && offsets.binary_search(&child).is_ok() {
                 let Some(next) = count.checked_add(1) else {
@@ -202,11 +203,11 @@ fn write_edges<W: Write>(out: &mut W, heap: &GcHeap, offsets: &[u32]) -> io::Res
         if write_error.is_some() {
             break;
         }
-        let header = raw_to_header(offset);
+        let raw = crate::compressed::RawGc(offset);
         // SAFETY: same live-header and STW-equivalent contract as
         // [`object_edge_count`]. The callback writes only to the host sink.
         unsafe {
-            heap.trace_one(header, |edge| {
+            heap.trace_one(raw, |edge| {
                 if write_error.is_some() {
                     return;
                 }
@@ -255,13 +256,6 @@ fn write_values<W: Write, const N: usize>(
         write!(out, "{value}")?;
     }
     Ok(())
-}
-
-fn raw_to_header(offset: u32) -> *mut crate::header::GcHeader {
-    let base = crate::compressed::cage_base();
-    // SAFETY: callers only pass offsets collected from live headers during the
-    // same single-mutator snapshot walk.
-    unsafe { base.add(offset as usize) as *mut crate::header::GcHeader }
 }
 
 #[cfg(test)]

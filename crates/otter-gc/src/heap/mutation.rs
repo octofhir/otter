@@ -60,7 +60,7 @@ impl GcHeap {
                 if self.0.mutator_phase() {
                     // SAFETY: the payload borrow has ended and the heap
                     // remains exclusively borrowed throughout the callback.
-                    unsafe { self.0.regray_changed(self.1.as_header_ptr()) };
+                    unsafe { self.0.regray_changed(self.1.raw()) };
                 }
             }
         }

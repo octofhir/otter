@@ -265,7 +265,7 @@ impl crate::Interpreter {
             counts.count(body);
             if unrestorable.is_none()
                 && table.owns_outside_storage(tag)
-                && table.get_sever_restored(tag).is_none()
+                && !table.has_sever_restored(tag)
                 && tag != crate::regexp::REGEXP_PATTERN_TYPE_TAG
             {
                 unrestorable = Some(table.name(tag).unwrap_or("?"));

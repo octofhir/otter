@@ -26,10 +26,22 @@ impl GcHeap {
         if raw.is_null() {
             return false;
         }
-        if self.old_space.owns_region_start(offset)
-            || self.large_space.owns_region_start(offset)
-            || self.young_large_space.owns_region_start(offset)
-        {
+        if self.old_space.owns_region_start(offset) || self.large_space.owns_region_start(offset) {
+            return true;
+        }
+        self.in_young_region(raw)
+    }
+
+    /// Whether an offset belongs to an active nursery or young large-object
+    /// region. This does not dereference or prove liveness of the candidate.
+    /// A rooted cell can be classified this way before evacuation starts.
+    #[must_use]
+    pub fn in_young_region(&self, raw: RawGc) -> bool {
+        if raw.is_null() {
+            return false;
+        }
+        let offset = raw.offset();
+        if self.young_large_space.owns_region_start(offset) {
             return true;
         }
         let base = page_base_from_offset(offset);

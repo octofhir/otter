@@ -7,7 +7,9 @@
 //!
 //! # Invariants
 //! - Production cells contain immutable String or BigInt values and are inserted
-//!   once. Only moving GC rewrites a published value; its box address never moves.
+//!   once. Only moving GC rewrites a published value; its block address never moves.
+//! - Each source owns sparse blocks of 16 adjacent constant indices. Only
+//!   occupied slots are traced. Eviction releases whole blocks for that source.
 //! - Compiler threads read only the map under `MutatorOwned` and the heap-read
 //!   right. Every frontier access requires the isolate's `MutatorToken` or an
 //!   exclusive owner borrow; no compiler thread can borrow its `RefCell`.
@@ -24,62 +26,96 @@ use crate::{Interpreter, Value};
 use otter_gc::RootSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use std::collections::hash_map::Entry;
 
 type LiteralKey = (usize, u32);
 
+const WIDTH: u32 = u16::BITS;
+
+struct Block {
+    occupied: u16,
+    values: [RootCell<Value>; WIDTH as usize],
+}
+
+impl Default for Block {
+    fn default() -> Self {
+        Self {
+            occupied: 0,
+            values: std::array::from_fn(|_| RootCell::new(Value::hole())),
+        }
+    }
+}
+
+impl Block {
+    fn live(&self) -> impl Iterator<Item = (u32, &RootCell<Value>)> {
+        let mut bits = self.occupied;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let slot = bits.trailing_zeros();
+            bits &= bits - 1;
+            Some((slot, &self.values[slot as usize]))
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct LiteralCells {
-    cells: FxHashMap<LiteralKey, Box<RootCell<Value>>>,
+    blocks: FxHashMap<LiteralKey, Box<Block>>,
     young: RefCell<Vec<LiteralKey>>,
 }
 
 impl LiteralCells {
     #[inline]
+    fn cell(&self, &(source, index): &LiteralKey) -> Option<&RootCell<Value>> {
+        let block = self.blocks.get(&(source, index / WIDTH))?;
+        let slot = index % WIDTH;
+        (block.occupied & (1 << slot) != 0).then(|| &block.values[slot as usize])
+    }
+
+    #[inline]
     pub(crate) fn get(&self, key: &LiteralKey) -> Option<Value> {
-        self.cells.get(key).map(|cell| cell.get())
+        self.cell(key).map(|cell| cell.get())
     }
 
     /// The compiler gets a copy for validation and an opaque address for
     /// code generation, never a borrow of the collector-writable value.
     pub(crate) fn get_with_address(&self, key: &LiteralKey) -> Option<(Value, usize)> {
-        let cell = self.cells.get(key)?;
+        let cell = self.cell(key)?;
         Some((cell.get(), cell.as_mut_ptr() as usize))
     }
 
     /// Canonicalize a successful cold materialization without replacing a
     /// cell address that a compiled generation may already reference.
     pub(crate) fn insert(&mut self, key: LiteralKey, value: Value) {
-        let Entry::Vacant(entry) = self.cells.entry(key) else {
-            panic!("literal cells canonicalize once");
-        };
+        let (source, index) = key;
+        let block = self.blocks.entry((source, index / WIDTH)).or_default();
+        let slot = index % WIDTH;
+        assert_eq!(
+            block.occupied & (1 << slot),
+            0,
+            "literal cells canonicalize once"
+        );
         self.young.get_mut().push(key);
-        entry.insert(Box::new(RootCell::new(value)));
+        block.values[slot as usize].set(value);
+        block.occupied |= 1 << slot;
     }
 
     pub(crate) fn remove_sources(&mut self, identities: &FxHashSet<usize>) {
         self.young
             .get_mut()
             .retain(|(identity, _)| !identities.contains(identity));
-        self.cells
+        self.blocks
             .retain(|(identity, _), _| !identities.contains(identity));
     }
 
-    pub(crate) fn prepare_collection(&self, _mutator: &MutatorToken) {
+    pub(crate) fn prepare_collection(&self, _mutator: &MutatorToken, heap: &otter_gc::GcHeap) {
         self.young.borrow_mut().retain(|key| {
-            let value = self
-                .cells
-                .get(key)
-                .expect("frontier owns a live literal cell");
-            let Some(raw) = value.get().as_raw_gc() else {
-                return false;
-            };
-            // SAFETY: this handle was read from a strongly rooted cell. The
-            // preparation callback runs before any forwarding or sweeping,
-            // excludes compiler heap readers, and never allocates or reenters
-            // JavaScript. The header bit also covers young-large promotion,
-            // which changes generation without changing the handle offset.
-            unsafe { (*raw.as_header_ptr()).is_young() }
+            self.cell(key)
+                .expect("frontier owns a live literal cell")
+                .get()
+                .as_raw_gc()
+                .is_some_and(|raw| heap.in_young_region(raw))
         });
     }
 
@@ -91,14 +127,13 @@ impl LiteralCells {
     ) {
         match roots {
             RootSet::All => {
-                for value in self.cells.values() {
+                for (_, value) in self.blocks.values().flat_map(|block| block.live()) {
                     value.trace_extra(visitor);
                 }
             }
             RootSet::Young => {
                 for key in self.young.borrow().iter() {
-                    self.cells
-                        .get(key)
+                    self.cell(key)
                         .expect("frontier owns a live literal cell")
                         .trace_extra(visitor);
                 }
@@ -108,33 +143,36 @@ impl LiteralCells {
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.cells.len()
+        self.iter().count()
     }
 
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.cells.is_empty()
+        self.blocks.is_empty()
     }
 
     #[cfg(test)]
     pub(crate) fn contains_key(&self, key: &LiteralKey) -> bool {
-        self.cells.contains_key(key)
+        self.cell(key).is_some()
     }
 
     #[cfg(test)]
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &LiteralKey> {
-        self.cells.keys()
+    pub(crate) fn keys(&self) -> impl Iterator<Item = LiteralKey> + '_ {
+        self.iter().map(|(key, _)| key)
     }
 
     #[cfg(test)]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&LiteralKey, &RootCell<Value>)> {
-        self.cells.iter().map(|(key, value)| (key, value.as_ref()))
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (LiteralKey, &RootCell<Value>)> {
+        self.blocks.iter().flat_map(|(&(source, index), block)| {
+            block
+                .live()
+                .map(move |(slot, cell)| ((source, index * WIDTH + slot), cell))
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn clear_value_for_test(&mut self, key: &LiteralKey) {
-        self.cells
-            .get(key)
+        self.cell(key)
             .expect("prepared literal cell")
             .set(Value::hole());
     }

@@ -1608,8 +1608,8 @@ impl Interpreter {
 }
 
 impl otter_gc::ExtraRootSource for Interpreter {
-    fn prepare_collection(&self, _heap: &otter_gc::GcHeap) {
-        self.literal_cells().prepare_collection(&self.mutator);
+    fn prepare_collection(&self, heap: &otter_gc::GcHeap) {
+        self.literal_cells().prepare_collection(&self.mutator, heap);
     }
 
     fn process_weak(&self, resolve: &mut dyn FnMut(RawGc) -> Option<RawGc>) {

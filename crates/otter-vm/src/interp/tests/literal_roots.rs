@@ -57,22 +57,20 @@ fn value(vm: &Interpreter, key: Key) -> Value {
 
 fn young(vm: &Interpreter, key: Key) -> bool {
     let raw = value(vm, key).as_raw_gc().expect("primitive heap cell");
-    // SAFETY: the value was freshly read from a traced literal cell, and
-    // neither this helper nor the caller allocates before this header read.
-    unsafe { (*raw.as_header_ptr()).is_young() }
+    vm.gc_heap().in_young_region(raw)
 }
 
 fn addresses(vm: &Interpreter) -> BTreeMap<Key, usize> {
     vm.literal_cells()
         .iter()
-        .map(|(key, cell)| (*key, cell.as_mut_ptr() as usize))
+        .map(|(key, cell)| (key, cell.as_mut_ptr() as usize))
         .collect()
 }
 
 fn literal_root_count(vm: &Interpreter, roots: RootSet) -> usize {
     let mut expected = std::collections::HashMap::new();
     for (key, cell) in vm.literal_cells().iter() {
-        if roots == RootSet::All || young(vm, *key) {
+        if roots == RootSet::All || young(vm, key) {
             otter_gc::GcStore::visit_gc_edges(&cell.get(), &mut |edge| {
                 *expected.entry(edge).or_insert(0usize) += 1;
             });
@@ -309,7 +307,7 @@ fn literal_source_eviction_removes_mixed_generation_cells_before_reuse() {
     let actual_young = vm
         .literal_cells()
         .keys()
-        .filter(|key| young(&vm, **key))
+        .filter(|key| young(&vm, *key))
         .count();
     assert_eq!(
         literal_root_count(&vm, RootSet::Young),

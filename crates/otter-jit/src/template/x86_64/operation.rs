@@ -682,22 +682,6 @@ pub(crate) fn emit_operation(
             threw,
             fatal,
         ),
-        TemplateOp::StaticCallOp {
-            opcode,
-            packed_head,
-            method,
-            packed_args,
-        } => emit_opcode_transition(
-            ops,
-            relocations,
-            transitions,
-            abi::STUB_JIT_STATIC_CALL_OP,
-            opcode,
-            [packed_head, method, packed_args],
-            runtime_transition,
-            threw,
-            fatal,
-        ),
         TemplateOp::BindFunction {
             dst,
             callee,

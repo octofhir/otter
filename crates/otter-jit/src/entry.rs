@@ -463,10 +463,6 @@ pub(crate) fn runtime_stub_bindings() -> Vec<otter_vm::JitRuntimeStubBinding> {
             jit_class_op_stub as *const () as usize,
         ),
         binding(
-            abi::STUB_JIT_STATIC_CALL_OP,
-            jit_static_call_op_stub as *const () as usize,
-        ),
-        binding(
             abi::STUB_JIT_CLASS_VALUE_OP,
             jit_class_value_op_stub as *const () as usize,
         ),

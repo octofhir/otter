@@ -11,8 +11,7 @@
 //! - [`data_view`] — `JsDataView` value type.
 //! - [`typed_array`] — `JsTypedArray` value type and
 //!   [`typed_array::TypedArrayKind`] enum.
-//! - [`dispatch`] — opcode dispatchers for `Op::ArrayBufferCall`,
-//!   `Op::DataViewCall`, `Op::TypedArrayCall`.
+//! - [`dispatch`] — native binary-data constructors and static methods.
 //! - [`array_buffer_prototype`] / [`data_view_prototype`] /
 //!   [`typed_array_prototype`] — prototype native method helpers.
 //! - `typed_array_fill` — shared scalar encoding and guarded fill byte batches.

@@ -1343,11 +1343,7 @@ opcode_schema! {
     Op::SameValue,
     Op::LooseEqual,
     Op::LooseNotEqual,
-    Op::BigIntCall,
-    Op::ArrayBufferCall,
-    Op::DataViewCall,
     Op::Yield,
-    Op::SharedArrayBufferCall,
     Op::ToPrimitive,
     Op::ForInKeys,
     Op::CopyDataProperties,
@@ -1720,11 +1716,7 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::DeclareEvalVar => OperandShape::Fixed(DECLARE_EVAL_VAR),
         Op::StoreVarScope => OperandShape::Fixed(STORE_VAR_SCOPE),
         Op::PromiseNew => OperandShape::Fixed(WRITE_READ_WRITE),
-        Op::PromiseCall
-        | Op::BigIntCall
-        | Op::ArrayBufferCall
-        | Op::DataViewCall
-        | Op::SharedArrayBufferCall => OperandShape::Variadic {
+        Op::PromiseCall => OperandShape::Variadic {
             prefix: NAMESPACE_CALL_PREFIX,
             count_operand_index: 2,
             tail: R,

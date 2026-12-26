@@ -1,11 +1,4 @@
-//! Constructor and static-method dispatchers for the three binary
-//! opcodes — `Op::ArrayBufferCall`, `Op::DataViewCall`,
-//! `Op::TypedArrayCall`.
-//!
-//! Each dispatcher uses the empty-name sentinel to mean "constructor"
-//! (matches the existing `Op::DateCall` / `Op::BigIntCall` shape).
-//! The TypedArray entry takes an additional `kind` parameter encoding
-//! which of the eleven concrete classes was called.
+//! Native binary-data constructors and static methods.
 //!
 //! # Contents
 //! - Root-aware constructors and static binary-data builtin dispatch.

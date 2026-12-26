@@ -3912,48 +3912,6 @@ impl Interpreter {
         Ok(OpStep::Activation)
     }
 
-    /// `Op::ArrayBufferCall`.
-    #[inline(never)]
-    pub(super) fn op_array_buffer_call(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let function: &CodeBlock = run.function;
-        let operands = function.operand_view(instr);
-        self.run_array_buffer_static_call_operands(run.activation.stack(), operands)?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::SharedArrayBufferCall`.
-    #[inline(never)]
-    pub(super) fn op_shared_array_buffer_call(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let function: &CodeBlock = run.function;
-        let operands = function.operand_view(instr);
-        self.run_shared_array_buffer_static_call_operands(run.activation.stack(), operands)?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::BigIntCall`, `Op::DataViewCall`.
-    #[inline(never)]
-    pub(super) fn op_big_int_call(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let function: &CodeBlock = run.function;
-        let op = run.function.op(instr);
-        let operands = function.operand_view(instr);
-        let frame = run.activation.frame_mut();
-        self.run_static_call_operands(op, context, frame, operands)?;
-        Ok(OpStep::Activation)
-    }
-
     /// `Op::ForInKeys`.
     #[inline(never)]
     pub(super) fn op_for_in_keys(

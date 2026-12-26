@@ -926,24 +926,6 @@ pub enum Op {
     /// # See also
     /// - <https://tc39.es/ecma262/#sec-islooselyequal>
     LooseNotEqual,
-    /// `r<dst> = String(args...)` / `String.<name>(args...)`.
-    /// Operands: `Register(dst), ConstIndex(name), ConstIndex(argc),
-    /// Register(arg0), …`.
-    ///
-    /// Variadic. Empty `name` (sentinel) selects the constructor
-    /// form (coerces argument via §7.1.17 ToString); otherwise the
-    /// runtime dispatches `fromCharCode` / `fromCodePoint` via
-    /// `r<dst> = BigInt(args...)` / `BigInt.<name>(args...)`.
-    /// Operands: `Register(dst), ConstIndex(name), ConstIndex(argc),
-    /// Register(arg0), …`.
-    ///
-    /// Variadic. Empty `name` (sentinel) selects the constructor
-    /// form; otherwise the runtime dispatches against
-    /// [`crate::bigint::dispatch::call`] for `asIntN` / `asUintN`.
-    ///
-    /// # See also
-    /// - <https://tc39.es/ecma262/#sec-bigint-constructor>
-    BigIntCall,
     /// `r<dst> = enumerable-string-keys(r<obj>)` — internal `for-in`
     /// snapshot. Operands: `Register(dst), Register(obj)`.
     ///
@@ -1010,30 +992,6 @@ pub enum Op {
     /// # See also
     /// - <https://tc39.es/ecma262/#sec-relational-operators-runtime-semantics-evaluation>
     HasNamedProperty,
-    /// `r<dst> = ArrayBuffer(args...)` / `ArrayBuffer.<name>(args...)`.
-    /// Operands: `Register(dst), ConstIndex(name), ConstIndex(argc),
-    /// Register(arg0), …`.
-    ///
-    /// Empty `name` selects the constructor (§25.1.4.1
-    /// `ArrayBuffer(length, options?)`); otherwise the runtime
-    /// dispatches `isView` per §25.1.4.3 against
-    /// [`crate::binary::dispatch::array_buffer_call`].
-    ///
-    /// # See also
-    /// - <https://tc39.es/ecma262/#sec-arraybuffer-constructor>
-    ArrayBufferCall,
-    /// `r<dst> = new DataView(args...)`. Operands:
-    /// `Register(dst), ConstIndex(name), ConstIndex(argc),
-    /// Register(arg0), …`.
-    ///
-    /// Empty `name` selects the constructor (§25.3.1.1
-    /// `DataView(buffer, byteOffset?, byteLength?)`). DataView has
-    /// no spec-defined static methods; non-empty `name` raises
-    /// `UnknownIntrinsic`.
-    ///
-    /// # See also
-    /// - <https://tc39.es/ecma262/#sec-dataview-constructor>
-    DataViewCall,
     /// `yield r<src>` inside a generator body — pause the running
     /// frame and surface `r<src>` to the caller's `.next()` /
     /// iteration step. Operands:
@@ -1052,17 +1010,6 @@ pub enum Op {
     /// # See also
     /// - <https://tc39.es/ecma262/#sec-yield>
     Yield,
-    /// `r<dst> = SharedArrayBuffer(args...)`. Operands:
-    /// `Register(dst), ConstIndex(name), ConstIndex(argc),
-    /// Register(arg0), …`.
-    ///
-    /// Empty `name` selects the §25.2.1 constructor; otherwise
-    /// dispatches `SharedArrayBuffer.<static>` (none today;
-    /// reserved).
-    ///
-    /// # See also
-    /// - <https://tc39.es/ecma262/#sec-sharedarraybuffer-constructor>
-    SharedArrayBufferCall,
     /// `r<dst> = ToPrimitive(r<src>, hint)`. Operands:
     /// `Register(dst), Register(src), ConstIndex(hint_const)`.
     ///
@@ -1524,7 +1471,6 @@ impl Op {
             Op::DefineOwnProperty => "DEFINE_OWN_PROPERTY",
             Op::DefineMember => "DEFINE_MEMBER",
             Op::HasNamedProperty => "HAS_NAMED_PROPERTY",
-            Op::BigIntCall => "BIGINT_CALL",
             Op::HasProperty => "HAS_PROPERTY",
             Op::ImportNamespaceDynamic => "IMPORT_NAMESPACE_DYNAMIC",
             Op::ImportMetaResolve => "IMPORT_META_RESOLVE",
@@ -1569,10 +1515,7 @@ impl Op {
             Op::LoadArgumentsElement => "LOAD_ARGUMENTS_ELEMENT",
             Op::Eval => "EVAL",
             Op::IsEvalIntrinsic => "IS_EVAL_INTRINSIC",
-            Op::ArrayBufferCall => "ARRAY_BUFFER_CALL",
-            Op::DataViewCall => "DATA_VIEW_CALL",
             Op::Yield => "YIELD",
-            Op::SharedArrayBufferCall => "SHARED_ARRAY_BUFFER_CALL",
         }
     }
 
@@ -1694,11 +1637,7 @@ impl Op {
             // constant-pool reference. The linker must NOT
             // offset these slots — doing so silently rebinds the
             // call to a different builtin method after merge.
-            Op::PromiseCall
-            | Op::BigIntCall
-            | Op::ArrayBufferCall
-            | Op::DataViewCall
-            | Op::SharedArrayBufferCall => false,
+            Op::PromiseCall => false,
             // No constant-pool refs in any other operand position.
             _ => false,
         }

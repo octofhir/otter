@@ -1,7 +1,7 @@
 //! Production template-tier intrinsic-call coverage.
 //!
 //! # Contents
-//! - `ArrayBuffer`, `DataView`, `BigInt`, and `Promise.resolve` construction
+//! - `ArrayBuffer`, `SharedArrayBuffer`, `DataView`, `BigInt` and `Promise.resolve` calls
 //!   from loop OSR.
 //!
 //! # Invariants
@@ -21,9 +21,12 @@ function intrinsics(rounds) {
     const ab = new ArrayBuffer(8);
     acc += ab.byteLength;
     const b = BigInt(round);
-    acc += Number(b);
+    acc += Number(BigInt.asUintN(8, b));
     const dv = new DataView(ab);
     acc += dv.byteLength;
+    acc += ArrayBuffer.isView(dv) ? 1 : 0;
+    const shared = new SharedArrayBuffer(8);
+    acc += shared.byteLength;
     const p = Promise.resolve(round);
     acc += p ? 1 : 0;
   }
@@ -55,6 +58,7 @@ fn run(selection: JitSelection) -> (String, u64) {
 fn intrinsic_calls_match_oracle() {
     let (oracle, _) = run(JitSelection::InterpreterOnly);
     let (compiled, osr_attempts) = run(JitSelection::Template);
+    assert_eq!(oracle, "20790");
     assert_eq!(compiled, oracle);
     assert!(osr_attempts > 0, "fixture must enter at a loop OSR header");
 }

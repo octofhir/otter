@@ -836,13 +836,6 @@ impl Interpreter {
                     | Op::SameValue => self.op_equal(&mut run, instruction),
                     Op::IsEvalIntrinsic => self.op_is_eval_intrinsic(&mut run, instruction),
                     Op::MakeClosure => self.op_make_closure(&mut run, instruction),
-                    Op::ArrayBufferCall => self.op_array_buffer_call(&mut run, instruction),
-                    Op::SharedArrayBufferCall => {
-                        self.op_shared_array_buffer_call(&mut run, instruction)
-                    }
-                    Op::BigIntCall | Op::DataViewCall => {
-                        self.op_big_int_call(&mut run, instruction)
-                    }
                     Op::ForInKeys => self.op_for_in_keys(&mut run, instruction),
                     Op::CopyDataProperties => self.op_copy_data_properties(&mut run, instruction),
                     Op::StarReexport => self.op_star_reexport(&mut run, instruction),

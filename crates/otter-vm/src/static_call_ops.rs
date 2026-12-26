@@ -1,19 +1,10 @@
-//! Static namespace call opcode helpers.
-//!
-//! These opcodes are variadic, so their argument registers are read through a
-//! borrowed executable operand view. Keeping their dispatch here removes a
-//! large repeated decode block from the main interpreter loop.
+//! Object operations and property descriptor handling.
 //!
 //! # Contents
-//! - Built-in static calls for Math, JSON, Date, BigInt, binary buffers,
-//!   iterators, Proxy, Object, globals, Symbol, and Temporal.
+//! - Enumeration, property copies, definitions and module re-exports.
 //! - Scoped descriptor batches shared by Object.create and defineProperties.
 //!
 //! # Invariants
-//! - The opcode passed to `run_static_call_operands` must be one of the
-//!   supported static-call opcodes.
-//! - Variadic argument operands are executable operands, not bytecode DTO
-//!   vectors cloned per dispatch.
 //! - Result objects that remain live across iterator protocol calls, callback
 //!   re-entry, coercion, or allocation are held in canonical scope handles;
 //!   builders never continue mutating a copied pre-collection receiver.
@@ -32,14 +23,12 @@ mod define_properties;
 use crate::ValueWindow;
 use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
-use otter_bytecode::{Op, Operand, method_id};
+use otter_bytecode::method_id;
 use smallvec::SmallVec;
 
 use crate::{
     ActiveFrameMut, ExecutionContext, Frame, Interpreter, Local, Value, VmError, VmPropertyKey,
-    bigint, binary, object,
-    operand_decode::{const_operand, register_operand},
-    read_register, write_register,
+    object, operand_decode::register_operand, read_register, write_register,
 };
 
 /// Full property-bearing object-like family used by Object.* and
@@ -73,117 +62,6 @@ fn is_property_bearing_object(v: &Value) -> bool {
 }
 
 impl Interpreter {
-    pub(crate) fn run_static_call_operands(
-        &mut self,
-        op: Op,
-        _context: &ExecutionContext,
-        frame: &mut Frame,
-        operands: impl crate::executable::OperandSource,
-    ) -> Result<(), VmError> {
-        match op {
-            Op::BigIntCall => {
-                let (dst, method_idx, args) = decode_static_call(frame, operands, 1, 2, 3)?;
-                let method =
-                    method_id::BigIntMethod::from_u32(method_idx).ok_or(VmError::InvalidOperand)?;
-                // §7.1.13 ToBigInt step 4 — Array operands flow
-                // through `ToPrimitive(hint: number)`, which routes
-                // through `Array.prototype.toString` = `.join(",")`.
-                // The free dispatcher can't reach the heap, so we
-                // pre-coerce Array args to their joined-string form
-                // here. Empty arrays surface as `""` (→ 0n).
-                let mut coerced: SmallVec<[Value; 4]> = args.iter().cloned().collect();
-                for slot in coerced.iter_mut() {
-                    if let Some(arr) = slot.as_array() {
-                        let parts: Vec<String> =
-                            crate::array::with_elements(arr, &self.gc_heap, |elements| {
-                                elements
-                                    .iter()
-                                    .map(|v| {
-                                        if v.is_undefined() || v.is_null() || v.is_hole() {
-                                            String::new()
-                                        } else {
-                                            v.display_string(&self.gc_heap)
-                                        }
-                                    })
-                                    .collect()
-                            });
-                        let joined = parts.join(",");
-                        *slot = Value::string(crate::string::JsString::from_str(
-                            &joined,
-                            self.gc_heap_mut(),
-                        )?);
-                    }
-                }
-                let result = bigint::dispatch::call(self, method, ValueWindow::from(&coerced))?;
-                finish_static_call(frame, dst, result)
-            }
-            Op::ArrayBufferCall => unreachable!("ArrayBufferCall requires stack-rooted dispatch"),
-            Op::DataViewCall => {
-                let (dst, method_idx, args) = decode_static_call(frame, operands, 1, 2, 3)?;
-                let method = method_id::DataViewMethod::from_u32(method_idx)
-                    .ok_or(VmError::InvalidOperand)?;
-                let result = binary::dispatch::data_view_call(
-                    method,
-                    ValueWindow::from(&args),
-                    &mut self.gc_heap,
-                )?;
-                finish_static_call(frame, dst, result)
-            }
-            Op::SharedArrayBufferCall => {
-                unreachable!("SharedArrayBufferCall requires stack-rooted dispatch")
-            }
-            _ => Err(VmError::InvalidOperand),
-        }
-    }
-
-    pub(crate) fn run_array_buffer_static_call_operands(
-        &mut self,
-        stack: &mut ActivationStack,
-        operands: impl crate::executable::OperandSource,
-    ) -> Result<(), VmError> {
-        let top_idx = stack.len() - 1;
-        let (dst, method_idx, args) = {
-            let frame = &stack[top_idx];
-            decode_static_call(frame, operands, 1, 2, 3)?
-        };
-        let method =
-            method_id::ArrayBufferMethod::from_u32(method_idx).ok_or(VmError::InvalidOperand)?;
-        let result = self.with_allocation_roots(stack, |vm| {
-            // The stack owns the arguments. Only decoded lengths survive reservation.
-            binary::dispatch::array_buffer_call_with_roots(
-                method,
-                ValueWindow::from(&args),
-                vm,
-                &mut |_| {},
-            )
-        })?;
-        finish_static_call(&mut stack[top_idx], dst, result)
-    }
-
-    pub(crate) fn run_shared_array_buffer_static_call_operands(
-        &mut self,
-        stack: &mut ActivationStack,
-        operands: impl crate::executable::OperandSource,
-    ) -> Result<(), VmError> {
-        let top_idx = stack.len() - 1;
-        let (dst, method_idx, args) = {
-            let frame = &stack[top_idx];
-            decode_static_call(frame, operands, 1, 2, 3)?
-        };
-        let method = method_id::SharedArrayBufferMethod::from_u32(method_idx)
-            .ok_or(VmError::InvalidOperand)?;
-        let result = self.with_allocation_roots(stack, |vm| {
-            // The stack owns the arguments. Only decoded lengths survive reservation.
-            binary::dispatch::shared_array_buffer_call_with_roots(
-                method,
-                ValueWindow::from(&args),
-                vm,
-                &mut |_| {},
-            )
-        })?;
-        finish_static_call(&mut stack[top_idx], dst, result)
-    }
-
     /// `Op::ForInKeys` — snapshot enumerable string-typed keys of an
     /// object (own + prototype chain) into a fresh array. Backs the
     /// compiler's `for-in` lowering; not user-observable as a method.
@@ -208,7 +86,7 @@ impl Interpreter {
             .for_in_cached_keys(target)
             .map_err(CommittedValueError::JavaScript)?
         {
-            return finish_static_call(&mut stack[top_idx], dst, keys)
+            return finish_for_in_keys(&mut stack[top_idx], dst, keys)
                 .map_err(CommittedValueError::Fatal);
         }
         // Proving the cache declined may have built a prototype's key array
@@ -218,7 +96,7 @@ impl Interpreter {
         let names = self
             .scoped_key_strings(&keys)
             .map_err(CommittedValueError::JavaScript)?;
-        finish_static_call(&mut stack[top_idx], dst, names).map_err(CommittedValueError::Fatal)
+        finish_for_in_keys(&mut stack[top_idx], dst, names).map_err(CommittedValueError::Fatal)
     }
 
     /// `Op::CopyDataProperties` — §7.3.31 CopyDataProperties applied
@@ -1703,38 +1581,7 @@ fn property_key_label(key: &VmPropertyKey<'_>, heap: &otter_gc::GcHeap) -> Strin
     }
 }
 
-fn decode_static_call(
-    frame: &Frame,
-    operands: impl crate::executable::OperandSource,
-    method_pos: usize,
-    argc_pos: usize,
-    args_start: usize,
-) -> Result<(u16, u32, SmallVec<[Value; 4]>), VmError> {
-    let dst = register_operand(operands.first())?;
-    let method_idx = const_operand(operands.get(method_pos))?;
-    let args = collect_call_args(frame, operands, argc_pos, args_start)?;
-    Ok((dst, method_idx, args))
-}
-
-fn collect_call_args(
-    frame: &Frame,
-    operands: impl crate::executable::OperandSource,
-    argc_pos: usize,
-    args_start: usize,
-) -> Result<SmallVec<[Value; 4]>, VmError> {
-    let argc = match operands.get(argc_pos) {
-        Some(Operand::ConstIndex(n)) => n as usize,
-        _ => return Err(VmError::InvalidOperand),
-    };
-    let mut args: SmallVec<[Value; 4]> = SmallVec::with_capacity(argc);
-    for i in 0..argc {
-        let r = register_operand(operands.get(args_start + i))?;
-        args.push(read_register(frame, r)?);
-    }
-    Ok(args)
-}
-
-fn finish_static_call(frame: &mut Frame, dst: u16, result: Value) -> Result<(), VmError> {
+fn finish_for_in_keys(frame: &mut Frame, dst: u16, result: Value) -> Result<(), VmError> {
     write_register(frame, dst, result)?;
     frame.advance_pc()?;
     Ok(())

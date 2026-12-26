@@ -277,51 +277,6 @@ pub(crate) extern "C" fn jit_iterator_op_stub(
     }
 }
 
-/// Complete one static intrinsic-call opcode (`ArrayBufferCall`,
-/// `SharedArrayBufferCall`, `BigIntCall`, `DataViewCall`). Returns `Success`,
-/// pre-effect `SideExit`, or parked `Throw`.
-pub(crate) extern "C" fn jit_static_call_op_stub(
-    ctx: *mut JitCtx,
-    opcode: u64,
-    packed_head: u64,
-    method: u64,
-    packed_args: u64,
-) -> u64 {
-    // SAFETY: the live `JitCtx` reentry contract.
-    let ctx = unsafe { &mut *ctx };
-    let frame_index = match ctx.frame_index() {
-        Ok(index) => index,
-        Err(_) => return NativeResultStatus::SideExit as u64,
-    };
-    let Some(activation) = ctx.checked_activation() else {
-        return NativeResultStatus::SideExit as u64;
-    };
-    let vm = unsafe { &mut *activation.vm_ptr() };
-    let stack = unsafe { &mut *activation.stack_ptr() };
-    // SAFETY: the published frame and activation context are live.
-    let Some(owner) = (unsafe { activation.owner_context((*ctx.native_frame).header.function_id) })
-    else {
-        park_jit_error(ctx, VmError::InvalidOperand);
-        return NativeResultStatus::Throw as u64;
-    };
-    let context = &owner;
-    match vm.jit_runtime_static_call_op(
-        context,
-        stack,
-        frame_index,
-        opcode as u8,
-        packed_head,
-        method,
-        packed_args,
-    ) {
-        Ok(()) => NativeResultStatus::Success as u64,
-        Err(err) => {
-            park_jit_error(ctx, err);
-            NativeResultStatus::Throw as u64
-        }
-    }
-}
-
 /// Complete one class/value-family opcode. Dynamic evaluation, function
 /// construction, and numeric coercion may synchronously throw from JavaScript.
 pub(crate) extern "C" fn jit_class_value_op_stub(

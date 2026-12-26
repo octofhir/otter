@@ -207,7 +207,7 @@ method_id_enum! {
 }
 
 method_id_enum! {
-    /// Methods reached through [`Op::BigIntCall`](crate::Op::BigIntCall).
+    /// Native `BigInt` dispatch identifiers.
     /// Includes the constructor (empty name in the previous string
     /// scheme — encoded as `Construct` here).
     BigIntMethod {
@@ -240,7 +240,7 @@ method_id_enum! {
 }
 
 method_id_enum! {
-    /// Methods reached through [`Op::ArrayBufferCall`](crate::Op::ArrayBufferCall).
+    /// Native `ArrayBuffer` dispatch identifiers.
     /// Includes the constructor (empty name) and `isView`.
     ArrayBufferMethod {
         Construct = 0 => "",
@@ -249,7 +249,7 @@ method_id_enum! {
 }
 
 method_id_enum! {
-    /// Methods reached through [`Op::DataViewCall`](crate::Op::DataViewCall).
+    /// Native `DataView` dispatch identifiers.
     /// Constructor only.
     DataViewMethod {
         Construct = 0 => "",
@@ -257,7 +257,7 @@ method_id_enum! {
 }
 
 method_id_enum! {
-    /// Methods reached through [`Op::SharedArrayBufferCall`](crate::Op::SharedArrayBufferCall).
+    /// Native `SharedArrayBuffer` dispatch identifiers.
     /// Constructor only.
     SharedArrayBufferMethod {
         Construct = 0 => "",

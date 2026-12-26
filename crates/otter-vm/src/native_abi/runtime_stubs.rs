@@ -746,24 +746,17 @@ runtime_stubs! {
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, StatusWord, None;
 
-    /// Completes static intrinsic-call opcodes (`ArrayBufferCall`,
-    /// `SharedArrayBufferCall`, `BigIntCall`, `DataViewCall`) through the VM's
-    /// static-call helpers, rebuilding their method-id operand layout.
-    STUB_JIT_STATIC_CALL_OP = 45 => "jit_static_call_op",
-        Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
-        Status, StatusWord, None;
-
     /// Completes class creation, dynamic source evaluation, private-name/template
     /// materialization, eval identity, and full `ToNumber` coercion through shared
     /// VM helpers.
-    STUB_JIT_CLASS_VALUE_OP = 46 => "jit_class_value_op",
+    STUB_JIT_CLASS_VALUE_OP = 45 => "jit_class_value_op",
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, StatusWord, None;
 
     /// Completes synchronous static-module namespace/binding operations,
     /// star re-export, module-record marking, and `import.meta.resolve` through
     /// shared VM helpers. Promise-producing module operations remain side exits.
-    STUB_JIT_MODULE_OP = 47 => "jit_module_op",
+    STUB_JIT_MODULE_OP = 46 => "jit_module_op",
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, StatusWord, None;
 
@@ -772,7 +765,7 @@ runtime_stubs! {
     /// materialized local handler produces an exact-PC Bail; structural failures
     /// remain parked and produce Fatal. This boundary is never called between two
     /// compiled frames.
-    STUB_JIT_FINISH_ERROR = 48 => "jit_finish_error",
+    STUB_JIT_FINISH_ERROR = 47 => "jit_finish_error",
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Compiled;
 
@@ -792,7 +785,7 @@ runtime_stubs! {
     /// inputs, then switches the physical frame to interpreter ownership, dropping
     /// its machine-root publication. Its generated entry resumes that chain only
     /// after Rust preparation returns and reports the outermost completion.
-    STUB_JIT_DEOPT_WRITEBACK = 49 => "jit_deopt_rebuild_frames",
+    STUB_JIT_DEOPT_WRITEBACK = 48 => "jit_deopt_rebuild_frames",
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Compiled;
 
@@ -801,7 +794,7 @@ runtime_stubs! {
     /// One typed side-exit word selects the exact resume PC. Rust preparation
     /// returns before assembly resumes JavaScript on the same Frame. Sources,
     /// generations and constructor mode come from the published chain and recipes.
-    STUB_JIT_DEOPT_CALL = 50 => "jit_deopt_call",
+    STUB_JIT_DEOPT_CALL = 49 => "jit_deopt_call",
         Reentrant, ContextWords, 1, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
@@ -810,38 +803,38 @@ runtime_stubs! {
     /// (non-string receiver, non-integral or out-of-range index) report
     /// `SideExit` in the shared native pair so the caller falls back to the
     /// general method path.
-    STUB_STRING_CHAR_CODE_AT_LEAF = 51 => "string_char_code_at_leaf",
+    STUB_STRING_CHAR_CODE_AT_LEAF = 50 => "string_char_code_at_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `String.prototype.codePointAt` over a string receiver and an integral
     /// index. Misses on a non-string receiver, a non-integral or out-of-range
     /// index, so the general path owns coercion and the `undefined` result.
-    STUB_STRING_CODE_POINT_AT_LEAF = 52 => "string_code_point_at_leaf",
+    STUB_STRING_CODE_POINT_AT_LEAF = 51 => "string_code_point_at_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `String.prototype.indexOf` over two string operands, searching from
     /// index zero. Misses when either operand is not a string.
-    STUB_STRING_INDEX_OF_LEAF = 53 => "string_index_of_leaf",
+    STUB_STRING_INDEX_OF_LEAF = 52 => "string_index_of_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `String.prototype.includes` over two string operands, searching from
     /// index zero. Misses when either operand is not a string.
-    STUB_STRING_INCLUDES_LEAF = 54 => "string_includes_leaf",
+    STUB_STRING_INCLUDES_LEAF = 53 => "string_includes_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `String.prototype.startsWith` over two string operands, anchored at
     /// index zero. Misses when either operand is not a string.
-    STUB_STRING_STARTS_WITH_LEAF = 55 => "string_starts_with_leaf",
+    STUB_STRING_STARTS_WITH_LEAF = 54 => "string_starts_with_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `String.prototype.endsWith` over two string operands, anchored at the
     /// receiver's end. Misses when either operand is not a string.
-    STUB_STRING_ENDS_WITH_LEAF = 56 => "string_ends_with_leaf",
+    STUB_STRING_ENDS_WITH_LEAF = 55 => "string_ends_with_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
@@ -852,7 +845,7 @@ runtime_stubs! {
     /// preconditions the inline guard cannot see (writable `length`, a present
     /// own last element, no accessor override in range) and reports a miss when
     /// they fail, so the call site falls through to ordinary dispatch.
-    STUB_ARRAY_POP_LEAF = 57 => "array_pop_leaf",
+    STUB_ARRAY_POP_LEAF = 56 => "array_pop_leaf",
         LeafNoAlloc, MutatingLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
@@ -864,7 +857,7 @@ runtime_stubs! {
     /// array-index accessor protector intact before the call (see
     /// [`crate::runtime_stubs::LeafEntryShape::array_index_protector`]). The entry
     /// re-checks the dense preconditions and misses on a full buffer.
-    STUB_ARRAY_PUSH_LEAF = 58 => "array_push_leaf",
+    STUB_ARRAY_PUSH_LEAF = 57 => "array_push_leaf",
         LeafNoAlloc, MutatingLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
@@ -873,7 +866,7 @@ runtime_stubs! {
     /// Sliding the element buffer down drops one reference and rewrites the cached
     /// length pair without allocating. Like the `pop` entry it re-checks the dense
     /// preconditions and misses instead of falling back internally.
-    STUB_ARRAY_SHIFT_LEAF = 59 => "array_shift_leaf",
+    STUB_ARRAY_SHIFT_LEAF = 58 => "array_shift_leaf",
         LeafNoAlloc, MutatingLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
@@ -881,7 +874,7 @@ runtime_stubs! {
     ///
     /// Inserting at the head may grow the dense buffer, so the site publishes a
     /// precise safepoint exactly like the `push` entry.
-    STUB_ARRAY_UNSHIFT_ALLOC = 60 => "array_unshift_alloc",
+    STUB_ARRAY_UNSHIFT_ALLOC = 59 => "array_unshift_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, true),
         Never, NativePair, Probe;
 
@@ -890,17 +883,17 @@ runtime_stubs! {
     /// A numeric builtin reached through a declared entry rather than a
     /// per-builtin machine-code body. Adding a sibling is a declaration plus its
     /// entry; it costs no generated code.
-    STUB_MATH_ABS_LEAF = 61 => "math_abs_leaf",
+    STUB_MATH_ABS_LEAF = 60 => "math_abs_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.floor`.
-    STUB_MATH_FLOOR_LEAF = 62 => "math_floor_leaf",
+    STUB_MATH_FLOOR_LEAF = 61 => "math_floor_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.sqrt`.
-    STUB_MATH_SQRT_LEAF = 63 => "math_sqrt_leaf",
+    STUB_MATH_SQRT_LEAF = 62 => "math_sqrt_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
@@ -908,65 +901,65 @@ runtime_stubs! {
     ///
     /// The variadic and zero/one-argument forms keep the ordinary call path; the
     /// declared arity is what makes a site eligible for this entry.
-    STUB_MATH_MAX_LEAF = 64 => "math_max_leaf",
+    STUB_MATH_MAX_LEAF = 63 => "math_max_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.min` over exactly two arguments.
-    STUB_MATH_MIN_LEAF = 65 => "math_min_leaf",
+    STUB_MATH_MIN_LEAF = 64 => "math_min_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Overwrite or append in the existing Map table with the usual barriers.
     /// A full table misses before insertion, and the allocating entry grows it.
-    STUB_COLLECTION_MAP_SET_MUTATING = 66 => "collection_map_set_mutating",
+    STUB_COLLECTION_MAP_SET_MUTATING = 65 => "collection_map_set_mutating",
         LeafNoAlloc, MutatingLeafValue3, 3, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
     /// Pure unboxed Number remainder for typed numeric machine code.
-    STUB_NUMBER_REM_F64_LEAF = 67 => "number_rem_f64_leaf",
+    STUB_NUMBER_REM_F64_LEAF = 66 => "number_rem_f64_leaf",
         LeafNoAlloc, Float64Leaf2, 2, RuntimeStubEffects::none(),
         Never, Float64, None;
 
     /// Pure unboxed ECMAScript Number exponentiation for typed numeric machine code.
-    STUB_NUMBER_POW_F64_LEAF = 68 => "number_pow_f64_leaf",
+    STUB_NUMBER_POW_F64_LEAF = 67 => "number_pow_f64_leaf",
         LeafNoAlloc, Float64Leaf2, 2, RuntimeStubEffects::none(),
         Never, Float64, None;
 
     /// Pure ECMAScript ToInt32 conversion for typed numeric machine code.
-    STUB_NUMBER_TO_INT32_F64_LEAF = 69 => "number_to_int32_f64_leaf",
+    STUB_NUMBER_TO_INT32_F64_LEAF = 68 => "number_to_int32_f64_leaf",
         LeafNoAlloc, Float64ToWordLeaf1, 1, RuntimeStubEffects::none(),
         Never, ValueWord, None;
 
     /// Bind the published record's receiver before its body runs: convert a
     /// sloppy receiver, or create a base constructor's receiver
     /// (`OrdinaryCreateFromConstructor` over the record's `new.target`).
-    STUB_JIT_PREPARE_ACTIVATION = 70 => "jit_prepare_activation",
+    STUB_JIT_PREPARE_ACTIVATION = 69 => "jit_prepare_activation",
         Reentrant, ExecutionEntry0, 0, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Execution;
 
     /// Derived-constructor completion of a non-object `result` against the
     /// published record's `this` binding.
-    STUB_JIT_DERIVED_CONSTRUCT_RESULT = 71 => "jit_derived_construct_result",
+    STUB_JIT_DERIVED_CONSTRUCT_RESULT = 70 => "jit_derived_construct_result",
         Reentrant, ContextWords, 1, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
     /// Read the live superclass constructor from an exact class wrapper.
-    STUB_JIT_CLASS_SUPER_CONSTRUCTOR = 72 => "jit_class_super_constructor",
+    STUB_JIT_CLASS_SUPER_CONSTRUCTOR = 71 => "jit_class_super_constructor",
         LeafNoAlloc, Variadic, 1, RuntimeStubEffects::none(),
         Never, ValueWord, None;
 
     /// Ask the cold optimizing policy to promote the function of the published
     /// record, whose canonical source-work target was reached before this entry.
     /// Compilation runs no JavaScript; the record keeps its generation.
-    STUB_JIT_PROMOTE_ENTERED = 73 => "jit_promote_entered",
+    STUB_JIT_PROMOTE_ENTERED = 72 => "jit_promote_entered",
         Reentrant, ExecutionEntry0, 0, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Execution;
 
     /// Leaf `parseInt(value, radix)` for Int32s or short decimal primitive
     /// strings, with an omitted/undefined, zero or ten radix. Unsupported
     /// inputs miss before coercion or any observable effect.
-    STUB_PARSE_INT_LEAF = 74 => "parse_int_leaf",
+    STUB_PARSE_INT_LEAF = 73 => "parse_int_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
@@ -976,7 +969,7 @@ runtime_stubs! {
     /// caller can resume the canonical constructor at its exact pre-operation
     /// frame. Heap refusal is reported separately through the status pair; this
     /// entry never constructs or parks a JavaScript exception.
-    STUB_ARRAY_CONSTRUCT_ALLOC = 75 => "array_construct_alloc",
+    STUB_ARRAY_CONSTRUCT_ALLOC = 74 => "array_construct_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, false),
         Never, NativePair, Probe;
 
@@ -985,7 +978,7 @@ runtime_stubs! {
     /// A handled materialized throw publishes the catch/finally PC and reports a
     /// same-frame side exit. An unhandled or stack-owned throw returns the same
     /// exception payload with `Throw`; it is never staged between compiled frames.
-    STUB_JIT_ROUTE_THROW = 76 => "jit_route_throw",
+    STUB_JIT_ROUTE_THROW = 75 => "jit_route_throw",
         Reentrant, RouteThrow1, 1, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Compiled;
 
@@ -993,14 +986,14 @@ runtime_stubs! {
     /// values. Function/PC identity selects the semantic family and operand roles
     /// through `otter_bytecode::opcode_schema::BindingSemantics`; a result
     /// register is committed by generated code only after the returned `Ok`.
-    STUB_JIT_BINDING_VALUE = 77 => "jit_binding_value",
+    STUB_JIT_BINDING_VALUE = 76 => "jit_binding_value",
         Reentrant, CommittedValue2, 2, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
     /// Complete the exact published schema-owned global declaration or
     /// initialization from two boxed values. Declarations remain a separate
     /// semantic family even though they share the committed physical ABI.
-    STUB_JIT_GLOBAL_DECLARATION_VALUE = 78 => "jit_global_declaration_value",
+    STUB_JIT_GLOBAL_DECLARATION_VALUE = 77 => "jit_global_declaration_value",
         Reentrant, CommittedValue2, 2, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
@@ -1008,20 +1001,20 @@ runtime_stubs! {
     /// A stack-owned frame supplies the actual arguments its generated caller
     /// published after the register window; a materialized activation supplies
     /// them from its cold record. Allocating, never reentrant.
-    STUB_JIT_COLLECT_ARGUMENTS = 79 => "jit_collect_arguments",
+    STUB_JIT_COLLECT_ARGUMENTS = 78 => "jit_collect_arguments",
         Alloc, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::allocating(true, false),
         Status, StatusWord, None;
 
     /// Static-key object literal allocation (`Op::NewObjectLiteral`) from boxed
     /// values copied before collection; the published instruction names the keys.
-    STUB_JIT_NEW_OBJECT_LITERAL = 80 => "jit_new_object_literal",
+    STUB_JIT_NEW_OBJECT_LITERAL = 79 => "jit_new_object_literal",
         Alloc, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Committed;
 
     /// Leaf `typeof x === kind` test over one raw operand word and an
     /// `Op::TestTypeOf` immediate: never throws, never allocates; total for
     /// every value, so it never misses on a live isolate.
-    STUB_TYPEOF_TEST_LEAF = 81 => "typeof_test_leaf",
+    STUB_TYPEOF_TEST_LEAF = 80 => "typeof_test_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
@@ -1029,14 +1022,14 @@ runtime_stubs! {
     /// wrote into its context: callee, receiver, `new.target`, flags and the actual
     /// span. The trampoline classifies the callee, owns the callee activation and
     /// returns its completion.
-    STUB_JIT_CALL = 82 => "jit_call",
+    STUB_JIT_CALL = 81 => "jit_call",
         Reentrant, ExecutionEntry0, 0, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Execution;
 
     /// Stage a compiler-created dense spread array's elements as the actual span
     /// of the context's pending call request. Reads only; the span stays valid
     /// until the trampoline copies it.
-    STUB_JIT_STAGE_SPREAD = 83 => "jit_stage_spread",
+    STUB_JIT_STAGE_SPREAD = 82 => "jit_stage_spread",
         Reentrant, ContextWords, 1, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
@@ -1045,27 +1038,27 @@ runtime_stubs! {
     /// the current argument-binding values. The intrinsic `apply` forwards the
     /// activation's actual arguments; any other method receives the arguments
     /// object. No JavaScript runs except materialization accessors.
-    STUB_JIT_STAGE_FORWARD = 84 => "jit_stage_forward",
+    STUB_JIT_STAGE_FORWARD = 83 => "jit_stage_forward",
         Reentrant, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
     /// Resolve the callable of the exact published `CallMethodValue` from its
     /// receiver span, through the shared method caches, and record call feedback.
     /// The generated caller then enters the call trampoline with that callable.
-    STUB_JIT_RESOLVE_METHOD = 85 => "jit_resolve_method",
+    STUB_JIT_RESOLVE_METHOD = 84 => "jit_resolve_method",
         Reentrant, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
     /// Generic entry of the JavaScript call ABI: classify any callee through the
     /// call trampoline and complete the call. Also the entry of every
     /// interpreter destination.
-    STUB_JIT_CALL_GENERIC = 86 => "jit_call_generic",
+    STUB_JIT_CALL_GENERIC = 85 => "jit_call_generic",
         Reentrant, JsCall, 4, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Execution;
 
     /// Park the stack-overflow `RangeError` for a call entry that found no room
     /// for its frame, before publishing anything.
-    STUB_JIT_CALL_OVERFLOW = 87 => "jit_call_overflow",
+    STUB_JIT_CALL_OVERFLOW = 86 => "jit_call_overflow",
         Reentrant, ExecutionEntry0, 0, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Execution;
 
@@ -1073,7 +1066,7 @@ runtime_stubs! {
     /// its actual arguments — as the context's pending request. The staging
     /// activation then retires its record and returns `Continue`; its caller
     /// enters the request in its place. Reads only.
-    STUB_JIT_STAGE_TAIL_CALL = 88 => "jit_stage_tail_call",
+    STUB_JIT_STAGE_TAIL_CALL = 87 => "jit_stage_tail_call",
         Reentrant, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
@@ -1081,14 +1074,14 @@ runtime_stubs! {
     /// ordinary array's slab: `(element base, index, value)`. Reached only for a
     /// heap-cell value while marking or when the value is young; marks the slot
     /// dirty and remembers the slab.
-    STUB_ELEMENT_WRITE_BARRIER = 89 => "element_write_barrier",
+    STUB_ELEMENT_WRITE_BARRIER = 88 => "element_write_barrier",
         LeafNoAlloc, MutatingLeafValue3, 3, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
     /// Terminal construction sampling/transfer over the canonical frame roots.
     /// `(jit_ctx, pair_ptr)` copies and returns the sole parked compiled pair;
     /// no allocation, JavaScript, shape preparation or status reconstruction.
-    STUB_JIT_CONSTRUCTOR_TERMINAL = 90 => "jit_constructor_terminal",
+    STUB_JIT_CONSTRUCTOR_TERMINAL = 89 => "jit_constructor_terminal",
         LeafNoAlloc, ContextWords, 1, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Compiled;
 
@@ -1097,46 +1090,46 @@ runtime_stubs! {
     /// actual current safepoint. Success carries undefined; Miss/OOM restore homes
     /// and resume the first original allocation. No source effect or OOM latch is
     /// committed by this speculative reservation boundary.
-    STUB_ALLOC_GROUP_ENSURE = 91 => "alloc_group_ensure",
+    STUB_ALLOC_GROUP_ENSURE = 90 => "alloc_group_ensure",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, false),
         Never, NativePair, Probe;
 
     /// Pure ordering of Number/String primitive operands. Two Strings compare
     /// UTF-16 units; a mixed pair uses canonical StringNumericLiteral conversion.
     /// Success carries -1/0/1 or 2 (unordered NaN). Other types miss before effects.
-    STUB_PRIMITIVE_STRING_ORDER = 92 => "primitive_string_order",
+    STUB_PRIMITIVE_STRING_ORDER = 91 => "primitive_string_order",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Private JS entry for a proved NativeFunction kind. The canonical pending
     /// request and Host Native kernel own actual roots, live policy and completion.
-    STUB_JIT_CALL_NATIVE = 93 => "jit_call_native",
+    STUB_JIT_CALL_NATIVE = 92 => "jit_call_native",
         Reentrant, JsCall, 4, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Execution;
 
     /// Pure actual-new.target family admission: `(heap, new.target, boxed baseFID)`.
     /// Success is a boxed int32 layout offset; unsupported/unprepared owners Miss.
-    STUB_CONSTRUCTOR_RECEIVER_PROBE = 94 => "constructor_receiver_probe",
+    STUB_CONSTRUCTOR_RECEIVER_PROBE = 93 => "constructor_receiver_probe",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Complete source feedback after a generated receiver/ticket is published.
     /// `(jit_ctx, receiver)` is the existing two-word ContextWords physical ABI.
     /// Only Success/Fatal can leave this noalloc committed extent.
-    STUB_CONSTRUCTOR_RECEIVER_COMMIT = 95 => "constructor_receiver_commit",
+    STUB_CONSTRUCTOR_RECEIVER_COMMIT = 94 => "constructor_receiver_commit",
         LeafNoAlloc, ContextWords, 1, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Committed;
 
     /// Allocating BigInt binary operator over two BigInt operands and an
     /// operator code; every other input and every operator failure misses.
-    STUB_BIGINT_BINARY_ALLOC = 96 => "bigint_binary_alloc",
+    STUB_BIGINT_BINARY_ALLOC = 95 => "bigint_binary_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Probe;
 
     /// Leaf §13.10.2 InstanceofOperator with the isolate's realm prototypes.
     /// A target must inherit the immutable default `@@hasInstance` and have
     /// an own object-valued data `prototype`. Opaque prototype links miss.
-    STUB_INSTANCEOF_LEAF = 97 => "instanceof_leaf",
+    STUB_INSTANCEOF_LEAF = 96 => "instanceof_leaf",
         LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
@@ -1144,7 +1137,7 @@ runtime_stubs! {
     /// flat string key's content, read through the name interner the heap owns
     /// (the second argument is ignored). Never allocates; a rope, a lone
     /// surrogate or content no property key ever named misses.
-    STUB_STRING_KEY_ATOM_LEAF = 98 => "string_key_atom_leaf",
+    STUB_STRING_KEY_ATOM_LEAF = 97 => "string_key_atom_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
@@ -1152,83 +1145,83 @@ runtime_stubs! {
     /// object that own data answers along its prototype chain: `(heap, receiver,
     /// key)`, the key carrying its recorded atom. Never allocates; a shaped
     /// receiver, an accessor, an opaque object or an unrecorded key misses.
-    STUB_KEYED_NAMED_LOAD_LEAF = 99 => "keyed_named_load_leaf",
+    STUB_KEYED_NAMED_LOAD_LEAF = 98 => "keyed_named_load_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Allocating dense-array `Array.prototype.push`: the entry a guarded push
     /// site calls when the in-place leaf found the dense storage full, so the
     /// growth publishes a precise safepoint.
-    STUB_ARRAY_PUSH_ALLOC = 100 => "array_push_alloc",
+    STUB_ARRAY_PUSH_ALLOC = 99 => "array_push_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, true),
         Never, NativePair, Probe;
 
     /// Leaf `Math.sin`.
-    STUB_MATH_SIN_LEAF = 101 => "math_sin_leaf",
+    STUB_MATH_SIN_LEAF = 100 => "math_sin_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.cos`.
-    STUB_MATH_COS_LEAF = 102 => "math_cos_leaf",
+    STUB_MATH_COS_LEAF = 101 => "math_cos_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.tan`.
-    STUB_MATH_TAN_LEAF = 103 => "math_tan_leaf",
+    STUB_MATH_TAN_LEAF = 102 => "math_tan_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.atan`.
-    STUB_MATH_ATAN_LEAF = 104 => "math_atan_leaf",
+    STUB_MATH_ATAN_LEAF = 103 => "math_atan_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.exp`.
-    STUB_MATH_EXP_LEAF = 105 => "math_exp_leaf",
+    STUB_MATH_EXP_LEAF = 104 => "math_exp_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.log`.
-    STUB_MATH_LOG_LEAF = 106 => "math_log_leaf",
+    STUB_MATH_LOG_LEAF = 105 => "math_log_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.ceil`.
-    STUB_MATH_CEIL_LEAF = 107 => "math_ceil_leaf",
+    STUB_MATH_CEIL_LEAF = 106 => "math_ceil_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.round`.
-    STUB_MATH_ROUND_LEAF = 108 => "math_round_leaf",
+    STUB_MATH_ROUND_LEAF = 107 => "math_round_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.trunc`.
-    STUB_MATH_TRUNC_LEAF = 109 => "math_trunc_leaf",
+    STUB_MATH_TRUNC_LEAF = 108 => "math_trunc_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.atan2` over exactly two arguments.
-    STUB_MATH_ATAN2_LEAF = 110 => "math_atan2_leaf",
+    STUB_MATH_ATAN2_LEAF = 109 => "math_atan2_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Math.pow` over exactly two arguments.
-    STUB_MATH_POW_LEAF = 111 => "math_pow_leaf",
+    STUB_MATH_POW_LEAF = 110 => "math_pow_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Widen one defining shape's field-value word: `(heap_mut, owner_offset,
     /// boxed_rhs)`. The owner is a rooted, non-moving defining shape. Only scalar
     /// metadata is changed, so no traced pointer store or barrier is required.
-    STUB_FIELD_TYPE_OBSERVE = 112 => "field_type_observe",
+    STUB_FIELD_TYPE_OBSERVE = 111 => "field_type_observe",
         LeafNoAlloc, MutatingLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
     /// An object left a watched shape: `(heap_mut, shape_header_address,
     /// unused)` clears the shape's stable byte and fires its stability
     /// subscribers. Only scalar metadata and code flags change.
-    STUB_SHAPE_LEFT = 113 => "shape_left",
+    STUB_SHAPE_LEFT = 112 => "shape_left",
         LeafNoAlloc, MutatingLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
@@ -1236,24 +1229,24 @@ runtime_stubs! {
     /// argument)`, whose identity generated code proved: the method's complete
     /// semantics without a native call frame. The `lastIndex` coercion may run
     /// JavaScript; once entered it completes or returns a pure exception value.
-    STUB_JIT_REGEXP_EXEC = 114 => "jit_regexp_exec",
+    STUB_JIT_REGEXP_EXEC = 113 => "jit_regexp_exec",
         Reentrant, CommittedValue2, 2, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
     /// `%RegExp.prototype.test%` counterpart of [`STUB_JIT_REGEXP_EXEC`].
-    STUB_JIT_REGEXP_TEST = 115 => "jit_regexp_test",
+    STUB_JIT_REGEXP_TEST = 114 => "jit_regexp_test",
         Reentrant, CommittedValue2, 2, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
     /// A store wrote a watched context slot: `(heap_mut, watch_word, slot)`
     /// fires the slot's subscribers and marks it volatile. Only code flags and
     /// watch metadata change.
-    STUB_CONTEXT_SLOT_WRITTEN = 116 => "context_slot_written",
+    STUB_CONTEXT_SLOT_WRITTEN = 115 => "context_slot_written",
         LeafNoAlloc, MutatingLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
     /// Pure unboxed `Math` method arithmetic for typed numeric machine code.
-    STUB_MATH_F64_LEAF = 117 => "math_f64_leaf",
+    STUB_MATH_F64_LEAF = 116 => "math_f64_leaf",
         LeafNoAlloc, Float64MathLeaf3, 3, RuntimeStubEffects::none(),
         Never, Float64, None;
 
@@ -1263,49 +1256,49 @@ runtime_stubs! {
     /// without a native call frame. Coercions and a non-pristine RegExp argument
     /// may run JavaScript; once entered it completes or returns a pure
     /// exception value.
-    STUB_JIT_STRING_METHOD = 118 => "jit_string_method",
+    STUB_JIT_STRING_METHOD = 117 => "jit_string_method",
         Reentrant, ContextWords, 4, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
     /// Leaf `Number.isNaN`: no coercion, every argument answers.
-    STUB_NUMBER_IS_NAN_LEAF = 119 => "number_is_nan_leaf",
+    STUB_NUMBER_IS_NAN_LEAF = 118 => "number_is_nan_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Number.isFinite`: no coercion, every argument answers.
-    STUB_NUMBER_IS_FINITE_LEAF = 120 => "number_is_finite_leaf",
+    STUB_NUMBER_IS_FINITE_LEAF = 119 => "number_is_finite_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Number.isInteger`: no coercion, every argument answers.
-    STUB_NUMBER_IS_INTEGER_LEAF = 121 => "number_is_integer_leaf",
+    STUB_NUMBER_IS_INTEGER_LEAF = 120 => "number_is_integer_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Number.isSafeInteger`: no coercion, every argument answers.
-    STUB_NUMBER_IS_SAFE_INTEGER_LEAF = 122 => "number_is_safe_integer_leaf",
+    STUB_NUMBER_IS_SAFE_INTEGER_LEAF = 121 => "number_is_safe_integer_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Array.isArray`; a Proxy misses.
-    STUB_ARRAY_IS_ARRAY_LEAF = 123 => "array_is_array_leaf",
+    STUB_ARRAY_IS_ARRAY_LEAF = 122 => "array_is_array_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Object.getPrototypeOf` of an ordinary object; anything else misses.
-    STUB_OBJECT_GET_PROTOTYPE_OF_LEAF = 124 => "object_get_prototype_of_leaf",
+    STUB_OBJECT_GET_PROTOTYPE_OF_LEAF = 123 => "object_get_prototype_of_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Number(value)` call of a non-string primitive; anything else misses.
-    STUB_NUMBER_CALL_LEAF = 125 => "number_call_leaf",
+    STUB_NUMBER_CALL_LEAF = 124 => "number_call_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Allocating rest parameter: an Array of the current frame's actual
     /// arguments from the int32 formal count on. A malformed count misses before
     /// allocation; heap refusal is reported through the status pair.
-    STUB_REST_ARRAY_ALLOC = 126 => "rest_array_alloc",
+    STUB_REST_ARRAY_ALLOC = 125 => "rest_array_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, false),
         Never, NativePair, Probe;
 
@@ -1315,20 +1308,20 @@ runtime_stubs! {
     /// a `%Function.prototype.call%` method calls). It neither
     /// allocates nor runs JavaScript, and always reports success; it is entered
     /// through the ordinary runtime transition.
-    STUB_JIT_RECORD_CALL_TARGET = 127 => "jit_record_call_target",
+    STUB_JIT_RECORD_CALL_TARGET = 126 => "jit_record_call_target",
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, StatusWord, None;
 
     /// Allocation of an object whose `[[Prototype]]` is `null` (an object
     /// literal opening with `__proto__: null`) from an empty boxed-value span.
     /// The native frame publishes roots; success returns the object.
-    STUB_JIT_NEW_NULL_PROTOTYPE_OBJECT = 128 => "jit_new_null_prototype_object",
+    STUB_JIT_NEW_NULL_PROTOTYPE_OBJECT = 127 => "jit_new_null_prototype_object",
         Alloc, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Committed;
 
     /// Allocating `ToString` of a Number: its cached decimal string, converted
     /// and cached on a miss.
-    STUB_NUMBER_TO_STRING_ALLOC = 129 => "number_to_string_alloc",
+    STUB_NUMBER_TO_STRING_ALLOC = 128 => "number_to_string_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Probe;
 
@@ -1337,157 +1330,157 @@ runtime_stubs! {
     /// `(vm_thread, receiver, subject)`. Success carries the method's result
     /// (the match array carved from the ready nursery buffer, or `null`); a miss
     /// precedes every effect and leaves the call to [`STUB_JIT_REGEXP_EXEC`].
-    STUB_REGEXP_EXEC_LEAF = 130 => "regexp_exec_leaf",
+    STUB_REGEXP_EXEC_LEAF = 129 => "regexp_exec_leaf",
         LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
     /// `%RegExp.prototype.test%` counterpart of [`STUB_REGEXP_EXEC_LEAF`]: the
     /// receiver's protocol must be the built-in one, since `test` reads `exec`.
-    STUB_REGEXP_TEST_LEAF = 131 => "regexp_test_leaf",
+    STUB_REGEXP_TEST_LEAF = 130 => "regexp_test_leaf",
         LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
     /// The RegExp of the regex literal at constant-pool index `value0` of the
     /// chunk owning function `value1`: `(jit_ctx, constant, function) -> value`,
     /// the miss of a generated literal birth.
-    STUB_JIT_REGEXP_LITERAL = 132 => "jit_regexp_literal",
+    STUB_JIT_REGEXP_LITERAL = 131 => "jit_regexp_literal",
         Alloc, CommittedValue2, 2, RuntimeStubEffects::allocating(true, true),
         Status, NativePair, Committed;
 
     /// Leaf `Object.is`: §7.2.11 SameValue, every argument pair answers.
-    STUB_OBJECT_IS_LEAF = 133 => "object_is_leaf",
+    STUB_OBJECT_IS_LEAF = 132 => "object_is_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `String.prototype.charAt` at an int32 index: a one-unit Latin-1 or
     /// empty result is the heap's shared string; any other unit misses.
-    STUB_STRING_CHAR_AT_LEAF = 134 => "string_char_at_leaf",
+    STUB_STRING_CHAR_AT_LEAF = 133 => "string_char_at_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `String.fromCharCode` of one int32 code whose unit is Latin-1: the
     /// heap's shared one-unit string; any other code misses.
-    STUB_STRING_FROM_CHAR_CODE_LEAF = 135 => "string_from_char_code_leaf",
+    STUB_STRING_FROM_CHAR_CODE_LEAF = 134 => "string_from_char_code_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Array.prototype.indexOf` of one value over a hole-free plain dense
     /// array; anything else misses.
-    STUB_ARRAY_INDEX_OF_LEAF = 136 => "array_index_of_leaf",
+    STUB_ARRAY_INDEX_OF_LEAF = 135 => "array_index_of_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Array.prototype.includes` of one value over a hole-free plain dense
     /// array; anything else misses.
-    STUB_ARRAY_INCLUDES_LEAF = 137 => "array_includes_leaf",
+    STUB_ARRAY_INCLUDES_LEAF = 136 => "array_includes_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Leaf `Object.prototype.hasOwnProperty` of a flat string key on an object
     /// whose own lookup is its named slots; anything else misses.
-    STUB_OBJECT_HAS_OWN_PROPERTY_LEAF = 138 => "object_has_own_property_leaf",
+    STUB_OBJECT_HAS_OWN_PROPERTY_LEAF = 137 => "object_has_own_property_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Allocating `String.prototype.slice` of a primitive string with Int32 or
     /// absent bounds: `(receiver, start, end)`.
-    STUB_STRING_SLICE_ALLOC = 139 => "string_slice_alloc",
+    STUB_STRING_SLICE_ALLOC = 138 => "string_slice_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Probe;
 
     /// Allocating `String.prototype.substring` of a primitive string with Int32
     /// or absent bounds: `(receiver, start, end)`.
-    STUB_STRING_SUBSTRING_ALLOC = 140 => "string_substring_alloc",
+    STUB_STRING_SUBSTRING_ALLOC = 139 => "string_substring_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Probe;
 
     /// The canonical Array splice with an unused result, from `[receiver, args…]`.
     /// Dense/default-species hits omit the unobservable removed array; all other
     /// receivers finish the complete native call once, preserving its effects.
-    STUB_JIT_ARRAY_SPLICE_DISCARD = 141 => "jit_array_splice_discard",
+    STUB_JIT_ARRAY_SPLICE_DISCARD = 140 => "jit_array_splice_discard",
         Reentrant, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, NativePair, Committed;
 
     /// In-range integral code-unit or code-point read from a primitive string.
     /// A rope may allocate its sequential storage before the read.
-    STUB_STRING_CODE_AT_ALLOC = 142 => "string_code_at_alloc",
+    STUB_STRING_CODE_AT_ALLOC = 141 => "string_code_at_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Probe;
 
     /// Two to four Latin-1 code units packed into the low bytes of an Int32.
-    STUB_STRING_LATIN1_PACKET_ALLOC = 143 => "string_latin1_packet_alloc",
+    STUB_STRING_LATIN1_PACKET_ALLOC = 142 => "string_latin1_packet_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Probe;
 
     /// Concatenate an ordinary String and an already validated span of
     /// own packed Int32 Array elements converted by FromCharCode.
-    STUB_STRING_ARRAY_SPAN_ALLOC = 144 => "string_array_span_alloc",
+    STUB_STRING_ARRAY_SPAN_ALLOC = 143 => "string_array_span_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Probe;
 
     /// Complete a proved dense Array push from [receiver, arguments…].
-    STUB_JIT_ARRAY_PUSH_MANY = 145 => "jit_array_push_many",
+    STUB_JIT_ARRAY_PUSH_MANY = 144 => "jit_array_push_many",
         Alloc, ReentrantValueSpan, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::allocating(true, false),
         Status, NativePair, Committed;
 
     /// Execute the original exec and return the Int32 sum of all participating
     /// captures' UTF-16 lengths, with zero for no match. No result cell exists.
     /// Unproved operands or an overflowing sum exit before JS-visible effects.
-    STUB_REGEXP_CAPTURE_LENGTH_SUM = 146 => "regexp_capture_length_sum",
+    STUB_REGEXP_CAPTURE_LENGTH_SUM = 145 => "regexp_capture_length_sum",
         LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
     /// The same projection on a primitive subject requiring flattening.
     /// Both operands and the call state survive a collecting flatten.
-    STUB_REGEXP_CAPTURE_LENGTH_SUM_ALLOC = 147 => "regexp_capture_length_sum_alloc",
+    STUB_REGEXP_CAPTURE_LENGTH_SUM_ALLOC = 146 => "regexp_capture_length_sum_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, true),
         Status, NativePair, Probe;
 
     /// Return the UTF-16 length of a pristine RegExp replacement with an
     /// empty string, without making the replacement string.
-    STUB_REGEXP_DELETE_LENGTH = 148 => "regexp_delete_length",
+    STUB_REGEXP_DELETE_LENGTH = 147 => "regexp_delete_length",
         LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
     /// The same deletion-length projection after rooting and flattening an
     /// indirect subject.
-    STUB_REGEXP_DELETE_LENGTH_ALLOC = 149 => "regexp_delete_length_alloc",
+    STUB_REGEXP_DELETE_LENGTH_ALLOC = 148 => "regexp_delete_length_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(true, true),
         Status, NativePair, Probe;
 
     /// Append a bounded immutable string span to an ordinary dense Array.
     /// The operands are the Array, string, and one boxed Int32 with the
     /// zero-based start above the low bits containing the count.
-    STUB_ARRAY_APPEND_CODE_UNITS = 150 => "array_append_code_units",
+    STUB_ARRAY_APPEND_CODE_UNITS = 149 => "array_append_code_units",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, true),
         Never, NativePair, Probe;
 
     /// Complete a string-keyed dictionary store with existing storage and a
     /// recorded key atom. A refused prototype or capacity proof is pre-effect.
-    STUB_DICTIONARY_STRING_STORE_LEAF = 151 => "dictionary_string_store_leaf",
+    STUB_DICTIONARY_STRING_STORE_LEAF = 150 => "dictionary_string_store_leaf",
         LeafNoAlloc, MutatingLeafValue3, 3, RuntimeStubEffects::leaf(false, true),
         Never, NativePair, Probe;
 
     /// Numeric operands of the original two-argument Math.imul.
-    STUB_MATH_IMUL_LEAF = 152 => "math_imul_leaf",
+    STUB_MATH_IMUL_LEAF = 151 => "math_imul_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Classify an operand by its ECMAScript typeof kind, including host cells.
-    STUB_TYPEOF_KIND_LEAF = 153 => "typeof_kind_leaf",
+    STUB_TYPEOF_KIND_LEAF = 152 => "typeof_kind_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
     /// Probe an Array index or a string key on an ordinary property chain.
-    STUB_HAS_PROPERTY_LEAF = 154 => "has_property_leaf",
+    STUB_HAS_PROPERTY_LEAF = 153 => "has_property_leaf",
         LeafNoAlloc, IsolateLeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
     /// Append a proven Array iterator's dense elements to an internal Array.
-    STUB_SPREAD_DENSE_ALLOC = 155 => "spread_dense_alloc",
+    STUB_SPREAD_DENSE_ALLOC = 154 => "spread_dense_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, true),
         Never, NativePair, Probe;
     /// Read one present own Array element, across packed and tagged storage.
-    STUB_ITERATOR_DENSE_VALUE_LEAF = 156 => "iterator_dense_value_leaf",
+    STUB_ITERATOR_DENSE_VALUE_LEAF = 155 => "iterator_dense_value_leaf",
         LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
         Never, NativePair, Probe;
 
@@ -1741,7 +1734,6 @@ mod tests {
                 STUB_JIT_CONSTRUCT_OP,
                 STUB_JIT_STRUCTURAL_OP,
                 STUB_JIT_CLASS_OP,
-                STUB_JIT_STATIC_CALL_OP,
                 STUB_JIT_CLASS_VALUE_OP,
                 STUB_JIT_MODULE_OP,
             ],

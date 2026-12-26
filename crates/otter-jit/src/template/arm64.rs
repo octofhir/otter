@@ -72,7 +72,6 @@ mod protocol;
 mod scalar;
 pub(crate) mod shared_property;
 mod spread_call;
-mod static_call;
 mod structural;
 mod super_access;
 mod transitions;
@@ -2047,25 +2046,6 @@ pub(crate) fn emit_operation<'a>(
                 alloc_roots.packet(call_safepoint),
                 exits,
             )?;
-        }
-        TemplateOp::StaticCallOp {
-            opcode,
-            packed_head,
-            method,
-            packed_args,
-        } => {
-            static_call::emit_static_call_op(
-                ops,
-                relocations,
-                transitions,
-                opcode,
-                packed_head,
-                method,
-                packed_args,
-                bail,
-                threw,
-                fatal,
-            );
         }
         TemplateOp::SpreadCallOp {
             opcode,

@@ -543,17 +543,6 @@ pub(crate) enum TemplateOp {
         proof: otter_vm::JitIntrinsicCallProof,
         form: IntrinsicCallForm,
     },
-    /// Complete one static intrinsic-call opcode (`ArrayBufferCall`,
-    /// `SharedArrayBufferCall`, `BigIntCall`, `DataViewCall`) through the shared
-    /// reentrant static-call transition. `packed_head` is `dst | argc<<16`,
-    /// `method` the method-id constant, and `packed_args` the argument
-    /// registers.
-    StaticCallOp {
-        opcode: u8,
-        packed_head: u64,
-        method: u64,
-        packed_args: u64,
-    },
     /// Complete spread calls/constructions through the shared synchronous VM
     /// transition.
     SpreadCallOp {
@@ -1432,28 +1421,6 @@ impl TemplatePlan {
                         arg0: u64::from(operands.first),
                         arg1: u64::from(operands.second),
                         arg2: u64::from(operands.third),
-                    }
-                }
-                Op::ArrayBufferCall
-                | Op::SharedArrayBufferCall
-                | Op::BigIntCall
-                | Op::DataViewCall => {
-                    let operands = lowered.static_call_operands()?;
-                    let arguments = lowering.register_tail(operands.arguments)?;
-                    if arguments.len() > PACKED_REGISTER_LANES {
-                        osr_only = true;
-                        instructions.push(TemplateInstr {
-                            pc,
-                            byte_pc: lowered.byte_pc,
-                            op: TemplateOp::UnsupportedBail,
-                        });
-                        continue;
-                    }
-                    TemplateOp::StaticCallOp {
-                        opcode: lowered.op as u8,
-                        packed_head: u64::from(operands.dst) | ((arguments.len() as u64) << 16),
-                        method: u64::from(operands.method),
-                        packed_args: pack_register_lanes(arguments),
                     }
                 }
                 Op::NewError => {

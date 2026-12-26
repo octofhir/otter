@@ -1,7 +1,4 @@
-//! `BigInt.<static>` dispatcher — `BigInt(value)` constructor +
-//! `BigInt.asIntN` / `BigInt.asUintN` static helpers. Routed
-//! through [`crate::otter_bytecode::Op::BigIntCall`] by the
-//! compiler.
+//! Native BigInt conversion and fixed-width integer operations.
 //!
 //! # Contents
 //! - [`call`] — single entry point used by the dispatch loop.

@@ -17,7 +17,7 @@
 //!   atomic flags. The collector installs fillers after all reclamation
 //!   hooks on the page have seen the original headers.
 //! - No reclamation hook runs during a walk: a dead cell with a drop,
-//!   finalize or host-release hook is recorded with its tag, and the
+//!   finalize or host-release hook is recorded by offset, and the
 //!   collecting thread reclaims it before listing any of the page's free
 //!   ranges, so every recorded payload is intact when its hook runs.
 //! - A page without live bytes is walked only to record hooks; the cycle's
@@ -85,8 +85,8 @@ pub(super) struct SweptPage {
     pub(super) dead: bool,
     /// Dead runs to cap after cleanup, page-absolute cage offset and length.
     pub(super) free_ranges: Vec<(u32, usize)>,
-    /// Dead cells with a reclamation hook: header offset and type tag.
-    pub(super) reclaim: Vec<(u32, u8)>,
+    /// Dead cells with a reclamation hook: the original header retains its tag.
+    pub(super) reclaim: Vec<crate::compressed::RawGc>,
 }
 
 /// The old pages one cycle sweeps.
@@ -211,7 +211,9 @@ fn sweep_page(
                 totals.reclaimed += size;
                 if trace_table.needs_cleanup(tag) {
                     h.set_swept();
-                    swept.reclaim.push((base + cell.offset as u32, tag));
+                    swept
+                        .reclaim
+                        .push(crate::compressed::RawGc(base + cell.offset as u32));
                 }
             }
         }
@@ -242,7 +244,9 @@ fn sweep_page(
             // the payload owns. Fillers own nothing.
             if tag != FREE_TAG && !already_swept {
                 if trace_table.needs_cleanup(tag) {
-                    swept.reclaim.push((base + cell.offset as u32, tag));
+                    swept
+                        .reclaim
+                        .push(crate::compressed::RawGc(base + cell.offset as u32));
                 }
                 h.set_swept();
                 totals.reclaimed += size;

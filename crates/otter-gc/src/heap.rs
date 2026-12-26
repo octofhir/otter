@@ -704,29 +704,13 @@ impl Drop for GcHeap {
         // returns cage memory, but Rust payloads may own external resources
         // (host data, strings, buffers, reservation tokens) that must be
         // finalized and dropped before those pages disappear.
-        // SAFETY: both sources below provide exclusively owned headers.
-        // The host reference table drops as a whole with the heap.
-        let dispose = |header: *mut crate::header::GcHeader| unsafe {
-            let tag = (*header).type_tag();
-            if !self.trace_table.needs_cleanup(tag)
-                || tag == crate::header::FREE_TAG
-                || (*header).is_swept()
-                || (*header).is_forwarded()
-            {
-                return;
-            }
-            if let Some(finalize) = self.trace_table.get_finalize(tag) {
-                finalize(header);
-            }
-            if let Some(drop_fn) = self.trace_table.get_drop(tag) {
-                drop_fn(header);
-            }
-            (*header).set_swept();
-        };
         let dispose_page = |page: &crate::page::Page| {
             // SAFETY: all allocation buffers are retired and sweeps complete.
-            for cell in unsafe { page.cells() } {
-                dispose(cell.as_ptr());
+            unsafe {
+                for cell in page.cells() {
+                    self.trace_table
+                        .dispose(RawGc(page.cage_offset() + cell.offset as u32));
+                }
             }
         };
 
@@ -738,7 +722,8 @@ impl Drop for GcHeap {
             // Adopted pages have no free ranges or open tails before sweep.
             // Their headers therefore stay put even across minor collections.
             for body in &index.bodies {
-                dispose(body.as_header_ptr());
+                // SAFETY: the index pins each unique restored body until disposal.
+                unsafe { self.trace_table.dispose(*body) };
             }
             old = &old[index.pages..];
         }

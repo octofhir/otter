@@ -372,12 +372,9 @@ impl GcHeap {
         for page in self.new_space.from_pages() {
             // SAFETY: STW pause with the nursery buffer published; every
             // from-space cell is initialized, with a registered type.
-            unsafe {
-                page.cells().for_each(|cell| {
-                    if cell.header.type_tag() != crate::header::FREE_TAG {
-                        trace_table.edges(cell.as_ptr(), |edge| marking.shade_target(edge));
-                    }
-                });
+            for mut cell in unsafe { trace_table.live_cells(page) } {
+                // SAFETY: strong edges belong to the stopped heap.
+                cell.edges(|edge| unsafe { marking.shade_target(edge) });
             }
         }
     }
@@ -612,14 +609,10 @@ impl GcHeap {
                         // `drop_in_place` would double-free any buffer
                         // the payload owns (e.g. a string `Vec<u16>`).
                         if !cell.header.is_swept() {
-                            let tag_u8 = cell.header.type_tag();
-                            if let Some(finalize_fn) = self.trace_table.get_finalize(tag_u8) {
-                                finalize_fn(cell.as_ptr());
-                            }
-                            if let Some(drop_fn) = self.trace_table.get_drop(tag_u8) {
-                                drop_fn(cell.as_ptr());
-                            }
-                            cell.header.set_swept();
+                            self.trace_table.reclaim(
+                                crate::compressed::RawGc(page.cage_offset() + cell.offset as u32),
+                                &mut self.host_refs,
+                            );
                             totals.reclaimed += size;
                         }
                     } else {

@@ -66,16 +66,10 @@ impl GcHeap {
                             promoted = true;
                             return;
                         }
-                        let tag = cell.header.type_tag();
-                        if let Some(release) = trace_table.get_host_release(tag) {
-                            release(cell.as_ptr(), host_refs);
-                        }
-                        if let Some(finalize) = trace_table.get_finalize(tag) {
-                            finalize(cell.as_ptr());
-                        }
-                        if let Some(drop_fn) = trace_table.get_drop(tag) {
-                            drop_fn(cell.as_ptr());
-                        }
+                        trace_table.reclaim(
+                            crate::compressed::RawGc(page.cage_offset() + cell.offset as u32),
+                            host_refs,
+                        );
                     });
                 }
                 promoted

@@ -51,7 +51,6 @@ use std::fmt::Write as _;
 #[cfg(test)]
 use crate::compressed::RawGc;
 use crate::compressed::{cage_base_addr, cage_size};
-use crate::header::FREE_TAG;
 use crate::heap::GcHeap;
 
 /// One type tag's contribution to the audit.
@@ -164,33 +163,22 @@ fn under_a_deeper_stack<R>(f: impl FnOnce() -> R) -> R {
     result
 }
 
-/// Collect the out-of-cage slot addresses one trace of `header` yields,
-/// in trace order.
-///
-/// # Safety
-/// `header` must name a live body whose tag is `trace`'s registration.
-unsafe fn out_of_cage_slots(
-    header: *mut crate::header::GcHeader,
-    trace: crate::trace::TraceFn,
+/// Collect the out-of-cage slots yielded in trace order.
+fn out_of_cage_slots(
+    cell: &mut crate::trace::TraceCell<'_>,
     cage_lo: usize,
     cage_hi: usize,
     out: &mut Vec<usize>,
     slots_seen: &mut u64,
 ) {
     out.clear();
-    // SAFETY: delegated to the caller's contract.
-    unsafe {
-        trace(
-            header,
-            &mut crate::trace::body_tracer(&mut |slot| {
-                *slots_seen += 1;
-                let addr = slot.address();
-                if addr < cage_lo || addr >= cage_hi {
-                    out.push(addr);
-                }
-            }),
-        );
-    }
+    cell.trace(&mut crate::trace::body_tracer(&mut |slot| {
+        *slots_seen += 1;
+        let addr = slot.address();
+        if addr < cage_lo || addr >= cage_hi {
+            out.push(addr);
+        }
+    }));
 }
 
 impl GcHeap {
@@ -212,10 +200,7 @@ impl GcHeap {
         let cage_lo = cage_base_addr();
         let cage_hi = cage_lo + cage_size();
 
-        // The trace table is read-only for the duration; taking it out of
-        // `self` by raw pointer lets the walk below hold `&mut` access to
-        // page memory without borrowing the heap twice.
-        let table: *const crate::trace::TraceTable = self.trace_table();
+        let table = self.trace_table();
 
         // Reused across objects so the audit does not allocate per body.
         let mut shallow: Vec<usize> = Vec::new();
@@ -226,60 +211,44 @@ impl GcHeap {
                 // SAFETY: every header up to `bump_cursor` was written by
                 // the matching `bump_alloc`, and the single-mutator
                 // contract means nothing is advancing it now.
-                unsafe {
-                    page.cells().for_each(|cell| {
-                        let tag = cell.header.type_tag();
-                        if tag == FREE_TAG || cell.header.is_swept() || cell.header.is_forwarded() {
-                            return;
-                        }
-                        let Some(trace) = (*table).get(tag) else {
-                            return;
-                        };
-                        objects[tag as usize] += 1;
-                        audit.objects_audited += 1;
+                unsafe { table.live_cells(page) }.for_each(|mut cell| {
+                    let tag = cell.header().type_tag();
+                    objects[tag as usize] += 1;
+                    audit.objects_audited += 1;
 
-                        out_of_cage_slots(
-                            cell.as_ptr(),
-                            trace,
-                            cage_lo,
-                            cage_hi,
-                            &mut shallow,
-                            &mut audit.slots_audited,
-                        );
-                        if shallow.is_empty() {
-                            return;
-                        }
-                        // Some of those addresses may be stack temporaries a
-                        // tracer forwards a tagged word through. Re-trace one
-                        // frame deeper: a temporary moves, a buffer does not.
-                        let mut ignored = 0u64;
-                        under_a_deeper_stack(|| {
-                            out_of_cage_slots(
-                                cell.as_ptr(),
-                                trace,
-                                cage_lo,
-                                cage_hi,
-                                &mut deep,
-                                &mut ignored,
-                            );
-                        });
-
-                        let mut escaped_here = 0u64;
-                        for (index, addr) in shallow.iter().enumerate() {
-                            match deep.get(index) {
-                                Some(again) if again == addr => escaped_here += 1,
-                                // Moved with the stack, or the second trace
-                                // yielded a different shape: not owned memory.
-                                _ => audit.forwarded_slots += 1,
-                            }
-                        }
-                        if escaped_here != 0 {
-                            escaping_objects[tag as usize] += 1;
-                            escaping_slots[tag as usize] += escaped_here;
-                            audit.escaping_slots += escaped_here;
-                        }
+                    out_of_cage_slots(
+                        &mut cell,
+                        cage_lo,
+                        cage_hi,
+                        &mut shallow,
+                        &mut audit.slots_audited,
+                    );
+                    if shallow.is_empty() {
+                        return;
+                    }
+                    // Some of those addresses may be stack temporaries a
+                    // tracer forwards a tagged word through. Re-trace one
+                    // frame deeper: a temporary moves, a buffer does not.
+                    let mut ignored = 0u64;
+                    under_a_deeper_stack(|| {
+                        out_of_cage_slots(&mut cell, cage_lo, cage_hi, &mut deep, &mut ignored);
                     });
-                }
+
+                    let mut escaped_here = 0u64;
+                    for (index, addr) in shallow.iter().enumerate() {
+                        match deep.get(index) {
+                            Some(again) if again == addr => escaped_here += 1,
+                            // Moved with the stack, or the second trace
+                            // yielded a different shape: not owned memory.
+                            _ => audit.forwarded_slots += 1,
+                        }
+                    }
+                    if escaped_here != 0 {
+                        escaping_objects[tag as usize] += 1;
+                        escaping_slots[tag as usize] += escaped_here;
+                        audit.escaping_slots += escaped_here;
+                    }
+                });
             }
         }
 

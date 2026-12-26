@@ -38,8 +38,10 @@
 //! - GC architecture plan §2.3 (TraceTable row), §6.1 (unsafe
 //!   boundary).
 
+mod cell;
 use crate::compressed::RawGc;
 use crate::header::GcHeader;
+pub(crate) use cell::TraceCell;
 use std::any::TypeId;
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -627,7 +629,7 @@ impl TraceTable {
     /// Host references drop with the table. Only these hooks run per body
     /// when disposing of the entire heap.
     pub(crate) fn needs_disposal(&self, tag: u8) -> bool {
-        self.get_drop(tag).is_some() || self.get_finalize(tag).is_some()
+        self.owns_outside_storage(tag) || self.has_finalizer(tag)
     }
 
     /// What a cell of `tag` keeps in its first body word;
@@ -696,24 +698,8 @@ impl TraceTable {
         self.drop_table[tag as usize].is_some()
     }
 
-    /// Look up the drop function for a given type tag.
-    #[inline]
-    pub fn get_drop(&self, tag: u8) -> Option<unsafe fn(*mut GcHeader)> {
-        self.drop_table[tag as usize]
-    }
-
-    /// Look up the finalize function for a given type tag.
-    /// `None` when the tag has no [`SafeFinalize`] registration.
-    #[inline]
-    pub fn get_finalize(&self, tag: u8) -> Option<unsafe fn(*mut GcHeader)> {
-        self.finalize_table[tag as usize]
-    }
-
-    /// Look up the host-ref release function for a given type tag.
-    /// `None` when the tag has no [`ReleaseHostRefs`] registration.
-    #[inline]
-    pub fn get_host_release(&self, tag: u8) -> Option<HostReleaseFn> {
-        self.host_release_table[tag as usize]
+    pub(crate) fn has_finalizer(&self, tag: u8) -> bool {
+        self.finalize_table[tag as usize].is_some()
     }
 
     /// Register the host-ref release wrapper for a type that opts into

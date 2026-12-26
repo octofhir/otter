@@ -525,8 +525,8 @@ impl GcHeader {
         (flags & MARK_COLOR_MASK != 0, flags & FLAG_SWEPT != 0)
     }
 
-    /// True iff the sweeper has already finalized + dropped this dead
-    /// object. Guards against a second `drop_in_place` on a later
+    /// True once reclamation has been claimed, including hooks pending
+    /// on the mutator. Guards against a second `drop_in_place` on a later
     /// sweep (see [`FLAG_SWEPT`]).
     #[inline]
     pub fn is_swept(&self) -> bool {
@@ -540,7 +540,7 @@ impl GcHeader {
         self.flags.load(Ordering::Relaxed) & FLAG_SWEPT != 0
     }
 
-    /// Record that the sweeper has finalized + dropped this object.
+    /// Claim this object before invoking its reclamation hooks.
     #[inline]
     pub fn set_swept(&self) {
         self.flags.fetch_or(FLAG_SWEPT, Ordering::Release);

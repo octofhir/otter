@@ -14,7 +14,6 @@
 
 use super::GcHeap;
 use crate::compressed::Gc;
-use crate::header::GcHeader;
 use crate::trace::SafeTraceable;
 #[path = "verification_index.rs"]
 mod verification_index;
@@ -112,7 +111,6 @@ impl GcHeap {
                 .iter()
                 .chain(self.large_space.pages().iter())
         };
-        let live = |h: &GcHeader| h.type_tag() != crate::header::FREE_TAG && !h.is_swept_settled();
         let mut headers = verification_index::Headers::default();
         let mut covered = verification_index::SlotCoverage::default();
         // Holder of each referenced cell, to name a reported cell's owner.
@@ -127,90 +125,76 @@ impl GcHeap {
             .chain(young_pages.map(|page| (page, true)))
         {
             // SAFETY: STW pause; every non-filler cell is a registered body.
-            unsafe {
-                page.cells().for_each(|cell| {
-                    if !live(cell.header) {
-                        return;
+            unsafe { trace_table.live_cells(page) }.for_each(|mut cell| {
+                let offset = page.cage_offset() + cell.offset() as u32;
+                headers.insert(offset, (cell.header(), page.header().space));
+                let traced = young || cell.header().is_remembered();
+                cell.trace(&mut crate::trace::body_tracer(&mut |slot| {
+                    if traced {
+                        covered.insert(slot.address());
                     }
-                    headers.insert(
-                        page.cage_offset() + cell.offset as u32,
-                        (cell.header, page.header().space),
-                    );
-                    let traced = young || cell.header.is_remembered();
-                    trace_table.trace(
-                        cell.as_ptr(),
-                        &mut crate::trace::body_tracer(&mut |slot| {
-                            if traced {
-                                covered.insert(slot.address());
-                            }
-                            if slot.load().0 != 0 {
-                                holder
-                                    .insert(slot.load().0, page.cage_offset() + cell.offset as u32);
-                            }
-                        }),
-                    );
-                });
-            }
+                    if slot.load().0 != 0 {
+                        holder.insert(slot.load().0, offset);
+                    }
+                }));
+            });
         }
         let mut reported = 0usize;
         for page in old_pages() {
             // SAFETY: as above.
-            unsafe {
-                page.cells().for_each(|cell| {
-                    if !live(cell.header) {
+            unsafe { trace_table.live_cells(page) }.for_each(|mut cell| {
+                let offset = page.cage_offset() + cell.offset() as u32;
+                // The incoming-owner index is immutable throughout this
+                // walk. Resolve it once per body, including bodies whose
+                // slots are covered by another trace. Still trace every
+                // body: out-of-line storage coverage remains exhaustive.
+                let owner = holder.get(offset);
+                let header = cell.header();
+                cell.trace(&mut crate::trace::body_tracer(&mut |slot| {
+                    let raw = slot.load().0;
+                    // An unreferenced cell is garbage the next full
+                    // collection reclaims. Filter it before probing slot
+                    // coverage or dereferencing a possibly stale child.
+                    let Some(owner) = owner else {
+                        return;
+                    };
+                    if raw == 0 || covered.contains(&(slot.address())) {
                         return;
                     }
-                    let offset = page.cage_offset() + cell.offset as u32;
-                    // The incoming-owner index is immutable throughout this
-                    // walk. Resolve it once per body, including bodies whose
-                    // slots are covered by another trace. Still trace every
-                    // body: out-of-line storage coverage remains exhaustive.
-                    let owner = holder.get(offset);
-                    trace_table.trace(cell.as_ptr(), &mut crate::trace::body_tracer(&mut |slot| {
-                        let raw = slot.load().0;
-                        // An unreferenced cell is garbage the next full
-                        // collection reclaims. Filter it before probing slot
-                        // coverage or dereferencing a possibly stale child.
-                        let Some(owner) = owner else {
-                            return;
-                        };
-                        if raw == 0 || covered.contains(&(slot.address())) {
-                            return;
+                    // A garbage holder may still have stale edges. Only a
+                    // current young cell needs remembered coverage.
+                    let Some(&(child, child_space)) = headers.get(&raw) else {
+                        return;
+                    };
+                    if child.is_young() && reported < 16 {
+                        reported += 1;
+                        let (owner_header, owner_space) = headers[&owner];
+                        eprintln!(
+                            "OTTER_GC_VERIFY: old cell {offset:#x} (tag {:#x}, {} bytes) holds \
+                             young cell {raw:#x} (tag {:#x}) at byte {} that no traced cell \
+                             reaches; referenced by {:#x} (tag {:#x}, young {}, remembered {}); \
+                             spaces {:?}/{:?}/{:?} flags {:#x}/{:#x}",
+                            header.type_tag(),
+                            header.size_bytes(),
+                            child.type_tag(),
+                            slot.address()
+                                .wrapping_sub(std::ptr::from_ref(header).addr()),
+                            owner,
+                            owner_header.type_tag(),
+                            owner_header.is_young(),
+                            owner_header.is_remembered(),
+                            page.header().space,
+                            owner_space,
+                            child_space,
+                            header.diagnostic_flags(),
+                            owner_header.diagnostic_flags(),
+                        );
+                        if std::env::var_os("OTTER_GC_VERIFY_BT").is_some() {
+                            eprintln!("{}", std::backtrace::Backtrace::force_capture());
                         }
-                        // A garbage holder may still have stale edges. Only a
-                        // current young cell needs remembered coverage.
-                        let Some(&(child, child_space)) = headers.get(&raw) else {
-                            return;
-                        };
-                        if child.is_young() && reported < 16 {
-                            reported += 1;
-                            let (owner_header, owner_space) = headers[&owner];
-                            eprintln!(
-                                "OTTER_GC_VERIFY: old cell {offset:#x} (tag {:#x}, {} bytes) holds \
-                                 young cell {raw:#x} (tag {:#x}) at byte {} that no traced cell \
-                                 reaches; referenced by {:#x} (tag {:#x}, young {}, remembered {}); \
-                                 spaces {:?}/{:?}/{:?} flags {:#x}/{:#x}",
-                                cell.header.type_tag(),
-                                cell.header.size_bytes(),
-                                child.type_tag(),
-                                slot.address().wrapping_sub(std::ptr::from_ref(cell.header).addr()),
-                                owner,
-                                owner_header.type_tag(),
-                                owner_header.is_young(),
-                                owner_header.is_remembered(),
-                                page.header().space,
-                                owner_space,
-                                child_space,
-                                cell.header.diagnostic_flags(),
-                                owner_header.diagnostic_flags(),
-                            );
-                            if std::env::var_os("OTTER_GC_VERIFY_BT").is_some() {
-                                eprintln!("{}", std::backtrace::Backtrace::force_capture());
-                            }
-                        }
-                    }));
-                });
-            }
+                    }
+                }));
+            });
         }
         assert_eq!(reported, 0, "GC remembered-set verification failed");
     }
@@ -229,48 +213,43 @@ impl GcHeap {
         for page in pages.clone().chain(self.new_space.from_pages()) {
             // SAFETY: the final scavenge published every surviving nursery
             // header and the stopped marker owns all tenured pages.
-            for cell in unsafe { page.cells() } {
-                if cell.header.type_tag() != crate::header::FREE_TAG
-                    && !cell.header.is_swept_settled()
-                {
-                    headers.insert(
-                        page.cage_offset() + cell.offset as u32,
-                        (cell.header, page.header().space),
-                    );
-                }
+            for cell in unsafe { trace_table.live_cells(page) } {
+                headers.insert(
+                    page.cage_offset() + cell.offset() as u32,
+                    (cell.header(), page.header().space),
+                );
             }
         }
         for page in pages {
             // SAFETY: STW pause; every non-filler cell is a registered body.
-            unsafe {
-                page.cells().for_each(|cell| {
-                    if cell.header.type_tag() == crate::header::FREE_TAG || !cell.header.is_marked()
-                    {
+            unsafe { trace_table.live_cells(page) }.for_each(|mut cell| {
+                if !cell.header().is_marked() {
+                    return;
+                }
+                let header = cell.header();
+                let offset = page.cage_offset() as usize + cell.offset();
+                cell.edges(|edge| {
+                    let raw = edge.0;
+                    if raw == 0 {
                         return;
                     }
-                    trace_table.edges(cell.as_ptr(), |edge| {
-                        let raw = edge.0;
-                        if raw == 0 {
-                            return;
-                        }
-                        let Some(&(child, _)) = headers.get(&raw) else {
-                            panic!(
-                                "OTTER_GC_VERIFY: marked cell {:#x} points outside live cells at {raw:#x}",
-                                page.cage_offset() as usize + cell.offset,
-                            );
-                        };
-                        if !child.is_young() && !child.is_marked() {
-                            panic!(
-                                "OTTER_GC_VERIFY: marked cell {:#x} (tag {:#x}) points at unmarked \
-                                 old cell {raw:#x} (tag {:#x})",
-                                page.cage_offset() as usize + cell.offset,
-                                cell.header.type_tag(),
-                                child.type_tag(),
-                            );
-                        }
-                    });
+                    let Some(&(child, _)) = headers.get(&raw) else {
+                        panic!(
+                            "OTTER_GC_VERIFY: marked cell {:#x} points outside live cells at {raw:#x}",
+                            offset,
+                        );
+                    };
+                    if !child.is_young() && !child.is_marked() {
+                        panic!(
+                            "OTTER_GC_VERIFY: marked cell {:#x} (tag {:#x}) points at unmarked \
+                             old cell {raw:#x} (tag {:#x})",
+                            offset,
+                            header.type_tag(),
+                            child.type_tag(),
+                        );
+                    }
                 });
-            }
+            });
         }
     }
 }

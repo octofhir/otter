@@ -39,7 +39,6 @@ use std::time::Instant;
 use super::GcHeap;
 use super::sweep::{OldSweep, SweepTotals};
 use crate::collection_goal::FullGcGoal;
-use crate::header::GcHeader;
 
 /// Old pages from which a throughput collection sweeps them behind its
 /// pause, on the helper threads.
@@ -242,23 +241,10 @@ impl GcHeap {
     /// header the walk's result, then list its free ranges.
     fn apply_swept(&mut self, cycle: &mut SweepCycle) {
         for page in cycle.sweep.take_swept() {
-            for &(header, tag) in &page.reclaim {
-                let h = crate::compressed::cage_base()
-                    .wrapping_add(header as usize)
-                    .cast::<GcHeader>();
-                // SAFETY: a dead cell of a page no allocation reached yet;
-                // its payload is intact and its hooks run once.
-                unsafe {
-                    if let Some(release_fn) = self.trace_table.get_host_release(tag) {
-                        release_fn(h, &mut self.host_refs);
-                    }
-                    if let Some(finalize_fn) = self.trace_table.get_finalize(tag) {
-                        finalize_fn(h);
-                    }
-                    if let Some(drop_fn) = self.trace_table.get_drop(tag) {
-                        drop_fn(h);
-                    }
-                }
+            for body in page.reclaim {
+                // SAFETY: the worker claimed this body once and the page
+                // remains pinned and unavailable until all hooks complete.
+                unsafe { self.trace_table.reclaim(body, &mut self.host_refs) };
             }
             cycle.applied += 1;
             if page.dead {

@@ -715,11 +715,10 @@ impl GcHeap {
                     if cell.header.is_marked() {
                         cell.header.clear_mark();
                     }
-                    let Some(trace) = self.trace_table().image_trace(tag) else {
+                    if !self.trace_table().relocate_cell(&cell, &relocation) {
                         failure = Some(ImageError::UnregisteredTypeTag { type_tag: tag });
                         return;
-                    };
-                    trace(cell.as_ptr(), &relocation);
+                    }
                     if self.trace_table().needs_image_retrace(tag) {
                         retrace.push(cell);
                     }
@@ -738,11 +737,7 @@ impl GcHeap {
             // SAFETY: each header is in a still-owned placed page and was
             // successfully traced above. No collection or tag change intervenes.
             unsafe {
-                let trace = self
-                    .trace_table()
-                    .get(cell.header.type_tag())
-                    .expect("registered image body");
-                trace(cell.as_ptr(), &mut crate::trace::body_tracer(&mut |_| {}));
+                self.trace_table().retrace_cell(cell);
             }
         }
 

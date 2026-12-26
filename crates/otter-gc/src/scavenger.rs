@@ -520,16 +520,7 @@ unsafe fn finalize_and_drop_dead_from_space(
                 }
                 continue;
             }
-            let tag = (*header).type_tag();
-            if let Some(release) = trace_table.get_host_release(tag) {
-                release(header, host_refs);
-            }
-            if let Some(finalize) = trace_table.get_finalize(tag) {
-                finalize(header);
-            }
-            if let Some(drop_fn) = trace_table.get_drop(tag) {
-                drop_fn(header);
-            }
+            trace_table.reclaim(RawGc(offset), host_refs);
         }
     }
 }

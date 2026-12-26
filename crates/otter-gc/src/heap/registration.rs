@@ -64,10 +64,9 @@ impl GcHeap {
     /// reclaimed. Also registers the payload type.
     pub fn register_finalize<T: crate::trace::SafeFinalize>(&mut self) {
         // A new hook can apply to bodies already present at restore.
-        if self
+        if !self
             .trace_table
-            .get_finalize(<T as SafeTraceable>::TYPE_TAG)
-            .is_none()
+            .has_finalizer(<T as SafeTraceable>::TYPE_TAG)
         {
             self.restored_disposal = None;
         }

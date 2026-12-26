@@ -1963,19 +1963,46 @@ impl Value {
     // GC tracing
     // -----------------------------------------------------------------------
 
-    /// Snapshot one complete property or element word for concurrent marking.
+    /// Snapshot a payload-relative range of published tagged values.
+    /// Defer to the stopped walk if the range does not fit this cell.
     ///
     /// # Safety
-    /// The aligned slot is live and published as a tagged word. Its mutator
-    /// updates publish a complete word before running the write barrier.
+    /// The layout must identify initialized Value words. Writers publish
+    /// complete words before running the write barrier.
     #[inline]
-    pub(crate) unsafe fn trace_concurrent_slot(
-        slot: *const Self,
+    pub(crate) unsafe fn trace_concurrent_range<T: otter_gc::SafeTraceable>(
+        snapshot: &otter_gc::trace::ConcurrentSnapshot<'_, T>,
+        first: usize,
+        count: usize,
+        visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
+    ) -> bool {
+        use std::sync::atomic::AtomicU64;
+        let Some(bytes) = snapshot.payload_size().checked_sub(first) else {
+            return false;
+        };
+        let base = snapshot
+            .as_ptr()
+            .cast::<u8>()
+            .wrapping_add(first)
+            .cast::<u64>();
+        if count > bytes / size_of::<Self>() || !base.cast::<AtomicU64>().is_aligned() {
+            return false;
+        }
+        for index in 0..count {
+            // SAFETY: the checked extent is pinned, aligned and the caller
+            // established that these are published tagged words.
+            let slot = unsafe { AtomicU64::from_ptr(base.add(index).cast_mut()) };
+            Self::trace_concurrent_slot(slot, visit);
+        }
+        true
+    }
+
+    #[inline]
+    fn trace_concurrent_slot(
+        slot: &std::sync::atomic::AtomicU64,
         visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
     ) {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        // SAFETY: the slot is a live, naturally aligned Value.
-        let bits = unsafe { AtomicU64::from_ptr(slot.cast_mut().cast()) }.load(Ordering::Relaxed);
+        let bits = slot.load(std::sync::atomic::Ordering::Relaxed);
         if is_cell_bits(bits) {
             debug_assert_eq!(bits >> 32, (otter_gc::cage_base() as u64) >> 32);
             visit(
@@ -2132,7 +2159,6 @@ mod tests {
                     slot.store(pointer, Ordering::Relaxed);
                 }
             });
-            let raw = slot.as_ptr().cast::<Value>();
             let mut check = |edge: otter_gc::raw::RawGc| {
                 assert_eq!(edge.offset(), object.offset());
                 // The callback can run after the slot changed. Its value
@@ -2142,20 +2168,15 @@ mod tests {
             };
             start.wait();
             for _ in 0..50_000 {
-                // SAFETY: the AtomicU64 stays live and every store
-                // publishes one complete valid Value word.
-                unsafe { Value::trace_concurrent_slot(raw, &mut check) };
+                Value::trace_concurrent_slot(&slot, &mut check);
             }
         });
         slot.store(pointer, Ordering::Relaxed);
         let mut visited = 0;
-        // SAFETY: the same aligned, initialized slot after the writer joined.
-        unsafe {
-            Value::trace_concurrent_slot(slot.as_ptr().cast(), &mut |edge| {
-                assert_eq!(edge.offset(), object.offset());
-                visited += 1;
-            });
-        };
+        Value::trace_concurrent_slot(&slot, &mut |edge| {
+            assert_eq!(edge.offset(), object.offset());
+            visited += 1;
+        });
         assert_eq!(visited, 1);
     }
 

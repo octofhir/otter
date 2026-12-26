@@ -269,10 +269,8 @@ impl GcHeap {
         if self.marking.is_marking() {
             // SAFETY: the newly initialized filler spans this entire buffer.
             // Count it once since every object carved during marking is born black.
-            unsafe {
-                self.marking
-                    .count_live_extent(crate::compressed::RawGc(offset))
-            };
+            let raw = crate::compressed::RawGc(offset);
+            unsafe { crate::trace::TraceBody::resolve(&raw) }.account_live();
         }
         true
     }

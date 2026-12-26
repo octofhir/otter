@@ -185,10 +185,11 @@ impl otter_gc::SafeTraceable for ArrayBody {
     const CONCURRENT_MARKING: bool = true;
 
     /// Marking reads only the handles. The mutator owns the element cache.
-    unsafe fn trace_concurrent_snapshot(
-        this: *const Self,
+    fn trace_concurrent_snapshot(
+        snapshot: otter_gc::trace::ConcurrentSnapshot<'_, Self>,
         visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
     ) -> bool {
+        let this = snapshot.as_ptr();
         use otter_gc::raw::load_concurrent_slot;
         // SAFETY: each field is a live compressed reference or zero.
         unsafe {

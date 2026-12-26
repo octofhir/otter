@@ -365,13 +365,13 @@ impl GcHeader {
         }
     }
 
-    /// Paint a white header gray; `false` when it was already gray or
+    /// Paint a white old header gray; `false` when it was already gray or
     /// black. Of several threads shading one header, exactly one wins.
     #[inline]
-    pub fn try_shade_gray(&self) -> bool {
+    pub(crate) fn try_shade_old(&self) -> bool {
         let mut current = self.flags.load(Ordering::Relaxed);
         loop {
-            if current & MARK_COLOR_MASK != MarkColor::White as u8 {
+            if current & (FLAG_YOUNG | MARK_COLOR_MASK) != MarkColor::White as u8 {
                 return false;
             }
             match self.flags.compare_exchange_weak(
@@ -394,11 +394,15 @@ impl GcHeader {
     pub fn try_begin_visit(&self) -> Option<bool> {
         let mut current = self.flags.load(Ordering::Relaxed);
         loop {
-            let first = match current & MARK_COLOR_MASK {
-                c if c == MarkColor::Gray as u8 => true,
-                c if c == MarkColor::Regray as u8 => false,
-                _ => return None,
-            };
+            // Gray and Regray share the pending bit. The black bit records
+            // whether this cycle has already accounted for the cell.
+            const PENDING: u8 = MarkColor::Gray as u8;
+            const COUNTED: u8 = MarkColor::Black as u8;
+            const { assert!(MarkColor::Regray as u8 == PENDING | COUNTED) };
+            if current & PENDING == 0 {
+                return None;
+            }
+            let first = current & COUNTED == 0;
             match self.flags.compare_exchange_weak(
                 current,
                 (current & !MARK_COLOR_MASK) | MarkColor::Black as u8,
@@ -663,7 +667,11 @@ mod tests {
     fn young_header_carries_young_flag() {
         let h = GcHeader::new_young(3, 32);
         assert!(h.is_young());
+        assert!(!h.try_shade_old());
+        assert_eq!(h.mark_color(), MarkColor::White);
         h.promote_to_old();
+        assert!(h.try_shade_old());
+        assert!(!h.try_shade_old());
         assert!(!h.is_young());
     }
 

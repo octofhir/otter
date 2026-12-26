@@ -141,20 +141,17 @@ impl otter_gc::SafeTraceable for SlotSlabBody {
 
     const CONCURRENT_MARKING: bool = true;
 
-    unsafe fn trace_concurrent_snapshot(
-        this: *const Self,
+    fn trace_concurrent_snapshot(
+        snapshot: otter_gc::trace::ConcurrentSnapshot<'_, Self>,
         visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
     ) -> bool {
+        let this = snapshot.as_ptr();
         // SAFETY: capacity is immutable. Every word was initialized before
         // publication and is replaced only with a complete tagged word.
         unsafe {
-            let words = this.add(1).cast::<Value>();
             let capacity = (&raw const (*this).capacity).read() as usize;
-            for index in 0..capacity {
-                Value::trace_concurrent_slot(words.add(index), visit);
-            }
+            Value::trace_concurrent_range(&snapshot, SLOT_SLAB_WORDS_OFFSET, capacity, visit)
         }
-        true
     }
 }
 

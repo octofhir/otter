@@ -19,6 +19,53 @@ use crate::header::{FREE_TAG, GcHeader};
 use crate::host_refs::HostRefTable;
 use crate::page::PageCell;
 
+/// A worker's view of the immutable cage base. Load it once per drain.
+/// This carries no permission to dereference an arbitrary offset.
+#[derive(Clone, Copy)]
+pub(crate) struct TraceCage(*mut u8);
+
+impl TraceCage {
+    #[inline]
+    pub(crate) fn current() -> Self {
+        Self(crate::compressed::cage_base())
+    }
+
+    /// # Safety
+    /// The offset names an initialized header pinned throughout the visit.
+    #[inline]
+    pub(crate) unsafe fn resolve(self, raw: &RawGc) -> TraceBody<'_> {
+        debug_assert!(!raw.is_null());
+        TraceBody {
+            ptr: std::ptr::NonNull::new(self.0.wrapping_add(raw.offset() as usize).cast())
+                .expect("live header"),
+            pin: std::marker::PhantomData,
+        }
+    }
+
+    /// # Safety
+    /// Non-null edges are on pinned pages. A concurrent nursery target
+    /// can still be under construction, so inspect its page first.
+    #[inline]
+    pub(crate) unsafe fn shade(self, raw: RawGc, concurrent: bool) -> bool {
+        use crate::page::{Page, SpaceKind};
+        if raw.is_null() {
+            return false;
+        }
+        if concurrent {
+            let ptr = self.0.wrapping_add(raw.offset() as usize);
+            // SAFETY: the cycle pins this page, including its space tag.
+            if matches!(
+                unsafe { Page::space_of(ptr) },
+                SpaceKind::NewFrom | SpaceKind::NewTo | SpaceKind::NewLarge
+            ) {
+                return false;
+            }
+        }
+        // SAFETY: stopped edges and published old edges have initialized headers.
+        unsafe { self.resolve(&raw) }.header().try_shade_old()
+    }
+}
+
 /// An initialized header pinned by a page borrow or a collector phase.
 /// Retain the original mapping provenance for payload writes. A shared
 /// header reference alone cannot authorize access to the adjacent bytes.
@@ -38,28 +85,10 @@ impl<'a> TraceBody<'a> {
         }
     }
 
-    /// # Safety
-    /// A non-null target lies on a pinned heap page. During concurrent
-    /// marking a young header may still be under construction.
     #[inline]
-    pub(crate) unsafe fn old_target(raw: &'a RawGc, concurrent: bool) -> Option<Self> {
-        use crate::page::{Page, SpaceKind};
-        let ptr = std::ptr::NonNull::new(raw.as_header_ptr())?;
-        // SAFETY: the cycle pins the page. Filter nursery addresses before
-        // borrowing a header the mutator might still be writing.
-        if concurrent
-            && matches!(
-                unsafe { Page::space_of(ptr.as_ptr().cast()) },
-                SpaceKind::NewFrom | SpaceKind::NewTo | SpaceKind::NewLarge
-            )
-        {
-            return None;
-        }
-        let body = Self {
-            ptr,
-            pin: std::marker::PhantomData,
-        };
-        (concurrent || !body.header().is_young()).then_some(body)
+    pub(crate) fn raw(&self) -> RawGc {
+        // The cage is aligned to 4 GiB, so the low word is the offset.
+        RawGc(self.ptr.addr().get() as u32)
     }
 
     #[inline]
@@ -94,7 +123,7 @@ impl<'a> TraceBody<'a> {
     }
 
     #[inline]
-    pub(super) fn payload<T: super::SafeTraceable>(&mut self) -> *mut T {
+    pub(crate) fn payload<T: super::SafeTraceable>(&mut self) -> *mut T {
         debug_assert_eq!(self.header().type_tag(), T::TYPE_TAG);
         self.ptr.as_ptr().wrapping_add(1).cast()
     }

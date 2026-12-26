@@ -16,8 +16,8 @@ impl SafeTraceable for ConcurrentTag {
     const TYPE_TAG: u8 = 0x71;
     const CONCURRENT_MARKING: bool = true;
     fn trace_slots_safe(&mut self, _: &mut BodyTracer<'_>) {}
-    unsafe fn trace_concurrent_snapshot(
-        _this: *const Self,
+    fn trace_concurrent_snapshot(
+        _snapshot: otter_gc::trace::ConcurrentSnapshot<'_, Self>,
         _v: &mut ConcurrentSlotVisitor<'_>,
     ) -> bool {
         true

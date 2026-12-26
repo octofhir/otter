@@ -593,10 +593,11 @@ impl otter_gc::SafeTraceable for JsStringBody {
     const CONCURRENT_MARKING: bool = true;
     const LAYOUT_LOCKED: bool = true;
 
-    unsafe fn trace_concurrent_snapshot(
-        this: *const Self,
+    fn trace_concurrent_snapshot(
+        snapshot: otter_gc::trace::ConcurrentSnapshot<'_, Self>,
         visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
     ) -> bool {
+        let this = snapshot.as_ptr();
         use otter_gc::raw::load_concurrent_slot;
         // SAFETY: the layout lock keeps the representation and all pointer
         // words fixed while the marker takes its snapshot.

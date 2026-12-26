@@ -1053,10 +1053,11 @@ impl otter_gc::SafeTraceable for ElementSlabBody {
 
     /// Read the published kind before its payload. The conversion's
     /// release publishes a tagged slab only after its words were boxed.
-    unsafe fn trace_concurrent_snapshot(
-        this: *const Self,
+    fn trace_concurrent_snapshot(
+        snapshot: otter_gc::trace::ConcurrentSnapshot<'_, Self>,
         visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
     ) -> bool {
+        let this = snapshot.as_ptr();
         use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
         // SAFETY: the kind and length are live fields read at their
         // natural widths. Capacity is fixed and bounds the trailing words.
@@ -1068,13 +1069,9 @@ impl otter_gc::SafeTraceable for ElementSlabBody {
             }
             let len = AtomicU32::from_ptr((&raw const (*this).len).cast_mut())
                 .load(Ordering::Relaxed) as usize;
-            let slots = this.add(1).cast::<Value>();
             let capacity = (&raw const (*this).capacity).read() as usize;
-            for index in 0..len.min(capacity) {
-                Value::trace_concurrent_slot(slots.add(index), visit);
-            }
+            Value::trace_concurrent_range(&snapshot, size_of::<Self>(), len.min(capacity), visit)
         }
-        true
     }
 
     fn trace_pending_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {

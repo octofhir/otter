@@ -9,9 +9,11 @@
 //!
 //! - `TraceFn` / `EphemeronTraceFn` — function-pointer
 //!   signatures stored in the table.
+//! - [`ConcurrentSnapshot`] — typed, pinned access for background readers.
 //! - `TraceBody` — pinned header and payload access for registered hooks.
 //! - [`BodyTracer`] — exclusive field borrows for [`SafeTraceable`] bodies.
-//! - Marking and inspection receive edge copies. Evacuation borrows the
+//! - Stopped marking shades copied edges directly into the local worklist.
+//!   Inspection receives copies. Evacuation borrows the
 //!   actual fields. Concurrent marking uses explicit atomic snapshots.
 //! - [`TraceTable`] — the 256-entry dispatch array; `register::<T>`
 //!   is the public entry point. It also keeps the concurrent-marking visit
@@ -41,7 +43,7 @@
 
 mod cell;
 use crate::compressed::RawGc;
-pub(crate) use cell::{TraceBody, TraceCell};
+pub(crate) use cell::{TraceBody, TraceCage, TraceCell};
 use std::any::TypeId;
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -105,19 +107,41 @@ pub struct BodyTracer<'a> {
 }
 
 enum TraceTarget<'a> {
+    Mark(TraceCage, &'a mut Vec<RawGc>),
     Edges(&'a mut dyn FnMut(RawGc)),
     Slots(&'a mut dyn FnMut(RelocationSlot<'_>)),
 }
 
-impl BodyTracer<'_> {
+impl<'a> BodyTracer<'a> {
+    /// # Safety
+    /// Only use with stopped, registered bodies of this heap. Every non-null
+    /// edge must name an initialized cell pinned through the drain.
+    #[inline]
+    pub(crate) unsafe fn marking(cage: TraceCage, local: &'a mut Vec<RawGc>) -> Self {
+        Self {
+            target: TraceTarget::Mark(cage, local),
+        }
+    }
+
     /// Visit the actual compressed field, preserving its payload type.
     #[inline]
     pub fn handle<T: ?Sized>(&mut self, field: &mut crate::Gc<T>) {
         if !field.is_null() {
-            match &mut self.target {
-                TraceTarget::Edges(visit) => visit(field.raw()),
-                TraceTarget::Slots(visit) => visit(RelocationSlot::handle(field)),
+            self.visit(field.raw(), || RelocationSlot::handle(field));
+        }
+    }
+
+    #[inline]
+    fn visit<'s>(&mut self, edge: RawGc, slot: impl FnOnce() -> RelocationSlot<'s>) {
+        match &mut self.target {
+            TraceTarget::Mark(cage, local) => {
+                // SAFETY: marking binds the tracer to a stopped walk of pinned edges.
+                if unsafe { cage.shade(edge, false) } {
+                    local.push(edge);
+                }
             }
+            TraceTarget::Edges(visit) => visit(edge),
+            TraceTarget::Slots(visit) => visit(slot()),
         }
     }
 
@@ -140,12 +164,9 @@ impl BodyTracer<'_> {
     /// or an arbitrary integer. The caller must maintain any enclosing tag.
     #[inline]
     pub(crate) unsafe fn compressed(&mut self, field: &mut RawGc) {
-        match &mut self.target {
-            TraceTarget::Edges(visit) => visit(*field),
-            TraceTarget::Slots(visit) => {
-                visit(RelocationSlot::compressed(std::cell::Cell::from_mut(field)))
-            }
-        }
+        self.visit(*field, || {
+            RelocationSlot::compressed(std::cell::Cell::from_mut(field))
+        });
     }
 
     /// Reuse a classified 64-bit word for observation. Only a slot walk
@@ -162,16 +183,11 @@ impl BodyTracer<'_> {
             assert!(size_of::<T>() == 8 && align_of::<T>() == 8);
             assert!(cfg!(target_endian = "little"));
         }
-        match &mut self.target {
-            TraceTarget::Edges(visit) => visit(RawGc(bits as u32)),
-            TraceTarget::Slots(visit) => {
-                // SAFETY: the classified, aligned low word is writable for
-                // this call. The callback cannot retain its atomic borrow.
-                visit(RelocationSlot(unsafe {
-                    AtomicU32::from_ptr(cell.as_ptr().cast())
-                }));
-            }
-        }
+        self.visit(RawGc(bits as u32), || {
+            // SAFETY: the classified, aligned low word is writable for
+            // this call. The callback cannot retain its atomic borrow.
+            RelocationSlot(unsafe { AtomicU32::from_ptr(cell.as_ptr().cast()) })
+        });
     }
 }
 
@@ -192,6 +208,38 @@ pub fn observe_edges(walk: impl FnOnce(&mut BodyTracer<'_>), mut visit: impl FnM
     walk(&mut BodyTracer {
         target: TraceTarget::Edges(&mut visit),
     });
+}
+
+/// A registered old payload pinned for one background visit. The mutator
+/// may be writing fields, so this view never lends a shared reference to T.
+/// A layout-locked type holds its lock for the entire borrow.
+///
+/// ```compile_fail
+/// use otter_gc::trace::{ConcurrentSnapshot, SafeTraceable};
+/// fn retain<T: SafeTraceable>(visit: ConcurrentSnapshot<'_, T>) -> ConcurrentSnapshot<'static, T> {
+///     visit
+/// }
+/// ```
+pub struct ConcurrentSnapshot<'a, T: ?Sized> {
+    body: &'a TraceBody<'a>,
+    // A reader for T cannot be substituted for one with a different layout.
+    ty: std::marker::PhantomData<fn(*mut T)>,
+}
+
+impl<T: SafeTraceable> ConcurrentSnapshot<'_, T> {
+    /// Initialized payload and trailing storage, excluding the GC header.
+    #[inline]
+    pub fn payload_size(&self) -> usize {
+        self.body.header().payload_size() as usize
+    }
+
+    /// For engine readers of atomic fields and immutable storage only.
+    /// The address is valid only during this snapshot and grants no
+    /// permission to borrow or write the entire payload.
+    #[inline]
+    pub fn as_ptr(&self) -> *const T {
+        self.body.snapshot_ptr::<T>()
+    }
 }
 
 /// Read-only concurrent marking consumes one already classified offset.
@@ -382,12 +430,10 @@ pub trait SafeTraceable: 'static {
     /// A pointer installed after a visit is covered by the write barrier.
     /// Return false to have the final pause visit the body instead.
     ///
-    /// # Safety
-    /// The caller retains the live, initialized payload. The body is
-    /// old and marking is active. The callback may not create a reference
-    /// to storage the mutator can change or use the moving visitor.
-    unsafe fn trace_concurrent_snapshot(
-        _this: *const Self,
+    /// Use immutable data or atomic reads only. A snapshot cannot be
+    /// retained beyond the visit or used for relocation.
+    fn trace_concurrent_snapshot(
+        _snapshot: ConcurrentSnapshot<'_, Self>,
         _visitor: &mut ConcurrentSlotVisitor<'_>,
     ) -> bool {
         false
@@ -406,9 +452,8 @@ pub struct TraceTable {
     // Unit cannot be a payload (zero-sized), so it marks unused tags.
     types: [TypeId; 256],
     remembered_table: [Option<TraceFn>; 256],
-    /// Concurrent-marking visits of the types that opted in, with whether
-    /// each takes the cell's layout lock.
-    concurrent_table: [Option<(ConcurrentTraceFn, bool)>; 256],
+    /// Concurrent-marking visits include the registered type's lock policy.
+    concurrent_table: [Option<ConcurrentTraceFn>; 256],
     ephemeron_table: [Option<EphemeronTraceFn>; 256],
     /// Drop functions used by the sweeper to invoke `T`'s `Drop`
     /// on dead objects (so e.g. boxed strings get their backing
@@ -506,8 +551,22 @@ impl TraceTable {
             body: &TraceBody<'_>,
             visitor: &mut ConcurrentSlotVisitor<'_>,
         ) -> bool {
-            // SAFETY: dispatch selected the registered snapshot reader.
-            unsafe { T::trace_concurrent_snapshot(body.snapshot_ptr::<T>(), visitor) }
+            // The type fixes the lock policy at compile time.
+            let mut read = || {
+                // Registration binds the pinned payload to its exact reader.
+                T::trace_concurrent_snapshot(
+                    ConcurrentSnapshot {
+                        body,
+                        ty: std::marker::PhantomData,
+                    },
+                    visitor,
+                )
+            };
+            if T::LAYOUT_LOCKED {
+                body.header().with_layout_lock(read)
+            } else {
+                read()
+            }
         }
         unsafe fn ephemeron_wrapper<T: SafeTraceable>(
             body: &mut TraceBody<'_>,
@@ -565,8 +624,7 @@ impl TraceTable {
         self.image_trace_once[tag] = T::IMAGE_TRACE_ONCE;
         self.image_trace[tag] = Some(image_wrapper::<T>);
         self.remembered_table[tag] = Some(remembered_wrapper::<T>);
-        self.concurrent_table[tag] =
-            T::CONCURRENT_MARKING.then_some((concurrent_wrapper::<T>, T::LAYOUT_LOCKED));
+        self.concurrent_table[tag] = T::CONCURRENT_MARKING.then_some(concurrent_wrapper::<T>);
         self.ephemeron_table[tag] = Some(ephemeron_wrapper::<T>);
         self.name_table[tag] = Some(std::any::type_name::<T>());
         self.map_word_table[tag] = T::MAP_WORD;
@@ -614,10 +672,9 @@ impl TraceTable {
         self.table[tag as usize]
     }
 
-    /// The concurrent-marking visit of every registered type and whether it
-    /// takes the layout lock, `None` for a type the final pause visits.
+    /// The concurrent-marking visit of every registered type, `None` for a type the final pause visits.
     #[must_use]
-    pub(crate) fn concurrent_entries(&self) -> [Option<(ConcurrentTraceFn, bool)>; 256] {
+    pub(crate) fn concurrent_entries(&self) -> [Option<ConcurrentTraceFn>; 256] {
         self.concurrent_table
     }
 

@@ -711,8 +711,8 @@ fn changed_black_body_reenters_the_stopped_drain_once() {
         const LAYOUT_LOCKED: bool = true;
 
         fn trace_slots_safe(&mut self, _: &mut crate::BodyTracer<'_>) {}
-        unsafe fn trace_concurrent_snapshot(
-            _: *const Self,
+        fn trace_concurrent_snapshot(
+            _: crate::trace::ConcurrentSnapshot<'_, Self>,
             _: &mut crate::trace::ConcurrentSlotVisitor<'_>,
         ) -> bool {
             // No outgoing slots. Signal after the marker claimed this body black.
@@ -729,6 +729,7 @@ fn changed_black_body_reenters_the_stopped_drain_once() {
     }
     let scope = crate::HandleScope::new(heap.handle_stack());
     let root = scope.local(heap.alloc_old(Probe(0)).unwrap());
+    let late = heap.alloc_old(Probe(17)).unwrap();
     heap.start_concurrent_marking_work(&mut |_| {}).unwrap();
     let start = Instant::now();
     while !VISITED.load(Ordering::Acquire) {
@@ -742,6 +743,21 @@ fn changed_black_body_reenters_the_stopped_drain_once() {
     // black-to-regray transition queues a final visit.
     heap.with_payload_relayout(root.get(), |probe| probe.0 = 40);
     heap.with_payload_relayout(root.get(), |probe| probe.0 += 1);
+    // Publish another root after all workers park. No timeout wakes
+    // the workers, so both the publication and stop must signal them.
+    let wait_idle = |heap: &GcHeap| {
+        while !heap.marking.concurrent_done() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+    };
+    wait_idle(&heap);
+    VISITED.store(false, Ordering::Release);
+    let late = scope.local(late);
+    heap.shade_roots(&mut |_| {});
+    heap.marking.publish();
+    wait_idle(&heap);
+    assert!(VISITED.load(Ordering::Acquire));
     heap.marking.stop_concurrent(&mut heap.gc_threads);
     let live = heap.marking.live_bytes;
     assert!(live > 0);
@@ -751,4 +767,5 @@ fn changed_black_body_reenters_the_stopped_drain_once() {
     assert_eq!(heap.marking.live_bytes, live);
     heap.sweep_phase();
     heap.read_payload(root.get(), |probe| assert_eq!(probe.0, 41));
+    heap.read_payload(late.get(), |probe| assert_eq!(probe.0, 17));
 }

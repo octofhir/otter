@@ -209,8 +209,11 @@ impl GcHeap {
                 tail,
                 initialize,
             );
-            self.marking
-                .record_old_birth(crate::compressed::RawGc(offset));
+            if self.marking.is_marking() {
+                let raw = crate::compressed::RawGc(offset);
+                self.marking
+                    .record_old_birth(&crate::trace::TraceBody::resolve(&raw));
+            }
             // The payload was installed with `ptr::write`, bypassing the
             // mutator write barrier. Any young children it carries are
             // old→young edges the next scavenge can only discover through

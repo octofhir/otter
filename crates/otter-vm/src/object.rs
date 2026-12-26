@@ -2535,10 +2535,11 @@ impl otter_gc::SafeTraceable for ObjectBody {
     /// Snapshot the handles and the shaped object's live in-object words.
     /// The suffix slab visits its own words. An edge installed after its
     /// snapshot is covered by the write barrier.
-    unsafe fn trace_concurrent_snapshot(
-        this: *const Self,
+    fn trace_concurrent_snapshot(
+        snapshot: otter_gc::trace::ConcurrentSnapshot<'_, Self>,
         visit: &mut otter_gc::raw::ConcurrentSlotVisitor<'_>,
     ) -> bool {
+        let this = snapshot.as_ptr();
         use otter_gc::raw::load_concurrent_slot;
         // SAFETY: this is a live cell. The three fixed fields always hold
         // compressed handles and the shape is pinned until the final pause.
@@ -2562,19 +2563,11 @@ impl otter_gc::SafeTraceable for ObjectBody {
             } else {
                 shape_body::property_count_of(shape) as usize
             };
-            let header = this.cast::<u8>().sub(otter_gc::header::HEADER_SIZE);
-            let total = (*header.cast::<otter_gc::GcHeader>()).size_bytes() as usize;
-            let first = FieldLayout::current().inline_values_byte as usize;
-            let physical = total.saturating_sub(first) / std::mem::size_of::<Value>();
-            let count = live
-                .min(shape_body::inline_capacity_of(shape))
-                .min(physical);
-            let slots = header.add(first).cast::<Value>();
-            for index in 0..count {
-                Value::trace_concurrent_slot(slots.add(index), visit);
-            }
+            let first =
+                FieldLayout::current().inline_values_byte as usize - otter_gc::header::HEADER_SIZE;
+            let count = live.min(shape_body::inline_capacity_of(shape));
+            Value::trace_concurrent_range(&snapshot, first, count, visit)
         }
-        true
     }
 }
 

@@ -432,8 +432,11 @@ impl GcHeap {
             let (header_ptr, payload_ptr) =
                 super::initialize::write_cell(offset, header, value, extra_bytes, tail, initialize);
             if placed_in_old {
-                self.marking
-                    .record_old_birth(crate::compressed::RawGc(offset));
+                if self.marking.is_marking() {
+                    let raw = crate::compressed::RawGc(offset);
+                    self.marking
+                        .record_old_birth(&crate::trace::TraceBody::resolve(&raw));
+                }
             } else if !young_large && self.trace_table.needs_cleanup(T::TYPE_TAG) {
                 self.new_space.track_cleanup(offset);
             }

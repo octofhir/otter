@@ -16,7 +16,7 @@ use super::{GcHeap, read_payload};
 use crate::compressed::{Gc, RawGc, cage_base};
 use crate::header::GcHeader;
 use crate::store::GcStore;
-use crate::trace::SafeTraceable;
+use crate::trace::{SafeTraceable, TraceBody};
 
 impl GcHeap {
     /// Diagnostic: read the header type tag behind a handle without
@@ -53,23 +53,21 @@ impl GcHeap {
         debug_assert_handle_live::<T>(handle, "with_payload");
         // A partial mutation can install an edge even when the callback
         // unwinds. Schedule the final visit before releasing any layout lock.
-        struct Changed<'a, T>(&'a mut crate::marking::MarkingState, Gc<T>);
-        impl<T> Drop for Changed<'_, T> {
+        struct Changed<'a>(&'a mut crate::marking::MarkingState, TraceBody<'a>);
+        impl Drop for Changed<'_> {
             #[inline]
             fn drop(&mut self) {
                 if self.0.mutator_phase() {
-                    // SAFETY: the payload borrow has ended and the heap
-                    // remains exclusively borrowed throughout the callback.
-                    unsafe { self.0.regray_changed(self.1.raw()) };
+                    self.0.regray_changed(&self.1);
                 }
             }
         }
-        let _changed = Changed(&mut self.marking, handle);
+        let raw = handle.raw();
         // SAFETY: same contract as [`Self::read_payload`]; the
         // exclusive mutator owns the live payload for this callback.
         unsafe {
-            let payload = handle.as_header_ptr().add(1).cast::<T>();
-            f(&mut *payload)
+            let mut changed = Changed(&mut self.marking, TraceBody::resolve(&raw));
+            f(&mut *changed.1.payload::<T>())
         }
     }
 

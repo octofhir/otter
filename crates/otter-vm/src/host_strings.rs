@@ -11,9 +11,11 @@
 //! # Invariants
 //! - Atom ids never expose a VM constant-pool or GC representation.
 //! - Interners and atoms are owned, `Send + Sync`, and allocation-free to clone.
+//! - The interner indexes each handle by its own spelling without a key copy.
 //! - JavaScript access still occurs only through a mutator-bound native scope.
 
-use std::collections::HashMap;
+use std::borrow::Borrow;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -76,10 +78,34 @@ impl Hash for HostAtom {
     }
 }
 
+/// Only the interner compares by spelling. Public handles compare by id.
+#[derive(Debug)]
+struct ByName(HostAtom);
+
+impl Borrow<str> for ByName {
+    fn borrow(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl PartialEq for ByName {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+
+impl Eq for ByName {}
+
+impl Hash for ByName {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_str().hash(state);
+    }
+}
+
 #[derive(Debug)]
 struct HostAtomInternerInner {
     id: u64,
-    entries: RwLock<HashMap<String, Arc<HostAtomEntry>>>,
+    entries: RwLock<HashSet<ByName>>,
 }
 
 /// Thread-safe interner for property names used by host bindings.
@@ -96,7 +122,7 @@ impl HostAtomInterner {
     pub fn new() -> Self {
         Self(Arc::new(HostAtomInternerInner {
             id: NEXT_INTERNER_ID.fetch_add(1, Ordering::Relaxed),
-            entries: RwLock::new(HashMap::new()),
+            entries: RwLock::new(HashSet::new()),
         }))
     }
 
@@ -109,22 +135,21 @@ impl HostAtomInterner {
             .read()
             .expect("host atom interner poisoned")
             .get(name)
-            .cloned()
         {
-            return HostAtom(entry);
+            return entry.0.clone();
         }
 
         let mut entries = self.0.entries.write().expect("host atom interner poisoned");
-        if let Some(entry) = entries.get(name).cloned() {
-            return HostAtom(entry);
+        if let Some(entry) = entries.get(name) {
+            return entry.0.clone();
         }
-        let entry = Arc::new(HostAtomEntry {
+        let atom = HostAtom(Arc::new(HostAtomEntry {
             interner: self.0.id,
             id: NEXT_ATOM_ID.fetch_add(1, Ordering::Relaxed),
             text: name.into(),
-        });
-        entries.insert(name.to_string(), entry.clone());
-        HostAtom(entry)
+        }));
+        entries.insert(ByName(atom.clone()));
+        atom
     }
 }
 

@@ -16,9 +16,8 @@
 //!
 //! - Registered handles are not strong roots.
 //! - Dead registered handles are pruned during full-GC sweep.
-//! - `has_finalization_registries` is a lazy fast-path flag: heaps
-//!   that never allocate a `FinalizationRegistry` skip VM
-//!   finalizer processing except for one branch.
+//! - Cleanup scheduling checks the live registry list directly. Once the
+//!   last registry is pruned, subsequent collections skip cleanup again.
 //!
 //! # See also
 //!
@@ -34,7 +33,6 @@ use crate::compressed::RawGc;
 pub struct WeakFinalizationRegistry {
     weak_refs: Vec<RawGc>,
     finalization_registries: Vec<RawGc>,
-    has_finalization_registries: bool,
 }
 
 impl WeakFinalizationRegistry {
@@ -48,29 +46,28 @@ impl WeakFinalizationRegistry {
 
     /// Register a live `FinalizationRegistry` body.
     pub fn register_finalization_registry(&mut self, handle: RawGc) {
-        self.has_finalization_registries = true;
         if handle.is_null() || self.finalization_registries.contains(&handle) {
             return;
         }
         self.finalization_registries.push(handle);
     }
 
-    /// Snapshot live `WeakRef` body handles.
+    /// Borrow live `WeakRef` body handles.
     #[must_use]
-    pub fn weak_refs_snapshot(&self) -> Vec<RawGc> {
-        self.weak_refs.clone()
+    pub fn weak_refs(&self) -> &[RawGc] {
+        &self.weak_refs
     }
 
-    /// Snapshot live `FinalizationRegistry` body handles.
+    /// Borrow live `FinalizationRegistry` body handles.
     #[must_use]
-    pub fn finalization_registries_snapshot(&self) -> Vec<RawGc> {
-        self.finalization_registries.clone()
+    pub fn finalization_registries(&self) -> &[RawGc] {
+        &self.finalization_registries
     }
 
-    /// Whether the heap has ever allocated a finalization registry.
+    /// Whether a finalization registry is still tracked.
     #[must_use]
     pub fn has_finalization_registries(&self) -> bool {
-        self.has_finalization_registries
+        !self.finalization_registries.is_empty()
     }
 
     /// Whether no weak-finalization handles are currently tracked.

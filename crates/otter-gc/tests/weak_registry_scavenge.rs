@@ -18,7 +18,7 @@ fn weak_ref_registry_updates_forwarded_young_handles() {
     };
     heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
-    assert_eq!(heap.weak_refs_snapshot(), vec![root.raw()]);
+    assert_eq!(heap.weak_refs(), &[root.raw()]);
     assert_ne!(root.raw(), original);
 }
 

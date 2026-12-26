@@ -104,21 +104,21 @@ impl GcHeap {
         self.ephemerons.len()
     }
 
-    /// Snapshot registered `WeakRef` body handles.
+    /// Borrow registered `WeakRef` body handles.
     #[doc(hidden)]
     #[must_use]
-    pub fn weak_refs_snapshot(&self) -> Vec<RawGc> {
-        self.weak_finalization.weak_refs_snapshot()
+    pub fn weak_refs(&self) -> &[RawGc] {
+        self.weak_finalization.weak_refs()
     }
 
-    /// Snapshot registered `FinalizationRegistry` body handles.
+    /// Borrow registered `FinalizationRegistry` body handles.
     #[doc(hidden)]
     #[must_use]
-    pub fn finalization_registries_snapshot(&self) -> Vec<RawGc> {
-        self.weak_finalization.finalization_registries_snapshot()
+    pub fn finalization_registries(&self) -> &[RawGc] {
+        self.weak_finalization.finalization_registries()
     }
 
-    /// Whether this heap has ever allocated a finalization registry.
+    /// Whether a finalization registry is still tracked.
     #[must_use]
     pub fn has_finalization_registries(&self) -> bool {
         self.weak_finalization.has_finalization_registries()

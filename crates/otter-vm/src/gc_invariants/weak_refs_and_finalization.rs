@@ -497,7 +497,7 @@ fn finalization_registry_unregister_token_removes_cells() {
 }
 
 #[test]
-fn weak_finalization_registry_prunes_dead_handles_and_keeps_lazy_flag() {
+fn weak_finalization_registry_stops_scheduling_after_last_registry_dies() {
     let mut heap = crate::object::fixture_heap();
     assert!(!heap.has_finalization_registries());
     let target = alloc_old_object(&mut heap).expect("target");
@@ -523,4 +523,7 @@ fn weak_finalization_registry_prunes_dead_handles_and_keeps_lazy_flag() {
         heap.gc_stats().by_type[FINALIZATION_REGISTRY_BODY_TYPE_TAG as usize].alloc_count_total,
         1
     );
+    assert!(heap.has_finalization_registries());
+    full_gc_with_roots(&mut heap, &mut []);
+    assert!(!heap.has_finalization_registries());
 }

@@ -20,6 +20,8 @@
 //!
 //! # Invariants
 //!
+//! - Stopped marking clears only weak words through shared borrows, without
+//!   copying the registries. Moving collection visits each word exclusively.
 //! - Weak targets and unregister tokens are never traced as strong
 //!   edges; they are visited only as weak ephemeron keys.
 //! - A null cell target is an empty `[[WeakRefTarget]]`: the cell
@@ -47,6 +49,7 @@ use crate::execution_context::ExecutionContext;
 use crate::object::{OBJECT_BODY_TYPE_TAG, ObjectBody};
 use otter_gc::BodyTracer;
 use otter_gc::raw::RawGc;
+use std::cell::Cell;
 
 /// Reserved [`otter_gc::SafeTraceable::TYPE_TAG`] for [`WeakRefBody`].
 pub const WEAK_REF_BODY_TYPE_TAG: u8 = 0x17;
@@ -73,7 +76,7 @@ pub struct WeakRefBody {
     /// Map word: this value cell's type, at body offset 0.
     pub(crate) map: otter_gc::cell_map::TypeMap<WEAK_REF_BODY_TYPE_TAG>,
     #[pelt(skip)]
-    target: RawGc,
+    target: Cell<RawGc>,
     prototype_override: Option<Value>,
 }
 
@@ -90,7 +93,7 @@ impl otter_gc::trace::SeverRestoredPayload for WeakRefBody {
     /// not participate in relocating; clear it (the deref observes
     /// `undefined`, exactly as if the target had been collected).
     fn sever_restored_payload(&mut self) {
-        self.target = RawGc::NULL;
+        self.target.set(RawGc::NULL);
     }
 }
 
@@ -123,11 +126,10 @@ fn finalization_registry_ephemeron_walk(
     visitor: &mut otter_gc::trace::EphemeronVisitor<'_>,
 ) {
     for cell in &mut body.cells {
-        if !cell.target.is_null() {
-            visitor(&mut cell.target, &mut |_| {});
-        }
-        if let Some(token) = &mut cell.unregister_token {
-            visitor(token, &mut |_| {});
+        for edge in [&mut cell.target, &mut cell.unregister_token] {
+            if !edge.get().is_null() {
+                visitor(edge.get_mut(), &mut |_| {});
+            }
         }
     }
 }
@@ -136,7 +138,7 @@ fn weak_ref_ephemeron_walk(
     body: &mut WeakRefBody,
     visitor: &mut otter_gc::trace::EphemeronVisitor<'_>,
 ) {
-    visitor(&mut body.target, &mut |_| {});
+    visitor(body.target.get_mut(), &mut |_| {});
 }
 
 /// One registered finalization cell.
@@ -150,17 +152,18 @@ fn weak_ref_ephemeron_walk(
 /// dispatches through.
 #[derive(Debug, Clone)]
 pub struct FinalizerCell {
-    target: RawGc,
+    target: Cell<RawGc>,
     held_value: Value,
-    unregister_token: Option<RawGc>,
+    unregister_token: Cell<RawGc>,
 }
+
+// Two nullable compressed offsets and one tagged held value.
+const _: () = assert!(size_of::<FinalizerCell>() == 16);
 
 impl crate::pelt::PeltField for FinalizerCell {
     #[inline]
     fn pelt_trace(&mut self, visitor: &mut BodyTracer<'_>) {
         // `target` + `unregister_token` are weak per §27.7.4.
-        let _ = self.target;
-        let _ = self.unregister_token;
         self.held_value.trace_body(visitor);
     }
 }
@@ -224,13 +227,13 @@ pub(crate) fn alloc_weak_ref(
     weak_target_raw(&vm.escape_scoped(target))?;
     let weak_ref = vm.gc_heap_mut().alloc(WeakRefBody {
         map: otter_gc::cell_map::TypeMap::NEW,
-        target: RawGc::NULL,
+        target: Cell::new(RawGc::NULL),
         prototype_override,
     })?;
     let target = weak_target_raw(&vm.escape_scoped(target))?;
     let heap = vm.gc_heap_mut();
     heap.with_payload(weak_ref, |body| {
-        body.target = target;
+        body.target.set(target);
     });
     heap.register_ephemeron_table(weak_ref);
     heap.register_weak_ref(weak_ref);
@@ -245,7 +248,7 @@ pub(crate) fn alloc_weak_ref_for_mark_sweep_fixture(
     let target = weak_target_raw(target)?;
     let weak_ref = heap.alloc_old(WeakRefBody {
         map: otter_gc::cell_map::TypeMap::NEW,
-        target,
+        target: Cell::new(target),
         prototype_override: None,
     })?;
     heap.register_ephemeron_table(weak_ref);
@@ -263,7 +266,7 @@ pub(crate) fn weak_ref_prototype_override(
 /// Return the target while live, otherwise `undefined`.
 #[must_use]
 pub fn weak_ref_deref(weak_ref: JsWeakRef, heap: &otter_gc::GcHeap) -> Value {
-    let target = heap.read_payload(weak_ref, |body| body.target);
+    let target = heap.read_payload(weak_ref, |body| body.target.get());
     if target.is_null() {
         return Value::undefined();
     }
@@ -351,15 +354,15 @@ pub fn finalization_registry_register(
     };
     let barrier_held_value = held_value;
     let unregister_token = match unregister_token {
-        None => None,
-        Some(v) if v.is_undefined() => None,
-        Some(value) => Some(weak_target_raw(value)?),
+        None => RawGc::NULL,
+        Some(v) if v.is_undefined() => RawGc::NULL,
+        Some(value) => weak_target_raw(value)?,
     };
     heap.with_payload(registry, |body| {
         body.cells.push(FinalizerCell {
-            target: target_raw,
+            target: Cell::new(target_raw),
             held_value,
-            unregister_token,
+            unregister_token: Cell::new(unregister_token),
         });
     });
     // `held_value` is stored strongly in an old-space body. Record
@@ -375,13 +378,12 @@ pub fn finalization_registry_unregister(
     unregister_token: &Value,
 ) -> Result<bool, crate::VmError> {
     let token = weak_target_raw(unregister_token)?;
-    let before = heap.read_payload(registry, |body| body.cells.len());
-    heap.with_payload(registry, |body| {
+    Ok(heap.with_payload(registry, |body| {
+        let before = body.cells.len();
         body.cells
-            .retain(|cell| cell.unregister_token != Some(token));
-    });
-    let after = heap.read_payload(registry, |body| body.cells.len());
-    Ok(after != before)
+            .retain(|cell| cell.unregister_token.get() != token);
+        body.cells.len() != before
+    }))
 }
 
 /// Number of registered cells, exposed for focused GC tests.
@@ -407,60 +409,30 @@ pub fn post_mark_processor(heap: &mut otter_gc::GcHeap) {
     if heap.weak_finalization_registry_is_empty() {
         return;
     }
-    for raw in heap.weak_refs_snapshot() {
-        if !heap.is_marked(raw) || heap.raw_type_tag(raw) != Some(WEAK_REF_BODY_TYPE_TAG) {
-            continue;
-        }
-        let Some(weak_ref) = heap.cast_raw_if_type::<WeakRefBody>(raw) else {
-            continue;
-        };
-        let target = heap.read_payload(weak_ref, |body| body.target);
+    let clear_dead = |slot: &Cell<RawGc>| {
+        let target = slot.get();
         if !target.is_null() && !heap.is_marked(target) {
-            heap.with_payload(weak_ref, |body| {
-                body.target = RawGc::NULL;
+            slot.set(RawGc::NULL);
+        }
+    };
+    for &raw in heap.weak_refs() {
+        if heap.is_marked(raw)
+            && let Some(weak_ref) = heap.cast_raw_if_type::<WeakRefBody>(raw)
+        {
+            heap.read_payload(weak_ref, |body| clear_dead(&body.target));
+        }
+    }
+    for &raw in heap.finalization_registries() {
+        if heap.is_marked(raw)
+            && let Some(registry) = heap.cast_raw_if_type::<FinalizationRegistryBody>(raw)
+        {
+            heap.read_payload(registry, |body| {
+                for cell in &body.cells {
+                    clear_dead(&cell.target);
+                    clear_dead(&cell.unregister_token);
+                }
             });
         }
-    }
-    if !heap.has_finalization_registries() {
-        return;
-    }
-    for raw in heap.finalization_registries_snapshot() {
-        if !heap.is_marked(raw)
-            || heap.raw_type_tag(raw) != Some(FINALIZATION_REGISTRY_BODY_TYPE_TAG)
-        {
-            continue;
-        }
-        let Some(registry) = heap.cast_raw_if_type::<FinalizationRegistryBody>(raw) else {
-            continue;
-        };
-        let (dead_targets, dead_tokens) = heap.read_payload(registry, |body| {
-            let targets: Vec<usize> = body
-                .cells
-                .iter()
-                .enumerate()
-                .filter(|(_, cell)| !cell.target.is_null() && !heap.is_marked(cell.target))
-                .map(|(index, _)| index)
-                .collect();
-            let tokens: Vec<usize> = body
-                .cells
-                .iter()
-                .enumerate()
-                .filter(|(_, cell)| cell.unregister_token.is_some_and(|t| !heap.is_marked(t)))
-                .map(|(index, _)| index)
-                .collect();
-            (targets, tokens)
-        });
-        if dead_targets.is_empty() && dead_tokens.is_empty() {
-            continue;
-        }
-        heap.with_payload(registry, |body| {
-            for index in dead_targets {
-                body.cells[index].target = RawGc::NULL;
-            }
-            for index in dead_tokens {
-                body.cells[index].unregister_token = None;
-            }
-        });
     }
 }
 
@@ -476,15 +448,15 @@ pub fn take_finalization_jobs(heap: &mut otter_gc::GcHeap) -> Vec<FinalizationJo
         return Vec::new();
     }
     let mut jobs = Vec::new();
-    for raw in heap.finalization_registries_snapshot() {
-        if heap.raw_type_tag(raw) != Some(FINALIZATION_REGISTRY_BODY_TYPE_TAG) {
-            continue;
-        }
+    // Only the cells change here. No collection or registry insertion
+    // can invalidate the index before the next job checkpoint.
+    for index in 0..heap.finalization_registry_count() {
+        let raw = heap.finalization_registries()[index];
         let Some(registry) = heap.cast_raw_if_type::<FinalizationRegistryBody>(raw) else {
             continue;
         };
         if !heap.read_payload(registry, |body| {
-            body.cells.iter().any(|c| c.target.is_null())
+            body.cells.iter().any(|c| c.target.get().is_null())
         }) {
             continue;
         }
@@ -492,7 +464,7 @@ pub fn take_finalization_jobs(heap: &mut otter_gc::GcHeap) -> Vec<FinalizationJo
             let cleanup_callback = body.cleanup_callback;
             let cleanup_context = body.cleanup_context.clone();
             body.cells.retain(|cell| {
-                if cell.target.is_null() {
+                if cell.target.get().is_null() {
                     jobs.push(FinalizationJob {
                         cleanup_callback,
                         context: cleanup_context.clone(),

@@ -276,14 +276,16 @@ pub(crate) fn compile_boolean_literal_into(
 ) -> Result<u16, CompileError> {
     let _ = span;
     let span = (lit.span.start, lit.span.end);
-    cx.emit(
-        if lit.value {
-            Op::LoadTrue
-        } else {
-            Op::LoadFalse
-        },
-        [Operand::Register(destination)],
-        span,
-    );
+    cx.emit_boolean(destination, lit.value, span);
     Ok(destination)
+}
+
+impl Compiler {
+    pub(crate) fn emit_boolean(&mut self, dst: u16, value: bool, span: (u32, u32)) {
+        self.emit(
+            Op::LoadBoolean,
+            [Operand::Register(dst), Operand::Imm32(i32::from(value))],
+            span,
+        );
+    }
 }

@@ -178,6 +178,8 @@ impl NamespaceMode {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImmediateDomain {
+    /// Boolean literal encoded as zero or one.
+    Boolean,
     /// Incoming completion of a synchronous iterator close.
     IteratorCloseMode,
     /// Result kind for a linked module lookup.
@@ -215,6 +217,7 @@ impl ImmediateDomain {
             Self::StoreFallback => BindingStoreFallback::from_imm32(value).is_some(),
             Self::StoreRefMode => StoreRefMode::from_imm32(value).is_some(),
             Self::IteratorCloseMode => IteratorCloseMode::from_imm32(value).is_some(),
+            Self::Boolean => matches!(value, 0 | 1),
             Self::NamespaceMode => NamespaceMode::from_imm32(value).is_some(),
             Self::MemberDefinition => MemberDefinition::from_imm32(value).is_some(),
         }
@@ -1315,8 +1318,7 @@ opcode_schema! {
     Op::LoadInt32,
     Op::LoadBigInt,
     Op::LoadRegExp,
-    Op::LoadTrue,
-    Op::LoadFalse,
+    Op::LoadBoolean,
     Op::CallMethodValue,
     Op::Add,
     Op::Sub,
@@ -1616,6 +1618,7 @@ const CONST: OperandSpec = OperandSpec::value(OperandKind::ConstIndex);
 
 const EMPTY: &[OperandSpec] = &[];
 const WRITE: &[OperandSpec] = &[W];
+const WRITE_BOOLEAN: &[OperandSpec] = &[W, OperandSpec::immediate(ImmediateDomain::Boolean)];
 const ITER_CLOSE: &[OperandSpec] = &[
     ITER_R,
     OperandSpec::immediate(ImmediateDomain::IteratorCloseMode),
@@ -1678,8 +1681,6 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::LoadUndefined
         | Op::LoadHole
         | Op::LoadNull
-        | Op::LoadTrue
-        | Op::LoadFalse
         | Op::LoadThis
         | Op::LoadNewTarget
         | Op::LoadGlobalThis
@@ -1691,6 +1692,7 @@ const fn operand_shape(op: Op) -> OperandShape {
         | Op::LoadRegExp
         | Op::NewArrayBoilerplate => OperandShape::Fixed(WRITE_CONST),
         Op::LoadInt32 => OperandShape::Fixed(WRITE_IMM),
+        Op::LoadBoolean => OperandShape::Fixed(WRITE_BOOLEAN),
         Op::Jump => OperandShape::Fixed(JUMP),
         Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => OperandShape::Fixed(BRANCH),
         Op::Return => OperandShape::Fixed(&[R]),
@@ -2104,8 +2106,7 @@ const fn effects(op: Op) -> OpcodeEffects {
     match op {
         Op::LoadUndefined
         | Op::LoadHole
-        | Op::LoadTrue
-        | Op::LoadFalse
+        | Op::LoadBoolean
         | Op::LoadNull
         | Op::LoadInt32
         | Op::LoadNumber
@@ -2144,8 +2145,7 @@ const fn effects(op: Op) -> OpcodeEffects {
 const fn baseline_support(op: Op) -> TierSupport {
     match op {
         Op::LoadUndefined
-        | Op::LoadTrue
-        | Op::LoadFalse
+        | Op::LoadBoolean
         | Op::LoadNull
         | Op::LoadString
         | Op::LoadNumber

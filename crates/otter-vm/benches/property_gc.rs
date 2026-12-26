@@ -29,7 +29,11 @@ fn string_constant(text: &str) -> Constant {
 
 fn new_object_named_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
-        instr(0, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            0,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(1, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
         instr(
             2,
@@ -99,8 +103,16 @@ fn new_object_named_store_loop(iterations: i32) -> ExecutionContext {
 
 fn new_object_two_named_stores_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
-        instr(0, Op::LoadTrue, [Operand::Register(4)]),
-        instr(1, Op::LoadFalse, [Operand::Register(6)]),
+        instr(
+            0,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
+        instr(
+            1,
+            Op::LoadBoolean,
+            [Operand::Register(6), Operand::Imm32(0)],
+        ),
         instr(2, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
         instr(
             3,
@@ -180,8 +192,16 @@ fn new_object_two_named_stores_loop(iterations: i32) -> ExecutionContext {
 
 fn inherited_writable_data_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
-        instr(0, Op::LoadTrue, [Operand::Register(4)]),
-        instr(1, Op::LoadFalse, [Operand::Register(6)]),
+        instr(
+            0,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
+        instr(
+            1,
+            Op::LoadBoolean,
+            [Operand::Register(6), Operand::Imm32(0)],
+        ),
         instr(2, Op::NewObject, [Operand::Register(9)]),
         instr(
             3,
@@ -267,8 +287,16 @@ fn inherited_writable_data_store_loop(iterations: i32) -> ExecutionContext {
 
 fn inherited_non_writable_data_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
-        instr(0, Op::LoadTrue, [Operand::Register(4)]),
-        instr(1, Op::LoadFalse, [Operand::Register(6)]),
+        instr(
+            0,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
+        instr(
+            1,
+            Op::LoadBoolean,
+            [Operand::Register(6), Operand::Imm32(0)],
+        ),
         instr(2, Op::NewObject, [Operand::Register(9)]),
         instr(3, Op::NewObject, [Operand::Register(7)]),
         instr(
@@ -384,7 +412,11 @@ fn inherited_non_writable_data_store_loop(iterations: i32) -> ExecutionContext {
 
 fn direct_prototype_missing_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
-        instr(0, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            0,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(1, Op::NewObject, [Operand::Register(9)]),
         instr(2, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
         instr(
@@ -460,8 +492,16 @@ fn direct_prototype_missing_store_loop(iterations: i32) -> ExecutionContext {
 
 fn primitive_boolean_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
-        instr(0, Op::LoadFalse, [Operand::Register(0)]),
-        instr(1, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            0,
+            Op::LoadBoolean,
+            [Operand::Register(0), Operand::Imm32(0)],
+        ),
+        instr(
+            1,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(2, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
         instr(
             3,

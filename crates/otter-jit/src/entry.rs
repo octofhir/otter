@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(plan.instructions[0].op, Op::LoadInt32);
         assert_eq!(plan.instructions[0].byte_pc, v.instructions[0].byte_pc);
         let load = plan.instructions[0]
-            .load_int32_operands()
+            .load_immediate_operands()
             .expect("LoadInt32 operands");
         assert_eq!((load.dst, load.value), (0, 42));
         let string = plan.instructions[1]

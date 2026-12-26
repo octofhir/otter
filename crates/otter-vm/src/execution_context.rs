@@ -1010,7 +1010,11 @@ mod tests {
         let module = module_with(
             vec![
                 instr(0, Op::NewObject, [Operand::Register(0)]),
-                instr(1, Op::LoadTrue, [Operand::Register(1)]),
+                instr(
+                    1,
+                    Op::LoadBoolean,
+                    [Operand::Register(1), Operand::Imm32(1)],
+                ),
                 instr(
                     2,
                     Op::StoreProperty,
@@ -1044,7 +1048,11 @@ mod tests {
         let module = module_with(
             vec![
                 instr(0, Op::NewObject, [Operand::Register(0)]),
-                instr(1, Op::LoadTrue, [Operand::Register(1)]),
+                instr(
+                    1,
+                    Op::LoadBoolean,
+                    [Operand::Register(1), Operand::Imm32(1)],
+                ),
                 instr(
                     2,
                     Op::StoreProperty,
@@ -1081,7 +1089,11 @@ mod tests {
         let module = module_with(
             vec![
                 instr(0, Op::NewObject, [Operand::Register(0)]),
-                instr(1, Op::LoadTrue, [Operand::Register(1)]),
+                instr(
+                    1,
+                    Op::LoadBoolean,
+                    [Operand::Register(1), Operand::Imm32(1)],
+                ),
                 instr(
                     2,
                     Op::StoreProperty,
@@ -1119,7 +1131,11 @@ mod tests {
             module_with(
                 vec![
                     instr(0, Op::NewObject, [Operand::Register(0)]),
-                    instr(1, Op::LoadTrue, [Operand::Register(1)]),
+                    instr(
+                        1,
+                        Op::LoadBoolean,
+                        [Operand::Register(1), Operand::Imm32(1)],
+                    ),
                     instr(
                         2,
                         Op::StoreProperty,
@@ -1173,7 +1189,11 @@ mod tests {
             module_with(
                 vec![
                     instr(0, Op::NewObject, [Operand::Register(0)]),
-                    instr(1, Op::LoadTrue, [Operand::Register(1)]),
+                    instr(
+                        1,
+                        Op::LoadBoolean,
+                        [Operand::Register(1), Operand::Imm32(1)],
+                    ),
                     instr(
                         2,
                         Op::StoreProperty,
@@ -1184,7 +1204,11 @@ mod tests {
                             Operand::Register(2),
                         ],
                     ),
-                    instr(3, Op::LoadFalse, [Operand::Register(5)]),
+                    instr(
+                        3,
+                        Op::LoadBoolean,
+                        [Operand::Register(5), Operand::Imm32(0)],
+                    ),
                     instr(4, Op::NewObject, [Operand::Register(3)]),
                     instr(
                         5,
@@ -1201,7 +1225,11 @@ mod tests {
                         ],
                     ),
                     instr(7, Op::JumpIfTrue, [Operand::Imm32(2), Operand::Register(5)]),
-                    instr(8, Op::LoadTrue, [Operand::Register(5)]),
+                    instr(
+                        8,
+                        Op::LoadBoolean,
+                        [Operand::Register(5), Operand::Imm32(1)],
+                    ),
                     instr(9, Op::Jump, [Operand::Imm32(-6)]),
                     instr(10, Op::Return, [Operand::Register(4)]),
                 ],
@@ -1226,7 +1254,11 @@ mod tests {
         let module = module_with(
             vec![
                 instr(0, Op::NewObject, [Operand::Register(0)]),
-                instr(1, Op::LoadTrue, [Operand::Register(1)]),
+                instr(
+                    1,
+                    Op::LoadBoolean,
+                    [Operand::Register(1), Operand::Imm32(1)],
+                ),
                 instr(
                     2,
                     Op::StoreProperty,
@@ -1298,7 +1330,11 @@ mod tests {
             module_with(
                 vec![
                     instr(0, Op::NewObject, [Operand::Register(0)]),
-                    instr(1, Op::LoadTrue, [Operand::Register(1)]),
+                    instr(
+                        1,
+                        Op::LoadBoolean,
+                        [Operand::Register(1), Operand::Imm32(1)],
+                    ),
                     instr(
                         2,
                         Op::StoreProperty,
@@ -1406,7 +1442,11 @@ mod tests {
             module_with(
                 vec![
                     instr(0, Op::NewObject, [Operand::Register(0)]),
-                    instr(1, Op::LoadTrue, [Operand::Register(1)]),
+                    instr(
+                        1,
+                        Op::LoadBoolean,
+                        [Operand::Register(1), Operand::Imm32(1)],
+                    ),
                     instr(
                         2,
                         Op::StoreProperty,
@@ -1481,7 +1521,11 @@ mod tests {
         let module = module_with(
             vec![
                 instr(0, Op::NewObject, [Operand::Register(0)]),
-                instr(1, Op::LoadTrue, [Operand::Register(1)]),
+                instr(
+                    1,
+                    Op::LoadBoolean,
+                    [Operand::Register(1), Operand::Imm32(1)],
+                ),
                 instr(
                     2,
                     Op::StoreProperty,
@@ -1539,7 +1583,11 @@ mod tests {
                     Op::LoadString,
                     [Operand::Register(1), Operand::ConstIndex(0)],
                 ),
-                instr(2, Op::LoadTrue, [Operand::Register(2)]),
+                instr(
+                    2,
+                    Op::LoadBoolean,
+                    [Operand::Register(2), Operand::Imm32(1)],
+                ),
                 instr(
                     3,
                     Op::StoreElement,

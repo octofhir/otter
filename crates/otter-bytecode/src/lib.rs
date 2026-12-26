@@ -116,10 +116,8 @@ pub enum Op {
     /// load time; subsequent loads of the same constant share the
     /// compiled engine via the constant pool slot.
     LoadRegExp,
-    /// `r<dst> = true`.
-    LoadTrue,
-    /// `r<dst> = false`.
-    LoadFalse,
+    /// Load a Boolean constant. Operands are Register(dst), Imm32(0 or 1).
+    LoadBoolean,
     /// Universal variadic method call. Operands:
     /// `dst, recv, name_const, argc, args...`.
     ///
@@ -1264,8 +1262,7 @@ impl Op {
             Op::LoadInt32 => "LOAD_INT32",
             Op::LoadBigInt => "LOAD_BIGINT",
             Op::LoadRegExp => "LOAD_REGEXP",
-            Op::LoadTrue => "LOAD_TRUE",
-            Op::LoadFalse => "LOAD_FALSE",
+            Op::LoadBoolean => "LOAD_BOOLEAN",
             Op::CallMethodValue => "CALL_METHOD_VALUE",
             Op::CallWithThis => "CALL_WITH_THIS",
             Op::CallForwardArguments => "CALL_FORWARD_ARGUMENTS",

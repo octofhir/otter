@@ -2136,6 +2136,11 @@ mod tests {
             assert!(rejects(&lookup(op, 1 << 16), ImmediateDomain::ContextDepth));
         }
         for mode in [-1, 2, 256] {
+            let boolean = module_with_instruction(
+                Op::LoadBoolean,
+                &[Operand::Register(0), Operand::Imm32(mode)],
+            );
+            assert!(rejects(&boolean, ImmediateDomain::Boolean));
             let close = module_with_instruction(
                 Op::IteratorClose,
                 &[Operand::Register(0), Operand::Imm32(mode)],

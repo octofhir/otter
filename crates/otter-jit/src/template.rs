@@ -535,7 +535,10 @@ mod tests {
                 Op::LoadInt32,
                 vec![Operand::Register(0), Operand::Imm32(-7)],
             ),
-            (Op::LoadTrue, vec![Operand::Register(1)]),
+            (
+                Op::LoadBoolean,
+                vec![Operand::Register(1), Operand::Imm32(1)],
+            ),
             (Op::LoadNull, vec![Operand::Register(2)]),
             (Op::LoadUndefined, vec![Operand::Register(3)]),
             (Op::Move, vec![Operand::Register(4), Operand::Register(0)]),

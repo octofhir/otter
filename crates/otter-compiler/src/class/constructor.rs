@@ -232,7 +232,7 @@ fn emit_instance_field_inits_inner(
             Some(reg) => reg,
             None => {
                 let true_reg = cx.alloc_scratch();
-                cx.emit(Op::LoadTrue, [Operand::Register(true_reg)], span);
+                cx.emit_boolean(true_reg, true, span);
                 true_reg
             }
         };

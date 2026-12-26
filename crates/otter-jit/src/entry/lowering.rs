@@ -110,7 +110,7 @@ pub(crate) struct ConstantOnlyOperands {
 
 /// Typed immediate load operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LoadInt32Operands {
+pub(crate) struct LoadImmediateOperands {
     pub(crate) dst: u16,
     pub(crate) value: i32,
 }
@@ -377,7 +377,7 @@ enum LoweredOperands {
     },
     Constant(ConstantOperands),
     ConstantOnly(ConstantOnlyOperands),
-    LoadInt32(LoadInt32Operands),
+    LoadImmediate(LoadImmediateOperands),
     Unary(UnaryOperands),
     ToPrimitive(ToPrimitiveOperands),
     Binary(BinaryOperands),
@@ -461,10 +461,10 @@ impl LoweredInstr {
             )),
         }
     }
-    pub(crate) fn load_int32_operands(self) -> Result<LoadInt32Operands, Unsupported> {
+    pub(crate) fn load_immediate_operands(self) -> Result<LoadImmediateOperands, Unsupported> {
         match self.operands {
-            LoweredOperands::LoadInt32(operands) => Ok(operands),
-            _ => Err(Unsupported::OperandShape("lowered LoadInt32 operands")),
+            LoweredOperands::LoadImmediate(operands) => Ok(operands),
+            _ => Err(Unsupported::OperandShape("lowered immediate load operands")),
         }
     }
 
@@ -823,18 +823,17 @@ impl BaselinePlan {
                 Op::Return | Op::Throw => LoweredOperands::Source(SourceOperands {
                     src: reg(operands, 0)?,
                 }),
-                Op::LoadInt32 => LoweredOperands::LoadInt32(LoadInt32Operands {
-                    dst: reg(operands, 0)?,
-                    value: imm32(operands, 1)?,
-                }),
-                Op::LoadNumber
-                | Op::LoadUndefined
-                | Op::LoadNull
-                | Op::LoadHole
-                | Op::LoadTrue
-                | Op::LoadFalse => LoweredOperands::Destination(DestinationOperands {
-                    dst: reg(operands, 0)?,
-                }),
+                Op::LoadInt32 | Op::LoadBoolean => {
+                    LoweredOperands::LoadImmediate(LoadImmediateOperands {
+                        dst: reg(operands, 0)?,
+                        value: imm32(operands, 1)?,
+                    })
+                }
+                Op::LoadNumber | Op::LoadUndefined | Op::LoadNull | Op::LoadHole => {
+                    LoweredOperands::Destination(DestinationOperands {
+                        dst: reg(operands, 0)?,
+                    })
+                }
                 Op::ToPrimitive => LoweredOperands::ToPrimitive(ToPrimitiveOperands {
                     dst: reg(operands, 0)?,
                     src: reg(operands, 1)?,

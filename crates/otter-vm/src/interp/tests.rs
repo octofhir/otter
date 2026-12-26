@@ -4937,8 +4937,8 @@ fn comparison_branch_preserves_destination_and_charges_each_opcode() {
                 },
                 Instruction {
                     pc: 1,
-                    op: Op::LoadFalse,
-                    operands: vec![Register(1)],
+                    op: Op::LoadBoolean,
+                    operands: vec![Register(1), Imm32(0)],
                 },
                 Instruction {
                     pc: 2,

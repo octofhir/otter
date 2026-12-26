@@ -46,7 +46,7 @@ pub(crate) fn prepare_identifier_target(
             let exists = cx.alloc_scratch();
             let mut selected_environment = Vec::new();
             if with_ref.is_some() || eval_ref.is_some() {
-                cx.emit(Op::LoadFalse, [Operand::Register(exists)], span);
+                cx.emit_boolean(exists, false, span);
             }
             if let Some(probe) = &with_ref {
                 selected_environment.push(cx.emit_branch_placeholder(

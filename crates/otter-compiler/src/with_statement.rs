@@ -143,7 +143,7 @@ pub(crate) fn emit_with_binding_probe(
     let object_reg = cx.alloc_scratch();
     cx.emit(Op::LoadUndefined, [Operand::Register(object_reg)], span);
     let found_reg = cx.alloc_scratch();
-    cx.emit(Op::LoadFalse, [Operand::Register(found_reg)], span);
+    cx.emit_boolean(found_reg, false, span);
     let mut done_patches = Vec::new();
 
     for env in &probed {
@@ -247,7 +247,7 @@ pub(crate) fn emit_with_binding_probe(
         cx.patch_branch_to_here(bind_env);
         cx.patch_branch_to_here(bind_env_nullish);
         cx.emit_move(object_reg, env_reg, span);
-        cx.emit(Op::LoadTrue, [Operand::Register(found_reg)], span);
+        cx.emit_boolean(found_reg, true, span);
         done_patches.push(cx.emit_branch_placeholder(Op::Jump, None, span));
         cx.patch_branch_to_here(next_env_for_blocked);
         cx.patch_branch_to_here(next_env);

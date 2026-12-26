@@ -490,7 +490,7 @@ impl Compiler {
                     site.base,
                     span,
                 ),
-                None => self.emit(Op::LoadFalse, [Operand::Register(dst)], span),
+                None => self.emit_boolean(dst, false, span),
             },
             NameRef::Global(Some(site)) => self.emit_ctx(
                 Op::DeleteLookupGlobal,
@@ -506,7 +506,7 @@ impl Compiler {
             ),
             NameRef::Global(None) => {
                 if self.script_global_lexicals.contains(name) {
-                    self.emit(Op::LoadFalse, [Operand::Register(dst)], span);
+                    self.emit_boolean(dst, false, span);
                 } else {
                     // §9.1.1.4.7 — delete the global object property.
                     let global_reg = self.alloc_scratch();

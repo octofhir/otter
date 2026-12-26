@@ -37,7 +37,11 @@ fn named_property_loop(iterations: i32) -> ExecutionContext {
             [Operand::Register(2), Operand::Imm32(iterations)],
         ),
         instr(3, Op::LoadInt32, [Operand::Register(3), Operand::Imm32(1)]),
-        instr(4, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            4,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(
             5,
             Op::StoreProperty,
@@ -131,7 +135,11 @@ fn computed_string_property_loop(iterations: i32) -> ExecutionContext {
             [Operand::Register(2), Operand::Imm32(iterations)],
         ),
         instr(4, Op::LoadInt32, [Operand::Register(3), Operand::Imm32(1)]),
-        instr(5, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            5,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(
             6,
             Op::StoreElement,
@@ -211,7 +219,11 @@ fn computed_string_property_loop(iterations: i32) -> ExecutionContext {
 fn own_named_load_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(0, Op::NewObject, [Operand::Register(0)]),
-        instr(1, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            1,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(
             2,
             Op::StoreProperty,
@@ -290,7 +302,11 @@ fn own_named_load_loop(iterations: i32) -> ExecutionContext {
 fn own_named_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(0, Op::NewObject, [Operand::Register(0)]),
-        instr(1, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            1,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(
             2,
             Op::StoreProperty,
@@ -370,7 +386,11 @@ fn own_named_store_loop(iterations: i32) -> ExecutionContext {
 fn prototype_named_load_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(0, Op::NewObject, [Operand::Register(9)]),
-        instr(1, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            1,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(
             2,
             Op::StoreProperty,
@@ -455,7 +475,11 @@ fn prototype_named_load_loop(iterations: i32) -> ExecutionContext {
 fn named_delete_own_data_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(0, Op::NewObject, [Operand::Register(0)]),
-        instr(1, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            1,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(2, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
         instr(
             3,
@@ -602,7 +626,11 @@ fn named_delete_missing_loop(iterations: i32) -> ExecutionContext {
 fn named_delete_inherited_present_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(0, Op::NewObject, [Operand::Register(9)]),
-        instr(1, Op::LoadTrue, [Operand::Register(4)]),
+        instr(
+            1,
+            Op::LoadBoolean,
+            [Operand::Register(4), Operand::Imm32(1)],
+        ),
         instr(
             2,
             Op::StoreProperty,

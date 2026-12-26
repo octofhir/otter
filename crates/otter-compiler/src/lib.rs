@@ -1132,8 +1132,12 @@ mod tests {
 
     #[test]
     fn boolean_literal_lowers() {
-        let module = compile_script_src("(true);");
-        assert!(module.main().code.iter().any(|i| i.op == Op::LoadTrue));
+        for (source, value) in [("(true);", 1), ("(false);", 0)] {
+            let module = compile_script_src(source);
+            let code = &module.main().code;
+            assert!(code.iter().any(|i| i.op == Op::LoadBoolean
+                && code.operand(i, 1) == Some(otter_bytecode::Operand::Imm32(value))));
+        }
     }
 
     #[test]

@@ -184,14 +184,14 @@ pub(crate) fn compile_unary(
                     // A call step at the top (`delete a?.()`) is a
                     // non-Reference: evaluate for side effects, `true`.
                     let _ = compile_expr(cx, delete_arg, span)?;
-                    cx.emit(Op::LoadTrue, [Operand::Register(dst)], span);
+                    cx.emit_boolean(dst, true, span);
                 }
             }
             let join = cx.emit_branch_placeholder(Op::Jump, None, span);
             for pc in exits {
                 cx.patch_branch_to_here(pc);
             }
-            cx.emit(Op::LoadTrue, [Operand::Register(dst)], span);
+            cx.emit_boolean(dst, true, span);
             cx.patch_branch_to_here(join);
             return Ok(dst);
         }
@@ -201,7 +201,7 @@ pub(crate) fn compile_unary(
         // <https://tc39.es/ecma262/#sec-delete-operator-runtime-semantics-evaluation>
         let _ = compile_expr(cx, delete_arg, span)?;
         let dst = cx.alloc_scratch();
-        cx.emit(Op::LoadTrue, [Operand::Register(dst)], span);
+        cx.emit_boolean(dst, true, span);
         return Ok(dst);
     }
     // §13.5.2 `void expr` — evaluate, discard, return `undefined`.

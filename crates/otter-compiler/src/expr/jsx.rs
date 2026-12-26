@@ -180,7 +180,7 @@ fn compile_jsx_props(
                 let value = match &attr.value {
                     None => {
                         let value = cx.alloc_scratch();
-                        cx.emit(Op::LoadTrue, [Operand::Register(value)], attr_span);
+                        cx.emit_boolean(value, true, attr_span);
                         value
                     }
                     Some(JSXAttributeValue::StringLiteral(lit)) => {

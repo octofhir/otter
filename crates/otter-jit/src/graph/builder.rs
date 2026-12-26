@@ -2237,8 +2237,10 @@ impl<'a> Builder<'a> {
             Op::LoadUndefined => self.set_constant(instruction, UNDEFINED),
             Op::LoadHole => self.set_constant(instruction, tag::VALUE_HOLE),
             Op::LoadNull => self.set_constant(instruction, tag::OTHER_TAG),
-            Op::LoadTrue => self.set_constant(instruction, tag::OTHER_TAG | tag::BOOL_TAG | 1),
-            Op::LoadFalse => self.set_constant(instruction, tag::OTHER_TAG | tag::BOOL_TAG),
+            Op::LoadBoolean => {
+                let value = instruction.imm32(1).expect("verified boolean literal");
+                self.set_constant(instruction, tag::OTHER_TAG | tag::BOOL_TAG | value as u64)
+            }
             Op::LoadInt32 => {
                 let value = self.constant_int32(instruction.imm32(1).unwrap_or(0));
                 self.write(instruction.writes[0], value);

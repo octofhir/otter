@@ -858,11 +858,19 @@ impl TemplatePlan {
                 continue;
             }
             let op = match lowered.op {
-                Op::LoadInt32 => {
-                    let operands = lowered.load_int32_operands()?;
+                Op::LoadInt32 | Op::LoadBoolean => {
+                    let operands = lowered.load_immediate_operands()?;
                     TemplateOp::LoadImmediate {
                         dst: operands.dst,
-                        bits: value_tag::box_int32(operands.value),
+                        bits: if lowered.op == Op::LoadBoolean {
+                            if operands.value != 0 {
+                                value_tag::VALUE_TRUE
+                            } else {
+                                value_tag::VALUE_FALSE
+                            }
+                        } else {
+                            value_tag::box_int32(operands.value)
+                        },
                     }
                 }
                 Op::LoadNumber => {
@@ -882,14 +890,6 @@ impl TemplatePlan {
                 Op::LoadNull => TemplateOp::LoadImmediate {
                     dst: lowered.destination_operands()?.dst,
                     bits: value_tag::VALUE_NULL,
-                },
-                Op::LoadTrue => TemplateOp::LoadImmediate {
-                    dst: lowered.destination_operands()?.dst,
-                    bits: value_tag::VALUE_TRUE,
-                },
-                Op::LoadFalse => TemplateOp::LoadImmediate {
-                    dst: lowered.destination_operands()?.dst,
-                    bits: value_tag::VALUE_FALSE,
                 },
                 Op::LoadHole => TemplateOp::LoadImmediate {
                     dst: lowered.destination_operands()?.dst,
@@ -2501,7 +2501,10 @@ mod tests {
                 Op::LoadInt32,
                 vec![Operand::Register(0), Operand::Imm32(-7)],
             ),
-            (Op::LoadTrue, vec![Operand::Register(1)]),
+            (
+                Op::LoadBoolean,
+                vec![Operand::Register(1), Operand::Imm32(1)],
+            ),
             (
                 Op::LogicalNot,
                 vec![Operand::Register(2), Operand::Register(1)],

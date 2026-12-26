@@ -4893,12 +4893,13 @@ fn bound_bytecode_construct_receiver_uses_young_allocation_with_frame_roots() {
         },
         Instruction {
             pc: 2,
-            op: Op::BindFunction,
+            op: Op::CallMethodValue,
             operands: vec![
                 Operand::Register(3),
                 Operand::Register(1),
+                Operand::ConstIndex(1),
+                Operand::ConstIndex(1),
                 Operand::Register(2),
-                Operand::ConstIndex(0),
             ],
         },
         Instruction {
@@ -4921,7 +4922,12 @@ fn bound_bytecode_construct_receiver_uses_young_allocation_with_frame_roots() {
         template_sites: Vec::new(),
         source_kind: BcSourceKind::TypeScript,
         functions: vec![test_function(0, "<main>", 0, 4, main_code), ctor],
-        constants: vec![Constant::FunctionId { index: 1 }],
+        constants: vec![
+            Constant::FunctionId { index: 1 },
+            Constant::String {
+                utf16: "bind".encode_utf16().collect(),
+            },
+        ],
         module_resolutions: Vec::new(),
         module_inits: Vec::new(),
         lazy_environments: Vec::new(),

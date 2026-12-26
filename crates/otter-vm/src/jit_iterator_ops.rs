@@ -92,13 +92,14 @@ impl Interpreter {
                 stack[frame_index].pc = saved_pc;
                 Ok(())
             }
-            value if value == Op::IteratorClose as u8 => {
-                self.close_iterator_record(context, stack, frame_index, arg0 as u16, false)?;
-                stack[frame_index].pc = saved_pc;
-                Ok(())
-            }
-            value if value == Op::IteratorCloseThrow as u8 => {
-                self.close_iterator_record(context, stack, frame_index, arg0 as u16, true)?;
+            value if value == Op::IteratorClose as u8 || value == Op::IteratorCloseThrow as u8 => {
+                self.close_iterator_record(
+                    context,
+                    stack,
+                    frame_index,
+                    arg0 as u16,
+                    value == Op::IteratorCloseThrow as u8,
+                )?;
                 stack[frame_index].pc = saved_pc;
                 Ok(())
             }

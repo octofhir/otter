@@ -420,18 +420,6 @@ pub(crate) enum TemplateOp {
         arg0: Option<u16>,
         arg1: Option<u16>,
     },
-    /// `r<dst> = r<callee>.bind(r<bound_this>, args…)` (`Op::BindFunction`)
-    /// through the shared reentrant bind transition. Accessor `name`/`length`
-    /// getters and bound-function allocation complete in the VM; a
-    /// non-callable target reports a thrown `TypeError`. Argument register
-    /// indices are packed one per 16-bit lane.
-    BindFunction {
-        dst: u16,
-        callee: u16,
-        bound_this: u16,
-        argc: u16,
-        packed_args: u64,
-    },
     /// Throw `r<src>` through the canonical VM unwind implementation.
     Throw { src: u16 },
     /// Materialize and throw the interpreter's TDZ `ReferenceError` for the
@@ -445,12 +433,8 @@ pub(crate) enum TemplateOp {
         done_dst: u16,
         iterator: u16,
     },
-    /// Complete `IteratorClose` through the VM's full `return`/generator/
-    /// helper semantics.
-    IteratorClose { iterator: u16 },
-    /// Complete `IteratorClose` for a throw completion, discarding whatever
-    /// the iterator's `return` raises.
-    IteratorCloseThrow { iterator: u16 },
+    /// The source opcode selects normal completion or preservation of a throw.
+    IteratorClose { iterator: u16, opcode: Op },
     /// Obtain an iterator through the VM's full observable `@@iterator`
     /// transition: built-in iterables, user `[Symbol.iterator]()` methods
     /// (called synchronously through the shared reentrant path), and
@@ -1274,26 +1258,6 @@ impl TemplatePlan {
                         arg1: arguments.get(1).copied(),
                     }
                 }
-                Op::BindFunction => {
-                    let operands = lowered.bind_function_operands()?;
-                    let arguments = lowering.register_tail(operands.arguments)?;
-                    if arguments.len() > PACKED_REGISTER_LANES {
-                        osr_only = true;
-                        instructions.push(TemplateInstr {
-                            pc,
-                            byte_pc: lowered.byte_pc,
-                            op: TemplateOp::UnsupportedBail,
-                        });
-                        continue;
-                    }
-                    TemplateOp::BindFunction {
-                        dst: operands.dst,
-                        callee: operands.callee,
-                        bound_this: operands.bound_this,
-                        argc: arguments.len() as u16,
-                        packed_args: pack_register_lanes(arguments),
-                    }
-                }
                 Op::Throw => TemplateOp::Throw {
                     src: lowered.source_operands()?.src,
                 },
@@ -1308,11 +1272,9 @@ impl TemplatePlan {
                         iterator: operands.third,
                     }
                 }
-                Op::IteratorClose => TemplateOp::IteratorClose {
+                Op::IteratorClose | Op::IteratorCloseThrow => TemplateOp::IteratorClose {
                     iterator: lowered.source_operands()?.src,
-                },
-                Op::IteratorCloseThrow => TemplateOp::IteratorCloseThrow {
-                    iterator: lowered.source_operands()?.src,
+                    opcode: lowered.op,
                 },
                 Op::GetIterator => {
                     let operands = lowered.unary_operands()?;
@@ -2643,7 +2605,10 @@ mod tests {
         assert!(!plan.osr_only);
         assert_eq!(
             plan.instructions[0].op,
-            TemplateOp::IteratorCloseThrow { iterator: 1 }
+            TemplateOp::IteratorClose {
+                iterator: 1,
+                opcode: Op::IteratorCloseThrow
+            }
         );
         assert_eq!(
             plan.instructions[1].op,
@@ -2655,7 +2620,10 @@ mod tests {
         );
         assert_eq!(
             plan.instructions[2].op,
-            TemplateOp::IteratorClose { iterator: 1 }
+            TemplateOp::IteratorClose {
+                iterator: 1,
+                opcode: Op::IteratorClose
+            }
         );
         assert_eq!(
             plan.instructions[3].op,

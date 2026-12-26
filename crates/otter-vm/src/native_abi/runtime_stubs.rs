@@ -688,11 +688,10 @@ runtime_stubs! {
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, StatusWord, None;
 
-    /// Completes `Function.prototype.bind` — accessor `name`/`length` getters and
-    /// bound-function allocation — through the VM's full bind semantics.
-    STUB_JIT_BIND_FUNCTION = 36 => "jit_bind_function",
-        Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
-        Status, StatusWord, None;
+    /// Read one present own Array element, across packed and tagged storage.
+    STUB_ITERATOR_DENSE_VALUE_LEAF = 36 => "iterator_dense_value_leaf",
+        LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
+        Never, NativePair, Probe;
 
     /// Complete the explicit object operation from two boxed values and its
     /// checked scalar operation word. Published source/root records retain GC
@@ -1481,10 +1480,7 @@ runtime_stubs! {
     STUB_SPREAD_DENSE_ALLOC = 154 => "spread_dense_alloc",
         Alloc, AllocValue3, 3, RuntimeStubEffects::allocating(false, true),
         Never, NativePair, Probe;
-    /// Read one present own Array element, across packed and tagged storage.
-    STUB_ITERATOR_DENSE_VALUE_LEAF = 155 => "iterator_dense_value_leaf",
-        LeafNoAlloc, LeafValue2, 2, RuntimeStubEffects::none(),
-        Never, NativePair, Probe;
+
 
 }
 
@@ -1739,7 +1735,6 @@ mod tests {
             &[
                 STUB_JIT_LOOSE_EQ,
                 STUB_JIT_ITERATOR_OP,
-                STUB_JIT_BIND_FUNCTION,
                 STUB_JIT_DELETE_OP,
                 STUB_JIT_SUPER_OP,
                 STUB_JIT_PRIVATE_OP,

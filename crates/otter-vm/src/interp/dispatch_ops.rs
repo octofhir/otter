@@ -1121,7 +1121,7 @@ impl Interpreter {
         Ok(OpStep::Activation)
     }
 
-    /// §7.4.11 IteratorClose for a normal completion.
+    /// §7.4.11 IteratorClose preserves an existing throw over a failing return.
     #[inline(never)]
     pub(super) fn op_iterator_close(
         &mut self,
@@ -1135,31 +1135,7 @@ impl Interpreter {
             run.activation.stack(),
             top_idx,
             instr.reg(0),
-            false,
-        ) {
-            Ok(()) => {}
-            Err(error) => return OpStep::failed(error),
-        }
-        run.activation.frame_mut().advance_pc()?;
-        Ok(OpStep::Activation)
-    }
-
-    /// §7.4.11 IteratorClose for a throw completion: the handler
-    /// rethrows its own value next.
-    #[inline(never)]
-    pub(super) fn op_iterator_close_throw(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let top_idx: usize = run.top_idx;
-        match self.close_iterator_record(
-            context,
-            run.activation.stack(),
-            top_idx,
-            instr.reg(0),
-            true,
+            instr.op == Op::IteratorCloseThrow,
         ) {
             Ok(()) => {}
             Err(error) => return OpStep::failed(error),
@@ -3952,18 +3928,5 @@ impl Interpreter {
             top_idx,
             operands,
         ))
-    }
-
-    /// `Op::BindFunction`.
-    #[inline(never)]
-    pub(super) fn op_bind_function(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let function: &CodeBlock = run.function;
-        let operands = function.operand_view(instr);
-        OpStep::activation(self.drive_bind_function(run.activation.stack(), context, operands))
     }
 }

@@ -352,12 +352,6 @@ pub enum Op {
     /// binding. A function without context-held mapped formals names any
     /// register there, and the operand is not consulted.
     CallForwardArguments,
-    /// `r<dst> = bound function`. Operands:
-    /// `dst, callee, this, argc, args...`. Builds a
-    /// `Value::BoundFunction` that, when invoked, forwards to
-    /// `callee` with `this` and `args` prepended to call-site
-    /// arguments. Used by `Function.prototype.bind` lowering.
-    BindFunction,
     /// `r<dst> = current frame's `this` value`. Operand: `dst`.
     /// Module top level binds `this` to `undefined` (foundation
     /// strict default).
@@ -1331,7 +1325,6 @@ impl Op {
             Op::CallMethodValue => "CALL_METHOD_VALUE",
             Op::CallWithThis => "CALL_WITH_THIS",
             Op::CallForwardArguments => "CALL_FORWARD_ARGUMENTS",
-            Op::BindFunction => "BIND_FUNCTION",
             Op::LoadThis => "LOAD_THIS",
             Op::LoadNewTarget => "LOAD_NEW_TARGET",
             Op::Throw => "THROW",
@@ -1489,7 +1482,7 @@ impl Op {
     /// instruction stream stores a fixed prefix followed by `argc`
     /// register operands. `operand_count` returns the **prefix**
     /// length; consumers walk the variadic tail by reading `argc`.
-    /// `CallWithThis` and `BindFunction` follow the same convention
+    /// `CallWithThis` follows the same convention
     /// with an extra `this` register before `argc`.
     ///
     /// The opcode schema is the only source: every row declares an exact

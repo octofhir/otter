@@ -60,7 +60,6 @@ mod context;
 mod delete;
 mod exceptions;
 mod forward_call;
-mod functions;
 pub(crate) mod ic_probe;
 mod intrinsic_calls;
 mod iterators;
@@ -1805,53 +1804,18 @@ pub(crate) fn emit_operation<'a>(
                 fatal,
             )?;
         }
-        TemplateOp::IteratorClose { iterator } => {
+        TemplateOp::IteratorClose { iterator, opcode } => {
             iterators::emit_iterator_close(
                 ops,
                 relocations,
                 transitions,
                 view,
-                Op::IteratorClose,
+                opcode,
                 iterator,
                 bail,
                 threw,
                 fatal,
             )?;
-        }
-        TemplateOp::IteratorCloseThrow { iterator } => {
-            iterators::emit_iterator_close(
-                ops,
-                relocations,
-                transitions,
-                view,
-                Op::IteratorCloseThrow,
-                iterator,
-                bail,
-                threw,
-                fatal,
-            )?;
-        }
-        TemplateOp::BindFunction {
-            dst,
-            callee,
-            bound_this,
-            argc,
-            packed_args,
-        } => {
-            let packed_meta = u64::from(dst)
-                | (u64::from(callee) << 16)
-                | (u64::from(bound_this) << 32)
-                | (u64::from(argc) << 48);
-            functions::emit_bind_function(
-                ops,
-                relocations,
-                transitions,
-                packed_meta,
-                packed_args,
-                bail,
-                threw,
-                fatal,
-            );
         }
         TemplateOp::ObjectProtocolValue {
             operation,

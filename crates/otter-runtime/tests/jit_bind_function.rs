@@ -5,13 +5,11 @@
 //! - Accessor `name` getter reentry during bind without replaying the opcode.
 //!
 //! # Invariants
-//! - `BindFunction` completes in machine code through the shared reentrant
-//!   transition; the compiled body no longer side-exits at bind.
 //! - The observable getter-call counter and every bound result match the
 //!   interpreter oracle exactly.
 //!
 //! # See also
-//! - `otter_vm::Interpreter::jit_runtime_bind_function`
+//! - `otter_vm::Interpreter` handles ordinary method calls.
 
 use otter_runtime::{JitSelection, Runtime, SourceInput};
 
@@ -72,6 +70,7 @@ fn run(selection: JitSelection) -> (String, u64, u64) {
 fn bind_function_completes_from_loop_osr() {
     let (oracle, _, _) = run(JitSelection::InterpreterOnly);
     let (compiled, osr_attempts, reentrant) = run(JitSelection::Template);
+    assert_eq!(oracle, r#"[18090,"32220:181:bound dyn"]"#);
     assert_eq!(compiled, oracle);
     assert!(osr_attempts > 0, "fixture must enter at a loop OSR header");
     assert!(

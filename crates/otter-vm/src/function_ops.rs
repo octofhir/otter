@@ -35,14 +35,13 @@
 use crate::ValueWindow;
 use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
-use otter_bytecode::Operand;
 use smallvec::SmallVec;
 
 use crate::{
     ActiveFrameMut, ClassConstructor, ExecutionContext, Frame, Interpreter, JsObject, JsString,
     PendingBindFunction, PendingBindStage, Value, VmError, VmGetOutcome, VmIntrinsicFunction,
-    VmPropertyKey, abstract_ops, function_metadata, object, object_statics,
-    operand_decode::register_operand, read_register, symbol, to_length, write_register,
+    VmPropertyKey, abstract_ops, function_metadata, object, object_statics, read_register, symbol,
+    to_length, write_register,
 };
 
 pub(crate) enum BindMetadataGet {
@@ -359,92 +358,6 @@ impl Interpreter {
         Ok(())
     }
 
-    pub(crate) fn drive_bind_function(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &ExecutionContext,
-        operands: impl crate::executable::OperandSource,
-    ) -> Result<(), CommittedValueError> {
-        let dst = register_operand(operands.first()).map_err(CommittedValueError::Fatal)?;
-        if let Some(result) = self.continue_pending_bind_function(stack, context, dst) {
-            return result;
-        }
-
-        let top_idx = stack.len() - 1;
-        let pc = stack[top_idx].pc;
-        let callee_reg = register_operand(operands.get(1)).map_err(CommittedValueError::Fatal)?;
-        let this_reg = register_operand(operands.get(2)).map_err(CommittedValueError::Fatal)?;
-        let argc = match operands.get(3) {
-            Some(Operand::ConstIndex(n)) => n as usize,
-            _ => return Err(CommittedValueError::Fatal(VmError::InvalidOperand)),
-        };
-        let target =
-            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
-        if !self.is_callable_runtime(&target) {
-            return Err(CommittedValueError::JavaScript(VmError::NotCallable));
-        }
-        let bound_this =
-            read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
-        let mut bound_args: SmallVec<[Value; 4]> = SmallVec::with_capacity(argc);
-        for i in 0..argc {
-            let r = register_operand(operands.get(4 + i)).map_err(CommittedValueError::Fatal)?;
-            bound_args.push(read_register(&stack[top_idx], r).map_err(CommittedValueError::Fatal)?);
-        }
-        if let Some(metadata) = target.as_closure(&self.gc_heap).and_then(|closure| {
-            function_metadata::intrinsic_closure_bind_metadata(
-                context,
-                &self.gc_heap,
-                closure,
-                bound_args.len(),
-            )
-        }) {
-            let proto = self
-                .get_prototype_for_op(&target)
-                .map_err(CommittedValueError::JavaScript)?;
-            return self
-                .finish_bind_function_with(
-                    stack,
-                    dst,
-                    target,
-                    bound_this,
-                    &bound_args,
-                    metadata,
-                    proto,
-                )
-                .map_err(CommittedValueError::JavaScript);
-        }
-        // §20.2.3.2 — `length` is read (HasOwnProperty + Get) BEFORE
-        // `name`.
-        match self
-            .callable_bind_metadata_get(context, &target, "length")
-            .map_err(CommittedValueError::JavaScript)?
-        {
-            BindMetadataGet::Value(target_length) => self.continue_bind_function_after_length(
-                stack,
-                context,
-                dst,
-                target,
-                bound_this,
-                bound_args,
-                target_length,
-            ),
-            BindMetadataGet::Getter(getter) => {
-                self.frame_ensure_cold(&mut stack[top_idx])
-                    .pending_bind_function = Some(PendingBindFunction {
-                    pc,
-                    dst,
-                    target,
-                    bound_this,
-                    bound_args,
-                    stage: PendingBindStage::Length,
-                    target_length: None,
-                });
-                self.invoke(stack, context, &getter, target, SmallVec::new(), dst)
-                    .map_err(CommittedValueError::JavaScript)
-            }
-        }
-    }
-
     pub(crate) fn continue_pending_bind_function(
         &mut self,
         stack: &mut ActivationStack,
@@ -655,7 +568,7 @@ impl Interpreter {
         )
     }
 
-    /// Allocate the bound function of an `Op::BindFunction` from its
+    /// Allocate a bound function from its
     /// computed metadata and write it to `dst`.
     fn finish_bind_function_with(
         &mut self,
@@ -680,189 +593,6 @@ impl Interpreter {
         }
         write_register(&mut stack[top_idx], dst, Value::bound_function(bound))?;
         stack[top_idx].advance_pc()?;
-        Ok(())
-    }
-
-    /// Complete one `Op::BindFunction` synchronously for a compiled frame.
-    ///
-    /// This is the reentrant sibling of the interpreter's frame-push
-    /// [`Self::drive_bind_function`]: accessor `name`/`length` getters on the
-    /// bind target run through [`Self::run_callable_sync_rooted`] on the
-    /// published activation stack instead of parking a
-    /// [`PendingBindFunction`] continuation, so the JIT never resumes a
-    /// partially observed bind. The single VM metadata reader
-    /// ([`Self::callable_bind_metadata_get`]) and the single allocator
-    /// ([`Self::finish_bind_function`]) are shared with the interpreter, so both
-    /// tiers observe identical Proxy/accessor effects and bound-function shape.
-    /// Every observable getter commits before the bound function is allocated;
-    /// there is no post-effect side exit.
-    pub(crate) fn bind_function_full(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        top_idx: usize,
-        dst: u16,
-        callee_reg: u16,
-        this_reg: u16,
-        arg_regs: &[u16],
-    ) -> Result<(), CommittedValueError> {
-        let target =
-            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
-        if !self.is_callable_runtime(&target) {
-            return Err(CommittedValueError::JavaScript(VmError::NotCallable));
-        }
-
-        // §10.4.1.3 step 1 — BoundFunctionCreate resolves the target's
-        // [[GetPrototypeOf]] (trap-observable for a Proxy target) FIRST.
-        let target_proto = if target.is_proxy() {
-            self.ordinary_get_prototype_value(stack, context, target, 0)?
-        } else {
-            self.get_prototype_for_op(&target)
-                .map_err(CommittedValueError::JavaScript)?
-        };
-        let proto_anchor = self.push_iteration_anchor(target_proto) - 1;
-
-        if let Some(metadata) = target.as_closure(&self.gc_heap).and_then(|closure| {
-            function_metadata::intrinsic_closure_bind_metadata(
-                context,
-                &self.gc_heap,
-                closure,
-                arg_regs.len(),
-            )
-        }) {
-            let bound_this =
-                read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
-            let mut bound_args: SmallVec<[Value; 4]> = SmallVec::with_capacity(arg_regs.len());
-            for &reg in arg_regs {
-                bound_args
-                    .push(read_register(&stack[top_idx], reg).map_err(CommittedValueError::Fatal)?);
-            }
-            let result = self.finish_bind_function_with(
-                stack,
-                dst,
-                target,
-                bound_this,
-                &bound_args,
-                metadata,
-                target_proto,
-            );
-            self.pop_iteration_anchors_to(proto_anchor);
-            return result.map_err(CommittedValueError::JavaScript);
-        }
-
-        // §20.2.3.2 — read `length`, then `name`. Each may be an accessor whose
-        // getter runs `this = target`; the frame source registers stay live
-        // roots, so re-read the target after every reentrant call.
-        let target =
-            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
-        let target_length = match self
-            .callable_bind_metadata_get(context, &target, "length")
-            .map_err(CommittedValueError::JavaScript)?
-        {
-            BindMetadataGet::Value(value) => value,
-            BindMetadataGet::Getter(getter) => {
-                let receiver = read_register(&stack[top_idx], callee_reg)
-                    .map_err(CommittedValueError::Fatal)?;
-                self.run_callable_sync_rooted(
-                    stack,
-                    Some(context),
-                    &getter,
-                    receiver,
-                    SmallVec::new(),
-                )
-                .map_err(CommittedValueError::completed_call)?
-            }
-        };
-
-        // Anchor the produced length across the name getter and the bound-
-        // function allocation so a moving collection cannot strand it.
-        let length_anchor = self.push_iteration_anchor(target_length) - 1;
-
-        let target =
-            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
-        let target_name = match self
-            .callable_bind_metadata_get(context, &target, "name")
-            .map_err(CommittedValueError::JavaScript)?
-        {
-            BindMetadataGet::Value(value) => value,
-            BindMetadataGet::Getter(getter) => {
-                let receiver = read_register(&stack[top_idx], callee_reg)
-                    .map_err(CommittedValueError::Fatal)?;
-                self.run_callable_sync_rooted(
-                    stack,
-                    Some(context),
-                    &getter,
-                    receiver,
-                    SmallVec::new(),
-                )
-                .map_err(CommittedValueError::completed_call)?
-            }
-        };
-        let name_anchor = self.push_iteration_anchor(target_name) - 1;
-
-        let target_proto = self.iteration_anchor(proto_anchor);
-        let target_name = self.iteration_anchor(name_anchor);
-        let target_length = self.iteration_anchor(length_anchor);
-        let target =
-            read_register(&stack[top_idx], callee_reg).map_err(CommittedValueError::Fatal)?;
-        let bound_this =
-            read_register(&stack[top_idx], this_reg).map_err(CommittedValueError::Fatal)?;
-        let mut bound_args: SmallVec<[Value; 4]> = SmallVec::with_capacity(arg_regs.len());
-        for &reg in arg_regs {
-            bound_args
-                .push(read_register(&stack[top_idx], reg).map_err(CommittedValueError::Fatal)?);
-        }
-        let result = self.finish_bind_function(
-            stack,
-            dst,
-            target,
-            bound_this,
-            bound_args,
-            target_name,
-            target_length,
-            target_proto,
-        );
-        self.pop_iteration_anchors_to(proto_anchor);
-        result.map_err(CommittedValueError::JavaScript)
-    }
-
-    /// Complete one `Op::BindFunction` for a published compiled frame.
-    ///
-    /// `packed_meta` carries `dst | callee<<16 | this<<32 | argc<<48`; the low
-    /// `argc` 16-bit lanes of `packed_args` name the bound-argument registers.
-    /// The lowering guarantees the fixed-operand count fits the four lanes, so
-    /// they are sufficient.
-    pub fn jit_runtime_bind_function(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        frame_index: usize,
-        packed_meta: u64,
-        packed_args: u64,
-    ) -> Result<(), CommittedValueError> {
-        self.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
-        if frame_index + 1 != stack.len() {
-            return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
-        }
-        let saved_pc = stack[frame_index].pc;
-        let dst = packed_meta as u16;
-        let callee_reg = (packed_meta >> 16) as u16;
-        let this_reg = (packed_meta >> 32) as u16;
-        let argc = ((packed_meta >> 48) & 0xffff) as usize;
-        let mut arg_regs: SmallVec<[u16; 4]> = SmallVec::with_capacity(argc);
-        for i in 0..argc {
-            arg_regs.push(((packed_args >> (16 * i)) & 0xffff) as u16);
-        }
-        self.bind_function_full(
-            context,
-            stack,
-            frame_index,
-            dst,
-            callee_reg,
-            this_reg,
-            &arg_regs,
-        )?;
-        stack[frame_index].pc = saved_pc;
         Ok(())
     }
 

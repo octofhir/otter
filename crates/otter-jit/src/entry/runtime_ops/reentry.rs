@@ -726,39 +726,6 @@ pub(crate) extern "C" fn jit_object_protocol_value_stub(
     committed_value_result(ctx, result)
 }
 
-/// Complete one `Op::BindFunction`. `packed_meta` is
-/// `dst | callee<<16 | this<<32 | argc<<48`; `packed_args` holds the bound-arg
-/// registers. Returns committed `Success`, pre-effect `SideExit`, or parked
-/// `Throw`.
-pub(crate) extern "C" fn jit_bind_function_stub(
-    ctx: *mut JitCtx,
-    packed_meta: u64,
-    packed_args: u64,
-) -> u64 {
-    // SAFETY: the live `JitCtx` reentry contract.
-    let ctx = unsafe { &mut *ctx };
-    let frame_index = match ctx.frame_index() {
-        Ok(index) => index,
-        Err(_) => return NativeResultStatus::SideExit as u64,
-    };
-    let Some(activation) = ctx.checked_activation() else {
-        return NativeResultStatus::SideExit as u64;
-    };
-    let vm = unsafe { &mut *activation.vm_ptr() };
-    let stack = unsafe { &mut *activation.stack_ptr() };
-    // SAFETY: the published frame and activation context are live.
-    let Some(owner) = (unsafe { activation.owner_context((*ctx.native_frame).header.function_id) })
-    else {
-        park_jit_error(ctx, VmError::InvalidOperand);
-        return NativeResultStatus::Throw as u64;
-    };
-    let context = &owner;
-    super::park_result(
-        ctx,
-        vm.jit_runtime_bind_function(context, stack, frame_index, packed_meta, packed_args),
-    )
-}
-
 /// Read the live superclass from an exact class wrapper; hole means guard miss.
 pub(crate) extern "C" fn jit_class_super_constructor_stub(ctx: *mut JitCtx, value: Value) -> u64 {
     // SAFETY: the leaf receives the current generated activation.

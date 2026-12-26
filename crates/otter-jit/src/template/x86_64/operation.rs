@@ -682,29 +682,6 @@ pub(crate) fn emit_operation(
             threw,
             fatal,
         ),
-        TemplateOp::BindFunction {
-            dst,
-            callee,
-            bound_this,
-            argc,
-            packed_args,
-        } => {
-            let packed_meta = u64::from(dst)
-                | (u64::from(callee) << 16)
-                | (u64::from(bound_this) << 32)
-                | (u64::from(argc) << 48);
-            dynasm!(ops ; .arch x64 ; mov rdi, r15);
-            emit_load_u64(ops, 6, packed_meta);
-            emit_load_u64(ops, 2, packed_args);
-            emit_load_runtime_stub(
-                ops,
-                relocations,
-                transitions.variadic_entry(abi::STUB_JIT_BIND_FUNCTION),
-                abi::STUB_JIT_BIND_FUNCTION,
-            );
-            emit_variadic_call(ops, abi::STUB_JIT_BIND_FUNCTION, 3);
-            emit_side_exit_status_result(ops, runtime_transition, threw, fatal);
-        }
         TemplateOp::LoadRegExp { dst, constant } => emit_constant_transition(
             ops,
             relocations,
@@ -1268,23 +1245,12 @@ pub(crate) fn emit_operation(
             threw,
             fatal,
         ),
-        TemplateOp::IteratorClose { iterator } => emit_opcode_transition(
+        TemplateOp::IteratorClose { iterator, opcode } => emit_opcode_transition(
             ops,
             relocations,
             transitions,
             abi::STUB_JIT_ITERATOR_OP,
-            otter_bytecode::Op::IteratorClose as u8,
-            [u64::from(iterator), 0, 0],
-            runtime_transition,
-            threw,
-            fatal,
-        ),
-        TemplateOp::IteratorCloseThrow { iterator } => emit_opcode_transition(
-            ops,
-            relocations,
-            transitions,
-            abi::STUB_JIT_ITERATOR_OP,
-            otter_bytecode::Op::IteratorCloseThrow as u8,
+            opcode as u8,
             [u64::from(iterator), 0, 0],
             runtime_transition,
             threw,

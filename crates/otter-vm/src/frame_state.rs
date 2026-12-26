@@ -217,11 +217,11 @@ pub struct PendingToPrimitive {
     pub stage: ToPrimitiveStage,
 }
 
-/// In-flight state for [`Op::BindFunction`] while collecting the
+/// In-flight state for `Function.prototype.bind` while collecting the
 /// target callable's observable metadata.
 #[derive(Debug, Clone)]
 pub struct PendingBindFunction {
-    /// pc of the originating `Op::BindFunction`.
+    /// PC of the originating method call.
     pub pc: u32,
     /// Destination register for the bound function and temporary
     /// getter return values.

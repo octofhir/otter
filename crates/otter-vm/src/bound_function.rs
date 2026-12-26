@@ -42,7 +42,7 @@ use crate::{Interpreter, Value, VmError};
 pub const BOUND_FUNCTION_BODY_TYPE_TAG: u8 = 0x1c;
 
 /// GC-allocated storage for `Value::BoundFunction`. Constructed by
-/// the `Op::BindFunction` opcode and consumed by every call dispatch
+/// `Function.prototype.bind` and consumed by every call dispatch
 /// path (`Op::Call`, `Op::CallWithThis`, `Op::CallMethodValue`).
 #[repr(C)]
 #[derive(Debug, Clone, otter_macros::Pelt)]

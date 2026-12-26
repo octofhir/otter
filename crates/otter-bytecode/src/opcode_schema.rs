@@ -1297,7 +1297,6 @@ opcode_schema! {
     Op::StoreContextSlot,
     Op::Call,
     Op::CallWithThis,
-    Op::BindFunction,
     Op::LoadThis,
     Op::LoadNewTarget,
     Op::Throw,
@@ -1649,11 +1648,6 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::New | Op::SuperConstruct => OperandShape::Variadic {
             prefix: CALL_PREFIX,
             count_operand_index: 2,
-            tail: R,
-        },
-        Op::BindFunction => OperandShape::Variadic {
-            prefix: CALL_WITH_THIS_PREFIX,
-            count_operand_index: 3,
             tail: R,
         },
         Op::NewArray => OperandShape::Variadic {

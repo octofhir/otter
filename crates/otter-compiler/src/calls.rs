@@ -23,7 +23,7 @@ use crate::*;
 mod tests;
 
 /// Maximum argument count for dense `Op::Call` / `Op::CallWithThis`
-/// / `Op::CallMethodValue` / `Op::BindFunction` lowering. The
+/// / `Op::CallMethodValue` lowering. The
 /// bytecode wire encoder packs the per-instruction operand count
 /// into one `u8`, so the variadic tail-payload of arguments tops out
 /// at `u8::MAX` minus the fixed-position leading operands (`dst`,

@@ -46,7 +46,7 @@ fn ephemeron_registry_updates_forwarded_young_handles() {
     };
     heap.collect_minor_with_roots(&mut roots).expect("minor GC");
 
-    assert_eq!(heap.ephemeron_tables_snapshot(), vec![root.raw()]);
+    assert_eq!(heap.ephemeron_tables(), &[root.raw()]);
     assert_ne!(root.raw(), original);
 }
 

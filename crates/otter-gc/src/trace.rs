@@ -43,7 +43,7 @@
 
 mod cell;
 use crate::compressed::RawGc;
-pub(crate) use cell::{TraceBody, TraceCage, TraceCell};
+pub(crate) use cell::{Gray, TraceBody, TraceCage, TraceCell};
 use std::any::TypeId;
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -107,7 +107,7 @@ pub struct BodyTracer<'a> {
 }
 
 enum TraceTarget<'a> {
-    Mark(TraceCage, &'a mut Vec<RawGc>),
+    Mark(TraceCage, &'a mut Vec<Gray>),
     Edges(&'a mut dyn FnMut(RawGc)),
     Slots(&'a mut dyn FnMut(RelocationSlot<'_>)),
 }
@@ -117,7 +117,7 @@ impl<'a> BodyTracer<'a> {
     /// Only use with stopped, registered bodies of this heap. Every non-null
     /// edge must name an initialized cell pinned through the drain.
     #[inline]
-    pub(crate) unsafe fn marking(cage: TraceCage, local: &'a mut Vec<RawGc>) -> Self {
+    pub(crate) unsafe fn marking(cage: TraceCage, local: &'a mut Vec<Gray>) -> Self {
         Self {
             target: TraceTarget::Mark(cage, local),
         }
@@ -136,8 +136,8 @@ impl<'a> BodyTracer<'a> {
         match &mut self.target {
             TraceTarget::Mark(cage, local) => {
                 // SAFETY: marking binds the tracer to a stopped walk of pinned edges.
-                if unsafe { cage.shade(edge, false) } {
-                    local.push(edge);
+                if let Some(gray) = unsafe { cage.shade(edge, false) } {
+                    local.push(gray);
                 }
             }
             TraceTarget::Edges(visit) => visit(edge),

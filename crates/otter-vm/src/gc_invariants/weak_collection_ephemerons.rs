@@ -191,7 +191,7 @@ fn allocation_during_mark_phase_registers_ephemerons_after_active_snapshot() {
     };
 
     heap.mark_phase(&mut visit).expect("mark phase");
-    let snapshot_before = heap.ephemeron_tables_snapshot();
+    let snapshot_before = heap.ephemeron_tables().to_vec();
     let late = alloc_weak_map(&mut heap).expect("late weak map");
     let key = crate::test_support::alloc_old_object(&mut heap).expect("late key");
     let value = crate::test_support::alloc_old_object(&mut heap).expect("late value");

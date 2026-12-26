@@ -202,3 +202,24 @@ fn large_promotions_join_empty_and_pending_mark_work() {
     heap.finish_incremental_mark_phase(&mut |_| {}).unwrap();
     heap.sweep_phase();
 }
+
+#[test]
+fn invalid_phase_transitions_leave_the_active_cycle_intact() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut heap = GcHeap::new().unwrap();
+    let scope = HandleScope::new(heap.handle_stack());
+    let root = scope.local(heap.alloc_old(Cell { next: Gc::null() }).unwrap());
+    heap.start_incremental_mark_phase(&mut |_| {}).unwrap();
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            heap.start_incremental_mark_phase(&mut |_| {}).unwrap();
+        }))
+        .is_err()
+    );
+    assert_eq!(heap.incremental_mark_step(1), 1);
+    // Even an empty worklist cannot substitute for the final root scan.
+    assert!(catch_unwind(AssertUnwindSafe(|| heap.sweep_phase())).is_err());
+    heap.finish_incremental_mark_phase(&mut |_| {}).unwrap();
+    heap.sweep_phase();
+    assert!(heap.read_payload(root.get(), |cell| cell.next.is_null()));
+}

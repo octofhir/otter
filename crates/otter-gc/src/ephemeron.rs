@@ -36,11 +36,9 @@ impl EphemeronRegistry {
         self.tables.push(table);
     }
 
-    /// Snapshot table handles. The VM may inspect this while mutating
-    /// table payloads without borrowing the registry.
-    #[must_use]
-    pub fn snapshot(&self) -> Vec<RawGc> {
-        self.tables.clone()
+    /// Borrow registered tables without cloning the registry on each pass.
+    pub(crate) fn tables(&self) -> &[RawGc] {
+        &self.tables
     }
 
     /// Retain only tables that are still live after the mark phase.

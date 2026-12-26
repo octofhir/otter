@@ -192,11 +192,7 @@ impl GcHeap {
         // stats — see `bench_scavenge_4mb` for the cost of
         // adding a walk here.
         if resume_marking {
-            // SAFETY: the cycle is still active; the scavenge is complete.
-            unsafe {
-                self.marking
-                    .start_concurrent(&self.trace_table, &mut self.gc_threads)
-            };
+            self.resume_concurrent_marking();
         }
         Ok(())
     }

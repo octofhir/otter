@@ -29,7 +29,8 @@ fn old_allocation_during_marking_is_born_black() {
     let mut heap = GcHeap::new().expect("heap");
     heap.register_traceable::<Tag>();
     heap.register_traceable::<ConcurrentTag>();
-    heap.marking_mut().start_cycle();
+    heap.set_gc_stress(0, false);
+    heap.start_incremental_mark_phase(&mut |_| {}).unwrap();
     let young = heap.alloc(Tag(0)).expect("young alloc during marking");
     let black = heap
         .alloc_old(ConcurrentTag(1))
@@ -42,5 +43,6 @@ fn old_allocation_during_marking_is_born_black() {
         assert_eq!((*black.as_header_ptr()).mark_color(), MarkColor::Black);
         assert_eq!((*other.as_header_ptr()).mark_color(), MarkColor::Black);
     }
-    heap.marking_mut().finish_cycle();
+    heap.finish_incremental_mark_phase(&mut |_| {}).unwrap();
+    heap.sweep_phase();
 }

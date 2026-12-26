@@ -222,10 +222,10 @@ impl Shared {
 
 /// Gray promotions from one joined worker. Only the scavenger constructs
 /// a batch, after promotion has installed the mark on each live cell.
-pub(crate) struct GrayPromotions(Vec<RawGc>);
+pub(crate) struct GrayPromotions(Vec<crate::trace::Gray>);
 
 impl GrayPromotions {
-    pub(crate) fn into_offsets(self) -> Vec<RawGc> {
+    pub(crate) fn into_entries(self) -> Vec<crate::trace::Gray> {
         self.0
     }
 }
@@ -233,7 +233,7 @@ impl GrayPromotions {
 /// What a worker leaves behind for the collecting thread to merge.
 struct WorkerOutput {
     remembered: Vec<RawGc>,
-    promoted_gray: Vec<RawGc>,
+    promoted_gray: Vec<crate::trace::Gray>,
     stats: ScavengeStats,
 }
 
@@ -251,7 +251,7 @@ struct Worker<'s> {
     /// Old/large parents found still pointing young.
     remembered: Vec<RawGc>,
     /// Copies promoted gray during a marking cycle.
-    promoted_gray: Vec<RawGc>,
+    promoted_gray: Vec<crate::trace::Gray>,
     stats: ScavengeStats,
     /// Allocation-site found counts not yet in the shared records.
     found: crate::pretenuring::LocalFound,
@@ -769,12 +769,13 @@ impl<'s> Worker<'s> {
             self.found.record(site, &self.shared.sites);
             header.set_allocation_site(0);
         }
+        let entry = Evacuated::new(offset, true);
         if self.shared.marking {
             header.set_mark_color(crate::header::MarkColor::Gray);
-            self.promoted_gray.push(RawGc(offset));
+            self.promoted_gray.push(crate::trace::Gray::promoted(entry));
         }
         self.stats.promoted_large_bytes += header.size_bytes() as usize;
-        self.local.push(Evacuated::new(offset, true));
+        self.local.push(entry);
     }
 
     /// A remembered edge promotes immediately. Younger survivors stay in
@@ -791,7 +792,7 @@ impl<'s> Worker<'s> {
         let copy = cell.move_to(target, marking);
         if copy.promoted() {
             if marking {
-                self.promoted_gray.push(RawGc(copy.offset()));
+                self.promoted_gray.push(crate::trace::Gray::promoted(copy));
             }
             self.stats.promoted_bytes += size;
         } else {

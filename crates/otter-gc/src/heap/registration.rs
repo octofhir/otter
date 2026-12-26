@@ -91,11 +91,11 @@ impl GcHeap {
             .register_finalization_registry(registry.raw());
     }
 
-    /// Snapshot registered weak collection tables.
+    /// Borrow registered weak collection tables for one stopped pass.
     #[doc(hidden)]
     #[must_use]
-    pub fn ephemeron_tables_snapshot(&self) -> Vec<RawGc> {
-        self.ephemerons.snapshot()
+    pub fn ephemeron_tables(&self) -> &[RawGc] {
+        self.ephemerons.tables()
     }
 
     /// Number of registered weak collection tables.

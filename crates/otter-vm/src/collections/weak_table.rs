@@ -1,27 +1,9 @@
 //! Identity hash table for `WeakMap` and `WeakSet`, inside the GC heap.
 //!
-//! A weak collection kept two Rust containers: a `Vec` of entries and an
-//! `FxHashMap` identity index. Both are malloc memory a page image
-//! cannot carry. Both now live in one GC body — a bucket array followed
-//! by the entry array in the same cell, chains threaded through the
-//! entries — the same shape [`super::table::OrderedTableBody`] gave
-//! `Map` and `Set`.
-//!
-//! Two things make the weak variant its own type rather than a reuse:
-//!
-//! - **Entries are ephemerons.** The strong trace of this body is
-//!   deliberately empty: a key must never be kept alive by the table
-//!   that holds it, and a value only becomes live through the ephemeron
-//!   fixpoint once its key is. The collection body's `ephemeron_via`
-//!   hook reaches the entries through the table handle.
-//! - **Every key hashes by identity**, and a moving collection rewrites
-//!   the addresses the hashes derive from. The old `FxHashMap` index
-//!   was invalidated from the ephemeron walk and rebuilt on the next
-//!   access; the chains here work the same way — [`WeakTableBody::mark_stale`]
-//!   from the walk, and the next lookup re-threads every bucket in
-//!   place, no allocation. Weak collections are not iterable, so
-//!   deletion compacts by swap-remove instead of tombstoning, which
-//!   also just marks the chains stale.
+//! # Contents
+//! - The bucket array and weak entries occupy one old-generation cell.
+//! - Growth rebuilds chains directly from the previous table after any GC.
+//! - A stopped ephemeron walk lends keys and conditional values in place.
 //!
 //! # Invariants
 //!
@@ -140,7 +122,7 @@ impl<K: WeakTableKind> WeakTableBody<K> {
 
     /// Header for an empty table sized for `capacity` entries.
     #[must_use]
-    pub fn new(capacity: usize) -> Self {
+    fn new(capacity: usize) -> Self {
         let buckets = Self::bucket_count_for(capacity);
         Self {
             capacity: u32::try_from(capacity).expect("weak table capacity exceeds u32"),
@@ -173,32 +155,29 @@ impl<K: WeakTableKind> WeakTableBody<K> {
         self.bucket_mask as usize + 1
     }
 
-    fn buckets_ptr(&self) -> *mut u32 {
-        // SAFETY: the allocation reserved the bucket array immediately
-        // after this header.
-        unsafe {
-            (self as *const Self as *mut u8)
-                .add(std::mem::size_of::<Self>())
-                .cast()
-        }
+    fn entries_offset(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.bucket_count() * std::mem::size_of::<u32>()
+            + Self::entry_array_padding(self.capacity())
     }
 
-    fn entries_ptr(&self) -> *mut WeakEntry {
-        let buckets = self.bucket_count() * std::mem::size_of::<u32>();
-        let padding = Self::entry_array_padding(self.capacity());
-        // SAFETY: the allocation reserved the entry array after the
-        // header and the bucket array, padded onto its own alignment.
-        unsafe {
-            (self as *const Self as *mut u8)
-                .add(std::mem::size_of::<Self>() + buckets + padding)
-                .cast()
-        }
+    fn entries_ptr(&mut self) -> *mut WeakEntry {
+        let offset = self.entries_offset();
+        std::ptr::from_mut(self)
+            .cast::<u8>()
+            .wrapping_add(offset)
+            .cast()
     }
 
     fn buckets_mut(&mut self) -> &mut [u32] {
         // SAFETY: the array holds exactly `bucket_count` words; every
         // read happens after `init_buckets` or a re-thread wrote them.
-        unsafe { std::slice::from_raw_parts_mut(self.buckets_ptr(), self.bucket_count()) }
+        unsafe {
+            std::slice::from_raw_parts_mut(
+                std::ptr::from_mut(self).wrapping_add(1).cast(),
+                self.bucket_count(),
+            )
+        }
     }
 
     /// The live entries.
@@ -206,7 +185,15 @@ impl<K: WeakTableKind> WeakTableBody<K> {
     pub fn entries(&self) -> &[WeakEntry] {
         // SAFETY: the first `len` records were written before the table
         // became reachable.
-        unsafe { std::slice::from_raw_parts(self.entries_ptr().cast_const(), self.len()) }
+        unsafe {
+            std::slice::from_raw_parts(
+                std::ptr::from_ref(self)
+                    .cast::<u8>()
+                    .wrapping_add(self.entries_offset())
+                    .cast(),
+                self.len(),
+            )
+        }
     }
 
     /// The live entries, mutably.
@@ -241,13 +228,10 @@ impl<K: WeakTableKind> WeakTableBody<K> {
         }
         let mask = self.bucket_mask;
         for index in 0..self.len() {
-            // SAFETY: `index < len`; the borrow of the entry ends before
-            // the bucket write below.
-            let hash = unsafe { (*self.entries_ptr().add(index)).key.identity_hash() };
+            let hash = self.entries()[index].key.identity_hash();
             let bucket = (hash as u32 & mask) as usize;
             let head = self.buckets_mut()[bucket];
-            // SAFETY: as above.
-            unsafe { (*self.entries_ptr().add(index)).next = head };
+            self.entries_mut()[index].next = head;
             self.buckets_mut()[bucket] = index as u32;
         }
         self.chains_stale = false;
@@ -278,7 +262,7 @@ impl<K: WeakTableKind> WeakTableBody<K> {
     /// payload borrow has no heap to allocate from.
     pub fn push(&mut self, key: WeakCollectionKey, value: Value) {
         let index = self.len();
-        debug_assert!(
+        assert!(
             index < self.capacity(),
             "weak table push without a reservation"
         );
@@ -303,6 +287,7 @@ impl<K: WeakTableKind> WeakTableBody<K> {
     /// place. Weak collections are not iterable, so no observer can see
     /// the reorder; the chains are re-threaded on the next lookup.
     pub fn swap_remove(&mut self, index: usize) {
+        assert!(index < self.len());
         let last = self.len() - 1;
         if index != last {
             let moved = self.entries()[last];
@@ -352,47 +337,41 @@ impl<K: WeakTableKind> otter_gc::SafeTraceable for WeakTableBody<K> {
     fn trace_slots_safe(&mut self, _visitor: &mut BodyTracer<'_>) {}
 }
 
-/// The table payload behind `table`, or `None` for a null handle.
-///
-/// A collection body reaches its table this way while holding a payload
-/// borrow, where there is no heap to ask, and the ephemeron machinery
-/// reaches it the same way during a collection.
-#[must_use]
-pub fn body_of<K: WeakTableKind>(table: WeakTableHandle<K>) -> Option<*mut WeakTableBody<K>> {
+/// Exclusive stopped-collector walk. Relocation invalidates identity hashes.
+/// The owning collection lends its table only for this call.
+pub(super) fn walk<K: WeakTableKind>(
+    table: &mut WeakTableHandle<K>,
+    mut visit: impl FnMut(&mut WeakEntry),
+) {
     if table.is_null() {
-        return None;
+        return;
     }
-    let header = table.as_header_ptr();
-    // SAFETY: a non-null handle names a live cell whose payload is a
-    // `WeakTableBody<K>` one header past the start.
-    Some(unsafe {
-        header
-            .cast::<u8>()
-            .add(std::mem::size_of::<otter_gc::GcHeader>())
-            .cast::<WeakTableBody<K>>()
-    })
+    // SAFETY: each collection owns one old table. The stopped ephemeron
+    // pass pins it and visits its owner exclusively, with helpers joined.
+    let body = unsafe { &mut *table.as_header_ptr().add(1).cast::<WeakTableBody<K>>() };
+    body.mark_stale();
+    for entry in body.entries_mut() {
+        visit(entry);
+    }
 }
 
-/// Allocate an empty weak table sized for `capacity` entries, in old
-/// space, with the caller's roots live across the allocation.
-///
-/// # Errors
-/// Propagates [`otter_gc::OutOfMemory`].
-pub fn alloc_weak_table<K: WeakTableKind>(
+/// The pending owner roots the previous old-space table. Its address is
+/// stable, but its entries must be read after the allocation's last GC.
+pub(super) fn grow<K: WeakTableKind>(
     heap: &mut otter_gc::GcHeap,
+    old: WeakTableHandle<K>,
     capacity: usize,
     external_visit: &mut otter_gc::heap::PendingRoots<'_>,
 ) -> Result<WeakTableHandle<K>, otter_gc::OutOfMemory> {
-    let table: WeakTableHandle<K> = heap.alloc_variable_with_roots(
+    heap.alloc_variable_with_roots_initialized(
         WeakTableBody::<K>::new(capacity),
         WeakTableBody::<K>::trailing_bytes(capacity),
         external_visit,
-    )?;
-    // Trailing storage is not guaranteed zeroed, and an unset bucket
-    // must read as `EMPTY` rather than as entry zero.
-    heap.with_payload(table, |body| {
-        body.init_buckets();
-        true
-    });
-    Ok(table)
+        |body| {
+            body.init_buckets();
+            if !old.is_null() {
+                otter_gc::read_payload(old, |source| body.refill_from(source.entries()));
+            }
+        },
+    )
 }

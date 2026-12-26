@@ -39,7 +39,7 @@
 //!   write a body or read a tagged slot twice. A layout-locked type takes its
 //!   cell's layout lock.
 //! - Helpers run the concurrent drain only between
-//!   [`MarkingState::start_concurrent`] and [`MarkingState::stop_concurrent`];
+//!   [`MarkingPause::start_concurrent`] and [`MarkingState::stop_concurrent`];
 //!   no other job uses the helpers in between, and the mutator stops them
 //!   before any collection. Once stop is set under the pool lock, helpers
 //!   only return chunks. Deferred cells can then share the same pool.
@@ -57,8 +57,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use crate::compressed::RawGc;
 use crate::gc_threads::{GcThreads, WorkPool};
 use crate::header::MarkColor;
+use crate::heap::MarkingPause;
 use crate::trace::{ConcurrentTraceFn, TraceTable};
-use crate::trace::{TraceBody, TraceCage};
+use crate::trace::{Gray, TraceBody, TraceCage};
 
 /// Worklist length past which a marking thread hands half to idle threads.
 const SHARE_THRESHOLD: usize = 128;
@@ -70,7 +71,7 @@ const STOP_POLL: usize = 256;
 
 /// Worklist + book-keeping for a marking cycle.
 pub struct MarkingState {
-    worklist: Vec<RawGc>,
+    worklist: Vec<Gray>,
     /// Bytes covered by black objects discovered so far this
     /// cycle. The sweeper consults this for live-set accounting.
     pub live_bytes: usize,
@@ -81,9 +82,9 @@ pub struct MarkingState {
     /// Old cells the final pause visits: black ones the mutator changed
     /// without a barrier, and those born during the cycle whose type the
     /// concurrent marker does not visit.
-    final_visits: Vec<RawGc>,
-    /// The mutator runs inside an active cycle: it is neither in the pause
-    /// that started it nor in the one finishing it.
+    final_visits: Vec<Gray>,
+    /// Strong marking is open. Changes require a final visit until the
+    /// root scan and the last drain both return successfully.
     mutator_phase: bool,
 }
 
@@ -106,16 +107,17 @@ impl MarkingState {
         }
     }
 
-    /// Whether the mutator runs inside an active marking cycle.
+    /// Whether mutator changes still need a final visit.
     #[inline]
     #[must_use]
     pub fn mutator_phase(&self) -> bool {
         self.mutator_phase
     }
 
-    /// Mark the mutator's part of the cycle begun or ended.
-    pub(crate) fn set_mutator_phase(&mut self, running: bool) {
-        self.mutator_phase = running;
+    /// Only a completed drain may enable weak processing and sweeping.
+    pub(crate) fn complete_strong_mark(&mut self) {
+        self.mutator_phase = false;
+        self.assert_ready_to_sweep();
     }
 
     /// After the mutator changed a body without a barrier: a black
@@ -124,8 +126,8 @@ impl MarkingState {
     pub(crate) fn regray_changed(&mut self, body: &TraceBody<'_>) {
         // Pairs with the fence after a concurrent visit claims a header.
         std::sync::atomic::fence(Ordering::SeqCst);
-        if !body.header().is_young() && body.header().try_regray() {
-            self.final_visits.push(body.raw());
+        if let Some(gray) = Gray::changed(body) {
+            self.final_visits.push(gray);
         }
     }
 
@@ -172,8 +174,8 @@ impl MarkingState {
     #[inline]
     pub(crate) unsafe fn shade_target(&mut self, target: RawGc) {
         // SAFETY: roots and mutator stores name initialized cells.
-        if unsafe { TraceCage::current().shade(target, false) } {
-            self.worklist.push(target);
+        if let Some(gray) = unsafe { TraceCage::current().shade(target, false) } {
+            self.worklist.push(gray);
             if self.worklist.len() >= PUBLISH_THRESHOLD {
                 self.publish();
             }
@@ -184,7 +186,7 @@ impl MarkingState {
     /// when the marker has no pending work and its buffer is too small.
     pub(crate) fn accept_promotions(&mut self, batch: crate::scavenger::GrayPromotions) {
         debug_assert!(self.is_marking && !self.is_concurrent());
-        let offsets = batch.into_offsets();
+        let offsets = batch.into_entries();
         if self.worklist.is_empty() && self.worklist.capacity() < offsets.len() {
             self.worklist = offsets;
         } else {
@@ -193,15 +195,16 @@ impl MarkingState {
     }
 
     /// Begin a marking cycle.
-    pub fn start_cycle(&mut self) {
+    pub(crate) fn start_cycle(&mut self) {
         debug_assert!(!self.is_marking);
         self.is_marking = true;
+        self.mutator_phase = true;
         self.live_bytes = 0;
         debug_assert!(self.worklist.is_empty());
     }
 
     /// End the marking cycle.
-    pub fn finish_cycle(&mut self) {
+    pub(crate) fn finish_cycle(&mut self) {
         debug_assert!(self.concurrent.is_none());
         self.is_marking = false;
         self.mutator_phase = false;
@@ -210,80 +213,17 @@ impl MarkingState {
         self.final_visits = Vec::new();
     }
 
-    /// Drain the worklist completely under the supplied trace
-    /// table. Used by the STW old-gen mark phase.
-    ///
-    /// # Safety
-    ///
-    /// The mutator is stopped and no concurrent drain runs; every header on
-    /// the worklist is alive.
-    pub unsafe fn drain_full(&mut self, trace_table: &TraceTable) {
-        let cage = TraceCage::current();
-        // SAFETY: caller-side invariant from STW pause.
-        unsafe {
-            while let Some(header) = self.worklist.pop() {
-                self.live_bytes += mark_one(cage, header, trace_table, &mut self.worklist);
-            }
-        }
-    }
-
-    /// Drain at most `budget` headers and return how many were
-    /// processed.
-    ///
-    /// # Safety
-    ///
-    /// Same as [`Self::drain_full`].
-    pub unsafe fn drain_with_budget(&mut self, budget: usize, trace_table: &TraceTable) -> usize {
-        let cage = TraceCage::current();
-        let mut done = 0;
-        // SAFETY: see drain_full.
-        unsafe {
-            while done < budget {
-                let Some(header) = self.worklist.pop() else {
-                    break;
-                };
-                self.live_bytes += mark_one(cage, header, trace_table, &mut self.worklist);
-                done += 1;
-            }
-        }
-        done
-    }
-
-    /// Drain the worklist completely on the heap's helper threads and the
-    /// calling thread. Used by stop-the-world mark phases on large heaps.
-    ///
-    /// # Safety
-    ///
-    /// Same as [`Self::drain_full`]; the trace table's callbacks must be
-    /// object-local.
-    pub unsafe fn drain_parallel(
-        &mut self,
-        trace_table: &Arc<TraceTable>,
-        threads: &mut GcThreads,
-    ) {
-        let workers = threads.workers();
-        if workers <= 1 {
-            // SAFETY: forwarded from the caller.
-            unsafe { self.drain_full(trace_table) };
-            return;
-        }
-        let job = Arc::new(ParallelMark {
-            trace_table: Arc::clone(trace_table),
-            pool: WorkPool::new(),
-            live_bytes: AtomicUsize::new(0),
-        });
-        let helper = Arc::clone(&job);
-        threads.run(
-            // SAFETY: STW; only the collector borrows the original gray list.
-            || unsafe { mark_worker(&job, &mut self.worklist) },
-            move || {
-                helper.pool.join();
-                // SAFETY: STW; helpers take gray headers from the pool
-                // and atomic shading prevents duplicate visits.
-                unsafe { mark_worker(&helper, &mut Vec::new()) };
-            },
+    /// A split sweep must never retire pages while a helper or a deferred
+    /// visit can still refer to them. Check before any weak state is pruned.
+    pub(crate) fn assert_ready_to_sweep(&self) {
+        assert!(
+            self.is_marking
+                && !self.mutator_phase
+                && self.concurrent.is_none()
+                && self.worklist.is_empty()
+                && self.final_visits.is_empty(),
+            "sweep requires a completed marking cycle"
         );
-        self.live_bytes += job.live_bytes.load(Ordering::Relaxed);
     }
 
     /// Number of gray headers waiting on the mutator's worklist.
@@ -297,42 +237,8 @@ impl MarkingState {
         self.concurrent.is_some()
     }
 
-    /// Start the concurrent drain of the current worklist on the helpers;
-    /// `false` when there are none, and the caller then drains it in a pause.
-    ///
-    /// # Safety
-    ///
-    /// A marking cycle is active, the worklist holds gray old headers, and
-    /// the caller stops the drain with [`Self::stop_concurrent`] before any
-    /// collection, heap walk or drop of the heap.
-    pub unsafe fn start_concurrent(
-        &mut self,
-        trace_table: &TraceTable,
-        threads: &mut GcThreads,
-    ) -> bool {
-        debug_assert!(self.is_marking && self.concurrent.is_none());
-        let concurrent = Arc::new(Concurrent {
-            entries: trace_table.concurrent_entries(),
-            pool: Mutex::new(Vec::new()),
-            wake: Condvar::new(),
-            stop: AtomicBool::new(false),
-            idle: AtomicUsize::new(0),
-            helpers: AtomicUsize::new(0),
-            live_bytes: AtomicUsize::new(0),
-        });
-        let job = Arc::clone(&concurrent);
-        let helpers = threads.start_background(move || concurrent_worker(&job));
-        if helpers == 0 {
-            return false;
-        }
-        concurrent.helpers.store(helpers, Ordering::Relaxed);
-        self.concurrent = Some(concurrent);
-        self.publish();
-        true
-    }
-
     /// Hand the mutator's worklist to the concurrent drain.
-    pub fn publish(&mut self) {
+    pub(crate) fn publish(&mut self) {
         let Some(concurrent) = &self.concurrent else {
             return;
         };
@@ -359,7 +265,7 @@ impl MarkingState {
 
     /// Stop the concurrent drain and take back whatever it did not finish,
     /// the bodies it set aside included, onto the worklist.
-    pub fn stop_concurrent(&mut self, threads: &mut GcThreads) {
+    pub(crate) fn stop_concurrent(&mut self, threads: &mut GcThreads) {
         let Some(concurrent) = self.concurrent.take() else {
             return;
         };
@@ -387,6 +293,69 @@ impl MarkingState {
     }
 }
 
+impl MarkingPause<'_> {
+    /// Resume snapshot tracing. The heap joins these helpers on every
+    /// collection and before dropping its pages.
+    pub(crate) fn start_concurrent(self) {
+        let (marker, table, threads) = self.parts();
+        let concurrent = Arc::new(Concurrent {
+            entries: table.concurrent_entries(),
+            pool: Mutex::new(Vec::new()),
+            wake: Condvar::new(),
+            stop: AtomicBool::new(false),
+            idle: AtomicUsize::new(0),
+            helpers: AtomicUsize::new(0),
+            live_bytes: AtomicUsize::new(0),
+        });
+        let job = Arc::clone(&concurrent);
+        let helpers = threads.start_background(move || concurrent_worker(&job));
+        if helpers == 0 {
+            return;
+        }
+        concurrent.helpers.store(helpers, Ordering::Relaxed);
+        marker.concurrent = Some(concurrent);
+        marker.publish();
+    }
+
+    pub(crate) fn drain_with_budget(self, budget: usize) -> usize {
+        let (marker, table, _) = self.parts();
+        let cage = TraceCage::current();
+        let mut done = 0;
+        while done < budget {
+            let Some(header) = marker.worklist.pop() else {
+                break;
+            };
+            // SAFETY: the exclusive pause binds the active worklist to its
+            // own table and pins its old cells until this drain returns.
+            marker.live_bytes += unsafe { mark_one(cage, header, table, &mut marker.worklist) };
+            done += 1;
+        }
+        done
+    }
+
+    pub(crate) fn drain_full(self, parallel: bool) {
+        if !parallel {
+            self.drain_with_budget(usize::MAX);
+            return;
+        }
+        let (marker, table, threads) = self.parts();
+        let job = Arc::new(ParallelMark {
+            trace_table: Arc::clone(table),
+            pool: WorkPool::new(),
+            live_bytes: AtomicUsize::new(0),
+        });
+        let helper = Arc::clone(&job);
+        threads.run(
+            || mark_worker(&job, &mut marker.worklist),
+            move || {
+                helper.pool.join();
+                mark_worker(&helper, &mut Vec::new());
+            },
+        );
+        marker.live_bytes += job.live_bytes.load(Ordering::Relaxed);
+    }
+}
+
 impl Drop for MarkingState {
     fn drop(&mut self) {
         debug_assert!(
@@ -401,7 +370,7 @@ struct Concurrent {
     /// The registered snapshot readers at the start of the drain.
     entries: [Option<ConcurrentTraceFn>; 256],
     /// Chunks of gray headers waiting for a helper.
-    pool: Mutex<Vec<Vec<RawGc>>>,
+    pool: Mutex<Vec<Vec<Gray>>>,
     wake: Condvar,
     stop: AtomicBool,
     /// Helpers waiting for work.
@@ -411,7 +380,7 @@ struct Concurrent {
 }
 
 impl Concurrent {
-    fn lock_pool(&self) -> MutexGuard<'_, Vec<Vec<RawGc>>> {
+    fn lock_pool(&self) -> MutexGuard<'_, Vec<Vec<Gray>>> {
         self.pool.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -423,8 +392,8 @@ impl Concurrent {
 /// One helper of a concurrent drain: visit gray headers until stopped,
 /// waiting for the mutator to publish more while there are none.
 fn concurrent_worker(job: &Concurrent) {
-    let mut local: Vec<RawGc> = Vec::new();
-    let mut set_aside: Vec<RawGc> = Vec::new();
+    let mut local: Vec<Gray> = Vec::new();
+    let mut set_aside: Vec<Gray> = Vec::new();
     let cage = TraceCage::current();
     let mut live = 0usize;
     'drain: loop {
@@ -479,20 +448,21 @@ fn concurrent_worker(job: &Concurrent) {
 ///
 /// # Safety
 ///
-/// `raw` names a gray header of a live old object only this thread visits.
+/// `entry` names a gray header of a live old object only this thread visits.
 unsafe fn visit_concurrent(
     cage: TraceCage,
-    raw: RawGc,
+    entry: Gray,
     job: &Concurrent,
-    local: &mut Vec<RawGc>,
-    set_aside: &mut Vec<RawGc>,
+    local: &mut Vec<Gray>,
+    set_aside: &mut Vec<Gray>,
 ) -> usize {
     // SAFETY: per docstring.
     unsafe {
+        let raw = entry.raw();
         let body = cage.resolve(&raw);
         let h = body.header();
         let Some(trace) = job.entries[usize::from(h.type_tag())] else {
-            set_aside.push(raw);
+            set_aside.push(entry);
             return 0;
         };
         let Some(first) = h.try_begin_visit() else {
@@ -503,8 +473,8 @@ unsafe fn visit_concurrent(
         // the header black and re-grays it.
         std::sync::atomic::fence(Ordering::SeqCst);
         let mut visitor = |child| {
-            if cage.shade(child, true) {
-                local.push(child);
+            if let Some(gray) = cage.shade(child, true) {
+                local.push(gray);
             }
         };
         if !trace(&body, &mut visitor) {
@@ -515,7 +485,7 @@ unsafe fn visit_concurrent(
             } else {
                 MarkColor::Regray
             });
-            set_aside.push(raw);
+            set_aside.push(entry);
             return 0;
         }
         if first { body.account_live() } else { 0 }
@@ -525,17 +495,13 @@ unsafe fn visit_concurrent(
 /// One parallel drain.
 struct ParallelMark {
     trace_table: Arc<TraceTable>,
-    pool: WorkPool<RawGc>,
+    pool: WorkPool<Gray>,
     live_bytes: AtomicUsize,
 }
 
-/// One worker of a parallel drain.
-///
-/// # Safety
-///
-/// The mutator is stopped. Local and shared work consists of gray headers
-/// of live objects whose trace callbacks are object-local.
-unsafe fn mark_worker(job: &ParallelMark, local: &mut Vec<RawGc>) {
+/// One worker of a parallel drain. Only the stopped phase creates jobs.
+/// All helpers join before the phase releases its heap borrow.
+fn mark_worker(job: &ParallelMark, local: &mut Vec<Gray>) {
     let cage = TraceCage::current();
     let mut live = 0usize;
     loop {
@@ -560,15 +526,16 @@ unsafe fn mark_worker(job: &ParallelMark, local: &mut Vec<RawGc>) {
 ///
 /// # Safety
 ///
-/// `raw` names a gray header of a live object only this thread traces.
+/// `entry` names a gray header of a live object only this thread traces.
 unsafe fn mark_one(
     cage: TraceCage,
-    raw: RawGc,
+    entry: Gray,
     trace_table: &TraceTable,
-    local: &mut Vec<RawGc>,
+    local: &mut Vec<Gray>,
 ) -> usize {
     // SAFETY: per docstring.
     unsafe {
+        let raw = entry.raw();
         let mut body = cage.resolve(&raw);
         let Some(first) = body.header().try_begin_visit() else {
             return 0;

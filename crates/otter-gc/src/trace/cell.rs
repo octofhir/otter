@@ -19,6 +19,38 @@ use crate::header::{FREE_TAG, GcHeader};
 use crate::host_refs::HostRefTable;
 use crate::page::PageCell;
 
+/// One pending old-generation visit. Queue entries cannot be copied or
+/// constructed from arbitrary root offsets. A drain still needs its heap
+/// pause or concurrent job to pin the cell and supply the matching layout.
+#[repr(transparent)]
+pub(crate) struct Gray(std::num::NonZeroU32);
+
+impl Gray {
+    #[inline]
+    fn new(raw: RawGc) -> Self {
+        Self(std::num::NonZeroU32::new(raw.offset()).expect("null marking entry"))
+    }
+
+    #[inline]
+    pub(crate) fn raw(&self) -> RawGc {
+        RawGc(self.0.get())
+    }
+
+    /// Called by the evacuation winner after installing the gray header.
+    #[inline]
+    pub(crate) fn promoted(entry: crate::header::Evacuated) -> Self {
+        assert!(entry.promoted());
+        Self::new(RawGc(entry.offset()))
+    }
+
+    /// Only the first store after a black visit needs a new queue entry.
+    #[inline]
+    pub(crate) fn changed(body: &TraceBody<'_>) -> Option<Self> {
+        let header = body.header();
+        (!header.is_young() && header.try_regray()).then(|| Self::new(body.raw()))
+    }
+}
+
 /// A worker's view of the immutable cage base. Load it once per drain.
 /// This carries no permission to dereference an arbitrary offset.
 #[derive(Clone, Copy)]
@@ -46,10 +78,10 @@ impl TraceCage {
     /// Non-null edges are on pinned pages. A concurrent nursery target
     /// can still be under construction, so inspect its page first.
     #[inline]
-    pub(crate) unsafe fn shade(self, raw: RawGc, concurrent: bool) -> bool {
+    pub(crate) unsafe fn shade(self, raw: RawGc, concurrent: bool) -> Option<Gray> {
         use crate::page::{Page, SpaceKind};
         if raw.is_null() {
-            return false;
+            return None;
         }
         if concurrent {
             let ptr = self.0.wrapping_add(raw.offset() as usize);
@@ -58,11 +90,14 @@ impl TraceCage {
                 unsafe { Page::space_of(ptr) },
                 SpaceKind::NewFrom | SpaceKind::NewTo | SpaceKind::NewLarge
             ) {
-                return false;
+                return None;
             }
         }
         // SAFETY: stopped edges and published old edges have initialized headers.
-        unsafe { self.resolve(&raw) }.header().try_shade_old()
+        unsafe { self.resolve(&raw) }
+            .header()
+            .try_shade_old()
+            .then(|| Gray::new(raw))
     }
 }
 

@@ -29,6 +29,8 @@
 //!   after that reservation returns.
 //! - `JsWeakMap` / `JsWeakSet` reject values that cannot be held weakly with
 //!   [`CollectionError::NonObjectKey`].
+//! - Strong marking borrows weak tables read-only. Pruning and lazy hash
+//!   rebuilding require exclusive heap access.
 //! - WeakMap values lend a temporary offset after rebasing any captured cage
 //!   prefix. Updated offsets are committed before the next entry is visited.
 //!
@@ -1272,21 +1274,12 @@ fn weak_map_ephemeron_walk(
     body: &mut WeakMapBody,
     visitor: &mut otter_gc::trace::EphemeronVisitor<'_>,
 ) {
-    let Some(table) = weak_table::body_of(body.table) else {
-        return;
-    };
-    // SAFETY: the handle names a live old-space table; entry slot
-    // addresses are stable for the duration of the walk.
-    let table = unsafe { &mut *table };
-    // The walk can relocate every key, and the chains hash their
-    // addresses.
-    table.mark_stale();
-    for entry in table.entries_mut() {
+    weak_table::walk(&mut body.table, |entry| {
         let weak_table::WeakEntry { key, value, .. } = entry;
         if let WeakCollectionKey::Object(raw) = key {
             visitor(raw, &mut |visit| value.trace_ephemeron_value(visit));
         }
-    }
+    });
 }
 
 /// Allocate a fresh empty `WeakMap`.
@@ -1330,20 +1323,17 @@ pub(crate) fn set_weak_map_prototype_override(
 /// Run `f` over the map's table, or return `default` when the map has
 /// never grown one.
 fn with_weak_map_table<R>(
-    heap: &otter_gc::GcHeap,
+    heap: &mut otter_gc::GcHeap,
     map: JsWeakMap,
     default: R,
     f: impl FnOnce(&mut weak_table::WeakTableBody<weak_table::MapKind>) -> R,
 ) -> R {
-    heap.read_payload(map, |body| {
-        match weak_table::body_of(body.table) {
-            // SAFETY: the handle names a live old-space table no other
-            // borrow reaches — table access is funneled through the
-            // map's payload borrow.
-            Some(table) => f(unsafe { &mut *table }),
-            None => default,
-        }
-    })
+    let table = heap.read_payload(map, |body| body.table);
+    if table.is_null() {
+        default
+    } else {
+        heap.with_payload(table, f)
+    }
 }
 
 /// `WeakMap.prototype.get` — Spec §24.3.3.3.
@@ -1372,16 +1362,26 @@ pub fn weak_map_has(
     }))
 }
 
-/// Number of weak-map entries currently stored.
-#[must_use]
-pub fn weak_map_len(map: JsWeakMap, heap: &otter_gc::GcHeap) -> usize {
-    with_weak_map_table(heap, map, 0, |table| {
-        table
-            .entries()
+fn weak_table_len<K: weak_table::WeakTableKind>(
+    heap: &otter_gc::GcHeap,
+    table: weak_table::WeakTableHandle<K>,
+) -> usize {
+    if table.is_null() {
+        return 0;
+    }
+    heap.read_payload(table, |body| {
+        body.entries()
             .iter()
             .filter(|entry| entry.key.is_live_object_key())
             .count()
     })
+}
+
+/// Number of weak-map entries currently stored.
+#[must_use]
+pub fn weak_map_len(map: JsWeakMap, heap: &otter_gc::GcHeap) -> usize {
+    let table = heap.read_payload(map, |body| body.table);
+    weak_table_len(heap, table)
 }
 
 /// `WeakMap.prototype.set` — Spec §24.3.3.5.
@@ -1476,35 +1476,27 @@ fn weak_set_ephemeron_walk(
     body: &mut WeakSetBody,
     visitor: &mut otter_gc::trace::EphemeronVisitor<'_>,
 ) {
-    let Some(table) = weak_table::body_of(body.table) else {
-        return;
-    };
-    // SAFETY: as in `weak_map_ephemeron_walk`.
-    let table = unsafe { &mut *table };
-    // As in [`weak_map_ephemeron_walk`]: relocation invalidates the hashes.
-    table.mark_stale();
-    for entry in table.entries_mut() {
+    weak_table::walk(&mut body.table, |entry| {
         if let WeakCollectionKey::Object(raw) = &mut entry.key {
             visitor(raw, &mut |_| {});
         }
-    }
+    });
 }
 
 /// Run `f` over the set's table, or return `default` when the set has
 /// never grown one. See [`with_weak_map_table`].
 fn with_weak_set_table<R>(
-    heap: &otter_gc::GcHeap,
+    heap: &mut otter_gc::GcHeap,
     set: JsWeakSet,
     default: R,
     f: impl FnOnce(&mut weak_table::WeakTableBody<weak_table::SetKind>) -> R,
 ) -> R {
-    heap.read_payload(set, |body| {
-        match weak_table::body_of(body.table) {
-            // SAFETY: as in `with_weak_map_table`.
-            Some(table) => f(unsafe { &mut *table }),
-            None => default,
-        }
-    })
+    let table = heap.read_payload(set, |body| body.table);
+    if table.is_null() {
+        default
+    } else {
+        heap.with_payload(table, f)
+    }
 }
 
 /// Allocate a fresh empty `WeakSet`.
@@ -1560,13 +1552,8 @@ pub fn weak_set_has(
 /// Number of weak-set entries currently stored.
 #[must_use]
 pub fn weak_set_len(set: JsWeakSet, heap: &otter_gc::GcHeap) -> usize {
-    with_weak_set_table(heap, set, 0, |table| {
-        table
-            .entries()
-            .iter()
-            .filter(|entry| entry.key.is_live_object_key())
-            .count()
-    })
+    let table = heap.read_payload(set, |body| body.table);
+    weak_table_len(heap, table)
 }
 
 /// `WeakSet.prototype.add` — Spec §24.4.3.1.
@@ -1623,69 +1610,67 @@ pub fn weak_set_delete(
     }))
 }
 
+fn weak_key_live(key: WeakCollectionKey, marked: &dyn Fn(RawGc) -> bool) -> bool {
+    match key {
+        WeakCollectionKey::Object(raw) => marked(raw),
+        WeakCollectionKey::Symbol(_) => true,
+    }
+}
+
+fn prune_table<K: weak_table::WeakTableKind>(
+    heap: &mut otter_gc::GcHeap,
+    table: weak_table::WeakTableHandle<K>,
+) {
+    if !table.is_null() {
+        heap.prune_weak_table(table, |body, marked| {
+            body.retain(|entry| weak_key_live(entry.key, marked));
+        });
+    }
+}
+
 /// Run the WeakMap / WeakSet ephemeron fixpoint after ordinary mark.
 pub fn run_ephemeron_fixpoint(heap: &mut otter_gc::GcHeap) {
+    use otter_gc::GcStore;
+    if heap.ephemeron_table_count() == 0 {
+        return;
+    }
+    let mut additions = Vec::new();
     loop {
-        let mut additions = Vec::new();
-        for raw in heap.ephemeron_tables_snapshot() {
+        additions.clear();
+        for &raw in heap.ephemeron_tables() {
             if !heap.is_marked(raw) {
                 continue;
             }
-            if heap.raw_type_tag(raw) == Some(WEAK_MAP_BODY_TYPE_TAG) {
-                let Some(map) = heap.cast_raw_if_type::<WeakMapBody>(raw) else {
-                    continue;
-                };
-                with_weak_map_table(heap, map, (), |table| {
-                    for entry in table.entries() {
-                        match entry.key {
-                            WeakCollectionKey::Object(raw) if heap.is_marked(raw) => {
-                                if let Some(value_raw) = entry.value.as_raw_gc() {
-                                    additions.push(value_raw);
-                                }
-                            }
-                            WeakCollectionKey::Symbol(_) => {
-                                if let Some(value_raw) = entry.value.as_raw_gc() {
-                                    additions.push(value_raw);
-                                }
-                            }
-                            _ => {}
+            let Some(map) = heap.cast_raw_if_type::<WeakMapBody>(raw) else {
+                continue;
+            };
+            let table = heap.read_payload(map, |body| body.table);
+            if !table.is_null() {
+                heap.read_payload(table, |body| {
+                    for entry in body.entries() {
+                        if weak_key_live(entry.key, &|key| heap.is_marked(key)) {
+                            entry.value.visit_gc_edges(&mut |edge| additions.push(edge));
                         }
                     }
                 });
             }
         }
-        if !heap.mark_additional(additions) {
+        if !heap.mark_additional(&additions) {
             break;
         }
     }
 
-    // Prune dead-key entries.
-    for raw in heap.ephemeron_tables_snapshot() {
+    // A stopped prune cannot grow or reorder the registry. Copy just the
+    // current handle before taking the table's exclusive payload borrow.
+    for index in 0..heap.ephemeron_table_count() {
+        let raw = heap.ephemeron_tables()[index];
         if !heap.is_marked(raw) {
             continue;
         }
-        let keep = |key: &WeakCollectionKey| match *key {
-            WeakCollectionKey::Object(raw) => !raw.is_null() && heap.is_marked(raw),
-            WeakCollectionKey::Symbol(_) => true,
-        };
-        match heap.raw_type_tag(raw) {
-            Some(WEAK_MAP_BODY_TYPE_TAG) => {
-                let Some(map) = heap.cast_raw_if_type::<WeakMapBody>(raw) else {
-                    continue;
-                };
-                with_weak_map_table(heap, map, (), |table| {
-                    table.retain(|entry| keep(&entry.key));
-                });
-            }
-            Some(WEAK_SET_BODY_TYPE_TAG) => {
-                let Some(set) = heap.cast_raw_if_type::<WeakSetBody>(raw) else {
-                    continue;
-                };
-                with_weak_set_table(heap, set, (), |table| {
-                    table.retain(|entry| keep(&entry.key));
-                });
-            }
-            _ => {}
+        if let Some(map) = heap.cast_raw_if_type::<WeakMapBody>(raw) {
+            prune_table(heap, heap.read_payload(map, |body| body.table));
+        } else if let Some(set) = heap.cast_raw_if_type::<WeakSetBody>(raw) {
+            prune_table(heap, heap.read_payload(set, |body| body.table));
         }
     }
 }
@@ -1883,7 +1868,12 @@ fn reserve_weak_map_for_target_len_with_roots(
     target_len: usize,
     external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let capacity = with_weak_map_table(heap, *map, 0, |table| table.capacity());
+    let old = heap.read_payload(*map, |body| body.table);
+    let capacity = if old.is_null() {
+        0
+    } else {
+        heap.read_payload(old, |table| table.capacity())
+    };
     if target_len <= capacity {
         return Ok(());
     }
@@ -1893,18 +1883,9 @@ fn reserve_weak_map_for_target_len_with_roots(
         external_visit(visitor);
         visitor.handle(map);
     };
-    let table = weak_table::alloc_weak_table::<weak_table::MapKind>(heap, grown, &mut visit)?;
-    let owner = *map;
-    let carried: Vec<weak_table::WeakEntry> =
-        with_weak_map_table(heap, owner, Vec::new(), |old| old.entries().to_vec());
-    heap.with_payload(owner, |body| {
-        // SAFETY: the handle names the table just allocated, which no
-        // other borrow reaches.
-        unsafe { (*weak_table::body_of(table).expect("fresh table")).refill_from(&carried) };
-        body.table = table;
-        true
-    });
-    heap.record_write(owner, &table);
+    let table = weak_table::grow(heap, old, grown, &mut visit)?;
+    heap.with_payload(*map, |body| body.table = table);
+    heap.record_write(*map, &table);
     Ok(())
 }
 
@@ -1915,7 +1896,12 @@ fn reserve_weak_set_for_target_len_with_roots(
     target_len: usize,
     external_visit: &mut PendingRoots<'_>,
 ) -> Result<(), otter_gc::OutOfMemory> {
-    let capacity = with_weak_set_table(heap, *set, 0, |table| table.capacity());
+    let old = heap.read_payload(*set, |body| body.table);
+    let capacity = if old.is_null() {
+        0
+    } else {
+        heap.read_payload(old, |table| table.capacity())
+    };
     if target_len <= capacity {
         return Ok(());
     }
@@ -1925,17 +1911,9 @@ fn reserve_weak_set_for_target_len_with_roots(
         external_visit(visitor);
         visitor.handle(set);
     };
-    let table = weak_table::alloc_weak_table::<weak_table::SetKind>(heap, grown, &mut visit)?;
-    let owner = *set;
-    let carried: Vec<weak_table::WeakEntry> =
-        with_weak_set_table(heap, owner, Vec::new(), |old| old.entries().to_vec());
-    heap.with_payload(owner, |body| {
-        // SAFETY: as in the map path.
-        unsafe { (*weak_table::body_of(table).expect("fresh table")).refill_from(&carried) };
-        body.table = table;
-        true
-    });
-    heap.record_write(owner, &table);
+    let table = weak_table::grow(heap, old, grown, &mut visit)?;
+    heap.with_payload(*set, |body| body.table = table);
+    heap.record_write(*set, &table);
     Ok(())
 }
 
@@ -2301,73 +2279,49 @@ mod tests {
         assert_eq!(map_get(map.get(), &heap, &key(&heap)), Some(n(1)));
     }
 
-    /// Growth carries every entry across table generations, swap-remove
-    /// keeps the survivors findable through re-threaded chains, and a
-    /// minor collection in the middle (which relocates the addresses
-    /// every identity hash derives from) does not lose an entry.
+    /// Exercise both weak collections with the same moving keys. Force a
+    /// relocation before each growth boundary and again after swap-removal.
     #[test]
-    fn weakmap_survives_growth_deletion_and_relocation() {
-        let mut heap = otter_gc::GcHeap::new().expect("gc heap");
-        let mut wm = alloc_weak_map(&mut heap).unwrap();
-        let mut keys: Vec<Value> = Vec::new();
+    fn weak_tables_rehash_survivors_through_growth_deletion_and_relocation() {
+        let mut heap = GcHeap::new().unwrap();
+        let roots = HandleScope::new(heap.handle_stack());
+        let map = roots.local(alloc_weak_map(&mut heap).unwrap());
+        let set = roots.local(alloc_weak_set(&mut heap).unwrap());
+        let mut keys = Vec::new();
         for i in 0..64 {
-            let key =
-                Value::object(crate::object::alloc_object_old_for_fixture(&mut heap).unwrap());
-            weak_map_set(wm, &mut heap, key, n(i)).unwrap();
+            let key = roots.local(
+                crate::object::alloc_fixture_object_with_roots(&mut heap, &mut |_| {}).unwrap(),
+            );
+            if matches!(i, 4 | 8 | 16 | 32) {
+                heap.collect_minor(otter_gc::EmptyRoots).unwrap();
+            }
+            weak_map_set(map.get(), &mut heap, Value::object(key.get()), n(i)).unwrap();
+            weak_set_add(set.get(), &mut heap, Value::object(key.get())).unwrap();
             keys.push(key);
         }
-        assert_eq!(weak_map_len(wm, &heap), 64);
-        // Delete every other key; swap-remove reorders and staleness must
-        // not lose the survivors.
+        assert_eq!(weak_map_len(map.get(), &heap), 64);
+        assert_eq!(weak_set_len(set.get(), &heap), 64);
         for key in keys.iter().step_by(2) {
-            assert!(weak_map_delete(wm, &mut heap, key).unwrap());
+            let value = Value::object(key.get());
+            assert!(weak_map_delete(map.get(), &mut heap, &value).unwrap());
+            assert!(weak_set_delete(set.get(), &mut heap, &value).unwrap());
         }
-        assert_eq!(weak_map_len(wm, &heap), 32);
-        // Relocation invalidates the identity hashes behind the chains.
-        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
-            visitor.handle(&mut wm);
-            for key in &mut keys {
-                key.trace_body(visitor);
-            }
-        };
-        heap.collect_minor_with_roots(&mut roots).expect("minor GC");
+        assert_eq!(weak_map_len(map.get(), &heap), 32);
+        assert_eq!(weak_set_len(set.get(), &heap), 32);
+        heap.collect_minor(otter_gc::EmptyRoots).unwrap();
         for (i, key) in keys.iter().enumerate() {
-            let got = weak_map_get(wm, &mut heap, key).unwrap();
-            if i % 2 == 0 {
-                assert_eq!(got, None, "deleted key {i} resurfaced");
-            } else {
-                assert_eq!(got, Some(n(i as i32)), "surviving key {i} lost");
-            }
-        }
-    }
-
-    /// The set variant of the growth / deletion / relocation walk.
-    #[test]
-    fn weakset_survives_growth_deletion_and_relocation() {
-        let mut heap = otter_gc::GcHeap::new().expect("gc heap");
-        let mut ws = alloc_weak_set(&mut heap).unwrap();
-        let mut keys: Vec<Value> = Vec::new();
-        for _ in 0..64 {
-            let key =
-                Value::object(crate::object::alloc_object_old_for_fixture(&mut heap).unwrap());
-            weak_set_add(ws, &mut heap, key).unwrap();
-            keys.push(key);
-        }
-        assert_eq!(weak_set_len(ws, &heap), 64);
-        for key in keys.iter().step_by(2) {
-            assert!(weak_set_delete(ws, &mut heap, key).unwrap());
-        }
-        assert_eq!(weak_set_len(ws, &heap), 32);
-        let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| {
-            visitor.handle(&mut ws);
-            for key in &mut keys {
-                key.trace_body(visitor);
-            }
-        };
-        heap.collect_minor_with_roots(&mut roots).expect("minor GC");
-        for (i, key) in keys.iter().enumerate() {
-            let has = weak_set_has(ws, &mut heap, key).unwrap();
-            assert_eq!(has, i % 2 != 0, "wrong membership for key {i}");
+            let value = Value::object(key.get());
+            let kept = i % 2 != 0;
+            assert_eq!(
+                weak_map_get(map.get(), &mut heap, &value).unwrap(),
+                kept.then(|| n(i as i32)),
+                "wrong value for key {i}"
+            );
+            assert_eq!(
+                weak_set_has(set.get(), &mut heap, &value).unwrap(),
+                kept,
+                "wrong membership for key {i}"
+            );
         }
     }
 }

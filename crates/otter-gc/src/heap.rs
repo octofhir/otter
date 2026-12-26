@@ -125,6 +125,7 @@ pub use initialize::CellCarve;
 mod machine;
 #[path = "heap/major.rs"]
 mod major;
+pub(crate) use major::MarkingPause;
 #[path = "heap/minor.rs"]
 mod minor;
 #[path = "heap/mutation.rs"]

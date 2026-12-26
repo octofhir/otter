@@ -13,8 +13,7 @@
 
 use super::{GcHeap, PendingRoots, allocation_limits, sweep};
 use crate::collection_goal::FullGcGoal;
-use crate::compressed::{RawGc, cage_base};
-use crate::header::GcHeader;
+use crate::compressed::RawGc;
 use crate::observation::{GcPauseKind, GcPauseOutcome, GcPauseTrigger};
 use crate::oom::OutOfMemory;
 use std::time::Instant;
@@ -25,6 +24,35 @@ const PARALLEL_MARK_MIN_OLD_BYTES: u64 = 8 * 1024 * 1024;
 /// Smallest overshoot of the old-generation limit that stops the world for
 /// a mark-sweep rather than letting a concurrent cycle run on.
 const LIMIT_OVERSHOOT_MARGIN_FOR_SMALL_HEAPS: u64 = 32 * 1024 * 1024;
+
+/// Exclusive access to one active cycle with its background helpers joined.
+/// The trace table, queues and worker pool always come from the same heap.
+pub(crate) struct MarkingPause<'a>(&'a mut GcHeap);
+
+impl<'a> MarkingPause<'a> {
+    fn new(heap: &'a mut GcHeap) -> Self {
+        assert!(
+            heap.marking.is_marking() && !heap.marking.is_concurrent(),
+            "a stopped drain requires an active cycle with joined helpers"
+        );
+        Self(heap)
+    }
+
+    pub(crate) fn parts(
+        self,
+    ) -> (
+        &'a mut crate::marking::MarkingState,
+        &'a std::sync::Arc<crate::trace::TraceTable>,
+        &'a mut crate::gc_threads::GcThreads,
+    ) {
+        (
+            &mut self.0.marking,
+            &self.0.trace_table,
+            &mut self.0.gc_threads,
+        )
+    }
+}
+
 impl GcHeap {
     /// Run an explicit full GC and release unused physical payload.
     ///
@@ -192,15 +220,12 @@ impl GcHeap {
         self.marking.start_cycle();
         self.shade_young_edges();
         self.shade_roots(external_visit);
-        // SAFETY: the cycle is active, the worklist holds gray old headers,
-        // and every collection, heap walk and the heap's drop stop the
-        // drain first.
-        unsafe {
-            self.marking
-                .start_concurrent(&self.trace_table, &mut self.gc_threads)
-        };
-        self.marking.set_mutator_phase(true);
+        self.resume_concurrent_marking();
         Ok(())
+    }
+
+    pub(super) fn resume_concurrent_marking(&mut self) {
+        MarkingPause::new(self).start_concurrent();
     }
 
     pub(super) fn collect_major_work(
@@ -263,30 +288,18 @@ impl GcHeap {
     ) -> Result<(), OutOfMemory> {
         self.start_incremental_mark_phase(external_visit)?;
         // The whole mark runs in this pause: no mutator runs inside it.
-        self.marking.set_mutator_phase(false);
-        // SAFETY: STW pause; all pushed headers alive.
-        unsafe { self.drain_marking_stopped() };
+        self.drain_marking_stopped();
+        self.marking.complete_strong_mark();
         Ok(())
     }
 
     /// Drain the marking worklist under a stop-the-world pause, on the
     /// helper threads as well once the old generation is large enough to
     /// share.
-    ///
-    /// # Safety
-    ///
-    /// STW pause; every header on the worklist is alive.
-    pub(super) unsafe fn drain_marking_stopped(&mut self) {
-        // SAFETY: forwarded from the caller; trace callbacks are
-        // object-local.
-        unsafe {
-            if self.old_generation_page_bytes() >= PARALLEL_MARK_MIN_OLD_BYTES {
-                self.marking
-                    .drain_parallel(&self.trace_table, &mut self.gc_threads);
-            } else {
-                self.marking.drain_full(&self.trace_table);
-            }
-        }
+    fn drain_marking_stopped(&mut self) {
+        let parallel = self.old_generation_page_bytes() >= PARALLEL_MARK_MIN_OLD_BYTES
+            && self.gc_threads.workers() > 1;
+        MarkingPause::new(self).drain_full(parallel);
     }
 
     /// Begin an incremental old-gen mark cycle.
@@ -327,6 +340,7 @@ impl GcHeap {
         &mut self,
         external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
+        assert!(!self.marking.is_marking(), "marking cycle already active");
         // Scavenge first: the nursery then holds only survivors, which mark
         // the old generation as roots.
         self.collect_minor_internal(external_visit)?;
@@ -334,7 +348,6 @@ impl GcHeap {
         self.marking.start_cycle();
         self.shade_young_edges();
         self.shade_roots(external_visit);
-        self.marking.set_mutator_phase(true);
         Ok(())
     }
 
@@ -385,6 +398,8 @@ impl GcHeap {
     /// currently empty, though the insertion barrier may push more
     /// before [`Self::finish_incremental_mark_phase`] is called.
     ///
+    /// During a concurrent cycle this publishes pending work to the helpers
+    /// and returns zero. Stopped tracing cannot overlap snapshot readers.
     /// Calling this outside an active mark cycle is a no-op.
     #[must_use]
     pub fn incremental_mark_step(&mut self, budget: usize) -> usize {
@@ -403,14 +418,12 @@ impl GcHeap {
         if !self.marking.is_marking() {
             return 0;
         }
+        if self.marking.is_concurrent() {
+            self.marking.publish();
+            return 0;
+        }
         self.prepare_collection_observations();
-        // SAFETY: every header on the worklist was pushed while
-        // alive. New old-gen allocations during the cycle are
-        // black-at-birth so they never enter the worklist; the
-        // mutator cannot drop a live old-gen object out from under
-        // a gray header (sweep is gated on the matching
-        // `finish_incremental_mark_phase` returning).
-        unsafe { self.marking.drain_with_budget(budget, &self.trace_table) }
+        MarkingPause::new(self).drain_with_budget(budget)
     }
 
     /// Re-scan roots and drain the worklist to completion.
@@ -437,7 +450,7 @@ impl GcHeap {
         &mut self,
         external_visit: &mut PendingRoots<'_>,
     ) -> Result<(), OutOfMemory> {
-        self.marking.set_mutator_phase(false);
+        assert!(self.marking.is_marking(), "no marking cycle to finish");
         self.marking.stop_concurrent(&mut self.gc_threads);
         // The scavenge grays what it promotes; the nursery then holds only
         // survivors, which are roots of the old generation.
@@ -454,21 +467,21 @@ impl GcHeap {
         // into a root slot (where no barrier fires).
         self.shade_roots(external_visit);
         self.marking.take_final_visits();
-        // SAFETY: STW pause covers the final drain.
-        unsafe { self.drain_marking_stopped() };
+        self.drain_marking_stopped();
         if crate::scavenger::gc_verify_enabled() {
             self.verify_marking_closed();
         }
+        self.marking.complete_strong_mark();
         Ok(())
     }
 
-    /// Mark additional raw objects during an active mark phase and
+    /// Mark values reached through live weak keys after the strong mark and
     /// drain their transitive closure.
     ///
     /// Returns `true` when at least one previously-white object was
     /// discovered.
     #[doc(hidden)]
-    pub fn mark_additional(&mut self, additions: impl IntoIterator<Item = RawGc>) -> bool {
+    pub fn mark_additional(&mut self, additions: &[crate::GcEdge]) -> bool {
         self.with_gc_pause(GcPauseKind::SplitMark, GcPauseTrigger::Explicit, |heap| {
             (
                 heap.mark_additional_work(additions),
@@ -477,29 +490,33 @@ impl GcHeap {
         })
     }
 
-    pub(super) fn mark_additional_work(
+    pub(super) fn mark_additional_work(&mut self, additions: &[crate::GcEdge]) -> bool {
+        assert!(
+            self.marking.is_marking() && !self.marking.mutator_phase(),
+            "ephemeron marking requires a completed strong mark"
+        );
+        for &edge in additions {
+            // SAFETY: the stopped pass reports edges of surviving tables.
+            // Shading ignores nursery survivors and already marked objects.
+            unsafe { self.marking.shade_target(edge.raw()) };
+        }
+        if self.marking.pending() == 0 {
+            return false;
+        }
+        MarkingPause::new(self).drain_full(false);
+        true
+    }
+
+    /// Prune an exclusively borrowed weak table using the final mark bits.
+    /// The callback has no heap access and may only remove dead entries.
+    #[doc(hidden)]
+    pub fn prune_weak_table<T: crate::SafeTraceable>(
         &mut self,
-        additions: impl IntoIterator<Item = RawGc>,
-    ) -> bool {
-        let mut discovered = false;
-        for raw in additions {
-            if raw.is_null() || self.is_marked(raw) {
-                continue;
-            }
-            // SAFETY: `raw` came from a live heap payload inspected
-            // during the STW ephemeron phase.
-            unsafe {
-                self.marking.shade_target(raw);
-            }
-            discovered = true;
-        }
-        if discovered {
-            // SAFETY: STW pause; all pushed headers are heap objects.
-            unsafe {
-                self.marking.drain_full(&self.trace_table);
-            }
-        }
-        discovered
+        table: crate::Gc<T>,
+        prune: impl FnOnce(&mut T, &dyn Fn(RawGc) -> bool),
+    ) {
+        self.marking.assert_ready_to_sweep();
+        self.with_payload(table, |body| prune(body, &raw_is_marked));
     }
 
     /// Returns true iff `raw` is marked in the current full-GC cycle.
@@ -539,6 +556,7 @@ impl GcHeap {
         goal: FullGcGoal,
         limits: Option<u64>,
     ) {
+        self.marking.assert_ready_to_sweep();
         self.retire_machine_labs();
         self.prepare_collection_observations();
         // Heap-owned weak state is always present, even when a split sweep
@@ -587,11 +605,11 @@ impl GcHeap {
         self.remembered_parents.retain(|raw| {
             // SAFETY: STW pause; `raw` is an in-cage old/large parent offset
             // recorded by the barrier; its header is live until the reap below.
-            let header = unsafe { cage_base().add(raw.0 as usize) as *const GcHeader };
-            if unsafe { (*header).is_marked() } {
+            let body = unsafe { crate::trace::TraceBody::resolve(raw) };
+            if body.header().is_marked() {
                 true
             } else {
-                unsafe { (*header).clear_remembered() };
+                body.header().clear_remembered();
                 false
             }
         });
@@ -755,7 +773,11 @@ fn changed_black_body_reenters_the_stopped_drain_once() {
     VISITED.store(false, Ordering::Release);
     let late = scope.local(late);
     heap.shade_roots(&mut |_| {});
-    heap.marking.publish();
+    assert_eq!(heap.marking.pending(), 1);
+    // A split step must publish to the live snapshot workers. A stopped
+    // trace would consume this probe without running the snapshot hook.
+    assert_eq!(heap.incremental_mark_step(1), 0);
+    assert!(heap.marking.is_concurrent());
     wait_idle(&heap);
     assert!(VISITED.load(Ordering::Acquire));
     heap.marking.stop_concurrent(&mut heap.gc_threads);

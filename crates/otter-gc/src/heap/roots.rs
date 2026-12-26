@@ -151,11 +151,6 @@ impl GcHeap {
         &self.marking
     }
 
-    /// Mutable old-generation marking state.
-    pub fn marking_mut(&mut self) -> &mut MarkingState {
-        &mut self.marking
-    }
-
     pub(super) fn prepare_collection_observations(&self) {
         if let Some(data) = &self.isolate_data {
             data.prepare_collection();

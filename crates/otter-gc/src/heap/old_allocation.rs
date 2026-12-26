@@ -11,9 +11,9 @@
 //! # See also
 //! - [`super::accounting`].
 
+use super::initialize::Placement;
 use super::{GcHeap, PendingRoots, TrailingInit};
 use crate::compressed::Gc;
-use crate::header::GcHeader;
 use crate::oom::OutOfMemory;
 use crate::page::LARGE_OBJECT_THRESHOLD;
 use crate::trace::SafeTraceable;
@@ -192,7 +192,6 @@ impl GcHeap {
         if enforce_cap && self.max_heap_bytes != 0 {
             self.account_or_collect_with_roots(aligned as u64, &mut allocation_roots)?;
         }
-        let is_marking = self.marking.is_marking();
         let offset = if aligned > LARGE_OBJECT_THRESHOLD {
             self.large_space.alloc(aligned)?
         } else {
@@ -200,42 +199,18 @@ impl GcHeap {
             self.old_space.alloc(aligned)?
         };
         // SAFETY: the old or large space handed out the checked, exclusive cell.
-        unsafe {
-            let (header_ptr, payload_ptr) = super::initialize::write_cell(
-                offset,
-                GcHeader::new(T::TYPE_TAG, aligned as u32),
+        let cell = unsafe {
+            self.install_cell(
+                Placement::Old(offset),
+                aligned,
                 value,
                 extra_bytes,
                 tail,
                 initialize,
-            );
-            if self.marking.is_marking() {
-                let raw = crate::compressed::RawGc(offset);
-                self.marking
-                    .record_old_birth(&crate::trace::TraceBody::resolve(&raw));
-            }
-            // The payload was installed with `ptr::write`, bypassing the
-            // mutator write barrier. Any young children it carries are
-            // old→young edges the next scavenge can only discover through
-            // the card table, so barrier every edge now. The traced slots
-            // themselves may live in malloc-owned side storage (boxed
-            // frames, collection buffers); the barrier marks the card of
-            // `header_ptr`, never of the slot.
-            let marking = &mut self.marking;
-            let remembered = &mut self.remembered_parents;
-            crate::trace::observe_edges(
-                |tracer| (*payload_ptr).trace_slots_safe(tracer),
-                |edge| crate::barrier::write_barrier(header_ptr, edge, marking, remembered),
-            );
-        }
-        if is_marking {
-            // The concurrent marker may reach the cell once a store publishes
-            // it: its initialized header must be visible first.
-            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-        }
+            )
+        };
         self.count_runtime_alloc(T::TYPE_TAG, aligned);
-        // SAFETY: offset references a fresh `T` payload.
-        Ok(unsafe { Gc::from_offset(offset) })
+        Ok(cell)
     }
 
     /// Allocate a body followed by `extra_bytes` of zeroed trailing

@@ -1,7 +1,7 @@
 //! In-place initialization of unpublished cells and nursery groups.
 //!
 //! # Contents
-//! - [write_cell] installs one header, body and trailing storage.
+//! - [GcHeap::install_cell] initializes one body and publishes its edges.
 //! - [CellCarve] lends exclusive nursery space to a fixed group.
 //!
 //! # Invariants
@@ -28,7 +28,7 @@ struct PendingCell<T> {
 impl<T> Drop for PendingCell<T> {
     fn drop(&mut self) {
         // SAFETY: the guard owns the initialized Rust body and the entire
-        // unpublished range until write_cell transfers ownership to the heap.
+        // unpublished range until installation transfers ownership to the heap.
         unsafe {
             self.header.write(GcHeader::new_free(self.size));
             self.payload.drop_in_place();
@@ -36,38 +36,123 @@ impl<T> Drop for PendingCell<T> {
     }
 }
 
-/// # Safety
-/// The caller owns a fresh aligned range at offset of exactly the checked
-/// cell size. No reader or collector can observe it until this call returns.
-#[inline(always)]
-pub(super) unsafe fn write_cell<T: SafeTraceable>(
-    offset: u32,
-    header: GcHeader,
-    value: T,
-    extra_bytes: usize,
-    tail: TrailingInit,
-    initialize: impl FnOnce(&mut T),
-) -> (*mut GcHeader, *mut T) {
-    let size = header.size_bytes();
-    assert!(align_of::<T>() <= CELL_SIZE);
-    debug_assert_eq!(size as usize, GcHeap::cell_bytes::<T>(extra_bytes));
-    let ptr = cage_base().wrapping_add(offset as usize).cast::<GcHeader>();
-    let payload = ptr.wrapping_add(1).cast::<T>();
-    // SAFETY: the checked layout fits this exclusively reserved range.
-    unsafe {
-        ptr.write(header);
-        payload.write(value);
-        let guard = PendingCell {
-            header: ptr,
-            payload,
-            size,
+/// The reservation determines generation, cleanup and birth accounting.
+/// Old buffer bytes are already charged as live at refill during marking.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Placement {
+    Nursery(u32),
+    YoungLarge(u32),
+    Old(u32),
+    OldBuffer,
+    NurseryBuffer,
+}
+
+impl GcHeap {
+    /// Install the body at its final address. Only a typed handle leaves this
+    /// boundary, after cleanup tracking, birth accounting and initial barriers.
+    ///
+    /// # Safety
+    /// The caller owns a fresh aligned range of the checked cell size in the
+    /// selected space. A buffer reservation must start at its current cursor.
+    /// No safepoint or observer may access it before initialization finishes.
+    #[inline(always)]
+    pub(super) unsafe fn install_cell<T: SafeTraceable>(
+        &mut self,
+        placement: Placement,
+        aligned: usize,
+        value: T,
+        extra_bytes: usize,
+        tail: TrailingInit,
+        initialize: impl FnOnce(&mut T),
+    ) -> Gc<T> {
+        let offset = match placement {
+            Placement::Old(offset) | Placement::Nursery(offset) | Placement::YoungLarge(offset) => {
+                offset
+            }
+            Placement::OldBuffer => self.old_lab.top as u32,
+            Placement::NurseryBuffer => self.lab.top as u32,
         };
-        tail.prepare(payload, size as usize, extra_bytes);
-        initialize(&mut *payload);
-        crate::cell_map::debug_check_map_word(payload);
-        std::mem::forget(guard);
+        let old = matches!(placement, Placement::Old(_) | Placement::OldBuffer);
+        let header = if old {
+            GcHeader::new(T::TYPE_TAG, aligned as u32)
+        } else {
+            GcHeader::new_young(T::TYPE_TAG, aligned as u32)
+        };
+        let size = header.size_bytes();
+        assert!(align_of::<T>() <= CELL_SIZE);
+        debug_assert_eq!(size as usize, GcHeap::cell_bytes::<T>(extra_bytes));
+        let ptr = cage_base().wrapping_add(offset as usize).cast::<GcHeader>();
+        let payload = ptr.wrapping_add(1).cast::<T>();
+        // SAFETY: the checked layout fits this exclusively reserved range.
+        unsafe {
+            ptr.write(header);
+            payload.write(value);
+            let guard = PendingCell {
+                header: ptr,
+                payload,
+                size,
+            };
+            tail.prepare(payload, size as usize, extra_bytes);
+            initialize(&mut *payload);
+            crate::cell_map::debug_check_map_word(payload);
+            std::mem::forget(guard);
+        }
+        let marking = self.marking.is_marking();
+        match placement {
+            Placement::Nursery(_) | Placement::NurseryBuffer => {
+                if self.trace_table.needs_cleanup(T::TYPE_TAG) {
+                    self.new_space.track_cleanup(offset);
+                }
+                if placement == Placement::NurseryBuffer {
+                    self.lab.top += aligned;
+                }
+            }
+            Placement::YoungLarge(_) => {} // The page itself tracks cleanup.
+            Placement::OldBuffer => {
+                self.old_lab.top += aligned;
+                debug_assert_eq!(self.old_lab.marks_births(), marking);
+                if marking {
+                    // SAFETY: the exclusive reservation now contains a live header.
+                    unsafe { (*ptr).set_mark_color(crate::header::MarkColor::Black) };
+                }
+            }
+            Placement::Old(_) => {
+                if marking {
+                    let raw = crate::compressed::RawGc(offset);
+                    // SAFETY: this body is fully initialized in the active cage.
+                    let body = unsafe { crate::trace::TraceBody::resolve(&raw) };
+                    self.marking.record_old_birth(&body);
+                }
+            }
+        }
+        // Old parents must remember young edges. A caller-filled young tail
+        // also needs insertion barriers during marking. Fast nursery bumps
+        // already have their own admission and publication rules.
+        if old
+            || (placement != Placement::NurseryBuffer && marking && tail == TrailingInit::Unzeroed)
+        {
+            // SAFETY: trace the installed body, including its initialized tail,
+            // before its handle escapes. Edges belong to this heap.
+            unsafe {
+                crate::trace::observe_edges(
+                    |tracer| (*payload).trace_slots_safe(tracer),
+                    |edge| {
+                        crate::barrier::write_barrier(
+                            ptr,
+                            edge,
+                            &mut self.marking,
+                            &mut self.remembered_parents,
+                        )
+                    },
+                );
+            }
+            if marking {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+            }
+        }
+        // SAFETY: the header and payload were installed together for T.
+        unsafe { Gc::from_offset(offset) }
     }
-    (ptr, payload)
 }
 
 /// A noncollecting allocation group. The heap cannot move, collect or
@@ -111,26 +196,18 @@ impl GcHeap {
         tail: TrailingInit,
         initialize: impl FnOnce(&mut T),
     ) -> Gc<T> {
-        let address = self.lab.top;
-        let offset = address as u32;
         assert!(aligned <= self.lab.remaining());
         // SAFETY: the current window exclusively owns this checked cell.
         unsafe {
-            write_cell(
-                offset,
-                GcHeader::new_young(T::TYPE_TAG, aligned as u32),
+            self.install_cell(
+                Placement::NurseryBuffer,
+                aligned,
                 value,
                 extra_bytes,
                 tail,
                 initialize,
             )
-        };
-        if self.trace_table.needs_cleanup(T::TYPE_TAG) {
-            self.new_space.track_cleanup(offset);
         }
-        self.lab.top = address + aligned;
-        // SAFETY: the initialized cell has T's registered type.
-        unsafe { Gc::from_offset(offset) }
     }
 }
 

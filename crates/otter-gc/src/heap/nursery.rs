@@ -11,10 +11,10 @@
 //! # See also
 //! - [`super::machine`].
 
+use super::initialize::Placement;
 use super::{GcHeap, LabRefill, PendingRoots, TrailingInit};
 use crate::collection_goal::FullGcGoal;
 use crate::compressed::Gc;
-use crate::header::GcHeader;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::oom::OutOfMemory;
 use crate::page::LARGE_OBJECT_THRESHOLD;
@@ -420,57 +420,17 @@ impl GcHeap {
             }
         };
 
-        // Initialise header.
-        let is_marking = self.marking.is_marking();
-        let header = if placed_in_old {
-            GcHeader::new(T::TYPE_TAG, aligned as u32)
+        let placement = if placed_in_old {
+            Placement::Old(offset)
+        } else if young_large {
+            Placement::YoungLarge(offset)
         } else {
-            GcHeader::new_young(T::TYPE_TAG, aligned as u32)
+            Placement::Nursery(offset)
         };
         // SAFETY: the selected space handed out the checked, exclusive cell.
-        unsafe {
-            let (header_ptr, payload_ptr) =
-                super::initialize::write_cell(offset, header, value, extra_bytes, tail, initialize);
-            if placed_in_old {
-                if self.marking.is_marking() {
-                    let raw = crate::compressed::RawGc(offset);
-                    self.marking
-                        .record_old_birth(&crate::trace::TraceBody::resolve(&raw));
-                }
-            } else if !young_large && self.trace_table.needs_cleanup(T::TYPE_TAG) {
-                self.new_space.track_cleanup(offset);
-            }
-            // When this object was tenured straight into old-space (large
-            // object, or the nursery-deadlock overflow), the `ptr::write`
-            // bypassed the mutator write barrier. Any young children in the
-            // payload are old→young edges the next scavenge can only find
-            // via the remembered set, so barrier those edges now. A filled
-            // tail also owns insertion barriers during marking, even in young
-            // space. LAB publication is disabled while marking.
-            if placed_in_old || (is_marking && tail == TrailingInit::Unzeroed) {
-                let marking = &mut self.marking;
-                let remembered = &mut self.remembered_parents;
-                crate::trace::observe_edges(
-                    |tracer| (*payload_ptr).trace_slots_safe(tracer),
-                    |edge| crate::barrier::write_barrier(header_ptr, edge, marking, remembered),
-                );
-                if is_marking {
-                    // As in `alloc_old_with_roots_inner`: the header is
-                    // visible before any store can publish the cell.
-                    std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-                }
-            }
-        }
-        // Counter wiring inlined to keep the alloc fast path
-        // tight. Only the per-tag row is touched (one cache
-        // line, fixed offset since `T::TYPE_TAG` is const); the
-        // aggregate `live_objects` / `live_bytes` are derived in
-        // [`Self::gc_stats`] / [`Self::reconcile_live_counts`].
-        // Wrapping arithmetic — overflow is unreachable in
-        // practice (≥ 1.8 × 10¹⁹ allocs).
+        let cell =
+            unsafe { self.install_cell(placement, aligned, value, extra_bytes, tail, initialize) };
         self.count_runtime_alloc(T::TYPE_TAG, aligned);
-        // SAFETY: offset is the cage offset of a freshly-alloc-ed
-        // T payload; type tag matches `T::TYPE_TAG`.
-        Ok(unsafe { Gc::from_offset(offset) })
+        Ok(cell)
     }
 }

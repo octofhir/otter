@@ -23,9 +23,9 @@
 //! - [`crate::pretenuring`] owns survival feedback and decisions.
 //! - [`crate::scavenger`] counts and clears site tags.
 
+use super::initialize::Placement;
 use super::{GcHeap, PendingRoots, TrailingInit};
 use crate::compressed::{Gc, cage_base};
-use crate::header::GcHeader;
 use crate::lab::LinearAllocationArea;
 use crate::oom::OutOfMemory;
 use crate::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD};
@@ -196,39 +196,19 @@ impl GcHeap {
         assert!(aligned <= self.old_lab.remaining());
         let offset = address as u32;
         debug_assert_eq!(address - cage_base() as usize, offset as usize);
-        // SAFETY: the old buffer handed out `aligned` bytes inside a live old
-        // page; header and payload are written before any safepoint, and the
-        // initialized edges are remembered before the handle escapes.
-        let marking_birth = self.old_lab.marks_births();
-        debug_assert_eq!(marking_birth, self.marking.is_marking());
-        unsafe {
-            let (header_ptr, payload_ptr) = super::initialize::write_cell(
-                offset,
-                GcHeader::new(T::TYPE_TAG, aligned as u32),
+        // SAFETY: the checked range starts at the old buffer cursor and fits.
+        let cell = unsafe {
+            self.install_cell(
+                Placement::OldBuffer,
+                aligned,
                 value,
                 extra_bytes,
                 tail,
                 initialize,
-            );
-            self.old_lab.top = address + aligned;
-            if marking_birth {
-                (*header_ptr).set_mark_color(crate::header::MarkColor::Black);
-            }
-            let marking = &mut self.marking;
-            let remembered = &mut self.remembered_parents;
-            crate::trace::observe_edges(
-                |tracer| (*payload_ptr).trace_slots_safe(tracer),
-                |edge| crate::barrier::write_barrier(header_ptr, edge, marking, remembered),
-            );
-            if marking_birth {
-                // The concurrent marker may reach the cell once a store
-                // publishes it: its initialized header must be visible first.
-                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-            }
-        }
+            )
+        };
         self.count_runtime_alloc(T::TYPE_TAG, aligned);
-        // SAFETY: offset is the cage offset of a freshly written `T` payload.
-        unsafe { Gc::from_offset(offset) }
+        cell
     }
 
     /// Retire the old buffer and carve a fresh one holding at least

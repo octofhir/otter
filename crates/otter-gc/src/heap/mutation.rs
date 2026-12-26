@@ -66,7 +66,10 @@ impl GcHeap {
         // SAFETY: same contract as [`Self::read_payload`]; the
         // exclusive mutator owns the live payload for this callback.
         unsafe {
-            let mut changed = Changed(&mut self.marking, TraceBody::resolve(&raw));
+            let mut changed = Changed(
+                &mut self.marking,
+                crate::trace::TraceCage::current().resolve(&raw),
+            );
             f(&mut *changed.1.payload::<T>())
         }
     }

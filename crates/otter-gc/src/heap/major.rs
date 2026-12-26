@@ -605,7 +605,7 @@ impl GcHeap {
         self.remembered_parents.retain(|raw| {
             // SAFETY: STW pause; `raw` is an in-cage old/large parent offset
             // recorded by the barrier; its header is live until the reap below.
-            let body = unsafe { crate::trace::TraceBody::resolve(raw) };
+            let body = unsafe { crate::trace::TraceCage::current().resolve(raw) };
             if body.header().is_marked() {
                 true
             } else {

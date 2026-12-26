@@ -42,7 +42,7 @@
 
 mod cell;
 use crate::compressed::RawGc;
-pub(crate) use cell::{Gray, TraceBody, TraceCage, TraceCell};
+pub(crate) use cell::{EvacuationTarget, Gray, TraceBody, TraceCage, TraceCell};
 use std::any::TypeId;
 
 use std::sync::atomic::{AtomicU32, Ordering};

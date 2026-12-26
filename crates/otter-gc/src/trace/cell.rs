@@ -1,10 +1,13 @@
 //! Bind page cells to the owning heap's trace and reclamation hooks.
 //!
 //! # Contents
+//! - Pinned page metadata and exclusive nursery evacuation claims.
 //! - Borrowed live bodies for stopped tracing and image relocation.
 //! - One cleanup sequence for collection and terminal heap disposal.
 //!
 //! # Invariants
+//! - Pinned cells retain their page metadata. Bump and live-byte counters
+//!   may change atomically, but the space and age mark stay fixed.
 //! - A stopped walk grants exclusive payload access until the visit ends.
 //! - Sweep workers claim dead headers, but only the owning mutator invokes
 //!   hooks, before any filler or allocation can overwrite the original header.
@@ -15,9 +18,9 @@
 
 use super::{BodyTracer, TracePass, TraceTable};
 use crate::compressed::RawGc;
-use crate::header::{FREE_TAG, GcHeader};
+use crate::header::{ClaimedCell, Evacuated, FREE_TAG, ForwardingClaim, GcHeader};
 use crate::host_refs::HostRefTable;
-use crate::page::PageCell;
+use crate::page::{Page, PageCell, PageHeader, SpaceKind};
 
 /// One pending old-generation visit. Queue entries cannot be copied or
 /// constructed from arbitrary root offsets. A drain still needs its heap
@@ -51,6 +54,19 @@ impl Gray {
     }
 }
 
+/// A scavenge can copy only a claimed nursery cell. Losing workers get
+/// the published offset without ever borrowing the source payload.
+pub(crate) enum EvacuationTarget<'a> {
+    Old,
+    Large(&'a GcHeader),
+    Survivor,
+    Forwarded(Evacuated),
+    Claimed {
+        cell: ClaimedCell<'a>,
+        promote: bool,
+    },
+}
+
 /// A worker's view of the immutable cage base. Load it once per drain.
 /// This carries no permission to dereference an arbitrary offset.
 #[derive(Clone, Copy)]
@@ -62,14 +78,57 @@ impl TraceCage {
         Self(crate::compressed::cage_base())
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_buffer(base: *mut u8) -> Self {
+        Self(base)
+    }
+
+    /// Construct an address without granting access to the allocation.
+    #[inline]
+    pub(crate) fn address(self, offset: u32) -> *mut u8 {
+        self.0.wrapping_add(offset as usize)
+    }
+
+    /// # Safety
+    /// The stopped nursery owns this non-null cell for the whole visit.
+    /// All workers access from-space bodies via the forwarding protocol.
+    #[inline(always)]
+    pub(crate) unsafe fn evacuation_target(
+        self,
+        raw: &RawGc,
+        force_promotion: bool,
+        verify: impl FnOnce(&GcHeader),
+    ) -> EvacuationTarget<'_> {
+        // SAFETY: the scavenge pins the source and all published copies.
+        let body = unsafe { self.resolve(raw) };
+        verify(body.header());
+        let page = body.page();
+        match page.space {
+            SpaceKind::Old | SpaceKind::Large => EvacuationTarget::Old,
+            SpaceKind::NewLarge => EvacuationTarget::Large(body.header()),
+            SpaceKind::NewTo => EvacuationTarget::Survivor,
+            SpaceKind::NewFrom => {
+                let ptr = body.ptr.as_ptr();
+                // SAFETY: only from-space cells participate. The page and
+                // age mark stay fixed while workers compete for the payload.
+                match unsafe { GcHeader::claim_forwarding(ptr) } {
+                    ForwardingClaim::Forwarded(copy) => EvacuationTarget::Forwarded(copy),
+                    ForwardingClaim::Claimed(cell) => EvacuationTarget::Claimed {
+                        cell,
+                        promote: force_promotion || page.survived(*raw),
+                    },
+                }
+            }
+        }
+    }
+
     /// # Safety
     /// The offset names an initialized header pinned throughout the visit.
     #[inline]
     pub(crate) unsafe fn resolve(self, raw: &RawGc) -> TraceBody<'_> {
-        debug_assert!(!raw.is_null());
+        assert!(!raw.is_null(), "null trace target");
         TraceBody {
-            ptr: std::ptr::NonNull::new(self.0.wrapping_add(raw.offset() as usize).cast())
-                .expect("live header"),
+            ptr: std::ptr::NonNull::new(self.address(raw.offset()).cast()).expect("live header"),
             pin: std::marker::PhantomData,
         }
     }
@@ -79,12 +138,11 @@ impl TraceCage {
     /// can still be under construction, so inspect its page first.
     #[inline]
     pub(crate) unsafe fn shade(self, raw: RawGc, concurrent: bool) -> Option<Gray> {
-        use crate::page::{Page, SpaceKind};
         if raw.is_null() {
             return None;
         }
         if concurrent {
-            let ptr = self.0.wrapping_add(raw.offset() as usize);
+            let ptr = self.address(raw.offset());
             // SAFETY: the cycle pins this page, including its space tag.
             if matches!(
                 unsafe { Page::space_of(ptr) },
@@ -110,20 +168,17 @@ pub(crate) struct TraceBody<'a> {
 }
 
 impl<'a> TraceBody<'a> {
-    /// # Safety
-    /// The offset names an initialized header pinned until this borrow ends.
     #[inline]
-    pub(crate) unsafe fn resolve(raw: &'a RawGc) -> Self {
-        Self {
-            ptr: std::ptr::NonNull::new(raw.as_header_ptr()).expect("null trace target"),
-            pin: std::marker::PhantomData,
-        }
+    fn page(&self) -> &PageHeader {
+        let base = Page::page_base_of(self.ptr.as_ptr().cast());
+        // SAFETY: the original mapping covers the owning page header.
+        // The collector pins its layout and shares only atomic updates.
+        unsafe { &*base.cast::<PageHeader>() }
     }
 
     #[inline]
     pub(crate) fn raw(&self) -> RawGc {
-        // The cage is aligned to 4 GiB, so the low word is the offset.
-        RawGc(self.ptr.addr().get() as u32)
+        RawGc::of_header(self.header())
     }
 
     /// A forwarding word is readable only after the evacuation winner
@@ -139,8 +194,7 @@ impl<'a> TraceBody<'a> {
 
     #[inline]
     pub(crate) fn space(&self) -> crate::page::SpaceKind {
-        // SAFETY: the mapping is pinned by this body.
-        unsafe { crate::page::Page::space_of(self.ptr.as_ptr().cast()) }
+        self.page().space
     }
 
     fn from_cell(cell: &PageCell<'a>) -> Self {
@@ -158,8 +212,7 @@ impl<'a> TraceBody<'a> {
 
     #[inline]
     pub(crate) fn account_live(&self) -> usize {
-        // SAFETY: the pinned cell starts on the owning page.
-        unsafe { crate::page::Page::account_live(self.ptr.as_ptr()) }
+        self.page().account_live(self.header())
     }
 
     #[inline]
@@ -280,7 +333,7 @@ impl TraceTable {
     /// this table. A sweep queue entry must be consumed exactly once.
     pub(crate) unsafe fn reclaim(&self, raw: RawGc, hosts: &mut HostRefTable) {
         // SAFETY: the caller owns this dead cell until all hooks finish.
-        unsafe { self.run_cleanup(TraceBody::resolve(&raw), Some(hosts)) }
+        unsafe { self.run_cleanup(TraceCage::current().resolve(&raw), Some(hosts)) }
     }
 
     /// # Safety
@@ -288,7 +341,7 @@ impl TraceTable {
     /// restored disposal index still owns this initialized cell.
     pub(crate) unsafe fn dispose(&self, raw: RawGc) {
         // SAFETY: the terminal walk retains the initialized page.
-        let body = unsafe { TraceBody::resolve(&raw) };
+        let body = unsafe { TraceCage::current().resolve(&raw) };
         let header = body.header();
         let tag = header.type_tag();
         if tag != FREE_TAG

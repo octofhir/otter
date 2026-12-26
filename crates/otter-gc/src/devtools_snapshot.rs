@@ -81,7 +81,7 @@ pub fn write_heap_snapshot<W: Write>(heap: &GcHeap, writer: &mut W) -> io::Resul
         let raw = crate::compressed::RawGc(offset);
         // SAFETY: every offset came from the live-object walk above and the
         // single-mutator borrow keeps the object in place for the full export.
-        let body = unsafe { crate::trace::TraceBody::resolve(&raw) };
+        let body = unsafe { crate::trace::TraceCage::current().resolve(&raw) };
         let (tag, size) = (body.header().type_tag(), body.header().size_bytes());
         let outgoing = object_edge_count(heap, raw, &offsets)?;
         let id = u64::try_from(index + 1)

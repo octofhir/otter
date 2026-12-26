@@ -642,7 +642,7 @@ impl GcHeap {
                 // and the restore contract requires identical registrations.
                 unsafe {
                     let raw = RawGc(page.cage_offset() + offset as u32);
-                    let mut body = crate::trace::TraceBody::resolve(&raw);
+                    let mut body = crate::trace::TraceCage::current().resolve(&raw);
                     let tag = body.header().type_tag();
                     if sever_required && !self.trace_table().sever_restored(&mut body) {
                         return Err(ImageError::UnregisteredTypeTag { type_tag: tag });

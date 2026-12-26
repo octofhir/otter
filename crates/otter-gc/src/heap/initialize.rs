@@ -128,7 +128,7 @@ impl GcHeap {
                 if marking {
                     let raw = crate::compressed::RawGc(offset);
                     // SAFETY: this body is fully initialized in the active cage.
-                    let body = unsafe { crate::trace::TraceBody::resolve(&raw) };
+                    let body = unsafe { crate::trace::TraceCage::current().resolve(&raw) };
                     self.marking.record_old_birth(&body);
                 }
             }

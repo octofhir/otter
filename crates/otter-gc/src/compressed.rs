@@ -405,6 +405,13 @@ impl<T: ?Sized> std::hash::Hash for Gc<T> {
 pub struct RawGc(pub(crate) u32);
 
 impl RawGc {
+    /// The cage is 4 GiB aligned. For a header in that mapping the low
+    /// address word is its offset, including for a multi-page allocation.
+    #[inline]
+    pub(crate) fn of_header(header: &crate::header::GcHeader) -> Self {
+        Self(std::ptr::from_ref(header).addr() as u32)
+    }
+
     /// Preserve a resolved weak target without a claim about its payload.
     pub(crate) const fn erase(self) -> Gc<()> {
         Gc {

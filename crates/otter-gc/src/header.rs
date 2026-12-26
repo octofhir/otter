@@ -176,12 +176,14 @@ impl<'a> MoveTarget<'a> {
     /// The entry identifies an aligned, exclusive reservation of `size`
     /// bytes in this cage, outside from-space, valid for the entire borrow.
     #[inline]
-    pub(crate) unsafe fn from_reservation(cage: *mut u8, entry: Evacuated, size: usize) -> Self {
+    pub(crate) unsafe fn from_reservation(
+        cage: crate::trace::TraceCage,
+        entry: Evacuated,
+        size: usize,
+    ) -> Self {
         // SAFETY: split the single reservation into two disjoint regions.
         unsafe {
-            let dst = cage
-                .add(entry.offset() as usize)
-                .cast::<MaybeUninit<GcHeader>>();
+            let dst = cage.address(entry.offset()).cast::<MaybeUninit<GcHeader>>();
             MoveTarget {
                 header: &mut *dst,
                 body: std::slice::from_raw_parts_mut(dst.add(1).cast(), size - HEADER_SIZE),
@@ -710,7 +712,11 @@ mod tests {
                 assert!(!(*src).is_forwarded());
                 assert_eq!(cell.site(), 7);
                 let expected = Evacuated::new(16, promoted);
-                let target = MoveTarget::from_reservation(base, expected, 16);
+                let target = MoveTarget::from_reservation(
+                    crate::trace::TraceCage::test_buffer(base),
+                    expected,
+                    16,
+                );
                 let published = cell.move_to(target, true);
                 assert_eq!(published.offset(), 16);
                 assert_eq!(published.promoted(), promoted);

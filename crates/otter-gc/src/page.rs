@@ -177,6 +177,22 @@ pub struct PageHeader {
 }
 
 impl PageHeader {
+    /// Only the first successful marking visit charges this cell.
+    #[inline]
+    pub(crate) fn account_live(&self, cell: &GcHeader) -> usize {
+        let size = cell.size_bytes() as usize;
+        self.live_bytes.fetch_add(size, Relaxed);
+        size
+    }
+
+    /// The mark is the first byte available to fresh allocations after
+    /// the last flip. A cell starting exactly there has not survived yet.
+    #[inline]
+    pub(crate) fn survived(&self, offset: crate::compressed::RawGc) -> bool {
+        debug_assert_eq!(self.space, SpaceKind::NewFrom);
+        (offset.offset() as usize & (PAGE_SIZE - 1)) < self.age_mark
+    }
+
     fn new(space: SpaceKind, cage_offset: u32, span_pages: u32) -> Self {
         Self {
             space,
@@ -437,20 +453,6 @@ impl Page {
         self.header().live_bytes.store(0, Relaxed);
     }
 
-    /// # Safety
-    /// The marked header belongs to a live page of this marking cycle.
-    pub(crate) unsafe fn account_live(header: *const GcHeader) -> usize {
-        // SAFETY: marking pins the page and the initialized header.
-        let (page, size) = unsafe {
-            (
-                &*Self::page_base_of(header.cast()).cast::<PageHeader>(),
-                (*header).size_bytes() as usize,
-            )
-        };
-        page.live_bytes.fetch_add(size, Relaxed);
-        size
-    }
-
     pub(crate) fn mark_survivors(&mut self) {
         let h = self.header_mut();
         h.age_mark = h.bump_cursor();
@@ -540,19 +542,6 @@ impl Page {
         // SAFETY: caller guarantees a live page; `space` is written only
         // outside a scavenge.
         unsafe { std::ptr::addr_of!((*base).space).read() }
-    }
-
-    /// The young-generation age mark of the page that contains `ptr`.
-    ///
-    /// # Safety
-    ///
-    /// `ptr` must point inside a live from-space page during a scavenge.
-    #[inline]
-    pub unsafe fn age_mark_of(ptr: *const u8) -> usize {
-        let base = Self::page_base_of(ptr).cast::<PageHeader>();
-        // SAFETY: caller contract; from-space headers are not written during
-        // a scavenge.
-        unsafe { std::ptr::addr_of!((*base).age_mark).read() }
     }
 }
 

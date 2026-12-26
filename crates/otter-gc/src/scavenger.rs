@@ -96,12 +96,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::compressed::{RawGc, cage_base};
 use crate::gc_threads::{GcThreads, WorkPool};
-use crate::header::{ClaimedCell, Evacuated, ForwardingClaim, GcHeader, MoveTarget};
+use crate::header::{ClaimedCell, Evacuated, GcHeader, MoveTarget};
 use crate::heap::PendingRoots;
 use crate::oom::OutOfMemory;
 use crate::page::{PAGE_HEADER_SIZE, Page, SpaceKind};
 use crate::space::{NewSpace, OldSpace};
-use crate::trace::{TraceBody, TraceCage, TraceCell, TraceTable};
+use crate::trace::{EvacuationTarget, TraceBody, TraceCage, TraceCell, TraceTable};
 
 /// Stats returned by [`scavenge`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -240,7 +240,7 @@ struct WorkerOutput {
 /// One thread's part of a scavenge.
 struct Worker<'s> {
     shared: &'s Shared,
-    cage: *mut u8,
+    cage: TraceCage,
     local: Vec<Evacuated>,
     /// Retained until full or until this worker finishes.
     to_page: Option<Page>,
@@ -610,9 +610,7 @@ fn verify_child_slot(
     };
     let (parent_offset, parent_size, parent_tag) = parent_header.map_or((0, 0, 0), |parent| {
         (
-            std::ptr::from_ref(parent)
-                .addr()
-                .wrapping_sub(cage_base().addr()) as u32,
+            RawGc::of_header(parent).offset(),
             parent.size_bytes(),
             parent.type_tag(),
         )
@@ -638,7 +636,7 @@ impl<'s> Worker<'s> {
         Self {
             shared,
             local: Vec::new(),
-            cage: cage_base(),
+            cage: TraceCage::current(),
             to_page: None,
             to_exhausted: false,
             lab_cursor: 0,
@@ -681,67 +679,52 @@ impl<'s> Worker<'s> {
     /// The target and optional parent are live in this worker's heap.
     #[inline(always)]
     unsafe fn visit(&mut self, slot: RelocationSlot<'_>, parent: Parent<'_>) {
-        // SAFETY: slot is dereferenceable per precondition.
-        unsafe {
-            // Roots are visited before workers scan any parent. Keep
-            // parent-only accounting out of their per-edge callback.
-            if matches!(parent, Parent::Old(_)) {
-                // Count both remembered-parent scans and the promoted-body
-                // closure whose children use the same immediate-promotion
-                // policy.
-                self.stats.slots_scanned += 1;
-            }
-            let RawGc(raw) = slot.load();
-            if raw == 0 {
+        let force_promotion = matches!(parent, Parent::Old(_));
+        if force_promotion {
+            self.stats.slots_scanned += 1;
+        }
+        let raw = slot.load();
+        if raw.is_null() {
+            return;
+        }
+        // SAFETY: the slot names a pinned target of this scavenge. Only
+        // the forwarding winner receives access to a from-space payload.
+        let target = unsafe {
+            self.cage
+                .evacuation_target(&raw, force_promotion, |header| {
+                    if self.shared.verify {
+                        verify_child_slot(
+                            &self.shared.trace_table,
+                            slot.address(),
+                            raw.0,
+                            header,
+                            parent.header(),
+                        );
+                    }
+                })
+        };
+        let copy = match target {
+            EvacuationTarget::Old => return,
+            EvacuationTarget::Large(header) => {
+                if header.is_young() {
+                    self.promote_large(header, raw.0);
+                }
                 return;
             }
-            let header_ptr = self.cage.add(raw as usize) as *mut GcHeader;
-            if self.shared.verify {
-                verify_child_slot(
-                    &self.shared.trace_table,
-                    slot.address(),
-                    raw,
-                    &*header_ptr,
-                    parent.header(),
-                );
+            EvacuationTarget::Survivor => None,
+            EvacuationTarget::Forwarded(copy) => Some(copy),
+            EvacuationTarget::Claimed { cell, promote } => Some(self.evacuate(cell, promote)),
+        };
+        if let Some(copy) = copy {
+            slot.relocate(RawGc(copy.offset()));
+            self.stats.slot_updates += 1;
+            if copy.promoted() {
+                return;
             }
-            // Classify the target by its page: an old or large target is
-            // never touched, so its header stays out of the cache. Objects on
-            // new-space pages are exactly the young ones.
-            match Page::space_of(header_ptr as *const u8) {
-                SpaceKind::Old | SpaceKind::Large => return,
-                // A young large cell stays where it is; the first visit
-                // promotes it, so the slot never needs remembering.
-                SpaceKind::NewLarge => {
-                    if (*header_ptr).is_young() {
-                        self.promote_large(&*header_ptr, raw);
-                    }
-                    return;
-                }
-                SpaceKind::NewTo => {}
-                SpaceKind::NewFrom => {
-                    let copy = match GcHeader::claim_forwarding(header_ptr) {
-                        ForwardingClaim::Forwarded(entry) => entry,
-                        ForwardingClaim::Claimed(cell) => {
-                            let promote = matches!(parent, Parent::Old(_))
-                                || (header_ptr as usize)
-                                    - (Page::page_base_of(header_ptr.cast()) as usize)
-                                    < Page::age_mark_of(header_ptr.cast());
-                            self.evacuate(cell, promote)
-                        }
-                    };
-                    slot.relocate(RawGc(copy.offset()));
-                    self.stats.slot_updates += 1;
-                    if copy.promoted() {
-                        return;
-                    }
-                }
-            }
-            // Both a direct to-space edge and a forwarded young survivor
-            // require the old parent to be scanned again after the flip.
-            if let Parent::Old(parent) | Parent::WeakOld(parent) = parent {
-                self.remember(parent);
-            }
+        }
+        // Both direct and forwarded young survivors need another scan.
+        if let Parent::Old(parent) | Parent::WeakOld(parent) = parent {
+            self.remember(parent);
         }
     }
 
@@ -751,8 +734,7 @@ impl<'s> Worker<'s> {
     fn remember(&mut self, parent: &GcHeader) {
         if !parent.is_remembered() {
             parent.set_remembered();
-            let offset = std::ptr::from_ref(parent).addr() - self.cage.addr();
-            self.remembered.push(RawGc(offset as u32));
+            self.remembered.push(RawGc::of_header(parent));
         }
     }
 
@@ -933,7 +915,7 @@ impl<'s> Worker<'s> {
             self.stats.dirty_cards_scanned += 1;
             // SAFETY: the scavenge pins every recorded old header. This
             // worker alone claimed the chunk and each parent occurs once.
-            let body = unsafe { TraceBody::resolve(parent) };
+            let body = unsafe { self.cage.resolve(parent) };
             let header = body.header();
             header.clear_remembered();
             // A swept header may still be walkable after its body was dropped.
@@ -953,7 +935,7 @@ impl<'s> Worker<'s> {
         let raw = RawGc(entry.offset());
         // SAFETY: only initialized evacuation winners enter a worker queue.
         // The copy is pinned until all workers have joined.
-        let cell = unsafe { self.shared.trace_table.bind(TraceBody::resolve(&raw)) };
+        let cell = unsafe { self.shared.trace_table.bind(self.cage.resolve(&raw)) };
         self.trace_one(
             cell,
             if entry.promoted() {
@@ -990,7 +972,7 @@ impl<'s> Worker<'s> {
             return None;
         }
         // SAFETY: the stopped heap retains both semispaces until the flip.
-        let body = unsafe { TraceBody::resolve(&raw) };
+        let body = unsafe { self.cage.resolve(&raw) };
         if !body.header().is_young() || body.space() == SpaceKind::NewTo {
             Some(raw)
         } else {
@@ -1059,7 +1041,7 @@ impl<'s> Worker<'s> {
                         if pending_keys && !entry.is_null() {
                             self.shared
                                 .trace_table
-                                .bind(TraceBody::resolve(entry))
+                                .bind(self.cage.resolve(entry))
                                 .ephemerons(&mut |key, _| {
                                     if !key.is_null() && self.forwarded_target(*key).is_none() {
                                         *key = RawGc::NULL;
@@ -1083,7 +1065,7 @@ impl<'s> Worker<'s> {
     unsafe fn trace_ephemeron_table(&mut self, raw: RawGc) -> bool {
         // SAFETY: per docstring.
         unsafe {
-            let body = TraceBody::resolve(&raw);
+            let body = self.cage.resolve(&raw);
             let parent = if is_old_body(&body) {
                 Parent::WeakOld(body.header())
             } else {
@@ -1115,7 +1097,7 @@ impl<'s> Worker<'s> {
 
 /// A young large object can be promoted before its page changes spaces.
 #[inline]
-fn is_old_body(body: &crate::trace::TraceBody<'_>) -> bool {
+fn is_old_body(body: &TraceBody<'_>) -> bool {
     match body.space() {
         SpaceKind::Old | SpaceKind::Large => true,
         SpaceKind::NewLarge => !body.header().is_young(),

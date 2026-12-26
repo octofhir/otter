@@ -137,7 +137,7 @@ impl GcHeap {
                     // observable by any collection.
                     unsafe {
                         if (*header).is_young() {
-                            GcHeader::set_allocation_site(header, site);
+                            (*header).set_allocation_site(site);
                             self.allocation_sites.record_created(site);
                         }
                     }

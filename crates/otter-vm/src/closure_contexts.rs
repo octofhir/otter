@@ -32,168 +32,190 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::Value;
 use crate::code_dependencies::DependencyFlag;
 
-#[repr(C)]
-struct ContextFact {
-    context: AtomicU64,
-    subscribers: Vec<Arc<DependencyFlag>>,
-}
+const GROUP: u32 = 64;
 
-impl ContextFact {
+/// Each published group has one stable address. An untracked slot reads
+/// as disabled, even when another function has published the group.
+struct Cells([AtomicU64; GROUP as usize]);
+
+impl Cells {
     const UNSEEN: u64 = u64::MAX;
 
-    fn single(&self) -> Option<Value> {
-        let bits = self.context.load(Ordering::Relaxed);
+    fn cell(&self, id: u32) -> &AtomicU64 {
+        &self.0[(id % GROUP) as usize]
+    }
+
+    fn classified(&self, id: u32) -> u64 {
+        let cell = self.cell(id);
+        if cell.load(Ordering::Relaxed) == Value::undefined().to_bits() {
+            0
+        } else {
+            cell.as_ptr() as u64
+        }
+    }
+
+    fn single(&self, id: u32) -> Option<(u64, Value)> {
+        let cell = self.cell(id);
+        let bits = cell.load(Ordering::Relaxed);
         (bits != Self::UNSEEN && bits != Value::undefined().to_bits())
-            .then(|| Value::from_abi_bits(bits))
+            .then(|| (cell.as_ptr() as u64, Value::from_abi_bits(bits)))
+    }
+}
+
+/// Compiler readers retain typed ownership of the same weak cells as the
+/// mutator. Only generated code needs their numeric addresses.
+#[derive(Default)]
+pub(crate) struct PublishedContexts(rustc_hash::FxHashMap<u32, Arc<Cells>>);
+
+impl PublishedContexts {
+    pub(crate) fn classified(&self, id: u32) -> u64 {
+        self.0
+            .get(&(id / GROUP))
+            .map_or(0, |cells| cells.classified(id))
     }
 
-    fn observe(&mut self, context: Value) {
-        let previous = self.context.load(Ordering::Relaxed);
-        let bits = context.to_bits();
-        if previous == Value::undefined().to_bits() || previous == bits {
-            return;
-        }
-        if previous == Self::UNSEEN && context.as_context().is_some() {
-            self.context.store(bits, Ordering::Relaxed);
-            return;
-        }
-        self.invalidate();
+    pub(crate) fn single(&self, id: u32) -> Option<(u64, Value)> {
+        self.0.get(&(id / GROUP))?.single(id)
+    }
+}
+
+#[derive(Default)]
+struct ContextGroup {
+    classified: u64,
+    tracked: u64,
+    cells: Option<Arc<Cells>>,
+}
+
+/// Only eligible sources materialize cells. Dependency lists are absent
+/// until an installed generation subscribes.
+#[derive(Default)]
+pub(crate) struct ClosureContexts {
+    groups: rustc_hash::FxHashMap<u32, ContextGroup>,
+    subscribers: rustc_hash::FxHashMap<u32, Vec<Arc<DependencyFlag>>>,
+}
+
+impl ClosureContexts {
+    fn cells(&self, id: u32) -> Option<&Cells> {
+        self.groups.get(&(id / GROUP))?.cells.as_deref()
     }
 
-    fn invalidate(&mut self) {
-        self.context
-            .store(Value::undefined().to_bits(), Ordering::Relaxed);
-        for flag in self.subscribers.drain(..) {
-            flag.set();
+    fn classify(&mut self, id: u32, eligible: bool) -> u64 {
+        let group = self.groups.entry(id / GROUP).or_default();
+        let bit = 1 << (id % GROUP);
+        if group.classified & bit == 0 {
+            group.classified |= bit;
+            if eligible {
+                let cells = group.cells.get_or_insert_with(|| {
+                    Arc::new(Cells(std::array::from_fn(|_| {
+                        AtomicU64::new(Value::undefined().to_bits())
+                    })))
+                });
+                cells.cell(id).store(Cells::UNSEEN, Ordering::Relaxed);
+                group.tracked |= bit;
+            }
         }
+        group.cells.as_ref().map_or(0, |cells| cells.classified(id))
     }
 
-    fn process_weak(
-        &self,
-        visitor: &mut dyn FnMut(otter_gc::raw::RawGc) -> Option<otter_gc::raw::RawGc>,
-    ) {
-        let Some(value) = self.single() else {
+    pub(crate) fn prepare(&mut self, function: &otter_bytecode::Function) -> u64 {
+        use otter_bytecode::Op;
+        let mut closure = false;
+        let mut slot = false;
+        for instruction in function.code.iter() {
+            closure |= instruction.op == Op::LoadClosureContext;
+            slot |= matches!(
+                instruction.op,
+                Op::LoadContextSlot | Op::LoadContextSlotChecked
+            );
+            if closure && slot {
+                break;
+            }
+        }
+        self.classify(function.id, closure && slot)
+    }
+
+    pub(crate) fn classified(&self, id: u32) -> Option<u64> {
+        let group = self.groups.get(&(id / GROUP))?;
+        (group.classified & (1 << (id % GROUP)) != 0)
+            .then(|| group.cells.as_ref().map_or(0, |cells| cells.classified(id)))
+    }
+
+    pub(crate) fn prepare_pending(&mut self, id: u32) -> u64 {
+        self.classify(id, true)
+    }
+
+    pub(crate) fn observe(&mut self, id: u32, context: Value) {
+        let Some(cells) = self.cells(id) else {
             return;
         };
-        let raw = value.as_raw_gc().expect("single context is a GC value");
-        if let Some(moved) = visitor(raw) {
-            self.context.store(
-                (value.to_bits() & !u64::from(u32::MAX)) | u64::from(moved.offset()),
-                Ordering::Relaxed,
-            );
-        } else {
-            self.context
-                .store(Value::undefined().to_bits(), Ordering::Relaxed);
-            for flag in &self.subscribers {
+        let cell = cells.cell(id);
+        let previous = cell.load(Ordering::Relaxed);
+        if previous == Value::undefined().to_bits() || previous == context.to_bits() {
+            return;
+        }
+        if previous == Cells::UNSEEN && context.as_context().is_some() {
+            cell.store(context.to_bits(), Ordering::Relaxed);
+            return;
+        }
+        cell.store(Value::undefined().to_bits(), Ordering::Relaxed);
+        if let Some(flags) = self.subscribers.remove(&id) {
+            for flag in flags {
                 flag.set();
             }
         }
     }
-}
 
-/// Isolate-owned facts; a missing map entry is a source not yet classified.
-#[derive(Default)]
-pub(crate) struct ClosureContexts {
-    facts: rustc_hash::FxHashMap<u32, Option<Box<ContextFact>>>,
-}
-
-impl ClosureContexts {
-    /// Classify without materializing the executable body or changing linking.
-    pub(crate) fn prepare(&mut self, function: &otter_bytecode::Function) -> u64 {
-        let fact = self.facts.entry(function.id).or_insert_with(|| {
-            let eligible = function
-                .code
-                .iter()
-                .any(|instruction| instruction.op == otter_bytecode::Op::LoadClosureContext)
-                && function.code.iter().any(|instruction| {
-                    matches!(
-                        instruction.op,
-                        otter_bytecode::Op::LoadContextSlot
-                            | otter_bytecode::Op::LoadContextSlotChecked
-                    )
-                });
-            eligible.then(|| {
-                Box::new(ContextFact {
-                    context: AtomicU64::new(ContextFact::UNSEEN),
-                    subscribers: Vec::new(),
-                })
-            })
-        });
-        fact.as_ref()
-            .filter(|fact| fact.context.load(Ordering::Relaxed) != Value::undefined().to_bits())
-            .map_or(0, |fact| fact.context.as_ptr() as u64)
+    pub(crate) fn single(&self, id: u32) -> Option<(u64, Value)> {
+        self.cells(id)?.single(id)
     }
 
-    /// The fact cell of an already classified source: `Some(0)` when it is
-    /// untracked or released, `None` before its first classification.
-    pub(crate) fn classified(&self, function_id: u32) -> Option<u64> {
-        let fact = self.facts.get(&function_id)?;
-        Some(
-            fact.as_ref()
-                .filter(|fact| fact.context.load(Ordering::Relaxed) != Value::undefined().to_bits())
-                .map_or(0, |fact| fact.context.as_ptr() as u64),
-        )
+    pub(crate) fn subscribe(&mut self, id: u32, flag: &Arc<DependencyFlag>) {
+        assert!(self.single(id).is_some(), "verified source context fact");
+        self.subscribers
+            .entry(id)
+            .or_default()
+            .push(Arc::clone(flag));
     }
 
-    /// Track a source whose body is not compiled yet: the body that decides
-    /// eligibility does not exist, and its first births precede it.
-    pub(crate) fn prepare_pending(&mut self, function_id: u32) -> u64 {
-        let fact = self.facts.entry(function_id).or_insert_with(|| {
-            Some(Box::new(ContextFact {
-                context: AtomicU64::new(ContextFact::UNSEEN),
-                subscribers: Vec::new(),
-            }))
-        });
-        fact.as_ref()
-            .filter(|fact| fact.context.load(Ordering::Relaxed) != Value::undefined().to_bits())
-            .map_or(0, |fact| fact.context.as_ptr() as u64)
-    }
-
-    pub(crate) fn observe(&mut self, function_id: u32, context: Value) {
-        if let Some(Some(fact)) = self.facts.get_mut(&function_id) {
-            fact.observe(context);
+    pub(crate) fn unsubscribe(&mut self, id: u32, flag: &Arc<DependencyFlag>) {
+        if let Some(flags) = self.subscribers.get_mut(&id) {
+            flags.retain(|candidate| !Arc::ptr_eq(candidate, flag));
+            if flags.is_empty() {
+                self.subscribers.remove(&id);
+            }
         }
     }
 
-    /// The address of `function_id`'s fact context word: `Some(0)` for an
-    /// untracked source, `None` before classification.
-    pub(crate) fn fact_cell(&self, function_id: u32) -> Option<usize> {
-        let fact = self.facts.get(&function_id)?;
-        Some(
-            fact.as_ref()
-                .map_or(0, |fact| fact.context.as_ptr() as usize),
-        )
-    }
-
-    pub(crate) fn single(&self, function_id: u32) -> Option<(u64, Value)> {
-        let fact = self.facts.get(&function_id)?.as_ref()?;
-        Some((fact.context.as_ptr() as u64, fact.single()?))
-    }
-
-    pub(crate) fn subscribe(&mut self, function_id: u32, flag: &Arc<DependencyFlag>) {
-        let fact = self
-            .facts
-            .get_mut(&function_id)
-            .and_then(Option::as_mut)
-            .expect("verified source context fact");
-        debug_assert!(fact.single().is_some());
-        fact.subscribers.push(Arc::clone(flag));
-    }
-
-    pub(crate) fn unsubscribe(&mut self, function_id: u32, flag: &Arc<DependencyFlag>) {
-        if let Some(Some(fact)) = self.facts.get_mut(&function_id) {
-            fact.subscribers
-                .retain(|candidate| !Arc::ptr_eq(candidate, flag));
-        }
-    }
-
-    /// Keep a fact only while a non-speculative owner keeps its context alive.
     pub(crate) fn process_weak(
         &self,
         visitor: &mut dyn FnMut(otter_gc::raw::RawGc) -> Option<otter_gc::raw::RawGc>,
     ) {
-        for fact in self.facts.values().flatten() {
-            fact.process_weak(visitor);
+        for (&index, group) in &self.groups {
+            let Some(cells) = &group.cells else { continue };
+            let mut remaining = group.tracked;
+            while remaining != 0 {
+                let id = index * GROUP + remaining.trailing_zeros();
+                remaining &= remaining - 1;
+                let Some((_, value)) = cells.single(id) else {
+                    continue;
+                };
+                let raw = value.as_raw_gc().expect("single context is a GC value");
+                if let Some(moved) = visitor(raw) {
+                    cells.cell(id).store(
+                        (value.to_bits() & !u64::from(u32::MAX)) | u64::from(moved.offset()),
+                        Ordering::Relaxed,
+                    );
+                } else {
+                    cells
+                        .cell(id)
+                        .store(Value::undefined().to_bits(), Ordering::Relaxed);
+                    if let Some(flags) = self.subscribers.get(&id) {
+                        for flag in flags {
+                            flag.set();
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -237,44 +259,16 @@ impl crate::Interpreter {
             };
             self.jit_code_registry.closure_contexts.prepare(function)
         };
-        // Publish the classification for compilations: the fact's context
-        // cell, which lives as long as the registry, or none.
-        if let Some(fact) = self
-            .jit_code_registry
-            .closure_contexts
-            .fact_cell(function_id)
-        {
-            self.closure_context_cells_mut().insert(function_id, fact);
+        let group = function_id / GROUP;
+        if cell != 0 && !self.closure_context_cells().0.contains_key(&group) {
+            let cells = self.jit_code_registry.closure_contexts.groups[&group]
+                .cells
+                .as_ref()
+                .expect("tracked group")
+                .clone();
+            self.closure_context_cells_mut().0.insert(group, cells);
         }
         cell
-    }
-}
-
-/// The context one classified source's closures share, read from its
-/// published fact cell (`0` for an untracked source): what
-/// [`ClosureContexts::single`] answers, for a compiler thread.
-pub(crate) fn single_of_cell(cell: usize) -> Option<Value> {
-    if cell == 0 {
-        return None;
-    }
-    // SAFETY: a published cell is the context word of a fact the registry
-    // keeps for its whole life.
-    let bits = unsafe { &*(cell as *const AtomicU64) }.load(Ordering::Relaxed);
-    (bits != ContextFact::UNSEEN && bits != Value::undefined().to_bits())
-        .then(|| Value::from_abi_bits(bits))
-}
-
-/// What [`ClosureContexts::classified`] answers of a published fact cell.
-pub(crate) fn classified_of_cell(cell: usize) -> u64 {
-    if cell == 0 {
-        return 0;
-    }
-    // SAFETY: as for `single_of_cell`.
-    let bits = unsafe { &*(cell as *const AtomicU64) }.load(Ordering::Relaxed);
-    if bits == Value::undefined().to_bits() {
-        0
-    } else {
-        cell as u64
     }
 }
 

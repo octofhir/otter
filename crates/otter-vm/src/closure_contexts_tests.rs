@@ -54,14 +54,16 @@ fn first_context_follows_its_live_owner_and_dies_without_one() {
     let mut heap = otter_gc::GcHeap::new().expect("heap");
     let first = context(&mut heap);
     let mut contexts = ClosureContexts::default();
-    contexts.facts.insert(
-        7,
-        Some(Box::new(ContextFact {
-            context: AtomicU64::new(first.to_bits()),
-            subscribers: Vec::new(),
-        })),
-    );
+    contexts.prepare_pending(7);
+    contexts.observe(7, first);
     let address = contexts.single(7).unwrap().0;
+    let mut published = PublishedContexts::default();
+    published
+        .0
+        .insert(0, contexts.groups[&0].cells.clone().unwrap());
+    assert_eq!(published.classified(7), address);
+    assert_eq!(published.classified(8), 0);
+    assert!(published.single(8).is_none());
     let retired = DependencyFlag::new();
     contexts.subscribe(7, &retired);
     contexts.unsubscribe(7, &retired);
@@ -82,6 +84,7 @@ fn first_context_follows_its_live_owner_and_dies_without_one() {
             }
             let (moved_address, moved) = contexts.single(7).unwrap();
             assert_eq!(address, moved_address);
+            assert_eq!(published.single(7), Some((address, moved)));
             assert_ne!(first.to_bits(), moved.to_bits());
             assert_eq!(source.live.get(), moved);
             assert!(moved.as_context().is_some());
@@ -91,6 +94,8 @@ fn first_context_follows_its_live_owner_and_dies_without_one() {
             assert!(active.is_set());
             assert!(!retired.is_set());
             assert!(contexts.single(7).is_none());
+            assert_eq!(published.classified(7), 0);
+            assert!(published.single(7).is_none());
         },
     );
     let other = context(&mut heap);
@@ -100,23 +105,30 @@ fn first_context_follows_its_live_owner_and_dies_without_one() {
 
 #[test]
 fn a_different_context_fires_once_and_permanently_releases_the_first() {
-    let mut fact = ContextFact {
-        context: AtomicU64::new(ContextFact::UNSEEN),
-        subscribers: Vec::new(),
-    };
+    let mut fact = ClosureContexts::default();
+    fact.prepare_pending(63);
+    assert_eq!(fact.classified(62), None);
+    assert_eq!(fact.classify(62, false), 0);
+    let address = fact.classified(63);
+    for id in 64..1024 {
+        fact.prepare_pending(id);
+    }
+    assert_eq!(fact.classified(63), address);
+    assert_eq!(fact.classified(62), Some(0));
+    assert!(fact.subscribers.is_empty());
     let mut heap = otter_gc::GcHeap::new().expect("heap");
     let first = context(&mut heap);
     let second = context(&mut heap);
-    fact.observe(first);
-    assert_eq!(fact.single(), Some(first));
+    fact.observe(63, first);
+    assert_eq!(fact.single(63).map(|(_, value)| value), Some(first));
     let flag = DependencyFlag::new();
-    fact.subscribers.push(Arc::clone(&flag));
-    fact.observe(first);
+    fact.subscribe(63, &flag);
+    fact.observe(63, first);
     assert!(!flag.is_set());
-    fact.observe(second);
+    fact.observe(63, second);
     assert!(flag.is_set());
-    assert!(fact.single().is_none());
+    assert!(fact.single(63).map(|(_, value)| value).is_none());
     assert!(fact.subscribers.is_empty());
-    fact.observe(first);
-    assert!(fact.single().is_none());
+    fact.observe(63, first);
+    assert!(fact.single(63).map(|(_, value)| value).is_none());
 }

@@ -106,7 +106,7 @@ pub(crate) struct CompileShared {
     /// Each classified closure source's context fact cell (`0` when the
     /// source is untracked), published by compile preparation; the facts
     /// live as long as the registry.
-    pub(crate) closure_context_cells: MutatorOwned<rustc_hash::FxHashMap<u32, usize>>,
+    pub(crate) closure_context_cells: MutatorOwned<crate::closure_contexts::PublishedContexts>,
     /// Every function entry cell by function, written by the registry.
     pub(crate) function_entries: std::sync::Arc<crate::jit_registry::EntryDirectory>,
 }
@@ -180,7 +180,7 @@ shared_tables! {
     method_feedback, method_feedback_mut: interp::MethodFeedbackDirectory;
     global_lexicals, global_lexicals_mut: GlobalLexicals;
     function_realm_ids, function_realm_ids_mut: rustc_hash::FxHashMap<u32, u32>;
-    closure_context_cells, closure_context_cells_mut: rustc_hash::FxHashMap<u32, usize>;
+    closure_context_cells, closure_context_cells_mut: crate::closure_contexts::PublishedContexts;
 }
 
 impl Interpreter {

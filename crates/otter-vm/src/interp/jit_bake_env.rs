@@ -404,23 +404,20 @@ impl BakeEnv {
 
     /// The classified context cell of `function_id`'s closures, or `0`.
     pub(crate) fn classified_closure_context(&self, function_id: u32) -> u64 {
-        crate::closure_contexts::classified_of_cell(self.closure_context_cell(function_id))
-    }
-
-    /// The published context fact cell of `function_id`'s closures, or `0`.
-    fn closure_context_cell(&self, function_id: u32) -> usize {
         self.shared
             .closure_context_cells
             .read_briefly()
             .or_else(|| self.contend())
-            .and_then(|cells| cells.get(&function_id).copied())
-            .unwrap_or(0)
+            .map_or(0, |cells| cells.classified(function_id))
     }
 
     /// The one context every closure of `function_id` was created with.
     pub(crate) fn single_closure_context(&self, function_id: u32) -> Option<(u64, crate::Value)> {
-        let cell = self.closure_context_cell(function_id);
-        crate::closure_contexts::single_of_cell(cell).map(|context| (cell as u64, context))
+        self.shared
+            .closure_context_cells
+            .read_briefly()
+            .or_else(|| self.contend())?
+            .single(function_id)
     }
 
     /// The watch slot `slot` of `context` would be watched under.

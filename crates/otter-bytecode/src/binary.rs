@@ -637,24 +637,11 @@ impl Writer {
             if self.has_failed() {
                 break;
             }
-            let (op, operand_count, inline, overflow_offset) = instruction.raw_parts();
-            // The opcode discriminant is also its canonical wire identity.
-            self.u8(op_to_byte(op));
-            self.u8(operand_count);
-            // Inline operands write only their own words; every other record
-            // writes its full raw form.
-            let used = usize::from(operand_count).min(INLINE_OPERAND_WORDS);
-            if instruction.operands_are_inline() && inline[used..].iter().all(|word| *word == 0) {
-                self.u8(0);
-                for word in &inline[..used] {
-                    self.varint(*word);
-                }
-            } else {
-                self.u8(1);
-                for word in inline {
-                    self.varint(word);
-                }
-                self.varint(overflow_offset);
+            let (count, words) = instruction.operand_storage();
+            self.u8(op_to_byte(instruction.op));
+            self.u8(count);
+            for &word in &words[..Instruction::stored_words(count)] {
+                self.varint(word);
             }
         }
         self.u32_seq(overflow);
@@ -954,6 +941,19 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn constant_units(&mut self) -> Option<smallvec::SmallVec<[u16; 16]>> {
+        let count = self.count(2)?;
+        let mut units = smallvec::SmallVec::new();
+        if count > units.inline_size() {
+            self.charge_allocation(count.checked_mul(size_of::<u16>())?)?;
+            units.try_reserve_exact(count).ok()?;
+        }
+        for _ in 0..count {
+            units.push(self.u16()?);
+        }
+        Some(units)
+    }
+
     fn utf16(&mut self) -> Option<Vec<u16>> {
         let count = self.count(2)?;
         let mut units = self.vec_with_exact_capacity(count)?;
@@ -998,10 +998,10 @@ impl<'a> Reader<'a> {
     fn constant(&mut self) -> Option<Constant> {
         Some(match self.u8()? {
             0 => Constant::String {
-                utf16: self.utf16()?,
+                utf16: self.constant_units()?,
             },
             6 => Constant::StringLiteral {
-                utf16: self.utf16()?,
+                utf16: self.constant_units()?,
             },
             1 => Constant::Number { bits: self.u64()? },
             2 => Constant::FunctionId { index: self.u32()? },
@@ -1130,35 +1130,17 @@ impl<'a> Reader<'a> {
     }
 
     fn function_code(&mut self) -> Option<FunctionCode> {
-        // One instruction occupies at least opcode + operand count + form.
-        let count = self.count(3)?;
+        // Even a zero-operand record has an opcode and a count.
+        let count = self.count(2)?;
         let mut instructions = self.vec_with_exact_capacity(count)?;
         for _ in 0..count {
             let op = op_from_byte(self.u8()?)?;
-            let operand_count = self.u8()?;
-            let mut inline = [0u32; INLINE_OPERAND_WORDS];
-            let overflow_offset = match self.u8()? {
-                0 => {
-                    let used = usize::from(operand_count).min(INLINE_OPERAND_WORDS);
-                    for word in &mut inline[..used] {
-                        *word = self.varint()?;
-                    }
-                    Instruction::inline_offset()
-                }
-                1 => {
-                    for word in &mut inline {
-                        *word = self.varint()?;
-                    }
-                    self.varint()?
-                }
-                _ => return None,
-            };
-            instructions.push(Instruction::from_raw_parts(
-                op,
-                operand_count,
-                inline,
-                overflow_offset,
-            ));
+            let count = self.u8()?;
+            let mut words = [0; INLINE_OPERAND_WORDS];
+            for word in &mut words[..Instruction::stored_words(count)] {
+                *word = self.varint()?;
+            }
+            instructions.push(Instruction::from_raw_parts(op, count, words));
         }
         let overflow = self.u32_seq()?;
         Some(FunctionCode::from_raw_parts(instructions, overflow))
@@ -1567,7 +1549,7 @@ mod tests {
             function_source: Some("function main() {}".to_string()),
             constants: vec![
                 Constant::String {
-                    utf16: vec![0xD83D, 0xDE00],
+                    utf16: vec![0xD83D, 0xDE00].into(),
                 },
                 Constant::Number {
                     bits: f64::NAN.to_bits(),

@@ -207,7 +207,7 @@ impl ModuleBuilder {
         let hash = string_hash(&self.string_units);
         let matches = |entry: &Constant| {
             matches!(entry,
-            Constant::String { utf16 } | Constant::StringLiteral { utf16 } if utf16 == &self.string_units)
+            Constant::String { utf16 } | Constant::StringLiteral { utf16 } if utf16.as_slice() == self.string_units.as_slice())
         };
         let found = self.constant_index.get(&hash).and_then(|&index| {
             if matches(&self.constants[index as usize]) {
@@ -228,7 +228,7 @@ impl ModuleBuilder {
             }
             return index;
         }
-        let utf16 = self.string_units.clone();
+        let utf16 = self.string_units.iter().copied().collect();
         let constant = if as_name {
             Constant::String { utf16 }
         } else {
@@ -275,7 +275,10 @@ impl ModuleBuilder {
 fn string_hash(units: &[u16]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = rustc_hash::FxHasher::default();
-    std::mem::discriminant(&Constant::String { utf16: Vec::new() }).hash(&mut hasher);
+    std::mem::discriminant(&Constant::String {
+        utf16: Default::default(),
+    })
+    .hash(&mut hasher);
     units.hash(&mut hasher);
     hasher.finish()
 }

@@ -204,7 +204,7 @@ fn seed_rich() -> BytecodeModule {
         function_source: Some("function main() {}".to_string()),
         constants: vec![
             Constant::String {
-                utf16: vec![0xD83D, 0xDE00],
+                utf16: vec![0xD83D, 0xDE00].into(),
             },
             Constant::Number {
                 bits: f64::NAN.to_bits(),
@@ -1581,4 +1581,30 @@ fn template_utf16_storage_is_accounted_and_round_trips() {
     let encoded = encode_module(&module);
     let decoded = decode_module(&encoded).expect("decode");
     assert_eq!(decoded.module().template_sites, module.template_sites);
+}
+
+#[test]
+fn string_constants_charge_only_spilled_units_and_preserve_surrogates() {
+    let mut module = seed_minimal();
+    for len in [0, 1, 15, 16, 17, 64] {
+        let utf16 = std::iter::repeat_n(0xd800, len).collect();
+        module.constants.push(Constant::StringLiteral { utf16 });
+        let utf16 = std::iter::repeat_n(0xdc00, len).collect();
+        module.constants.push(Constant::String { utf16 });
+    }
+    let decoded = decode_module(&encode_module(&module)).unwrap();
+    assert_eq!(decoded.module().constants, module.constants);
+    for constant in &decoded.module().constants {
+        if let Constant::String { utf16 } | Constant::StringLiteral { utf16 } = constant {
+            assert_eq!(utf16.spilled(), utf16.len() > 16);
+            assert_eq!(
+                constant.retained_bytes(),
+                if utf16.spilled() {
+                    (utf16.capacity() * size_of::<u16>()) as u64
+                } else {
+                    0
+                }
+            );
+        }
+    }
 }

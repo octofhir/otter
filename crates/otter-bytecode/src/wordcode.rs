@@ -14,7 +14,7 @@
 //! # Invariants
 //! - Operand kinds come only from the opcode schema.
 //! - Up to four words are instruction-local; longer forms use one function-wide
-//!   dense overflow table and never allocate per instruction.
+//!   dense overflow table. Only the first word stores its offset in that case.
 //! - Frozen bodies use one canonical storage form: inline padding is zero and
 //!   overflow ranges are dense, ordered, and wholly in bounds.
 //! - Instruction position is the only logical PC; records carry no PC field.
@@ -69,7 +69,6 @@ pub const fn work_units(op: Op) -> u8 {
 
 /// Operand words stored directly in the common instruction record.
 pub const INLINE_OPERAND_WORDS: usize = 4;
-const NO_OVERFLOW_OPERANDS: u32 = u32::MAX;
 
 /// One compact logical instruction in authoritative compiler wordcode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,11 +78,10 @@ pub struct Instruction {
     operand_count: u8,
     #[serde(skip)]
     work_units: u8,
-    inline_operand_words: [u32; INLINE_OPERAND_WORDS],
-    overflow_operand_offset: u32,
+    words: [u32; INLINE_OPERAND_WORDS],
 }
 
-const _: [(); 24] = [(); std::mem::size_of::<Instruction>()];
+const _: [(); 20] = [(); std::mem::size_of::<Instruction>()];
 const _: [(); 4] = [(); std::mem::align_of::<Instruction>()];
 
 impl Instruction {
@@ -91,40 +89,27 @@ impl Instruction {
     pub(crate) const fn from_raw_parts(
         op: Op,
         operand_count: u8,
-        inline_operand_words: [u32; INLINE_OPERAND_WORDS],
-        overflow_operand_offset: u32,
+        words: [u32; INLINE_OPERAND_WORDS],
     ) -> Self {
         Self {
             op,
             operand_count,
             work_units: work_units(op),
-            inline_operand_words,
-            overflow_operand_offset,
+            words,
         }
     }
 
-    /// The overflow offset of a record whose operands are all inline.
-    pub(crate) const fn inline_offset() -> u32 {
-        NO_OVERFLOW_OPERANDS
+    /// The operand count selects the layout in memory and on the wire.
+    pub(crate) const fn stored_words(count: u8) -> usize {
+        if count as usize <= INLINE_OPERAND_WORDS {
+            count as usize
+        } else {
+            1
+        }
     }
 
-    /// The words a flat encoding stores, in the order it stores them.
-    pub(crate) const fn raw_parts(self) -> (Op, u8, [u32; INLINE_OPERAND_WORDS], u32) {
-        (
-            self.op,
-            self.operand_count,
-            self.inline_operand_words,
-            self.overflow_operand_offset,
-        )
-    }
-
-    /// Borrow the storage fields without copying the inline operand array.
-    pub(crate) const fn operand_storage(&self) -> (u8, &[u32; INLINE_OPERAND_WORDS], u32) {
-        (
-            self.operand_count,
-            &self.inline_operand_words,
-            self.overflow_operand_offset,
-        )
+    pub(crate) const fn operand_storage(&self) -> (u8, &[u32; INLINE_OPERAND_WORDS]) {
+        (self.operand_count, &self.words)
     }
 
     /// Number of schema-typed operand words.
@@ -136,7 +121,7 @@ impl Instruction {
     /// Whether all words are held directly in this record.
     #[must_use]
     pub const fn operands_are_inline(self) -> bool {
-        self.overflow_operand_offset == NO_OVERFLOW_OPERANDS
+        self.operand_count() <= INLINE_OPERAND_WORDS
     }
 
     /// Static metering weight, prepared once with the opcode.
@@ -152,7 +137,7 @@ impl Instruction {
     pub const fn inline_word(&self, index: usize) -> u32 {
         debug_assert!(index < self.operand_count as usize);
         debug_assert!(self.operand_count as usize <= INLINE_OPERAND_WORDS);
-        self.inline_operand_words[index]
+        self.words[index]
     }
 
     fn operand_word(self, overflow: &[u32], index: usize) -> Option<u32> {
@@ -160,9 +145,9 @@ impl Instruction {
             return None;
         }
         if self.operands_are_inline() {
-            return self.inline_operand_words.get(index).copied();
+            return self.words.get(index).copied();
         }
-        let offset = usize::try_from(self.overflow_operand_offset).ok()?;
+        let offset = usize::try_from(self.words[0]).ok()?;
         overflow.get(offset.checked_add(index)?).copied()
     }
 }
@@ -265,9 +250,9 @@ impl FunctionCode {
     pub fn operand_words<'a>(&'a self, instruction: &'a Instruction) -> &'a [u32] {
         let count = instruction.operand_count();
         if instruction.operands_are_inline() {
-            &instruction.inline_operand_words[..count]
+            &instruction.words[..count]
         } else {
-            let start = instruction.overflow_operand_offset as usize;
+            let start = instruction.words[0] as usize;
             &self.storage.overflow_operand_words[start..start + count]
         }
     }
@@ -429,12 +414,11 @@ impl FunctionCodeBuilder {
         }
         let operand_count =
             u8::try_from(operands.len()).expect("instruction operand count exceeds u8");
-        let mut inline_operand_words = [0; INLINE_OPERAND_WORDS];
-        let overflow_operand_offset = if operands.len() <= INLINE_OPERAND_WORDS {
-            for (slot, operand) in inline_operand_words.iter_mut().zip(operands) {
+        let mut words = [0; INLINE_OPERAND_WORDS];
+        if operands.len() <= INLINE_OPERAND_WORDS {
+            for (slot, operand) in words.iter_mut().zip(operands) {
                 *slot = opcode_schema::encode_operand_word(*operand);
             }
-            NO_OVERFLOW_OPERANDS
         } else {
             let offset = u32::try_from(self.overflow_operand_words.len())
                 .expect("function operand overflow table exceeds u32");
@@ -444,15 +428,9 @@ impl FunctionCodeBuilder {
                     .copied()
                     .map(opcode_schema::encode_operand_word),
             );
-            offset
-        };
-        Instruction {
-            op,
-            operand_count,
-            work_units: work_units(op),
-            inline_operand_words,
-            overflow_operand_offset,
+            words[0] = offset;
         }
+        Instruction::from_raw_parts(op, operand_count, words)
     }
 
     /// Opcode at one logical PC.
@@ -501,10 +479,9 @@ impl FunctionCodeBuilder {
         }
         let word = opcode_schema::encode_operand_word(operand);
         if instruction.operands_are_inline() {
-            instruction.inline_operand_words[index] = word;
+            instruction.words[index] = word;
         } else {
-            self.overflow_operand_words[instruction.overflow_operand_offset as usize + index] =
-                word;
+            self.overflow_operand_words[instruction.words[0] as usize + index] = word;
         }
         true
     }

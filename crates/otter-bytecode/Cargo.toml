@@ -10,6 +10,7 @@ description = "Otter foundation bytecode container, opcode set, disassembler, an
 workspace = true
 
 [dependencies]
+smallvec = { workspace = true, features = ["serde"] }
 otter-resource = { path = "../otter-resource" }
 rustc-hash = { workspace = true }
 serde = { workspace = true }

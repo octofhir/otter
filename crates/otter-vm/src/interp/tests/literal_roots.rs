@@ -104,7 +104,7 @@ fn assert_contents(vm: &Interpreter, context: &ExecutionContext, constants: &[Co
                     .as_string(vm.gc_heap())
                     .expect("String literal")
                     .to_utf16_vec(vm.gc_heap()),
-                *utf16
+                utf16.as_slice()
             ),
             Constant::BigInt { decimal } => assert_eq!(
                 value

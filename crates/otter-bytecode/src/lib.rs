@@ -2454,6 +2454,9 @@ pub enum SourceKind {
     TypeScript,
 }
 
+/// Short names and literals use the space already required by a RegExp
+/// constant. Longer strings retain only their own external buffer.
+///
 /// Constant-pool entry referenced by [`Operand::ConstIndex`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "value")]
@@ -2462,12 +2465,12 @@ pub enum Constant {
     /// can also supply a JavaScript string value.
     String {
         /// WTF-16 code units.
-        utf16: Vec<u16>,
+        utf16: smallvec::SmallVec<[u16; 16]>,
     },
     /// String used only as a JavaScript value. Linking needs no property atom.
     StringLiteral {
         /// Exact WTF-16 code units.
-        utf16: Vec<u16>,
+        utf16: smallvec::SmallVec<[u16; 16]>,
     },
     /// Numeric constant stored as raw IEEE-754 bits to round-trip
     /// `NaN`, `±Infinity`, and `-0.0` losslessly through JSON.
@@ -2509,6 +2512,9 @@ pub enum Constant {
         elements: Vec<BoilerplateElement>,
     },
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Constant>() <= 56);
 
 /// One element of a [`Constant::ArrayBoilerplate`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2827,7 +2833,11 @@ impl Constant {
     pub fn retained_bytes(&self) -> u64 {
         match self {
             Self::String { utf16 } | Self::StringLiteral { utf16 } => {
-                (utf16.capacity() as u64).saturating_mul(std::mem::size_of::<u16>() as u64)
+                if utf16.spilled() {
+                    (utf16.capacity() as u64).saturating_mul(std::mem::size_of::<u16>() as u64)
+                } else {
+                    0
+                }
             }
             Self::Number { .. } | Self::FunctionId { .. } => 0,
             Self::BigInt { decimal } => decimal.capacity() as u64,

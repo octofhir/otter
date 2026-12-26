@@ -2584,7 +2584,7 @@ fn emit_op(
 }
 
 fn intern_string_const(constants: &mut Vec<Constant>, s: &str) -> u32 {
-    let target: Vec<u16> = s.encode_utf16().collect();
+    let target: smallvec::SmallVec<[u16; 16]> = s.encode_utf16().collect();
     for (i, c) in constants.iter().enumerate() {
         if let Constant::String { utf16 } = c
             && utf16 == &target

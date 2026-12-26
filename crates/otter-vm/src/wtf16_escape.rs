@@ -228,36 +228,31 @@ impl Iterator for SpellingUnits<'_> {
     }
 }
 
-/// Undo the escape in a buffer of code units that spells escaped text.
-pub(crate) fn decode_units(units: &mut Vec<u16>) {
-    if !units.contains(&MARKER) {
-        return;
-    }
-    let mut out: Vec<u16> = Vec::with_capacity(units.len());
-    let mut index = 0;
-    while index < units.len() {
-        let unit = units[index];
-        if unit != MARKER {
-            out.push(unit);
-            index += 1;
-            continue;
-        }
-        match units.get(index + 1).copied() {
-            Some(MARKER) => out.push(MARKER),
-            Some(escaped) if (SURROGATE_BASE..SURROGATE_BASE + 0x800).contains(&escaped) => {
-                out.push(0xD800 + (escaped - SURROGATE_BASE));
-            }
-            // Unreachable for escaped text; leaving the marker in place keeps
-            // an unexpected input readable rather than truncated.
-            _ => {
-                out.push(MARKER);
-                index += 1;
-                continue;
+/// Decode in place and return the new length. Each escape contracts two
+/// units to one, so the write cursor never overtakes unread input.
+#[must_use]
+pub(crate) fn decode_units(units: &mut [u16]) -> usize {
+    let Some(mut read) = units.iter().position(|&unit| unit == MARKER) else {
+        return units.len();
+    };
+    let mut written = read;
+    while read < units.len() {
+        let mut unit = units[read];
+        read += 1;
+        if unit == MARKER {
+            match units.get(read).copied() {
+                Some(MARKER) => read += 1,
+                Some(escaped) if (SURROGATE_BASE..SURROGATE_BASE + 0x800).contains(&escaped) => {
+                    unit = 0xD800 + (escaped - SURROGATE_BASE);
+                    read += 1;
+                }
+                _ => {} // Preserve an unexpected marker verbatim.
             }
         }
-        index += 2;
+        units[written] = unit;
+        written += 1;
     }
-    *units = out;
+    written
 }
 
 #[cfg(test)]
@@ -305,7 +300,8 @@ mod tests {
     fn decoding_a_unit_buffer_matches_reading_the_spelling() {
         let text = [0x61u16, 0xDC00, MARKER, 0xD83D, 0xDE00, 0xDBFF];
         let mut buffer: Vec<u16> = encode(&text).encode_utf16().collect();
-        decode_units(&mut buffer);
+        let len = decode_units(&mut buffer);
+        buffer.truncate(len);
         assert_eq!(buffer, text);
     }
 }

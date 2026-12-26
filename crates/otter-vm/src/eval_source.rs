@@ -41,12 +41,19 @@ pub(crate) fn encode_string(string: crate::JsString, heap: &otter_gc::GcHeap) ->
 pub(crate) fn decode_module(module: &mut BytecodeModule) {
     for constant in &mut module.constants {
         match constant {
-            Constant::String { utf16 } | Constant::StringLiteral { utf16 } => decode_units(utf16),
-            Constant::RegExp { pattern_utf16, .. } => decode_units(pattern_utf16),
+            Constant::String { utf16 } | Constant::StringLiteral { utf16 } => {
+                let len = decode_units(utf16);
+                utf16.truncate(len);
+            }
+            Constant::RegExp { pattern_utf16, .. } => {
+                let len = decode_units(pattern_utf16);
+                pattern_utf16.truncate(len);
+            }
             Constant::ArrayBoilerplate { elements } => {
                 for element in elements {
                     if let otter_bytecode::BoilerplateElement::String { utf16 } = element {
-                        decode_units(utf16);
+                        let len = decode_units(utf16);
+                        utf16.truncate(len);
                     }
                 }
             }
@@ -67,7 +74,8 @@ fn decode_source_text(text: &mut String) {
         return;
     }
     let mut units: Vec<u16> = text.encode_utf16().collect();
-    decode_units(&mut units);
+    let len = decode_units(&mut units);
+    units.truncate(len);
     *text = String::from_utf16_lossy(&units);
 }
 
@@ -79,7 +87,8 @@ mod tests {
     fn round_trip(units: &[u16]) -> Vec<u16> {
         let encoded = wtf16_escape::encode(units);
         let mut decoded: Vec<u16> = encoded.encode_utf16().collect();
-        decode_units(&mut decoded);
+        let len = decode_units(&mut decoded);
+        decoded.truncate(len);
         decoded
     }
 

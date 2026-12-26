@@ -235,50 +235,21 @@ fn verify_operand_storage<'a>(
     next_overflow_offset: &mut usize,
     instruction_index: usize,
 ) -> Result<&'a [u32], VerifyError> {
-    let (raw_operand_count, inline_operand_words, raw_overflow_offset) =
-        instruction.operand_storage();
+    let (raw_operand_count, words) = instruction.operand_storage();
     let operand_count = usize::from(raw_operand_count);
+    let used = WordInstruction::stored_words(raw_operand_count);
+    for (word_index, word) in words.iter().copied().enumerate().skip(used) {
+        if word != 0 {
+            return Err(VerifyError::InvalidOperandStorage {
+                instruction_index,
+                error: OperandStorageError::NonZeroInlinePadding { word_index, word },
+            });
+        }
+    }
     if operand_count <= INLINE_OPERAND_WORDS {
-        if raw_overflow_offset != u32::MAX {
-            return Err(VerifyError::InvalidOperandStorage {
-                instruction_index,
-                error: OperandStorageError::InlineUsesOverflow {
-                    operand_count: raw_operand_count,
-                    overflow_offset: raw_overflow_offset,
-                },
-            });
-        }
-        for (word_index, word) in inline_operand_words
-            .iter()
-            .copied()
-            .enumerate()
-            .skip(operand_count)
-        {
-            if word != 0 {
-                return Err(VerifyError::InvalidOperandStorage {
-                    instruction_index,
-                    error: OperandStorageError::NonZeroInlinePadding { word_index, word },
-                });
-            }
-        }
-        Ok(&inline_operand_words[..operand_count])
+        Ok(&words[..operand_count])
     } else {
-        if raw_overflow_offset == u32::MAX {
-            return Err(VerifyError::InvalidOperandStorage {
-                instruction_index,
-                error: OperandStorageError::MissingOverflow {
-                    operand_count: raw_operand_count,
-                },
-            });
-        }
-        for (word_index, word) in inline_operand_words.iter().copied().enumerate() {
-            if word != 0 {
-                return Err(VerifyError::InvalidOperandStorage {
-                    instruction_index,
-                    error: OperandStorageError::NonZeroInlinePadding { word_index, word },
-                });
-            }
-        }
+        let raw_overflow_offset = words[0];
         let overflow_offset = usize::try_from(raw_overflow_offset).map_err(|_| {
             VerifyError::InvalidOperandStorage {
                 instruction_index,
@@ -535,18 +506,6 @@ impl std::error::Error for DecodeError {}
 /// Malformed or noncanonical operand storage in authoritative wordcode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperandStorageError {
-    /// An inline instruction points into the overflow table.
-    InlineUsesOverflow {
-        /// Raw operand count.
-        operand_count: u8,
-        /// Unexpected overflow-table offset.
-        overflow_offset: u32,
-    },
-    /// An instruction too large for inline storage has no overflow range.
-    MissingOverflow {
-        /// Raw operand count.
-        operand_count: u8,
-    },
     /// An overflow range does not fit wholly in the shared table.
     OverflowOutOfBounds {
         /// Raw overflow-table offset.
@@ -584,17 +543,6 @@ pub enum OperandStorageError {
 impl std::fmt::Display for OperandStorageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InlineUsesOverflow {
-                operand_count,
-                overflow_offset,
-            } => write!(
-                f,
-                "inline operand count {operand_count} uses overflow offset {overflow_offset}"
-            ),
-            Self::MissingOverflow { operand_count } => write!(
-                f,
-                "operand count {operand_count} exceeds inline storage without an overflow range"
-            ),
             Self::OverflowOutOfBounds {
                 overflow_offset,
                 operand_count,
@@ -1369,8 +1317,6 @@ pub fn op_from_byte(byte: u8) -> Option<Op> {
 mod tests {
     use super::*;
 
-    const NO_OVERFLOW: u32 = u32::MAX;
-
     fn make_instr(op: Op, operands: &[Operand]) -> Instruction {
         Instruction {
             pc: 0,
@@ -1437,35 +1383,23 @@ mod tests {
 
     #[test]
     fn wordcode_verifier_rejects_each_noncanonical_storage_form() {
-        let inline_uses_overflow = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::LoadUndefined, 1, [0; 4], 0),
-            vec![0],
+        let padded_overflow = raw_wordcode(
+            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0, 1, 0, 0]),
+            vec![0; 5],
         );
         assert!(matches!(
-            verify_wordcode_function(&inline_uses_overflow),
+            verify_wordcode_function(&padded_overflow),
             Err(VerifyError::InvalidOperandStorage {
                 instruction_index: 0,
-                error: OperandStorageError::InlineUsesOverflow {
-                    operand_count: 1,
-                    overflow_offset: 0,
+                error: OperandStorageError::NonZeroInlinePadding {
+                    word_index: 1,
+                    word: 1
                 },
             })
         ));
 
-        let missing_overflow = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0; 4], NO_OVERFLOW),
-            vec![0; 5],
-        );
-        assert!(matches!(
-            verify_wordcode_function(&missing_overflow),
-            Err(VerifyError::InvalidOperandStorage {
-                instruction_index: 0,
-                error: OperandStorageError::MissingOverflow { operand_count: 5 },
-            })
-        ));
-
         let out_of_bounds = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0; 4], 0),
+            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0; 4]),
             vec![0; 4],
         );
         assert!(matches!(
@@ -1481,7 +1415,7 @@ mod tests {
         ));
 
         let noncanonical_offset = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0; 4], 1),
+            WordInstruction::from_raw_parts(Op::MakeClass, 5, [1, 0, 0, 0]),
             vec![0; 6],
         );
         assert!(matches!(
@@ -1496,7 +1430,7 @@ mod tests {
         ));
 
         let nonzero_padding = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [1, 0, 0, 0], NO_OVERFLOW),
+            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [1, 0, 0, 0]),
             Vec::new(),
         );
         assert!(matches!(
@@ -1511,7 +1445,7 @@ mod tests {
         ));
 
         let invalid_register_word = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::LoadUndefined, 1, [u32::MAX, 0, 0, 0], NO_OVERFLOW),
+            WordInstruction::from_raw_parts(Op::LoadUndefined, 1, [u32::MAX, 0, 0, 0]),
             Vec::new(),
         );
         assert!(matches!(
@@ -1527,7 +1461,7 @@ mod tests {
         ));
 
         let trailing_overflow = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [0; 4], NO_OVERFLOW),
+            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [0; 4]),
             vec![0],
         );
         assert!(matches!(
@@ -1543,20 +1477,15 @@ mod tests {
     fn wordcode_verifier_rejects_hostile_raw_fields_without_panicking() {
         let hostile_bodies = [
             raw_wordcode(
-                WordInstruction::from_raw_parts(Op::MakeClass, u8::MAX, [0; 4], u32::MAX - 1),
+                WordInstruction::from_raw_parts(Op::MakeClass, u8::MAX, [u32::MAX, 0, 0, 0]),
                 Vec::new(),
             ),
             raw_wordcode(
-                WordInstruction::from_raw_parts(
-                    Op::LoadUndefined,
-                    1,
-                    [u32::MAX, 0, 0, 0],
-                    NO_OVERFLOW,
-                ),
+                WordInstruction::from_raw_parts(Op::LoadUndefined, 1, [u32::MAX, 0, 0, 0]),
                 Vec::new(),
             ),
             raw_wordcode(
-                WordInstruction::from_raw_parts(Op::ReturnUndefined, 4, [0; 4], NO_OVERFLOW),
+                WordInstruction::from_raw_parts(Op::ReturnUndefined, 4, [0; 4]),
                 Vec::new(),
             ),
         ];
@@ -1573,7 +1502,7 @@ mod tests {
     #[test]
     fn wordcode_measurement_rejects_malformed_storage_without_operand_view() {
         let code = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0; 4], u32::MAX - 1),
+            WordInstruction::from_raw_parts(Op::MakeClass, 5, [u32::MAX - 1, 0, 0, 0]),
             Vec::new(),
         );
 

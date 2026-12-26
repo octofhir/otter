@@ -1755,7 +1755,7 @@ mod tests {
 
         assert_eq!(function.op(instr), Op::Add);
         assert!(function.operands_are_inline(instr));
-        assert_eq!(std::mem::size_of::<otter_bytecode::WordInstruction>(), 24);
+        assert_eq!(std::mem::size_of::<otter_bytecode::WordInstruction>(), 20);
         assert!(
             function
                 .code

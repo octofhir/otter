@@ -554,7 +554,7 @@ mod tests {
 
     static_assertions::assert_impl_all!(NameInterner: Send, Sync);
 
-    fn utf16(s: &str) -> Vec<u16> {
+    fn utf16(s: &str) -> smallvec::SmallVec<[u16; 16]> {
         s.encode_utf16().collect()
     }
 
@@ -628,15 +628,19 @@ mod tests {
     #[test]
     fn shared_endpoints_preserve_empty_names_and_wtf16_boundaries() {
         let constants = [
-            Constant::String { utf16: vec![] },
+            Constant::String {
+                utf16: Default::default(),
+            },
             Constant::StringLiteral {
                 utf16: utf16("value only"),
             },
             Constant::String {
-                utf16: vec![0xd800],
+                utf16: vec![0xd800].into(),
             },
             Constant::Number { bits: 0 },
-            Constant::String { utf16: vec![] },
+            Constant::String {
+                utf16: Default::default(),
+            },
             Constant::String {
                 utf16: utf16("東京🦦"),
             },

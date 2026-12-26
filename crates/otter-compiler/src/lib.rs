@@ -1092,7 +1092,7 @@ mod tests {
         let Constant::StringLiteral { utf16 } = &module.constants[0] else {
             panic!("expected String constant");
         };
-        assert_eq!(utf16, &vec![b'a' as u16, b'b' as u16, b'c' as u16]);
+        assert_eq!(utf16.as_slice(), &[b'a' as u16, b'b' as u16, b'c' as u16]);
     }
 
     #[test]

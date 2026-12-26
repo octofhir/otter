@@ -47,12 +47,10 @@ use crate::property_atom::{AtomId, AtomizedPropertyKey};
 
 pub(crate) mod jit;
 
-/// Sets of the shared table. It serves every keyed and megamorphic named
-/// site of the isolate under `(shape, atom)` keys, so it is sized for a large
-/// program's live (shape, name) working set: 64K entries. The rows are
-/// committed lazily — an all-zero row is empty — so an isolate pays only for
-/// the rows its program fills.
-const SETS: usize = 16384;
+/// Keep the four-way table within 512 KiB per isolate. Even sparse startup
+/// keys scatter across pages, so demand-zero storage alone does not bound
+/// the resident cost of this cache. Eviction only discards a lookup proof.
+const SETS: usize = 2048;
 const WAYS: usize = 4;
 /// A key hashes as one multiplicative product: the atom shifted above the
 /// shape identity, times the multiplier, whose top bits select the set.

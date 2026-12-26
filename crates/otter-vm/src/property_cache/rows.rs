@@ -26,7 +26,7 @@ pub(super) enum Rows {
 
 impl Rows {
     pub(super) fn new() -> Self {
-        // Darwin's allocator can memset a recycled 4 MiB block on every
+        // Darwin's allocator can memset a recycled block on every
         // restore. Fresh anonymous pages stay uncommitted until first use.
         #[cfg(all(target_os = "macos", not(miri)))]
         if let Some(mapping) = Mapping::new() {

@@ -759,13 +759,8 @@ pub(crate) fn alloc_latin1_string_body_at(
 }
 
 /// An inline Latin-1 cell in an existing, noncollecting nursery reservation.
-pub(crate) fn place_latin1(
-    heap: &mut GcHeap,
-    carve: &mut otter_gc::CellCarve,
-    bytes: &[u8],
-) -> JsStringHandle {
-    heap.place(
-        carve,
+pub(crate) fn place_latin1(carve: &mut otter_gc::CellCarve<'_>, bytes: &[u8]) -> JsStringHandle {
+    carve.place(
         JsStringBody::seq(true, bytes.len() as u32),
         bytes.len(),
         |body| body.init_seq_latin1(bytes),
@@ -1273,27 +1268,22 @@ impl SubstringSource {
     /// the parent, so `data` stays its units.
     pub(crate) fn place(
         &self,
-        heap: &mut GcHeap,
-        carve: &mut otter_gc::CellCarve,
+        carve: &mut otter_gc::CellCarve<'_>,
         cell: SubstringCell,
     ) -> JsStringHandle {
         match cell {
             SubstringCell::Shared(handle) => handle,
-            SubstringCell::Latin1 { start, length } => heap.place(
-                carve,
-                JsStringBody::seq(true, length),
-                length as usize,
-                |body| {
+            SubstringCell::Latin1 { start, length } => {
+                carve.place(JsStringBody::seq(true, length), length as usize, |body| {
                     // SAFETY: `start + length` lies inside the parent's
                     // Latin-1 payload, which nothing here moves.
                     let bytes = unsafe {
                         std::slice::from_raw_parts(self.data.add(start as usize), length as usize)
                     };
                     body.init_seq_latin1(bytes);
-                },
-            ),
-            SubstringCell::Wide { start, length } => heap.place(
-                carve,
+                })
+            }
+            SubstringCell::Wide { start, length } => carve.place(
                 JsStringBody::seq(false, length),
                 length as usize * 2,
                 |body| {
@@ -1307,8 +1297,7 @@ impl SubstringSource {
                     body.init_seq_flat(units);
                 },
             ),
-            SubstringCell::View { start, length } => heap.place(
-                carve,
+            SubstringCell::View { start, length } => carve.place(
                 JsStringBody::pair(JsStringBody::slice_kind(self.span.latin1), length, 0),
                 PAIR_BYTES,
                 |body| body.init_pair(self.span.parent, PairSecond::Word(start)),

@@ -135,7 +135,7 @@ impl MatchResultPlan {
     ) -> Option<Value> {
         let mut carve = heap.carve(self.bytes)?;
         let groups = matched.groups();
-        let slab = crate::array::place_tagged_slab(heap, &mut carve, groups);
+        let slab = crate::array::place_tagged_slab(&mut carve, groups);
         for index in 0..groups {
             let cell = match self.cells.get(index) {
                 Some(cell) if self.present & (1 << index) != 0 => {
@@ -146,11 +146,11 @@ impl MatchResultPlan {
                 Some(_) => None,
                 None => matched.group(index).map(|range| {
                     let subject = input.as_string_gc().expect("match subject is a string");
-                    source.plan(heap, subject, range).0
+                    source.plan(carve.heap(), subject, range).0
                 }),
             };
             let value = match cell {
-                Some(cell) => Value::string_gc(source.place(heap, &mut carve, cell)),
+                Some(cell) => Value::string_gc(source.place(&mut carve, cell)),
                 None => Value::undefined(),
             };
             // SAFETY: `index < groups`, the slab's live length.
@@ -161,9 +161,8 @@ impl MatchResultPlan {
             input,
             Value::undefined(),
         ];
-        let bag = crate::object::place_inline_object(heap, &mut carve, shape, &record, false);
-        let array = crate::array::place_tagged_array(heap, &mut carve, slab, groups, bag);
-        debug_assert_eq!(carve.remaining(), 0, "the group placed what it carved");
+        let bag = crate::object::place_inline_object(&mut carve, shape, &record, false);
+        let array = crate::array::place_tagged_array(carve, slab, groups, bag);
         Some(Value::array(array))
     }
 }

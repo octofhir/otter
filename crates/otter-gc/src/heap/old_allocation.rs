@@ -12,7 +12,7 @@
 //! - [`super::accounting`].
 
 use super::{GcHeap, PendingRoots, TrailingInit};
-use crate::compressed::{Gc, cage_base};
+use crate::compressed::Gc;
 use crate::header::GcHeader;
 use crate::oom::OutOfMemory;
 use crate::page::LARGE_OBJECT_THRESHOLD;
@@ -199,23 +199,17 @@ impl GcHeap {
             self.help_old_sweep();
             self.old_space.alloc(aligned)?
         };
-        // SAFETY: offset is a fresh in-cage allocation.
-        let header_ptr = unsafe { cage_base().add(offset as usize) as *mut GcHeader };
-        let payload_ptr =
-            unsafe { cage_base().add(offset as usize + std::mem::size_of::<GcHeader>()) as *mut T };
-        // SAFETY: freshly-alloc-ed cage region inside a page we
-        // own. The header and payload are fully initialised below
-        // before any read.
+        // SAFETY: the old or large space handed out the checked, exclusive cell.
         unsafe {
-            std::ptr::write(header_ptr, GcHeader::new(T::TYPE_TAG, aligned as u32));
-            std::ptr::write(payload_ptr, value);
+            let (header_ptr, payload_ptr) = super::initialize::write_cell(
+                offset,
+                GcHeader::new(T::TYPE_TAG, aligned as u32),
+                value,
+                extra_bytes,
+                tail,
+                initialize,
+            );
             self.marking.record_old_birth(header_ptr);
-            tail.prepare(payload_ptr, aligned, extra_bytes);
-            // The cell is still unreachable. Populate any trailing storage in
-            // its final address before the scan below records every outgoing
-            // edge established by the initializer.
-            initialize(&mut *payload_ptr);
-            crate::cell_map::debug_check_map_word(payload_ptr);
             // The payload was installed with `ptr::write`, bypassing the
             // mutator write barrier. Any young children it carries are
             // old→young edges the next scavenge can only discover through

@@ -909,16 +909,13 @@ fn try_place_numeric_array(
         return None;
     }
     let mut carve = heap.carve(bytes + GcHeap::cell_bytes::<ArrayBody>(0))?;
-    let slab = heap.place(
-        &mut carve,
-        elements::ElementSlabBody::new(len, kind),
-        extra,
-        |slab| slab.initialize_values(values),
-    );
+    let slab = carve.place(elements::ElementSlabBody::new(len, kind), extra, |slab| {
+        slab.initialize_values(values)
+    });
     let mut body = ArrayBody::default();
     body.set_length(len);
     body.adopt_slab(slab);
-    let array = heap.place(&mut carve, body, 0, |_| {});
+    let array = carve.place(body, 0, |_| {});
     debug_assert_eq!(carve.remaining(), 0);
     Some(array)
 }
@@ -1022,15 +1019,13 @@ pub(crate) fn tagged_array_cell_bytes(len: usize) -> usize {
 /// slots for the caller to write ([`write_placed_tagged_slot`]) before the
 /// array over it is placed; null for no slots.
 pub(crate) fn place_tagged_slab(
-    heap: &mut GcHeap,
-    carve: &mut otter_gc::CellCarve,
+    carve: &mut otter_gc::CellCarve<'_>,
     len: usize,
 ) -> elements::ElementSlabHandle {
     if len == 0 {
         return elements::ElementSlabHandle::null();
     }
-    heap.place(
-        carve,
+    carve.place(
         elements::ElementSlabBody::new(len, DenseElementKind::Tagged),
         elements::ElementSlabBody::trailing_bytes(len, DenseElementKind::Tagged),
         |slab| slab.init_tagged_filled(len),
@@ -1060,8 +1055,7 @@ pub(crate) unsafe fn write_placed_tagged_slot(
 /// [`from_values_with_roots`] makes. Both cells are young, so only a
 /// running marking cycle records their edges.
 pub(crate) fn place_tagged_array(
-    heap: &mut GcHeap,
-    carve: &mut otter_gc::CellCarve,
+    mut carve: otter_gc::CellCarve<'_>,
     slab: elements::ElementSlabHandle,
     len: usize,
     expando: crate::object::JsObject,
@@ -1069,11 +1063,13 @@ pub(crate) fn place_tagged_array(
     let body = ArrayBody::fresh_dense_tagged(slab, len, expando);
     #[cfg(debug_assertions)]
     debug_assert!(body.element_cache_is_current());
+    let array = carve.place(body, 0, |_| {});
+    debug_assert_eq!(carve.remaining(), 0);
+    let heap = carve.finish();
     let marking = heap.marking().is_marking();
     if marking {
         record_slab_contents(heap, slab, len);
     }
-    let array = heap.place(carve, body, 0, |_| {});
     if marking && !expando.is_null() {
         heap.record_write(array, &expando);
     }

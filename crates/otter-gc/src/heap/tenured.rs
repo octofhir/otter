@@ -161,17 +161,8 @@ impl GcHeap {
             self.register_traceable::<T>();
         }
         let aligned = Self::checked_cell_bytes::<T>(extra_bytes)?;
-        if aligned <= LARGE_OBJECT_THRESHOLD
-            && let Some(address) = self.old_lab.bump(aligned)
-        {
-            return Ok(self.publish_old_lab_cell(
-                address,
-                aligned,
-                value,
-                extra_bytes,
-                tail,
-                initialize,
-            ));
+        if aligned <= LARGE_OBJECT_THRESHOLD && aligned <= self.old_lab.remaining() {
+            return Ok(self.publish_old_lab_cell(aligned, value, extra_bytes, tail, initialize));
         }
         let mut allocation_roots = |visitor: &mut crate::BodyTracer<'_>| {
             external_visit(visitor);
@@ -187,17 +178,7 @@ impl GcHeap {
             && self.machine_allocation_allowed()
             && self.refill_old_lab(aligned)
         {
-            let Some(address) = self.old_lab.bump(aligned) else {
-                unreachable!("a refilled old buffer holds the cell it was sized for");
-            };
-            return Ok(self.publish_old_lab_cell(
-                address,
-                aligned,
-                value,
-                extra_bytes,
-                tail,
-                initialize,
-            ));
+            return Ok(self.publish_old_lab_cell(aligned, value, extra_bytes, tail, initialize));
         }
         self.alloc_old_with_roots_inner(value, true, extra_bytes, tail, external_visit, initialize)
     }
@@ -205,13 +186,14 @@ impl GcHeap {
     /// Write an old cell carved from the old buffer at `address`.
     fn publish_old_lab_cell<T: SafeTraceable>(
         &mut self,
-        address: usize,
         aligned: usize,
         value: T,
         extra_bytes: usize,
         tail: TrailingInit,
         initialize: impl FnOnce(&mut T),
     ) -> Gc<T> {
+        let address = self.old_lab.top;
+        assert!(aligned <= self.old_lab.remaining());
         let offset = address as u32;
         debug_assert_eq!(address - cage_base() as usize, offset as usize);
         // SAFETY: the old buffer handed out `aligned` bytes inside a live old
@@ -220,16 +202,15 @@ impl GcHeap {
         let marking_birth = self.old_lab.marks_births();
         debug_assert_eq!(marking_birth, self.marking.is_marking());
         unsafe {
-            let header_ptr = cage_base().add(offset as usize).cast::<GcHeader>();
-            let payload_ptr = header_ptr
-                .cast::<u8>()
-                .add(std::mem::size_of::<GcHeader>())
-                .cast::<T>();
-            std::ptr::write(header_ptr, GcHeader::new(T::TYPE_TAG, aligned as u32));
-            std::ptr::write(payload_ptr, value);
-            tail.prepare(payload_ptr, aligned, extra_bytes);
-            initialize(&mut *payload_ptr);
-            crate::cell_map::debug_check_map_word(payload_ptr);
+            let (header_ptr, payload_ptr) = super::initialize::write_cell(
+                offset,
+                GcHeader::new(T::TYPE_TAG, aligned as u32),
+                value,
+                extra_bytes,
+                tail,
+                initialize,
+            );
+            self.old_lab.top = address + aligned;
             if marking_birth {
                 (*header_ptr).set_mark_color(crate::header::MarkColor::Black);
             }

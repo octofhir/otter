@@ -100,10 +100,10 @@ pub(super) fn try_record(cursor: &mut Cursor<'_>, heap: &mut GcHeap) -> Option<V
         for (slot, field) in values.iter_mut().zip(&fields[..count]) {
             *slot = match field {
                 Field::Primitive(value) => *value,
-                Field::Ascii(string) => Value::string_gc(place_latin1(heap, &mut carve, string)),
+                Field::Ascii(string) => Value::string_gc(place_latin1(&mut carve, string)),
             };
         }
-        let record = object::place_inline_object(heap, &mut carve, shape, &values[..count], true);
+        let record = object::place_inline_object(&mut carve, shape, &values[..count], true);
         debug_assert_eq!(carve.remaining(), 0);
         Some(Value::object(record))
     })();

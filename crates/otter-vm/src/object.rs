@@ -3119,8 +3119,7 @@ pub(crate) fn alloc_object_with_shape_and_values_roots(
 /// Place an ordinary object wholly inside a reserved nursery group.
 /// Observe every field unless its shape has already been generalized.
 pub(crate) fn place_inline_object(
-    heap: &mut GcHeap,
-    carve: &mut otter_gc::CellCarve,
+    carve: &mut otter_gc::CellCarve<'_>,
     shape: ShapeHandle,
     values: &[Value],
     observe_fields: bool,
@@ -3129,7 +3128,7 @@ pub(crate) fn place_inline_object(
     let capacity = shape_body::inline_capacity_of(shape);
     debug_assert!(values.len() <= capacity);
     let PendingObject { body } = empty_object_body(shape);
-    heap.place(carve, body, FieldLocation::words_bytes(capacity), |body| {
+    carve.place(body, FieldLocation::words_bytes(capacity), |body| {
         body.init_cell();
         for index in 0..capacity {
             let value = values.get(index).copied().unwrap_or_else(Value::undefined);

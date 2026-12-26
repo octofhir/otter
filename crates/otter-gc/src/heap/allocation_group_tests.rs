@@ -178,3 +178,34 @@ fn current_policy_changes_refuse_ensure_without_top_or_cell_publication() {
     heap.sweep_phase();
     assert!(heap.machine_allocation_allowed());
 }
+
+#[test]
+fn partial_group_and_unwinding_initializer_publish_only_completed_cells() {
+    let mut heap = GcHeap::new().unwrap();
+    heap.set_gc_stress(0, false);
+    heap.register_traceable::<OpaqueLeaf>();
+    let bytes = GcHeap::cell_bytes::<OpaqueLeaf>(0);
+    assert!(
+        heap.ensure_machine_allocation_with_roots(3 * bytes, &mut |_| {})
+            .unwrap()
+    );
+    let start = heap.lab.top;
+    let mut group = heap.carve(3 * bytes).unwrap();
+    let first = group.place(OpaqueLeaf { payload: 17 }, 0, |_| {});
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        group.place(OpaqueLeaf { payload: 23 }, 0, |_| {
+            panic!("aborted initialization")
+        });
+    }));
+    assert!(failed.is_err());
+    assert_eq!(group.remaining(), 2 * bytes);
+    let heap = group.finish();
+    assert_eq!(heap.lab.top, start + bytes);
+    assert_eq!(heap.stats().allocated_bytes, bytes);
+    let next = heap
+        .try_alloc_no_collect(OpaqueLeaf { payload: 31 })
+        .unwrap();
+    assert_eq!(next.offset(), first.offset() + bytes as u32);
+    assert_eq!(heap.stats().allocated_bytes, 2 * bytes);
+    heap.read_payload(first, |body| assert_eq!(body.payload, 17));
+}

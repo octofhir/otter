@@ -14,8 +14,8 @@
 //! # See also
 //! - [`crate::lab`].
 
-use super::{CellCarve, GcHeap, LabRefill, MachineAllocationWindow, PendingRoots};
-use crate::compressed::{Gc, cage_base};
+use super::{GcHeap, LabRefill, MachineAllocationWindow, PendingRoots};
+use crate::compressed::Gc;
 use crate::header::GcHeader;
 use crate::lab::LinearAllocationArea;
 use crate::observation::GcPauseTrigger;
@@ -264,82 +264,6 @@ impl GcHeap {
             return Ok(false);
         }
         Ok(self.refill_lab(aligned) == LabRefill::Ready)
-    }
-
-    /// Reserve `aligned` bytes the nursery buffer already holds for a group
-    /// of cells, each placed by [`Self::place`]: the sum of their
-    /// [`Self::cell_bytes`]. One bump serves the whole group, and nothing
-    /// here collects or moves a cell. `None` when the buffer is not ready
-    /// ([`Self::machine_allocation_ready`]). A carve dropped with bytes
-    /// unplaced leaves them a free-space filler. The group is accounted as
-    /// generated allocation is: by the buffer's progress, not per type.
-    #[inline(always)]
-    pub fn carve(&mut self, aligned: usize) -> Option<CellCarve> {
-        if !self.machine_allocation_ready(aligned) {
-            return None;
-        }
-        let address = self.lab.bump(aligned)?;
-        Some(CellCarve {
-            next: address,
-            end: address + aligned,
-        })
-    }
-
-    /// Place the group's next cell: `value` followed by `extra_bytes` of
-    /// trailing storage that `initialize` writes whole, as
-    /// [`Self::try_alloc_filled_trailing_no_collect_or_return`] would. `T`
-    /// must have been allocated before, so its trace entry exists.
-    ///
-    /// # Panics
-    /// When the cell does not fit the carve.
-    #[inline(always)]
-    pub fn place<T: SafeTraceable>(
-        &mut self,
-        carve: &mut CellCarve,
-        value: T,
-        extra_bytes: usize,
-        initialize: impl FnOnce(&mut T),
-    ) -> Gc<T> {
-        let aligned = Self::checked_cell_bytes::<T>(extra_bytes).expect("invalid group cell size");
-        let address = carve.next;
-        assert!(
-            aligned <= carve.end - address,
-            "a group's cells exceed the bytes carved for them"
-        );
-        assert!(
-            self.trace_table.registered_as::<T>(),
-            "a placed type was never allocated"
-        );
-        carve.next += aligned;
-        let offset = address as u32;
-        // SAFETY: the carve handed out `aligned` bytes inside a live
-        // from-space page; header and payload are fully written before the
-        // handle is published, with no safepoint in between.
-        unsafe {
-            let header_ptr = cage_base().add(offset as usize).cast::<GcHeader>();
-            let payload_ptr = header_ptr
-                .cast::<u8>()
-                .add(std::mem::size_of::<GcHeader>())
-                .cast::<T>();
-            // The cell's last word holds any alignment padding; the
-            // initializer writes every trailing byte before it.
-            if extra_bytes != 0 {
-                header_ptr
-                    .cast::<u8>()
-                    .add(aligned - CELL_SIZE)
-                    .cast::<u64>()
-                    .write_unaligned(0);
-            }
-            std::ptr::write(header_ptr, GcHeader::new_young(T::TYPE_TAG, aligned as u32));
-            std::ptr::write(payload_ptr, value);
-            initialize(&mut *payload_ptr);
-            crate::cell_map::debug_check_map_word(payload_ptr);
-        }
-        if self.trace_table.needs_cleanup(T::TYPE_TAG) {
-            self.new_space.track_cleanup(offset);
-        }
-        // SAFETY: offset is the cage offset of a freshly written `T` payload.
-        unsafe { Gc::from_offset(offset) }
     }
 
     /// Bytes a `T` cell with `extra_bytes` of trailing storage takes from an

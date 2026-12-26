@@ -75,18 +75,6 @@ impl LinearAllocationArea {
         self.birth_mask != 0
     }
 
-    /// Carve `size` bytes, returning the cell address.
-    #[inline(always)]
-    pub fn bump(&mut self, size: usize) -> Option<usize> {
-        let top = self.top;
-        let next = top.wrapping_add(size);
-        if next > self.limit {
-            return None;
-        }
-        self.top = next;
-        Some(top)
-    }
-
     /// Bytes the window can still hand out.
     #[must_use]
     pub const fn remaining(&self) -> usize {
@@ -105,22 +93,6 @@ pub const LAB_BIRTH_MASK_OFFSET: u32 =
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn empty_window_misses_every_bump() {
-        let mut lab = LinearAllocationArea::EMPTY;
-        assert_eq!(lab.bump(8), None);
-        assert_eq!(lab, LinearAllocationArea::EMPTY);
-    }
-
-    #[test]
-    fn bump_stops_at_limit() {
-        let mut lab = LinearAllocationArea::new(0x1000, 0x1020);
-        assert_eq!(lab.bump(16), Some(0x1000));
-        assert_eq!(lab.bump(16), Some(0x1010));
-        assert_eq!(lab.bump(8), None);
-        assert_eq!(lab.remaining(), 0);
-    }
 
     #[test]
     fn generated_code_offsets_are_frozen() {

@@ -13,7 +13,7 @@
 
 use super::{GcHeap, LabRefill, PendingRoots, TrailingInit};
 use crate::collection_goal::FullGcGoal;
-use crate::compressed::{Gc, cage_base};
+use crate::compressed::Gc;
 use crate::header::GcHeader;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
 use crate::oom::OutOfMemory;
@@ -41,43 +41,19 @@ impl GcHeap {
         self.alloc_with_roots(value, &mut empty)
     }
 
-    /// Write a young cell carved from the linear allocation buffer at
-    /// `address` and return its handle.
     #[inline(always)]
-    pub(super) fn publish_lab_cell<T: SafeTraceable>(
+    fn publish_lab_cell<T: SafeTraceable>(
         &mut self,
-        address: usize,
         aligned: usize,
         value: T,
         extra_bytes: usize,
         tail: TrailingInit,
         initialize: impl FnOnce(&mut T),
     ) -> Gc<T> {
-        // The cage base is 4 GiB-aligned: the low half of the address is
-        // the cage offset.
-        let offset = address as u32;
-        debug_assert_eq!(address - cage_base() as usize, offset as usize);
-        // SAFETY: the buffer handed out `aligned` bytes inside a live
-        // from-space page; header and payload are fully written before the
-        // handle is published, with no safepoint in between.
-        unsafe {
-            let header_ptr = cage_base().add(offset as usize).cast::<GcHeader>();
-            let payload_ptr = header_ptr
-                .cast::<u8>()
-                .add(std::mem::size_of::<GcHeader>())
-                .cast::<T>();
-            std::ptr::write(header_ptr, GcHeader::new_young(T::TYPE_TAG, aligned as u32));
-            std::ptr::write(payload_ptr, value);
-            tail.prepare(payload_ptr, aligned, extra_bytes);
-            initialize(&mut *payload_ptr);
-            crate::cell_map::debug_check_map_word(payload_ptr);
-        }
-        if self.trace_table.needs_cleanup(T::TYPE_TAG) {
-            self.new_space.track_cleanup(offset);
-        }
+        let cell = self.initialize_young(aligned, value, extra_bytes, tail, initialize);
+        self.runtime_lab_bytes += aligned as u64;
         self.count_runtime_alloc(T::TYPE_TAG, aligned);
-        // SAFETY: offset is the cage offset of a freshly written `T` payload.
-        unsafe { Gc::from_offset(offset) }
+        cell
     }
 
     /// Try to allocate a `T` in young space without running any collection.
@@ -154,22 +130,12 @@ impl GcHeap {
         if aligned > LARGE_OBJECT_THRESHOLD {
             return Err(value);
         }
-        let address = match self.lab.bump(aligned) {
-            Some(address) => address,
-            None => {
-                // The refill declines under tenuring, stress, marking and a
-                // full cap; a due major collection keeps the rooted path.
-                if self.major_gc_due() || self.refill_lab(aligned) != LabRefill::Ready {
-                    return Err(value);
-                }
-                let Some(address) = self.lab.bump(aligned) else {
-                    unreachable!("a refilled buffer holds the cell it was sized for");
-                };
-                address
-            }
-        };
-        self.runtime_lab_bytes += aligned as u64;
-        Ok(self.publish_lab_cell(address, aligned, value, extra_bytes, tail, initialize))
+        if aligned > self.lab.remaining()
+            && (self.major_gc_due() || self.refill_lab(aligned) != LabRefill::Ready)
+        {
+            return Err(value);
+        }
+        Ok(self.publish_lab_cell(aligned, value, extra_bytes, tail, initialize))
     }
 
     /// Allocate a `T` while exposing caller-owned root slots to any
@@ -279,18 +245,8 @@ impl GcHeap {
         // The buffer is non-empty only when a plain young cell is legal, so
         // the bump is the whole policy test; heap cap, stress, marking,
         // tenuring and major-GC triggers run when the slow path refills it.
-        if aligned <= LARGE_OBJECT_THRESHOLD
-            && let Some(address) = self.lab.bump(aligned)
-        {
-            self.runtime_lab_bytes += aligned as u64;
-            return Ok(self.publish_lab_cell(
-                address,
-                aligned,
-                value,
-                extra_bytes,
-                tail,
-                initialize,
-            ));
+        if aligned <= LARGE_OBJECT_THRESHOLD && aligned <= self.lab.remaining() {
+            return Ok(self.publish_lab_cell(aligned, value, extra_bytes, tail, initialize));
         }
         self.alloc_trailing_slow(
             value,
@@ -386,18 +342,7 @@ impl GcHeap {
                 refill = self.refill_lab(aligned);
             }
             if refill == LabRefill::Ready {
-                let Some(address) = self.lab.bump(aligned) else {
-                    unreachable!("a refilled buffer holds the cell it was sized for");
-                };
-                self.runtime_lab_bytes += aligned as u64;
-                return Ok(self.publish_lab_cell(
-                    address,
-                    aligned,
-                    value,
-                    extra_bytes,
-                    tail,
-                    initialize,
-                ));
+                return Ok(self.publish_lab_cell(aligned, value, extra_bytes, tail, initialize));
             }
         } else {
             // Large admission can consume the same budget as the current
@@ -477,36 +422,20 @@ impl GcHeap {
 
         // Initialise header.
         let is_marking = self.marking.is_marking();
-        // SAFETY: offset is a fresh in-cage allocation; pointer
-        // arithmetic preserves provenance through the cage's
-        // base pointer.
-        let header_ptr = unsafe { cage_base().add(offset as usize) as *mut GcHeader };
-        let payload_ptr =
-            unsafe { cage_base().add(offset as usize + std::mem::size_of::<GcHeader>()) as *mut T };
-        // SAFETY: offset references a freshly-alloc-ed cage
-        // region inside a page we own. The header and payload are
-        // fully initialised below before any read.
+        let header = if placed_in_old {
+            GcHeader::new(T::TYPE_TAG, aligned as u32)
+        } else {
+            GcHeader::new_young(T::TYPE_TAG, aligned as u32)
+        };
+        // SAFETY: the selected space handed out the checked, exclusive cell.
         unsafe {
-            let header = if placed_in_old {
-                GcHeader::new(T::TYPE_TAG, aligned as u32)
-            } else {
-                GcHeader::new_young(T::TYPE_TAG, aligned as u32)
-            };
-            // A young large cell's page is walked when the scavenge
-            // releases it; only nursery cells are tracked.
-            if !placed_in_old && !young_large && self.trace_table.needs_cleanup(T::TYPE_TAG) {
-                self.new_space.track_cleanup(offset);
-            }
-            std::ptr::write(header_ptr, header);
-            std::ptr::write(payload_ptr, value);
+            let (header_ptr, payload_ptr) =
+                super::initialize::write_cell(offset, header, value, extra_bytes, tail, initialize);
             if placed_in_old {
                 self.marking.record_old_birth(header_ptr);
+            } else if !young_large && self.trace_table.needs_cleanup(T::TYPE_TAG) {
+                self.new_space.track_cleanup(offset);
             }
-            tail.prepare(payload_ptr, aligned, extra_bytes);
-            // The cell is still unreachable: fill any trailing storage at its
-            // final address before the barrier scan below reads it.
-            initialize(&mut *payload_ptr);
-            crate::cell_map::debug_check_map_word(payload_ptr);
             // When this object was tenured straight into old-space (large
             // object, or the nursery-deadlock overflow), the `ptr::write`
             // bypassed the mutator write barrier. Any young children in the

@@ -116,8 +116,11 @@ use crate::trace::{SafeTraceable, TraceTable};
 mod accounting;
 #[path = "heap/allocation_limits.rs"]
 mod allocation_limits;
+#[path = "heap/initialize.rs"]
+mod initialize;
 #[path = "heap/inspection.rs"]
 mod inspection;
+pub use initialize::CellCarve;
 #[path = "heap/machine.rs"]
 mod machine;
 #[path = "heap/major.rs"]
@@ -204,38 +207,6 @@ impl TrailingInit {
         };
         // SAFETY: the resulting range is inside the cell's trailing storage.
         unsafe { std::ptr::write_bytes(payload.cast::<u8>().add(first_zero), 0, end - first_zero) };
-    }
-}
-
-/// Bytes one group of cells was carved from the nursery buffer
-/// ([`GcHeap::carve`]), placed front to back by [`GcHeap::place`].
-#[must_use = "every carved byte must be placed"]
-pub struct CellCarve {
-    next: usize,
-    end: usize,
-}
-
-impl CellCarve {
-    /// Bytes not yet placed.
-    #[must_use]
-    pub fn remaining(&self) -> usize {
-        self.end - self.next
-    }
-}
-
-impl Drop for CellCarve {
-    /// Unplaced bytes become a free-space filler, so the page walk stays
-    /// intact; a group places exactly what it carved.
-    fn drop(&mut self) {
-        if self.next < self.end {
-            debug_assert!(false, "a group left carved bytes unplaced");
-            // SAFETY: the bytes were handed out by the buffer and no cell
-            // was written there.
-            unsafe {
-                (self.next as *mut GcHeader)
-                    .write(GcHeader::new_free((self.end - self.next) as u32));
-            }
-        }
     }
 }
 

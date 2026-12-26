@@ -282,7 +282,9 @@ fn completion_source_realm_and_disposal_share_the_current_root_owner() {
     vm.persistent_root_remove(observation_root);
     vm.persistent_root_remove(prototype_root);
 
-    let disposed = vm.create_host_realm().expect("disposable origin");
+    // The previous ambient realm is no longer active. Reuse it as the
+    // disposed origin while keeping full stress armed for both jobs.
+    let disposed = other;
     let (job_root, observation_root) = vm
         .with_host_realm(disposed, |vm| Ok(rooted_pending(vm)))
         .unwrap();

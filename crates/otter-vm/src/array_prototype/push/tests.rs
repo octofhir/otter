@@ -261,11 +261,13 @@ fn moving_push_case(
 }
 
 fn all_strides(extra_realm: bool, setter: bool) {
+    // Keep prototype mutations private to this scenario. Each stride
+    // constructs new inputs and resets the allocation counter before push.
+    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
+    interp.gc_heap_mut().set_gc_stress(0, false);
+    let realm = extra_realm.then(|| interp.create_host_realm().expect("additional realm"));
     for stride in 1..=16 {
-        let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        interp.gc_heap_mut().set_gc_stress(0, false);
-        if extra_realm {
-            let realm = interp.create_host_realm().expect("additional realm");
+        if let Some(realm) = realm {
             interp
                 .with_host_realm(realm, |interp| {
                     moving_push_case(interp, stride, true, setter)

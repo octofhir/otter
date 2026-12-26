@@ -4650,28 +4650,28 @@ mod tests {
 
     #[test]
     fn array_length_probe_uses_source_realm_and_restores_caller_at_all_stress_strides() {
+        let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
+        let realm = interp.create_host_realm().expect("source realm");
+        interp.function_realm_ids_mut().insert(0, realm.index);
+        let source = crate::ExecutionContext::from_module(
+            crate::test_support::minimal_bytecode_module("source-array-length-probe.js"),
+            crate::source_registry::SourceRegistry::default(),
+        )
+        .expect("source context");
+        let records = [SafepointRecord::window(25, NO_FRAME_STATE)];
+        let mut slots = [
+            n(8).to_abi_bits(),
+            Value::undefined().to_abi_bits(),
+            Value::undefined().to_abi_bits(),
+        ];
+        let mut packet = test_alloc_context(&mut interp, &mut slots, &records, 25);
+        // SAFETY: the fixture activation is private; source outlives the probe.
+        unsafe {
+            let activation =
+                (*packet.thread).runtime_context as *mut crate::jit::VmRuntimeActivation;
+            (*activation).context = &source;
+        }
         for stride in 1..=16 {
-            let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-            let realm = interp.create_host_realm().expect("source realm");
-            interp.function_realm_ids_mut().insert(0, realm.index);
-            let source = crate::ExecutionContext::from_module(
-                crate::test_support::minimal_bytecode_module("source-array-length-probe.js"),
-                crate::source_registry::SourceRegistry::default(),
-            )
-            .expect("source context");
-            let records = [SafepointRecord::window(25, NO_FRAME_STATE)];
-            let mut slots = [
-                n(8).to_abi_bits(),
-                Value::undefined().to_abi_bits(),
-                Value::undefined().to_abi_bits(),
-            ];
-            let mut packet = test_alloc_context(&mut interp, &mut slots, &records, 25);
-            // SAFETY: the fixture activation is private; source outlives the probe.
-            unsafe {
-                let activation =
-                    (*packet.thread).runtime_context as *mut crate::jit::VmRuntimeActivation;
-                (*activation).context = &source;
-            }
             interp.gc_heap.set_gc_stress(stride, false);
             let result = ARRAY_CONSTRUCT_ALLOC
                 .invoke_raw(&mut packet, 25, slots[0], slots[1], slots[2])
@@ -4698,8 +4698,8 @@ mod tests {
                     })
                 })
                 .expect("source array observation");
-            interp.jit_pop_native_frame();
         }
+        interp.jit_pop_native_frame();
     }
 
     #[test]

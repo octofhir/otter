@@ -373,14 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn line_col_utf16_columns() {
-        // 'é' is 2 bytes UTF-8, 1 UTF-16 unit. Column after it is 2.
-        let src = module_source(source("é x"));
-        // byte offset 2 is the space (after the 2-byte 'é')
-        assert_eq!(src.line_col(2), (1, 2));
-    }
-
-    #[test]
     fn columns_on_a_long_non_ascii_line_count_utf16_units() {
         // One minified line spanning many marks, with two- and four-byte
         // characters straddling the mark boundaries.
@@ -394,18 +386,13 @@ mod tests {
         }
         text.push_str("\ntail");
         let src = module_source(source(&text));
-        let line_start = 3;
-        let line_end = text.rfind('\n').unwrap();
-        for (offset, _) in text[..=line_end].char_indices().skip(line_start) {
-            let expected = text[line_start..offset]
-                .chars()
-                .map(char::len_utf16)
-                .sum::<usize>() as u32;
-            assert_eq!(
-                src.line_col(offset as u32),
-                (2, expected + 1),
-                "offset {offset}"
-            );
+        let mut column = 1;
+        for (offset, ch) in text.char_indices().skip(3) {
+            assert_eq!(src.line_col(offset as u32), (2, column), "offset {offset}");
+            if ch == '\n' {
+                break;
+            }
+            column += ch.len_utf16() as u32;
         }
         assert_eq!(src.line_col(text.len() as u32 - 1), (3, 4));
     }
@@ -418,7 +405,7 @@ mod tests {
             SourceRegistry::new(BTreeMap::from([("utf8.js".to_owned(), text)]), &account).unwrap();
         let source = sources.get("utf8.js").unwrap();
         assert_eq!(source.line_col(1), (1, 1));
-        for offset in 3..6 {
+        for offset in 2..6 {
             assert_eq!(source.line_col(offset), (1, 2));
         }
         assert_eq!(source.line_col(6), (1, 4));

@@ -196,11 +196,11 @@ fn prototype_only_own_slots_keep_boxed_aliases_and_numeric_bits_after_real_gc() 
             crate::jit::JitGuardWidth::Byte,
         ))
     );
+    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
+    interp.gc_heap_mut().set_gc_stress(0, false);
+    let realm = interp.create_host_realm().expect("additional source realm");
     for stride in 1..=16 {
-        let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        interp.gc_heap_mut().set_gc_stress(0, false);
         moving_own_slots(&mut interp, stride).unwrap();
-        let realm = interp.create_host_realm().expect("additional source realm");
         interp
             .with_host_realm(realm, |interp| moving_own_slots(interp, stride))
             .unwrap();
@@ -477,10 +477,11 @@ fn collecting_hole_getter(
 #[test]
 fn default_and_custom_prototype_holes_commit_collecting_getter_exactly_once() {
     for custom in [false, true] {
+        let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
+        interp.gc_heap_mut().set_gc_stress(0, false);
+        let context = context(&mut interp);
         for stride in 1..=16 {
-            let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
             interp.gc_heap_mut().set_gc_stress(0, false);
-            let context = context(&mut interp);
             NativeCtx::with_host_context(
                 &mut interp,
                 NativeCallInfo::default_call(),

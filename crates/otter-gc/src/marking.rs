@@ -180,13 +180,16 @@ impl MarkingState {
         }
     }
 
-    /// Enqueue a header the caller already painted gray.
-    ///
-    /// # Safety
-    ///
-    /// `raw` names a live old cell that was just painted gray, by the caller.
-    pub(crate) unsafe fn push_gray(&mut self, raw: RawGc) {
-        self.worklist.push(raw);
+    /// Merge only joined scavenger batches. Reuse the worker allocation
+    /// when the marker has no pending work and its buffer is too small.
+    pub(crate) fn accept_promotions(&mut self, batch: crate::scavenger::GrayPromotions) {
+        debug_assert!(self.is_marking && !self.is_concurrent());
+        let offsets = batch.into_offsets();
+        if self.worklist.is_empty() && self.worklist.capacity() < offsets.len() {
+            self.worklist = offsets;
+        } else {
+            self.worklist.extend(offsets);
+        }
     }
 
     /// Begin a marking cycle.

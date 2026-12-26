@@ -113,7 +113,6 @@ impl GcHeap {
         let resume_marking = self.marking.is_concurrent();
         self.marking.stop_concurrent(&mut self.gc_threads);
         let marking = self.marking.is_marking();
-        let mut promoted_gray = Vec::new();
         self.retire_machine_labs();
         self.prepare_collection_observations();
         // Borrow only the root sources. The scavenger exclusively borrows
@@ -156,13 +155,9 @@ impl GcHeap {
                 &mut self.host_refs,
                 &mut self.allocation_sites,
                 &mut self.gc_threads,
-                marking.then_some(&mut promoted_gray),
+                marking.then_some(&mut self.marking),
             )
         }?;
-        for raw in promoted_gray {
-            // SAFETY: the scavenge promoted this cell gray just now.
-            unsafe { self.marking.push_gray(raw) };
-        }
         let released_large = self.finish_young_large();
         stats.reclaimed_bytes += released_large;
         if trigger == GcPauseTrigger::NurseryCapacity {

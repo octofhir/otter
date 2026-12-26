@@ -220,6 +220,16 @@ impl Shared {
     }
 }
 
+/// Gray promotions from one joined worker. Only the scavenger constructs
+/// a batch, after promotion has installed the mark on each live cell.
+pub(crate) struct GrayPromotions(Vec<RawGc>);
+
+impl GrayPromotions {
+    pub(crate) fn into_offsets(self) -> Vec<RawGc> {
+        self.0
+    }
+}
+
 /// What a worker leaves behind for the collecting thread to merge.
 struct WorkerOutput {
     remembered: Vec<RawGc>,
@@ -268,14 +278,14 @@ use crate::trace::RelocationSlot;
 /// only for such live keys. Remaining weak registry slots are rewritten only
 /// when their target was already forwarded; otherwise they are nulled for later
 /// pruning. `threads` are the heap's helper threads. While an old-generation
-/// marking cycle runs, `promoted_gray` receives every promoted copy, born
-/// gray for the marker to visit.
+/// marking cycle runs, `marker` receives worker batches of gray promotions directly.
 /// `process_weak` resolves owner-held observations after the same ephemeron
 /// fixpoint, before the source nursery can be recycled.
 ///
 /// # Safety
 ///
 /// - The mutator must be paused for the duration of the call.
+/// - An active marking cycle must supply its own stopped marker.
 /// - Each cell from `visit_cells` must hold a live target or zero and must not
 ///   be accessed concurrently. Pending roots lend live typed fields for
 ///   synchronous relocation before worker dispatch.
@@ -295,7 +305,7 @@ pub unsafe fn scavenge(
     host_refs: &mut crate::host_refs::HostRefTable,
     sites: &mut crate::pretenuring::AllocationSites,
     threads: &mut GcThreads,
-    mut promoted_gray: Option<&mut Vec<RawGc>>,
+    mut marker: Option<&mut crate::marking::MarkingState>,
 ) -> Result<ScavengeStats, OutOfMemory> {
     let (active_pages, allocated_nursery_bytes) =
         new_space
@@ -356,7 +366,7 @@ pub unsafe fn scavenge(
     let (main_output, helper_outputs) = crate::gc_threads::abort_on_panic(|| {
         let shared = Shared {
             verify: gc_verify_enabled(),
-            marking: promoted_gray.is_some(),
+            marking: marker.is_some(),
             trace_table: Arc::clone(trace_table),
             to_pages: Mutex::new(Destinations {
                 pages: std::mem::take(new_space.to_pages_mut()),
@@ -455,8 +465,8 @@ pub unsafe fn scavenge(
     };
     for output in std::iter::once(main_output).chain(helper_outputs) {
         remembered_parents.extend(output.remembered);
-        if let Some(promoted_gray) = promoted_gray.as_deref_mut() {
-            promoted_gray.extend(output.promoted_gray);
+        if let Some(marker) = marker.as_deref_mut() {
+            marker.accept_promotions(GrayPromotions(output.promoted_gray));
         }
         stats.absorb(&output.stats);
     }

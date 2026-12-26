@@ -3,7 +3,7 @@
 //!
 //! # Contents
 //!
-//! Insertion barriers, bounded marking steps and interrupted relayout.
+//! Insertion barriers, gray promotions, bounded steps and interrupted relayout.
 //!
 //! # Invariants
 //!
@@ -179,5 +179,26 @@ fn interrupted_relayout_revisits_the_black_parent() {
     assert_eq!(heap.read_payload(parent.get(), |body| body.next), child);
     heap.finish_incremental_mark_phase(&mut |_| {}).unwrap();
     assert!(heap.is_marked(child.raw()));
+    heap.sweep_phase();
+}
+
+#[test]
+fn large_promotions_join_empty_and_pending_mark_work() {
+    let mut heap = GcHeap::new().unwrap();
+    heap.set_gc_stress(0, false);
+    heap.register_traceable::<Cell>();
+    let scope = HandleScope::new(heap.handle_stack());
+    heap.start_incremental_mark_phase(&mut |_| {}).unwrap();
+    for _ in 0..2 {
+        let large = heap
+            .alloc_trailing_with_roots(Cell { next: Gc::null() }, otter_gc::PAGE_SIZE, &mut |_| {})
+            .unwrap();
+        let root = scope.local(large);
+        heap.collect_minor_with_roots(&mut |_| {}).unwrap();
+        assert_eq!(root.get(), large);
+        assert!(heap.is_marked(root.get().raw()));
+    }
+    assert_eq!(heap.incremental_mark_step(8), 2);
+    heap.finish_incremental_mark_phase(&mut |_| {}).unwrap();
     heap.sweep_phase();
 }

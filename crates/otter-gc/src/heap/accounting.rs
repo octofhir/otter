@@ -572,7 +572,7 @@ impl GcHeap {
     /// the buffers handed out, including the live one's progress, less what
     /// the runtime allocator bumped from them.
     pub(super) fn generated_bytes(&self) -> u64 {
-        let live = if self.lab_page == 0 {
+        let live = if self.lab_start == 0 {
             0
         } else {
             (self.lab.top - self.lab_start) as u64

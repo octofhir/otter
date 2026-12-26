@@ -134,16 +134,20 @@ impl GcHeap {
     /// every cell handed out so far. Idempotent; the buffers stay live.
     pub(super) fn sync_lab(&self) {
         self.sync_old_lab();
-        if self.lab_page == 0 {
+        self.sync_nursery();
+    }
+
+    fn sync_nursery(&self) {
+        if self.lab_start == 0 {
             return;
         }
-        let header = self.lab_page as *mut crate::page::PageHeader;
-        // SAFETY: `lab_page` is the base of a live from-space page this heap
-        // owns; the single mutator is the only writer of its header.
+        // SAFETY: the single mutator owns this window until retirement.
+        // All completed allocations have published their initialized cells.
         unsafe {
-            (*header).bump_cursor = self.lab.top - self.lab_page;
-            (*header).allocated_bytes = self.lab_page_allocated + (self.lab.top - self.lab_start);
-        }
+            self.new_space
+                .active_page()
+                .publish_nursery_top(self.lab_start, self.lab.top)
+        };
     }
 
     /// Retire both machine buffers at a collection or policy boundary.
@@ -155,10 +159,10 @@ impl GcHeap {
     /// Publish the buffer into its page and drop it, refunding the unused
     /// tail to the heap cap.
     pub(super) fn retire_lab(&mut self) {
-        if self.lab_page == 0 {
+        if self.lab_start == 0 {
             return;
         }
-        self.sync_lab();
+        self.sync_nursery();
         self.lab_consumed_bytes += (self.lab.top - self.lab_start) as u64;
         if self.lab_charged != 0 {
             self.tracked_bytes = self
@@ -167,9 +171,7 @@ impl GcHeap {
             self.lab_charged = 0;
         }
         self.lab = LinearAllocationArea::EMPTY;
-        self.lab_page = 0;
         self.lab_start = 0;
-        self.lab_page_allocated = 0;
     }
 
     /// Retire the buffer and carve a fresh one with room for `aligned`
@@ -179,7 +181,7 @@ impl GcHeap {
         if !self.machine_allocation_allowed() {
             return LabRefill::Declined;
         }
-        let Some((page, start, mut limit)) = self
+        let Some((start, mut limit)) = self
             .new_space
             .take_tail(aligned, self.young_large_space.allocated_bytes())
         else {
@@ -198,10 +200,6 @@ impl GcHeap {
             self.tracked_bytes += extent as u64;
             self.lab_charged = extent as u64;
         }
-        // SAFETY: `page` is the base of a live from-space page.
-        self.lab_page_allocated =
-            unsafe { (*(page as *const crate::page::PageHeader)).allocated_bytes };
-        self.lab_page = page;
         self.lab_start = start;
         self.lab = LinearAllocationArea::new(start, limit);
         LabRefill::Ready

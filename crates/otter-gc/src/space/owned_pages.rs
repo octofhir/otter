@@ -45,6 +45,11 @@ impl OwnedPages {
     }
 
     #[inline]
+    pub(super) fn page(&self, offset: u32) -> &Page {
+        &self.pages[self.find(offset).expect("offset outside owned pages")]
+    }
+
+    #[inline]
     pub(super) fn page_mut(&mut self, offset: u32) -> &mut Page {
         let index = self.find(offset).expect("offset outside owned pages");
         &mut self.pages[index]

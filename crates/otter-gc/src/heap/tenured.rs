@@ -10,9 +10,8 @@
 //! # Invariants
 //! - Only a young cell carries a site tag, and only a tracking site tags.
 //! - The old buffer exists only while plain machine allocation is legal: never
-//!   while marking, under stress or during bootstrap tenuring. Every
-//!   collection retires it first, so a mark never meets an unpublished
-//!   old cell and no old cell is born white during a mark.
+//!   under stress or during bootstrap tenuring. During marking, the
+//!   whole window counts as live and new cells are born black.
 //! - The whole buffer is booked on its page and against the cap at refill.
 //!   Its unused tail always starts with a free filler after a sync or a
 //!   retirement; retirement returns that tail to the page and free list and
@@ -283,19 +282,14 @@ impl GcHeap {
             self.old_lab_charged = extent as u64;
         }
         let start = cage_base() as usize + offset as usize;
-        // SAFETY: `[start, start + extent)` was just carved from a live old
-        // page for this buffer alone; a free filler keeps the page walkable.
-        unsafe {
-            std::ptr::write(start as *mut GcHeader, GcHeader::new_free(extent as u32));
-            // Cells carved from it while marking runs are born black and
-            // never visited: the whole buffer counts toward its page's live
-            // bytes, so the sweep keeps the page and judges each cell.
-            if self.marking.is_marking() {
-                self.marking.count_live_extent(start as *mut GcHeader);
-            }
-        }
         self.old_lab =
             LinearAllocationArea::for_old(start, start + extent, self.marking.is_marking());
+        self.sync_old_lab();
+        if self.marking.is_marking() {
+            // SAFETY: the newly initialized filler spans this entire buffer.
+            // Count it once since every object carved during marking is born black.
+            unsafe { self.marking.count_live_extent(start as *mut GcHeader) };
+        }
         true
     }
 
@@ -304,14 +298,10 @@ impl GcHeap {
     pub(super) fn sync_old_lab(&self) {
         let LinearAllocationArea { top, limit, .. } = self.old_lab;
         if top < limit {
-            // SAFETY: `[top, limit)` is the unused tail of a buffer carved
-            // from a live old page; fillers are never traced.
-            unsafe {
-                std::ptr::write(
-                    top as *mut GcHeader,
-                    GcHeader::new_free((limit - top) as u32),
-                );
-            }
+            let offset = u32::try_from(top - cage_base() as usize).expect("old buffer inside cage");
+            let page = self.old_space.lab_page(offset);
+            // SAFETY: the mutator owns the unused tail until retirement.
+            unsafe { page.write_filler(offset, limit - top) };
         }
     }
 
@@ -322,7 +312,6 @@ impl GcHeap {
         if limit == 0 {
             return;
         }
-        self.sync_old_lab();
         let unused = limit - top;
         if unused != 0 {
             let offset = (top - cage_base() as usize) as u32;

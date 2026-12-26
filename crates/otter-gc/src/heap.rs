@@ -333,14 +333,8 @@ pub struct GcHeap {
     /// Mutator nursery bump window. Leads the struct: the allocation fast
     /// path reads nothing else from the heap.
     lab: LinearAllocationArea,
-    /// Base address of the page [`Self::lab`] was carved from; `0` while
-    /// the buffer is empty.
-    lab_page: usize,
-    /// Buffer start at refill; the page cursor and byte count lag `top`
-    /// by exactly what the buffer handed out since then.
+    /// Start of the active nursery window, zero while it is empty.
     lab_start: usize,
-    /// Page `allocated_bytes` at refill.
-    lab_page_allocated: usize,
     /// Bytes every retired buffer handed out, to the runtime allocator and
     /// to generated code alike.
     lab_consumed_bytes: u64,
@@ -577,9 +571,7 @@ impl GcHeap {
         };
         Ok(Self {
             lab: LinearAllocationArea::EMPTY,
-            lab_page: 0,
             lab_start: 0,
-            lab_page_allocated: 0,
             lab_consumed_bytes: 0,
             runtime_lab_bytes: 0,
             rows_alloc_count: 0,

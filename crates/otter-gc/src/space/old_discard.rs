@@ -6,19 +6,17 @@
 //! # Invariants
 //! - Reclamation hooks and every trace/weak reader finish before discard.
 //! - The sweep's maximal free runs belong to retained pages and are not listed yet.
-//! - Each FREE header and future intrusive link retain their containing OS pages.
+//! - Each filler header retains its containing OS page.
 //! - A page's bump suffix has no header, live cell or allocation lease to preserve.
 //! - No address, allocation count, free-list fact or admission policy changes.
 //!
 //! # See also
 //! - [`crate::heap::GcHeap::sweep_phase`] owns the shared full/split commit point.
-//! - [`super::free_list`] owns the free-range metadata geometry.
 //! - [`crate::compressed::discard`] owns OS rounding and no-touch remap failure.
 
 use super::OldSpace;
-use super::free_list::FREE_RANGE_METADATA_SIZE;
-use crate::compressed::{cage_base, discard};
-use crate::header::{FREE_TAG, GcHeader};
+use crate::compressed::discard;
+use crate::header::HEADER_SIZE;
 use crate::page::{PAGE_HEADER_SIZE, PAGE_SIZE};
 
 impl OldSpace {
@@ -40,26 +38,17 @@ impl OldSpace {
         debug_assert!(self.lab.is_none());
         let mut discarded = 0usize;
         for &(offset, bytes) in ranges {
-            debug_assert!(bytes != 0);
-            debug_assert_eq!(
-                offset as usize / PAGE_SIZE,
-                (offset as usize + bytes - 1) / PAGE_SIZE
-            );
-            // SAFETY: the completed sweep supplies this initialized filler.
-            unsafe {
-                let header = &*cage_base().add(offset as usize).cast::<GcHeader>();
-                debug_assert_eq!(header.type_tag(), FREE_TAG);
-                debug_assert_eq!(header.size_bytes() as usize, bytes);
-            }
-            // The prefix is owned by the filler and future intrusive link.
-            // Rounding inward after it keeps both OS pages if they straddle.
-            let prefix = bytes.min(FREE_RANGE_METADATA_SIZE);
+            let page = self.pages.page(offset);
+            let start = (offset - page.cage_offset()) as usize;
+            let limit = page.header().bump_cursor;
+            assert!(limit <= PAGE_SIZE && start >= PAGE_HEADER_SIZE && start <= limit);
+            assert!((HEADER_SIZE..=limit - start).contains(&bytes));
             // SAFETY: only dead payload following the preserved metadata is
             // supplied, after all possible readers and before list publication.
             discarded = discarded.saturating_add(unsafe {
                 discard::unused_range(
-                    cage_base().add(offset as usize + prefix),
-                    bytes - prefix,
+                    page.base_ptr().add(start + HEADER_SIZE),
+                    bytes - HEADER_SIZE,
                     granule,
                 )
             });

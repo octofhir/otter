@@ -352,18 +352,40 @@ impl Page {
         unsafe { (&mut (*header).bump_cursor, &mut (*header).allocated_bytes) }
     }
 
+    /// Publish the initialized part of the mutator's nursery window.
+    ///
+    /// # Safety
+    /// The mutator exclusively owns the cursor and byte count and no
+    /// header references are live. All cells up to top are initialized.
+    pub(crate) unsafe fn publish_nursery_top(&self, start: usize, top: usize) {
+        let base = self.base_ptr() as usize;
+        assert!(start >= base + PAGE_HEADER_SIZE && start <= top && top <= base + PAGE_SIZE);
+        let cursor = top - base;
+        assert!(cursor.is_multiple_of(CELL_SIZE));
+        let header = self.base_ptr().cast::<PageHeader>();
+        // SAFETY: only the owner updates these two fields. Accounting the
+        // delta makes publication idempotent across repeated inspections.
+        unsafe {
+            let previous = (*header).bump_cursor;
+            assert!((start - base..=cursor).contains(&previous));
+            (*header).allocated_bytes += cursor - previous;
+            (*header).bump_cursor = cursor;
+        }
+    }
+
     /// Cap a free range inside the published payload of this page.
     ///
     /// # Safety
     /// The range is exclusively owned by the allocator and contains no live cell.
     #[inline]
-    pub(crate) unsafe fn write_filler(&mut self, offset: u32, size: usize) {
+    pub(crate) unsafe fn write_filler(&self, offset: u32, size: usize) {
         let start = offset
             .checked_sub(self.cage_offset())
             .expect("range before page") as usize;
         assert!(start >= PAGE_HEADER_SIZE && start.is_multiple_of(CELL_SIZE));
         assert!(size >= size_of::<GcHeader>() && size.is_multiple_of(CELL_SIZE));
-        assert!(start + size <= self.header().bump_cursor);
+        let limit = self.header().bump_cursor;
+        assert!(limit <= PAGE_SIZE && start <= limit && size <= limit - start);
         // SAFETY: the checked range fits in the page and belongs to the caller.
         unsafe {
             self.base_ptr()

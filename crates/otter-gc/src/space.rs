@@ -9,7 +9,7 @@
 //!   Frequent, substantial survival under allocation pressure grows its capacity.
 //!   A full sweep discounts growth credit when promoted objects die quickly.
 //! - [`OldSpace`] — list of pages plus a size-classed free list over
-//!   swept holes, with intrusive links and a nonempty-class bitmap;
+//!   swept holes, with external range stacks and a nonempty-class bitmap;
 //!   allocation reuses holes first, then bumps, then
 //!   grows; pages get marked-and-swept on a full GC.
 //! - [`LargeObjectSpace`] — one region per oversized allocation,
@@ -39,7 +39,7 @@
 //! - A memory-releasing full sweep discards unused nursery payload physically,
 //!   preserving page headers, virtual addresses and semispace capacity.
 //! - The same request may discard recovered old ranges and unused bump tails;
-//!   filler headers and intrusive links retain their OS pages.
+//!   only filler headers retain their OS pages.
 //!
 //! # See also
 //!
@@ -182,6 +182,11 @@ impl NewSpace {
         self.capacity_bytes().saturating_sub(extent)
     }
 
+    /// The mutator retires its buffer before switching nursery pages.
+    pub(crate) fn active_page(&self) -> &Page {
+        &self.from[self.active]
+    }
+
     /// Hand the available tail of a from-space page to the mutator. The
     /// limit accounts for large bodies already charged to the nursery.
     /// The page cursor stays at the returned start until the owner publishes
@@ -190,7 +195,7 @@ impl NewSpace {
         &mut self,
         min_bytes: usize,
         large_bytes: usize,
-    ) -> Option<(usize, usize, usize)> {
+    ) -> Option<(usize, usize)> {
         let copy_budget = self.capacity_bytes().saturating_sub(large_bytes);
         let mut active = self.active;
         loop {
@@ -212,7 +217,7 @@ impl NewSpace {
             if cursor <= last_start {
                 self.active = active;
                 let base = page.base_ptr() as usize;
-                return Some((base, base + cursor, base + page_limit));
+                return Some((base + cursor, base + page_limit));
             }
             active += 1;
         }
@@ -400,9 +405,7 @@ impl OldSpace {
             Some(lab) if lab.size as usize >= size_aligned => Some(lab),
             // An exhausted area's rest is already a filler-capped range.
             Some(lab) => {
-                // SAFETY: the exclusive LAB remainder is filler-capped in a
-                // live page owned by this space; it was never listed.
-                unsafe { self.free_list.push(lab.offset, lab.size as usize) };
+                self.free_list.push(lab.offset, lab.size as usize);
                 self.free_list.take(size_aligned)
             }
             None => self.free_list.take(size_aligned),
@@ -511,6 +514,11 @@ impl OldSpace {
         Ok((offset, len))
     }
 
+    /// Resolve a buffer to the old page that still owns it.
+    pub(crate) fn lab_page(&self, offset: u32) -> &Page {
+        self.pages.page(offset)
+    }
+
     /// Return the unused `size` bytes at `offset` of an area
     /// [`Self::take_lab`] or [`Self::alloc`] handed out: cap them with a free
     /// filler so the page stays walkable and list them for reuse.
@@ -555,10 +563,8 @@ impl OldSpace {
         let offset = page.cage_offset() + page.header().bump_cursor as u32;
         *page.allocation_fields().0 += remaining;
         // SAFETY: the entire unallocated tail now belongs to the free list.
-        unsafe {
-            page.write_filler(offset, remaining);
-            free_list.push(offset, remaining);
-        }
+        unsafe { page.write_filler(offset, remaining) };
+        free_list.push(offset, remaining);
     }
 
     /// Close every page to allocation for a sweep: no free range and no bump
@@ -639,9 +645,7 @@ impl OldSpace {
     /// Record one swept free range (already capped by a `FREE_TAG`
     /// filler header) for reuse.
     pub(crate) fn push_free_range(&mut self, offset: u32, size: usize) {
-        // SAFETY: sweep supplies disjoint filler-capped dead ranges only
-        // from retained pages, after clearing the previous list.
-        unsafe { self.free_list.push(offset, size) };
+        self.free_list.push(offset, size);
     }
 
     /// Atomically reserve empty standby pages before a copying collection.
@@ -926,14 +930,7 @@ mod tests {
         let first = old.alloc(128).expect("first alloc");
         let _second = old.alloc(128).expect("second alloc");
         let pages_before = old.page_count();
-        // SAFETY: `first` names live old-page storage this test owns.
-        unsafe {
-            let ptr = crate::page::page_base_from_offset(first)
-                .add(first as usize & (crate::page::PAGE_SIZE - 1))
-                as *mut crate::header::GcHeader;
-            std::ptr::write(ptr, crate::header::GcHeader::new_free(128));
-        }
-        old.push_free_range(first, 128);
+        old.return_lab(first, 128);
         // A fitting allocation reuses the range instead of bumping.
         let reused = old.alloc(64).expect("reused alloc");
         assert_eq!(reused, first, "free-list range must be reused");
@@ -1041,8 +1038,11 @@ mod tests {
         let available = 2 * PAGE_SIZE - PAGE_HEADER_SIZE - 2 * CELL_SIZE;
         assert_eq!(nursery.available_for_large(), available);
         let large = available - 3 * CELL_SIZE;
-        let (page, start, end) = nursery.take_tail(CELL_SIZE, large).unwrap();
-        assert_eq!(page, nursery.from[1].base_ptr() as usize);
+        let (start, end) = nursery.take_tail(CELL_SIZE, large).unwrap();
+        assert_eq!(
+            start,
+            nursery.from[1].base_ptr() as usize + PAGE_HEADER_SIZE + 2 * CELL_SIZE
+        );
         assert_eq!(end - start, 3 * CELL_SIZE);
         assert!(nursery.alloc(4 * CELL_SIZE, large).is_none());
         assert!(nursery.alloc(3 * CELL_SIZE, large).is_some());

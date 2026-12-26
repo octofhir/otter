@@ -37,7 +37,7 @@ impl GcHeap {
         if self.always_allocate_depth != 0 || aligned > capacity {
             return Ok(None);
         }
-        debug_assert_eq!(self.lab_page, 0);
+        debug_assert_eq!(self.lab_start, 0);
         if self.young_large_space.allocated_bytes() + aligned > self.new_space.available_for_large()
         {
             self.collect_minor_observed(allocation_roots, GcPauseTrigger::NurseryCapacity)?;

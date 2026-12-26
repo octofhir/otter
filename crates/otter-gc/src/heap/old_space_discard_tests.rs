@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - Large dead bodies separated by a rooted graph in one ordinary old page.
-//! - Throughput preserves payload; ReleaseMemory preserves headers/links and drops pages.
+//! - Throughput preserves payload; ReleaseMemory preserves headers and drops pages.
 //! - Capture enabled/disabled has the same drop, walk, reuse and live-value result.
 //!
 //! # Invariants
@@ -29,9 +29,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const MARKER: u64 = 0x7149_8326_5a5a_a5a5;
 const DEAD_BYTES: usize = 64 * 1024;
 
+#[repr(C)]
 struct DeadCell {
-    dropped: Arc<AtomicUsize>,
     words: [u64; 8190],
+    dropped: Arc<AtomicUsize>,
 }
 
 impl SafeTraceable for DeadCell {
@@ -88,7 +89,7 @@ fn walked(page: &Page) -> Vec<(u32, u8, usize)> {
 }
 
 #[test]
-fn old_space_discard_preserves_hooks_headers_links_repeated_sweeps_and_exact_reuse() {
+fn old_space_discard_preserves_hooks_headers_repeated_sweeps_and_exact_reuse() {
     for capturing in [false, true] {
         let mut heap = GcHeap::new().unwrap();
         heap.set_gc_stress(0, false);
@@ -145,20 +146,21 @@ fn old_space_discard_preserves_hooks_headers_links_repeated_sweeps_and_exact_reu
             assert_eq!(fillers.len(), 2);
             assert_eq!((fillers[0].0, fillers[0].2), (a, DEAD_BYTES));
             assert_eq!((fillers[1].0, fillers[1].2), (b, DEAD_BYTES));
-            // SAFETY: these are the two live same-class FREE entries published by
-            // the production sweep. The later one links to the first, then zero.
-            unsafe {
-                let link = |offset| {
-                    cage_base()
-                        .add(offset as usize + HEADER_SIZE)
-                        .cast::<u32>()
-                        .read()
-                };
-                assert_eq!(link(b), a, "discard must retain the intrusive next link");
-                assert_eq!(link(a), 0);
+            if goal == FullGcGoal::Throughput {
+                for offset in [a, b] {
+                    // SAFETY: the retained filler still covers this initialized
+                    // word. No physical discard occurs in the throughput pass.
+                    let first = unsafe {
+                        cage_base()
+                            .add(offset as usize + HEADER_SIZE)
+                            .cast::<u64>()
+                            .read()
+                    };
+                    assert_eq!(first, MARKER, "listing must not write into dead payload");
+                }
             }
             if let Some(granule) = crate::compressed::discard::system_page_size() {
-                let start = align_up(a as usize + HEADER_SIZE + size_of::<u32>(), granule);
+                let start = align_up(a as usize + HEADER_SIZE, granule);
                 let end = (a as usize + DEAD_BYTES) & !(granule - 1);
                 if start < end {
                     // SAFETY: these OS pages lie strictly inside the dead run.

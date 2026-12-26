@@ -42,14 +42,13 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::compressed::{RawGc, cage_base};
-use crate::header::GcHeader;
+use crate::compressed::RawGc;
 use crate::heap::GcHeap;
 
 /// One entry per live object in [`HeapSnapshot::objects`].
 #[derive(Debug, Clone, Copy)]
 pub struct SnapshotObject {
-    /// `type_tag` from the object's [`GcHeader`].
+    /// `type_tag` from the object's [`crate::GcHeader`].
     pub type_tag: u8,
     /// Total allocation size in bytes (header + payload).
     pub self_size: usize,
@@ -187,21 +186,15 @@ impl GcHeap {
         let mut objects: Vec<SnapshotObject> = Vec::new();
         let mut index: HashMap<u32, usize> = HashMap::new();
         // 1) Index every live header.
-        // SAFETY: STW pause — no concurrent allocation.
-        unsafe {
-            self.for_each_live_object(|h| {
-                let raw = RawGc(header_offset(h));
-                let type_tag = (*h).type_tag();
-                let self_size = (*h).size_bytes() as usize;
-                let idx = objects.len();
-                index.insert(raw.0, idx);
-                objects.push(SnapshotObject {
-                    type_tag,
-                    self_size,
-                    raw,
-                });
+        self.for_each_live_body(|_, body| {
+            let raw = body.raw();
+            index.insert(raw.0, objects.len());
+            objects.push(SnapshotObject {
+                type_tag: body.type_tag(),
+                self_size: body.size_bytes() as usize,
+                raw,
             });
-        }
+        });
         // 2) Trace each object, accumulating edges + adjacency.
         let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); objects.len()];
         let mut edges: Vec<(RawGc, RawGc)> = Vec::new();
@@ -225,13 +218,4 @@ impl GcHeap {
         }
         HeapSnapshot::build(objects, roots.to_vec(), edges, index, adjacency)
     }
-}
-
-/// Convert a live header pointer into its compressed cage
-/// offset.
-fn header_offset(h: *mut GcHeader) -> u32 {
-    let base_addr = cage_base() as usize;
-    let addr = h as usize;
-    debug_assert!(addr >= base_addr, "header lies before cage base");
-    (addr - base_addr) as u32
 }

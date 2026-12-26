@@ -64,35 +64,6 @@ impl GcHeap {
         Some(unsafe { raw.cast::<T>() })
     }
 
-    /// Iterate every live object in every space (debug / snapshot
-    /// hook). Used by [`crate::devtools_snapshot`] and tests.
-    ///
-    /// # Safety
-    ///
-    /// Must run under STW pause; visitor must not allocate.
-    pub unsafe fn for_each_live_object<F>(&self, mut visitor: F)
-    where
-        F: FnMut(*mut GcHeader),
-    {
-        assert!(self.sweeping.is_none(), "finish the sweep before walking");
-        self.sync_lab();
-        // SAFETY: STW pause + valid pages.
-        unsafe {
-            for page in self.new_space.from_pages() {
-                page.for_each_object(|h, _| visitor(h));
-            }
-            for page in self.old_space.pages() {
-                page.for_each_object(|h, _| visitor(h));
-            }
-            for page in self.large_space.pages() {
-                page.for_each_object(|h, _| visitor(h));
-            }
-            for page in self.young_large_space.pages() {
-                page.for_each_object(|h, _| visitor(h));
-            }
-        }
-    }
-
     /// Old-space pages currently owned.
     #[must_use]
     pub fn old_space_page_count(&self) -> usize {

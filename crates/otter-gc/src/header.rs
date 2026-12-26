@@ -331,6 +331,11 @@ impl GcHeader {
         self.size_bytes.saturating_sub(HEADER_SIZE as u32)
     }
 
+    /// Flag snapshot for stop-the-world verification diagnostics.
+    pub(crate) fn diagnostic_flags(&self) -> u8 {
+        self.flags.load(Ordering::Relaxed)
+    }
+
     /// Returns the current mark color.
     #[inline]
     pub fn mark_color(&self) -> MarkColor {

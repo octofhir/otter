@@ -108,7 +108,7 @@ mod tests {
         let granule = system_page_size().unwrap_or(4096);
         assert!(granule < PAGE_SIZE / 2);
         let offset = page.cage_offset();
-        let cursor = page.header().bump_cursor;
+        let cursor = page.header().bump_cursor();
         // SAFETY: this freshly owned page has no cells. Its header stays outside
         // the painted payload and the requested discard range.
         unsafe {
@@ -126,7 +126,7 @@ mod tests {
         // the operation is a no-op regardless of this valid test granule.
         let discarded = unsafe { unused_range(base.add(start), end - start, granule) };
         assert_eq!(page.cage_offset(), offset);
-        assert_eq!(page.header().bump_cursor, cursor);
+        assert_eq!(page.header().bump_cursor(), cursor);
         assert_eq!(page.header().space, SpaceKind::NewFrom);
         assert!(
             !Cage::is_free_page(offset),

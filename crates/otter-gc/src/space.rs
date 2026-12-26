@@ -178,7 +178,7 @@ impl NewSpace {
     /// The caller publishes any live allocation buffer before asking.
     pub(crate) fn available_for_large(&self) -> usize {
         let page = &self.from[self.active];
-        let extent = self.active * PAGE_SIZE + page.header().bump_cursor;
+        let extent = self.active * PAGE_SIZE + page.header().bump_cursor();
         self.capacity_bytes().saturating_sub(extent)
     }
 
@@ -213,7 +213,7 @@ impl NewSpace {
                 self.to.push(to);
             }
             let page = &self.from[active];
-            let cursor = page.header().bump_cursor;
+            let cursor = page.header().bump_cursor();
             if cursor <= last_start {
                 self.active = active;
                 let base = page.base_ptr() as usize;
@@ -266,7 +266,7 @@ impl NewSpace {
 
     /// Bytes allocated in from-space across all pages.
     pub fn allocated_bytes(&self) -> usize {
-        self.from.iter().map(|p| p.header().allocated_bytes).sum()
+        self.from.iter().map(|p| p.header().allocated_bytes()).sum()
     }
 
     /// Release unused physical nursery pages after a completed full sweep.
@@ -284,11 +284,11 @@ impl NewSpace {
             return 0;
         };
         debug_assert!(self.to.iter().all(|page| {
-            page.header().bump_cursor == PAGE_HEADER_SIZE && page.header().allocated_bytes == 0
+            page.header().bump_cursor() == PAGE_HEADER_SIZE && page.header().allocated_bytes() == 0
         }));
         let mut discarded = 0usize;
         for page in self.from.iter().chain(&self.to) {
-            let cursor = page.header().bump_cursor;
+            let cursor = page.header().bump_cursor();
             debug_assert!(cursor >= PAGE_HEADER_SIZE && cursor <= page.header().span_bytes());
             // SAFETY: the caller has completed all readers and published the
             // cursor. The entire supplied suffix is unused, including on an
@@ -315,7 +315,7 @@ impl NewSpace {
             page.set_space(SpaceKind::NewFrom);
             // Parallel evacuation can leave earlier pages partly filled.
             // Their extent is occupied up through the last survivor page.
-            if page.header().bump_cursor > PAGE_HEADER_SIZE {
+            if page.header().bump_cursor() > PAGE_HEADER_SIZE {
                 self.active = index;
             }
         }
@@ -529,7 +529,7 @@ impl OldSpace {
         let page = self.pages.page_mut(offset);
         // SAFETY: the unused LAB tail was never handed out to a cell.
         unsafe { page.write_filler(offset, size) };
-        *page.allocation_fields().1 -= size;
+        page.refund_tail(size);
         self.allocated -= size;
         self.push_free_range(offset, size);
     }
@@ -542,7 +542,7 @@ impl OldSpace {
         let rest = (entry.size as usize)
             .checked_sub(len)
             .expect("free range fits");
-        *page.allocation_fields().1 += len;
+        page.charge_reuse(len);
         if rest == 0 {
             return None;
         }
@@ -556,15 +556,9 @@ impl OldSpace {
     }
 
     fn retire_bump_tail(free_list: &mut OldFreeList, page: &mut Page) {
-        let remaining = page.header().bump_remaining();
-        if remaining == 0 {
-            return;
+        if let Some((offset, size)) = page.retire_tail() {
+            free_list.push(offset, size);
         }
-        let offset = page.cage_offset() + page.header().bump_cursor as u32;
-        *page.allocation_fields().0 += remaining;
-        // SAFETY: the entire unallocated tail now belongs to the free list.
-        unsafe { page.write_filler(offset, remaining) };
-        free_list.push(offset, remaining);
     }
 
     /// Close every page to allocation for a sweep: no free range and no bump
@@ -575,8 +569,7 @@ impl OldSpace {
         self.clear_free_list();
         self.open.clear();
         for page in self.pages.iter_mut() {
-            let header = page.header_mut();
-            header.allocated_bytes = header.live_bytes.min(header.allocated_bytes);
+            page.begin_sweep();
         }
         self.recount_allocated();
     }
@@ -594,11 +587,9 @@ impl OldSpace {
             // SAFETY: all hooks have returned and no range is listed yet.
             unsafe { page.write_filler(offset, size) };
         }
-        let header = page.header_mut();
-        self.allocated = self.allocated - header.allocated_bytes + allocated;
-        header.allocated_bytes = allocated;
-        header.bump_cursor = bump_cursor;
-        if header.bump_remaining() >= OPEN_PAGE_MIN_ROOM {
+        let previous = page.finish_sweep(bump_cursor, allocated);
+        self.allocated = self.allocated - previous + allocated;
+        if page.header().bump_remaining() >= OPEN_PAGE_MIN_ROOM {
             self.open.push(base);
         }
     }
@@ -612,9 +603,7 @@ impl OldSpace {
     /// Account the walked page at `base` as holding nothing. It stays closed
     /// to allocation until [`Self::reap_swept_pages`] returns it.
     pub(crate) fn apply_dead_page(&mut self, base: u32) {
-        let header = self.pages.page_mut(base).header_mut();
-        self.allocated -= header.allocated_bytes;
-        header.allocated_bytes = 0;
+        self.allocated -= self.pages.page_mut(base).finish_sweep(PAGE_HEADER_SIZE, 0);
     }
 
     /// Return the pages a sweep found without survivors, and every unused
@@ -691,7 +680,7 @@ impl OldSpace {
     /// byte image and relocates its pointers before handing it over. The
     /// free list is untouched: the page arrives fully bump-allocated.
     pub(crate) fn adopt_page(&mut self, page: Page) {
-        self.allocated += page.header().allocated_bytes;
+        self.allocated += page.header().allocated_bytes();
         self.pages.push(page);
     }
 
@@ -715,7 +704,7 @@ impl OldSpace {
             self.allocated,
             self.pages
                 .iter()
-                .map(|p| p.header().allocated_bytes)
+                .map(|p| p.header().allocated_bytes())
                 .sum::<usize>()
         );
         self.allocated
@@ -727,7 +716,7 @@ impl OldSpace {
         self.allocated = self
             .pages
             .iter()
-            .map(|page| page.header().allocated_bytes)
+            .map(|page| page.header().allocated_bytes())
             .sum();
     }
 
@@ -735,7 +724,7 @@ impl OldSpace {
     /// mark phase can accumulate.
     pub fn reset_live_bytes(&mut self) {
         for page in self.pages.iter_mut() {
-            page.header_mut().live_bytes = 0;
+            page.reset_live_bytes();
         }
     }
 }
@@ -789,7 +778,7 @@ impl LargeObjectSpace {
         let mut released = 0;
         self.allocated_bytes = 0;
         for mut page in self.pages.drain() {
-            let bytes = page.header().allocated_bytes;
+            let bytes = page.header().allocated_bytes();
             if promoted(&page) {
                 page.set_space(SpaceKind::Large);
                 old.adopt_page(page);
@@ -830,7 +819,7 @@ impl LargeObjectSpace {
     /// Adopt a complete promoted or restored region without copying its body.
     pub(crate) fn adopt_page(&mut self, page: Page) {
         debug_assert_eq!(page.header().space, self.kind);
-        self.allocated_bytes += page.header().allocated_bytes;
+        self.allocated_bytes += page.header().allocated_bytes();
         self.pages.push(page);
     }
 
@@ -860,8 +849,8 @@ impl LargeObjectSpace {
         let allocated = &mut self.allocated_bytes;
         self.pages.retain(|page| {
             let header = page.header();
-            if header.live_bytes == 0 {
-                *allocated -= header.allocated_bytes;
+            if header.live_bytes() == 0 {
+                *allocated -= header.allocated_bytes();
                 return false;
             }
             true
@@ -872,7 +861,7 @@ impl LargeObjectSpace {
     /// Reset live-bytes for next mark cycle.
     pub fn reset_live_bytes(&mut self) {
         for page in self.pages.iter_mut() {
-            page.header_mut().live_bytes = 0;
+            page.reset_live_bytes();
         }
     }
 }
@@ -907,7 +896,7 @@ mod tests {
         let dead: Vec<u32> = old
             .pages()
             .iter()
-            .filter(|page| page.header().live_bytes == 0)
+            .filter(|page| page.header().live_bytes() == 0)
             .map(Page::cage_offset)
             .collect();
         old.reap_swept_pages(&dead)
@@ -1181,7 +1170,7 @@ mod tests {
             "the body starts right after the first page's header",
         );
         assert!(
-            page.header().bump_cursor <= page.header().span_bytes(),
+            page.header().bump_cursor() <= page.header().span_bytes(),
             "the bump cursor stays inside the region",
         );
     }
@@ -1203,9 +1192,9 @@ mod tests {
                 .cast::<crate::header::GcHeader>();
             std::ptr::write(header, crate::header::GcHeader::new(7, requested as u32));
         }
-        let mut seen = 0usize;
+
         // SAFETY: the one header in the region is initialised above.
-        unsafe { page.for_each_object(|_, _| seen += 1) };
+        let seen = unsafe { page.cells() }.count();
         assert_eq!(seen, 1);
     }
 }

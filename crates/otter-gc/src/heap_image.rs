@@ -464,8 +464,9 @@ impl GcHeap {
     fn visit_hook_offsets(&self, page: &Page, mut visit: impl FnMut(u32)) {
         // SAFETY: capture visits initialized headers in quiescent old space.
         unsafe {
-            page.for_each_object(|header, offset| {
-                let tag = (*header).type_tag();
+            page.cells().for_each(|cell| {
+                let offset = cell.offset;
+                let tag = cell.header.type_tag();
                 let sever = self.trace_table().get_sever_restored(tag).is_some();
                 if tag != FREE_TAG && (sever || self.trace_table().needs_disposal(tag)) {
                     let offset = u32::try_from(offset).expect("page offset fits the cage");
@@ -482,7 +483,7 @@ impl GcHeap {
     pub fn old_space_image_bytes(&self) -> u64 {
         self.image_pages()
             .map(|page| {
-                let mut bytes = page.header().bump_cursor as u64;
+                let mut bytes = page.header().bump_cursor() as u64;
                 self.visit_hook_offsets(page, |_| bytes += 4);
                 bytes
             })
@@ -504,7 +505,7 @@ impl GcHeap {
         let mut pages = Vec::new();
         for page in self.image_pages() {
             let header = page.header();
-            let len = header.bump_cursor;
+            let len = header.bump_cursor();
             // SAFETY: `[0, bump_cursor)` is initialised page memory — the
             // header plus every object bump-allocated into it.
             let source = unsafe { std::slice::from_raw_parts(page.base_ptr(), len) };
@@ -614,9 +615,8 @@ impl GcHeap {
             // The copied header still names the capturing page. The span
             // width is identical by construction (the placement above
             // allocated the same number of consecutive pages).
-            let offset = page.cage_offset();
-            let header = page.header_mut();
-            header.cage_offset = offset;
+            page.rebase_image();
+            let header = page.header();
             // Preserve the captured space even for single-page large bodies.
             debug_assert!(matches!(header.space, SpaceKind::Old | SpaceKind::Large));
             debug_assert_eq!(header.span_pages, entry.span_pages);
@@ -694,37 +694,34 @@ impl GcHeap {
             // header up to `bump_cursor` is one this heap's trace table can
             // describe.
             unsafe {
-                page.for_each_object(|header, _| {
+                page.cells().for_each(|cell| {
                     if failure.is_some() {
                         return;
                     }
-                    let tag = (*header).type_tag();
+                    let tag = cell.header.type_tag();
                     if tag == FREE_TAG {
                         return;
                     }
-                    if !(*header).is_swept() && !(*header).is_forwarded() {
-                        roots::ObjectStarts::record(
-                            &mut starts,
-                            header.addr() - page.base_ptr().addr(),
-                        );
+                    if !cell.header.is_swept() && !cell.header.is_forwarded() {
+                        roots::ObjectStarts::record(&mut starts, cell.offset);
                     }
                     let row = &mut restored[tag as usize];
                     row.0 += 1;
                     row.1 += crate::page::align_up(
-                        (*header).size_bytes() as usize,
+                        cell.header.size_bytes() as usize,
                         crate::page::CELL_SIZE,
                     );
                     // A restored generation starts a fresh cycle.
-                    if (*header).is_marked() {
-                        (*header).clear_mark();
+                    if cell.header.is_marked() {
+                        cell.header.clear_mark();
                     }
                     let Some(trace) = self.trace_table().image_trace(tag) else {
                         failure = Some(ImageError::UnregisteredTypeTag { type_tag: tag });
                         return;
                     };
-                    trace(header, &relocation);
+                    trace(cell.as_ptr(), &relocation);
                     if self.trace_table().needs_image_retrace(tag) {
-                        retrace.push(header);
+                        retrace.push(cell);
                     }
                 });
             }
@@ -737,15 +734,15 @@ impl GcHeap {
 
         // 3b) Recompute derived addresses in the original walk order, now
         // that even references reached through another body are relocated.
-        for header in retrace {
+        for cell in retrace {
             // SAFETY: each header is in a still-owned placed page and was
             // successfully traced above. No collection or tag change intervenes.
             unsafe {
                 let trace = self
                     .trace_table()
-                    .get((*header).type_tag())
+                    .get(cell.header.type_tag())
                     .expect("registered image body");
-                trace(header, &mut crate::trace::body_tracer(&mut |_| {}));
+                trace(cell.as_ptr(), &mut crate::trace::body_tracer(&mut |_| {}));
             }
         }
 

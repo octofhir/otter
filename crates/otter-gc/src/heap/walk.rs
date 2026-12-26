@@ -43,7 +43,7 @@ impl SpaceView<'_> {
         let mut allocated = 0;
         let mut fillers = 0;
         for page in self.pages {
-            allocated += page.header().allocated_bytes as u64;
+            allocated += page.header().allocated_bytes() as u64;
             // SAFETY: census_spaces synchronized the allocation buffers. The
             // borrowed heap owns all headers up to the published bump cursor
             // and cannot move or reclaim them during the callback.

@@ -117,17 +117,15 @@ fn old_placement_remembers_young_children_and_keeps_the_page_walkable() {
             ),
         "consecutive tenured cells bump one buffer"
     );
-    // A page walk sees both cells and the filler-capped tail.
+    // The public walk excludes the unused buffer tail.
     let mut seen = Vec::new();
-    // SAFETY: no allocation happens during the walk.
-    unsafe {
-        heap.for_each_live_object(|header| {
-            if !(*header).is_young() && (*header).type_tag() == OpaqueLeaf::TYPE_TAG {
-                seen.push(header as usize);
-            }
-        });
-    }
-    assert!(seen.contains(&(second.get().as_header_ptr() as usize)));
+    heap.for_each_live_body(|kind, body| {
+        assert_ne!(body.type_tag(), crate::header::FREE_TAG);
+        if kind == crate::SpaceKind::Old && body.type_tag() == OpaqueLeaf::TYPE_TAG {
+            seen.push(body.raw());
+        }
+    });
+    assert!(seen.contains(&second.get().raw()));
     // The child survives through its remembered old parent only.
     heap.collect_minor_with_roots(&mut |_| {})
         .expect("minor GC");

@@ -72,7 +72,7 @@ fn nursery_discard_waits_for_full_sweep_and_preserves_live_survivors_and_capacit
         let keep = scope.local(keep);
         heap.retire_machine_labs();
         let page = &heap.new_space.from_pages()[0];
-        assert!(page.header().bump_cursor < PAGE_SIZE - 1);
+        assert!(page.header().bump_cursor() < PAGE_SIZE - 1);
         // SAFETY: the last byte is beyond the published allocation cursor. Its
         // cage page remains owned by the nursery through minor and full collection.
         let canary = unsafe { page.base_ptr().add(PAGE_SIZE - 1) };
@@ -109,7 +109,7 @@ fn nursery_discard_waits_for_full_sweep_and_preserves_live_survivors_and_capacit
             .iter()
             .chain(heap.new_space.to_pages())
             .map(|page| {
-                assert!(page.header().bump_cursor < PAGE_SIZE - 1);
+                assert!(page.header().bump_cursor() < PAGE_SIZE - 1);
                 // SAFETY: this byte is beyond the published cursor of every
                 // owned page, including the active page holding the fresh leaf.
                 let tail = unsafe { page.base_ptr().add(PAGE_SIZE - 1) };

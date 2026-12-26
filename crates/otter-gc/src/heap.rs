@@ -725,7 +725,9 @@ impl Drop for GcHeap {
         };
         let dispose_page = |page: &crate::page::Page| {
             // SAFETY: all allocation buffers are retired and sweeps complete.
-            unsafe { page.for_each_object(|header, _| dispose(header)) };
+            for cell in unsafe { page.cells() } {
+                dispose(cell.as_ptr());
+            }
         };
 
         for page in self.new_space.from_pages() {

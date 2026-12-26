@@ -348,17 +348,15 @@ impl GcHeap {
         // so the whole-heap reset runs only after an unswept cycle or a
         // restored image.
         if !self.marks_white {
-            // SAFETY: STW pause + we own the spaces.
-            unsafe {
-                for page in self.old_space.pages() {
-                    page.for_each_object(|h, _| {
-                        (*h).clear_mark();
-                    });
-                }
-                for page in self.large_space.pages() {
-                    page.for_each_object(|h, _| {
-                        (*h).clear_mark();
-                    });
+            for page in self
+                .old_space
+                .pages()
+                .iter()
+                .chain(self.large_space.pages())
+            {
+                // SAFETY: the pause owns all initialized pages.
+                for cell in unsafe { page.cells() } {
+                    cell.header.clear_mark();
                 }
             }
         }
@@ -375,9 +373,9 @@ impl GcHeap {
             // SAFETY: STW pause with the nursery buffer published; every
             // from-space cell is initialized, with a registered type.
             unsafe {
-                page.for_each_object(|h, _| {
-                    if (*h).type_tag() != crate::header::FREE_TAG {
-                        trace_table.edges(h, |edge| marking.shade_target(edge));
+                page.cells().for_each(|cell| {
+                    if cell.header.type_tag() != crate::header::FREE_TAG {
+                        trace_table.edges(cell.as_ptr(), |edge| marking.shade_target(edge));
                     }
                 });
             }
@@ -603,37 +601,37 @@ impl GcHeap {
         // SAFETY: STW pause.
         unsafe {
             for page in self.large_space.pages() {
-                page.for_each_object(|h, _| {
-                    let tag = (*h).type_tag() as usize;
-                    let size = (*h).size_bytes() as usize;
-                    if !(*h).is_marked() {
+                page.cells().for_each(|cell| {
+                    let tag = cell.header.type_tag() as usize;
+                    let size = cell.header.size_bytes() as usize;
+                    if !cell.header.is_marked() {
                         // Old/large space is non-moving and reaps only
                         // whole dead pages, so a dropped corpse stays in
                         // the bump range and is re-walked by later
                         // sweeps. Drop exactly once — a second
                         // `drop_in_place` would double-free any buffer
                         // the payload owns (e.g. a string `Vec<u16>`).
-                        if !(*h).is_swept() {
-                            let tag_u8 = (*h).type_tag();
+                        if !cell.header.is_swept() {
+                            let tag_u8 = cell.header.type_tag();
                             if let Some(finalize_fn) = self.trace_table.get_finalize(tag_u8) {
-                                finalize_fn(h);
+                                finalize_fn(cell.as_ptr());
                             }
                             if let Some(drop_fn) = self.trace_table.get_drop(tag_u8) {
-                                drop_fn(h);
+                                drop_fn(cell.as_ptr());
                             }
-                            (*h).set_swept();
+                            cell.header.set_swept();
                             totals.reclaimed += size;
                         }
                     } else {
-                        (*h).clear_mark();
+                        cell.header.clear_mark();
                         totals.live_count[tag] = totals.live_count[tag].wrapping_add(1);
                         totals.live_bytes[tag] = totals.live_bytes[tag].wrapping_add(size);
                     }
                 });
-                if track_cap && page.header().live_bytes != 0 {
+                if track_cap && page.header().live_bytes() != 0 {
                     totals.retained = totals
                         .retained
-                        .saturating_add(page.header().allocated_bytes as u64);
+                        .saturating_add(page.header().allocated_bytes() as u64);
                 }
             }
             // Young from-space is recycled at next scavenge but
@@ -647,13 +645,13 @@ impl GcHeap {
                 if track_cap {
                     totals.retained = totals
                         .retained
-                        .saturating_add(page.header().allocated_bytes as u64);
+                        .saturating_add(page.header().allocated_bytes() as u64);
                 }
                 // Every nursery cell is a survivor of the finishing scavenge.
-                page.for_each_object(|h, _| {
-                    if (*h).type_tag() != crate::header::FREE_TAG {
-                        let tag = (*h).type_tag() as usize;
-                        let size = (*h).size_bytes() as usize;
+                page.cells().for_each(|cell| {
+                    if cell.header.type_tag() != crate::header::FREE_TAG {
+                        let tag = cell.header.type_tag() as usize;
+                        let size = cell.header.size_bytes() as usize;
                         totals.live_count[tag] = totals.live_count[tag].wrapping_add(1);
                         totals.live_bytes[tag] = totals.live_bytes[tag].wrapping_add(size);
                     }

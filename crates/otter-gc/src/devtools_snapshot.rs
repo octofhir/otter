@@ -49,11 +49,7 @@ pub fn write_heap_snapshot<W: Write>(heap: &GcHeap, writer: &mut W) -> io::Resul
     offsets
         .try_reserve_exact(index_capacity)
         .map_err(|error| io::Error::other(format!("heap snapshot index allocation: {error}")))?;
-    // SAFETY: `&GcHeap` while no allocator path is open is the documented
-    // single-mutator STW-equivalent contract. The callback only copies offsets.
-    unsafe {
-        heap.for_each_live_object(|header| offsets.push(header_to_raw(header)));
-    }
+    heap.for_each_live_body(|_, body| offsets.push(body.raw().0));
     if offsets.len() != index_capacity {
         return Err(io::Error::other(
             "heap changed while its snapshot index was being built",
@@ -120,18 +116,14 @@ fn count_objects(heap: &GcHeap) -> io::Result<(u64, [bool; 256])> {
     let mut count = 0_u64;
     let mut overflowed = false;
     let mut used_tags = [false; 256];
-    // SAFETY: same STW-equivalent contract as [`write_heap_snapshot`]. The
-    // callback updates fixed-size native scratch only.
-    unsafe {
-        heap.for_each_live_object(|header| {
-            let Some(next) = count.checked_add(1) else {
-                overflowed = true;
-                return;
-            };
-            count = next;
-            used_tags[(*header).type_tag() as usize] = true;
-        });
-    }
+    heap.for_each_live_body(|_, body| {
+        let Some(next) = count.checked_add(1) else {
+            overflowed = true;
+            return;
+        };
+        count = next;
+        used_tags[body.type_tag() as usize] = true;
+    });
     if overflowed {
         return Err(io::Error::other("heap snapshot object count overflow"));
     }
@@ -263,13 +255,6 @@ fn write_values<W: Write, const N: usize>(
         write!(out, "{value}")?;
     }
     Ok(())
-}
-
-fn header_to_raw(header: *mut crate::header::GcHeader) -> u32 {
-    let base_addr = crate::compressed::cage_base_addr();
-    let addr = header as usize;
-    debug_assert!(addr >= base_addr);
-    (addr - base_addr) as u32
 }
 
 fn raw_to_header(offset: u32) -> *mut crate::header::GcHeader {

@@ -302,7 +302,7 @@ pub unsafe fn scavenge(
             .from_pages()
             .iter()
             .fold((0usize, 0usize), |(pages, bytes), page| {
-                let allocated = page.header().allocated_bytes;
+                let allocated = page.header().allocated_bytes();
                 (pages + usize::from(allocated != 0), bytes + allocated)
             });
     let workers = if allocated_nursery_bytes >= PARALLEL_MIN_NURSERY_BYTES {
@@ -327,7 +327,7 @@ pub unsafe fn scavenge(
             .from_pages()
             .iter()
             .filter(|page| {
-                page.header().allocated_bytes != 0 && page.header().age_mark > PAGE_HEADER_SIZE
+                page.header().allocated_bytes() != 0 && page.header().age_mark > PAGE_HEADER_SIZE
             })
             .count()
     } else {
@@ -471,8 +471,7 @@ pub unsafe fn scavenge(
     // pages become the new from-space; the mutator allocates above the mark
     // and the next scavenge promotes only what lies below it.
     for page in new_space.to_pages_mut() {
-        let h = page.header_mut();
-        h.age_mark = h.bump_cursor;
+        page.mark_survivors();
     }
 
     // 6) Flip from↔to. The preflight's allocated-byte total is the exact
@@ -542,14 +541,13 @@ unsafe fn finalize_and_drop_dead_from_space(
 /// As [`finalize_and_drop_dead_from_space`], before it takes the list.
 #[cfg(debug_assertions)]
 unsafe fn verify_cleanup_tracked(new_space: &NewSpace, trace_table: &TraceTable) {
-    let cage = cage_base();
     // SAFETY: forwarded from the caller.
     unsafe {
         for page in new_space.from_pages() {
-            page.for_each_object(|header, _| {
-                let tag = (*header).type_tag();
-                if !(*header).is_forwarded() && trace_table.needs_cleanup(tag) {
-                    let offset = (header as usize - cage as usize) as u32;
+            page.cells().for_each(|cell| {
+                let tag = cell.header.type_tag();
+                if !cell.header.is_forwarded() && trace_table.needs_cleanup(tag) {
+                    let offset = page.cage_offset() + cell.offset as u32;
                     debug_assert!(
                         new_space.tracks_cleanup(offset),
                         "young {:?} at {offset:#x} has a reclamation hook but is untracked",

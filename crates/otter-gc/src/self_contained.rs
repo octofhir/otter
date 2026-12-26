@@ -227,9 +227,9 @@ impl GcHeap {
                 // the matching `bump_alloc`, and the single-mutator
                 // contract means nothing is advancing it now.
                 unsafe {
-                    page.for_each_object(|header, _| {
-                        let tag = (*header).type_tag();
-                        if tag == FREE_TAG || (*header).is_swept() || (*header).is_forwarded() {
+                    page.cells().for_each(|cell| {
+                        let tag = cell.header.type_tag();
+                        if tag == FREE_TAG || cell.header.is_swept() || cell.header.is_forwarded() {
                             return;
                         }
                         let Some(trace) = (*table).get(tag) else {
@@ -239,7 +239,7 @@ impl GcHeap {
                         audit.objects_audited += 1;
 
                         out_of_cage_slots(
-                            header,
+                            cell.as_ptr(),
                             trace,
                             cage_lo,
                             cage_hi,
@@ -255,7 +255,7 @@ impl GcHeap {
                         let mut ignored = 0u64;
                         under_a_deeper_stack(|| {
                             out_of_cage_slots(
-                                header,
+                                cell.as_ptr(),
                                 trace,
                                 cage_lo,
                                 cage_hi,

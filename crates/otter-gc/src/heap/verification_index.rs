@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - Full-width slot-address coverage and sparse incoming cage-offset owners.
+//! - Borrowed headers keyed by exact cell starts during a stopped walk.
 //! - A fixed integer mixer for these engine-generated keys.
 //!
 //! # Invariants
@@ -10,7 +11,7 @@
 //!   name walked headers; unaligned incoming offsets never cover a header.
 //! - Incoming owners retain the last referencing header in traversal order.
 //! - Sparse rows allocate only for referenced address ranges and die per pass.
-//! - Verification walks determine diagnostic order; neither index is iterated.
+//! - Verification walks determine diagnostic order; no index is iterated.
 //! - These indices are created only under the opt-in GC verification gate.
 //!
 //! # See also
@@ -18,6 +19,14 @@
 
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
+
+/// Never derive a pointer from an edge under verification. A bad offset
+/// may refer to padding, a discarded page or an unrelated heap.
+pub(super) type Headers<'a> = std::collections::HashMap<
+    u32,
+    (&'a crate::header::GcHeader, crate::page::SpaceKind),
+    BuildHasherDefault<VerificationHasher>,
+>;
 
 pub(super) type SlotCoverage = HashSet<usize, BuildHasherDefault<VerificationHasher>>;
 /// One row covers 8 KiB of cage addresses with one word per aligned header.

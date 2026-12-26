@@ -189,8 +189,8 @@ fn sweep_page(
     totals: &mut SweepTotals,
 ) -> SweptPage {
     let base = cells.metadata.cage_offset;
-    let cursor = cells.metadata.bump_cursor;
-    let live_bytes = cells.metadata.live_bytes;
+    let cursor = cells.metadata.bump_cursor();
+    let live_bytes = cells.metadata.live_bytes();
     let mut swept = SweptPage {
         base,
         bump_cursor: cursor,

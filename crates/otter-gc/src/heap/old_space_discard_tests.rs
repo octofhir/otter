@@ -68,13 +68,14 @@ fn walked(page: &Page) -> Vec<(u32, u8, usize)> {
     // SAFETY: this is a retained page after a real sweep. Requiring contiguous
     // coverage through its cursor detects any invalid/zeroed filler header.
     unsafe {
-        page.for_each_object(|header, offset| {
+        page.cells().for_each(|cell| {
+            let offset = cell.offset;
             assert_eq!(offset, end);
-            let bytes = (*header).size_bytes() as usize;
+            let bytes = cell.header.size_bytes() as usize;
             assert_ne!(bytes, 0);
             entries.push((
                 page.cage_offset() + offset as u32,
-                (*header).type_tag(),
+                cell.header.type_tag(),
                 bytes,
             ));
             end += align_up(bytes, CELL_SIZE);
@@ -82,7 +83,7 @@ fn walked(page: &Page) -> Vec<(u32, u8, usize)> {
     }
     assert_eq!(
         end,
-        page.header().bump_cursor,
+        page.header().bump_cursor(),
         "the entire bump interval stays walkable"
     );
     entries

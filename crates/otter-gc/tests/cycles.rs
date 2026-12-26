@@ -53,9 +53,9 @@ fn full_gc_reclaims_unreachable_cycle() {
     // and assert cycle is reclaimed (live objects = 0).
     heap.collect_full(&mut |_| {}).expect("full GC");
 
-    // Count live objects via for_each_live_object.
+    // Count live objects via for_each_live_body.
     let mut live = 0usize;
-    unsafe { heap.for_each_live_object(|_| live += 1) };
+    heap.for_each_live_body(|_, _| live += 1);
     // Young-gen pages may still contain stale headers (the
     // scavenger hasn't been invoked since), but the cycle's
     // pages should have been reclaimed in old-gen sweep.

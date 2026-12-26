@@ -58,7 +58,7 @@ use crate::compressed::{RawGc, cage_base};
 use crate::gc_threads::{GcThreads, WorkPool};
 use crate::header::GcHeader;
 use crate::header::MarkColor;
-use crate::page::{Page, PageHeader, SpaceKind};
+use crate::page::{Page, SpaceKind};
 use crate::trace::{ConcurrentTraceFn, TraceTable};
 
 /// Worklist length past which a marking thread hands half to idle threads.
@@ -153,7 +153,7 @@ impl MarkingState {
             // SAFETY: per docstring.
             unsafe {
                 (*header).set_mark_color(MarkColor::Black);
-                self.live_bytes += account_live(header);
+                self.live_bytes += Page::account_live(header);
             }
         }
     }
@@ -166,7 +166,7 @@ impl MarkingState {
     /// `header` is the free filler covering the extent, inside a live page.
     pub(crate) unsafe fn count_live_extent(&mut self, header: *mut GcHeader) {
         // SAFETY: per docstring.
-        unsafe { account_live(header) };
+        unsafe { Page::account_live(header) };
     }
 
     /// Move the cells queued for the final pause onto the worklist.
@@ -565,23 +565,7 @@ unsafe fn visit_concurrent(
             set_aside.push(header as usize);
             return 0;
         }
-        if first { account_live(header) } else { 0 }
-    }
-}
-
-/// Add `header`'s size to its page's live bytes and return it.
-///
-/// # Safety
-///
-/// `header` is a live object header.
-unsafe fn account_live(header: *mut GcHeader) -> usize {
-    // SAFETY: per docstring.
-    unsafe {
-        let size = (*header).size_bytes() as usize;
-        let page = Page::page_base_of(header as *const u8).cast::<PageHeader>();
-        AtomicUsize::from_ptr(std::ptr::addr_of_mut!((*page).live_bytes))
-            .fetch_add(size, Ordering::Relaxed);
-        size
+        if first { Page::account_live(header) } else { 0 }
     }
 }
 
@@ -646,6 +630,6 @@ unsafe fn mark_one(
             }
         };
         trace_table.edges(header, visitor);
-        if first { account_live(header) } else { 0 }
+        if first { Page::account_live(header) } else { 0 }
     }
 }

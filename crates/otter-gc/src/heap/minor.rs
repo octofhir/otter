@@ -61,20 +61,20 @@ impl GcHeap {
                 // SAFETY: STW after the scavenge; the page holds one
                 // initialized cell of a registered type.
                 unsafe {
-                    page.for_each_object(|header, _| {
-                        if !(*header).is_young() {
+                    page.cells().for_each(|cell| {
+                        if !cell.header.is_young() {
                             promoted = true;
                             return;
                         }
-                        let tag = (*header).type_tag();
+                        let tag = cell.header.type_tag();
                         if let Some(release) = trace_table.get_host_release(tag) {
-                            release(header, host_refs);
+                            release(cell.as_ptr(), host_refs);
                         }
                         if let Some(finalize) = trace_table.get_finalize(tag) {
-                            finalize(header);
+                            finalize(cell.as_ptr());
                         }
                         if let Some(drop_fn) = trace_table.get_drop(tag) {
-                            drop_fn(header);
+                            drop_fn(cell.as_ptr());
                         }
                     });
                 }

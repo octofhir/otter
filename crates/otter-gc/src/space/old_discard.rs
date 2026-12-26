@@ -40,7 +40,7 @@ impl OldSpace {
         for &(offset, bytes) in ranges {
             let page = self.pages.page(offset);
             let start = (offset - page.cage_offset()) as usize;
-            let limit = page.header().bump_cursor;
+            let limit = page.header().bump_cursor();
             assert!(limit <= PAGE_SIZE && start >= PAGE_HEADER_SIZE && start <= limit);
             assert!((HEADER_SIZE..=limit - start).contains(&bytes));
             // SAFETY: only dead payload following the preserved metadata is
@@ -54,7 +54,7 @@ impl OldSpace {
             });
         }
         for page in self.pages.iter() {
-            let cursor = page.header().bump_cursor;
+            let cursor = page.header().bump_cursor();
             debug_assert!(cursor >= PAGE_HEADER_SIZE && cursor <= page.header().span_bytes());
             // SAFETY: a swept trailing dead run moved the cursor backwards;
             // neither it nor the already-unused suffix is in the walk/list.

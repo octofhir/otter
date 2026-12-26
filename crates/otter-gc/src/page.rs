@@ -57,6 +57,7 @@
 use crate::OBJECT_ALIGNMENT;
 use crate::compressed::{Cage, CagePage, cage_base};
 use crate::header::GcHeader;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// 256 KiB page size — balances metadata overhead against per-page
 /// granularity.
@@ -148,12 +149,12 @@ pub struct PageHeader {
     /// Per-page flags.
     pub flags: PageFlags,
     /// Bump-allocation cursor (byte offset from page base).
-    pub bump_cursor: usize,
+    bump_cursor: AtomicUsize,
     /// Total allocated bytes in this page's payload area.
-    pub allocated_bytes: usize,
+    allocated_bytes: AtomicUsize,
     /// Bytes covered by live objects after the most recent mark
     /// phase. Cleared at sweep start, accumulated during mark.
-    pub live_bytes: usize,
+    live_bytes: AtomicUsize,
     /// Young-generation age mark (byte offset from the page base). Objects
     /// below it were copied here by the previous scavenge, so they have
     /// already survived once and are promoted when they survive again.
@@ -180,14 +181,35 @@ impl PageHeader {
         Self {
             space,
             flags: PageFlags::empty(),
-            bump_cursor: PAGE_HEADER_SIZE,
-            allocated_bytes: 0,
-            live_bytes: 0,
+            bump_cursor: AtomicUsize::new(PAGE_HEADER_SIZE),
+            allocated_bytes: AtomicUsize::new(0),
+            live_bytes: AtomicUsize::new(0),
             age_mark: PAGE_HEADER_SIZE,
             cage_offset,
             span_pages,
             card_bitmap: [0; CARD_BITMAP_BYTES],
         }
+    }
+
+    // These counters share the page with concurrent readers. Only markers
+    // have multiple writers. Phase handoff, not counter reads, synchronizes
+    // access to the cell contents.
+    /// Published end of the cell area relative to the page base.
+    #[inline]
+    pub fn bump_cursor(&self) -> usize {
+        self.bump_cursor.load(Relaxed)
+    }
+
+    /// Bytes currently charged to allocation.
+    #[inline]
+    pub fn allocated_bytes(&self) -> usize {
+        self.allocated_bytes.load(Relaxed)
+    }
+
+    /// Marked bytes accumulated across marker workers.
+    #[inline]
+    pub fn live_bytes(&self) -> usize {
+        self.live_bytes.load(Relaxed)
     }
 
     /// Bytes this region spans in total.
@@ -196,8 +218,8 @@ impl PageHeader {
     }
 
     /// Bytes still available for bump allocation in this region.
-    pub const fn bump_remaining(&self) -> usize {
-        self.span_bytes().saturating_sub(self.bump_cursor)
+    pub fn bump_remaining(&self) -> usize {
+        self.span_bytes().saturating_sub(self.bump_cursor())
     }
 
     /// Mark the card containing `byte_offset` as dirty.
@@ -309,7 +331,7 @@ impl Page {
 
     /// Mutating the header excludes all other page borrows.
     #[inline]
-    pub(crate) fn header_mut(&mut self) -> &mut PageHeader {
+    fn header_mut(&mut self) -> &mut PageHeader {
         // SAFETY: this live page owns its initialized header exclusively.
         unsafe { &mut *self.base_ptr().cast::<PageHeader>() }
     }
@@ -330,47 +352,113 @@ impl Page {
         }
         let base = self.run.offset();
         let capacity = self.run.count() as usize * PAGE_SIZE;
-        let (cursor, allocated) = self.allocation_fields();
-        let start = *cursor;
+        let h = self.header();
+        let start = h.bump_cursor();
         let end = start.checked_add(size)?;
         if end > capacity {
             return None;
         }
-        *cursor = end;
-        *allocated += size;
+        h.allocated_bytes.store(h.allocated_bytes() + size, Relaxed);
+        h.bump_cursor.store(end, Relaxed);
         Some(base + start as u32)
     }
 
-    /// Borrow just the owner-written fields. Other workers can read the
-    /// disjoint space tag while the allocator advances this page.
-    #[inline]
-    pub(crate) fn allocation_fields(&mut self) -> (&mut usize, &mut usize) {
-        let header = self.base_ptr().cast::<PageHeader>();
-        // SAFETY: the run owns an initialized header. Only this owner
-        // accesses these fields during allocation, never through a full
-        // mutable header reference while a parallel visitor can read space.
-        unsafe { (&mut (*header).bump_cursor, &mut (*header).allocated_bytes) }
-    }
-
-    /// Publish the initialized part of the mutator's nursery window.
-    ///
-    /// # Safety
-    /// The mutator exclusively owns the cursor and byte count and no
-    /// header references are live. All cells up to top are initialized.
-    pub(crate) unsafe fn publish_nursery_top(&self, start: usize, top: usize) {
+    /// Account the initialized prefix once, including repeated inspections.
+    pub(crate) fn publish_nursery_top(&self, start: usize, top: usize) {
         let base = self.base_ptr() as usize;
         assert!(start >= base + PAGE_HEADER_SIZE && start <= top && top <= base + PAGE_SIZE);
         let cursor = top - base;
         assert!(cursor.is_multiple_of(CELL_SIZE));
-        let header = self.base_ptr().cast::<PageHeader>();
-        // SAFETY: only the owner updates these two fields. Accounting the
-        // delta makes publication idempotent across repeated inspections.
-        unsafe {
-            let previous = (*header).bump_cursor;
-            assert!((start - base..=cursor).contains(&previous));
-            (*header).allocated_bytes += cursor - previous;
-            (*header).bump_cursor = cursor;
+        let h = self.header();
+        assert_eq!(h.space, SpaceKind::NewFrom);
+        let previous = h.bump_cursor();
+        assert!((start - base..=cursor).contains(&previous));
+        if previous != cursor {
+            h.allocated_bytes
+                .store(h.allocated_bytes() + (cursor - previous), Relaxed);
+            h.bump_cursor.store(cursor, Relaxed);
         }
+    }
+
+    /// Charge a prefix reused from an existing free range.
+    pub(crate) fn charge_reuse(&mut self, size: usize) {
+        let h = self.header();
+        let total = h.allocated_bytes() + size;
+        assert!(total <= h.bump_cursor() - PAGE_HEADER_SIZE);
+        h.allocated_bytes.store(total, Relaxed);
+    }
+
+    /// Remove an unused buffer suffix from this page's charge.
+    pub(crate) fn refund_tail(&mut self, size: usize) {
+        let h = self.header();
+        h.allocated_bytes.store(
+            h.allocated_bytes()
+                .checked_sub(size)
+                .expect("unbooked tail"),
+            Relaxed,
+        );
+    }
+
+    /// Cap the remaining bump space with one uncharged filler.
+    pub(crate) fn retire_tail(&mut self) -> Option<(u32, usize)> {
+        assert_eq!(self.span_pages(), 1);
+        let h = self.header();
+        let size = h.bump_remaining();
+        if size == 0 {
+            return None;
+        }
+        let offset = self.cage_offset() + h.bump_cursor() as u32;
+        h.bump_cursor.store(PAGE_SIZE, Relaxed);
+        // SAFETY: the page owner just reserved this unused suffix.
+        unsafe { self.write_filler(offset, size) };
+        Some((offset, size))
+    }
+
+    pub(crate) fn begin_sweep(&mut self) {
+        let h = self.header();
+        h.allocated_bytes
+            .store(h.live_bytes().min(h.allocated_bytes()), Relaxed);
+    }
+
+    /// Return the previous charge for the space's aggregate accounting.
+    pub(crate) fn finish_sweep(&mut self, end: usize, bytes: usize) -> usize {
+        let h = self.header();
+        assert!(
+            (PAGE_HEADER_SIZE..=h.bump_cursor()).contains(&end) && end.is_multiple_of(CELL_SIZE)
+        );
+        assert!(bytes <= end - PAGE_HEADER_SIZE);
+        let previous = h.allocated_bytes();
+        h.allocated_bytes.store(bytes, Relaxed);
+        h.bump_cursor.store(end, Relaxed);
+        previous
+    }
+
+    pub(crate) fn reset_live_bytes(&mut self) {
+        self.header().live_bytes.store(0, Relaxed);
+    }
+
+    /// # Safety
+    /// The marked header belongs to a live page of this marking cycle.
+    pub(crate) unsafe fn account_live(header: *const GcHeader) -> usize {
+        // SAFETY: marking pins the page and the initialized header.
+        let (page, size) = unsafe {
+            (
+                &*Self::page_base_of(header.cast()).cast::<PageHeader>(),
+                (*header).size_bytes() as usize,
+            )
+        };
+        page.live_bytes.fetch_add(size, Relaxed);
+        size
+    }
+
+    pub(crate) fn mark_survivors(&mut self) {
+        let h = self.header_mut();
+        h.age_mark = h.bump_cursor();
+    }
+
+    pub(crate) fn rebase_image(&mut self) {
+        let offset = self.cage_offset();
+        self.header_mut().cage_offset = offset;
     }
 
     /// Cap a free range inside the published payload of this page.
@@ -384,7 +472,7 @@ impl Page {
             .expect("range before page") as usize;
         assert!(start >= PAGE_HEADER_SIZE && start.is_multiple_of(CELL_SIZE));
         assert!(size >= size_of::<GcHeader>() && size.is_multiple_of(CELL_SIZE));
-        let limit = self.header().bump_cursor;
+        let limit = self.header().bump_cursor();
         assert!(limit <= PAGE_SIZE && start <= limit && size <= limit - start);
         // SAFETY: the checked range fits in the page and belongs to the caller.
         unsafe {
@@ -402,13 +490,13 @@ impl Page {
     /// let mut page = otter_gc::Page::new(otter_gc::SpaceKind::Old).unwrap();
     /// let header = page.header();
     /// page.reset_bump();
-    /// println!("{}", header.bump_cursor);
+    /// println!("{}", header.bump_cursor());
     /// ```
     pub fn reset_bump(&mut self) {
         let header = self.header_mut();
-        header.bump_cursor = PAGE_HEADER_SIZE;
-        header.allocated_bytes = 0;
-        header.live_bytes = 0;
+        header.bump_cursor.store(PAGE_HEADER_SIZE, Relaxed);
+        header.allocated_bytes.store(0, Relaxed);
+        header.live_bytes.store(0, Relaxed);
         header.age_mark = PAGE_HEADER_SIZE;
         header.clear_cards();
     }
@@ -416,20 +504,6 @@ impl Page {
     /// Reassign the page's owning space.
     pub fn set_space(&mut self, space: SpaceKind) {
         self.header_mut().space = space;
-    }
-
-    /// Walk every allocated object in the payload area.
-    ///
-    /// # Safety
-    ///
-    /// The payload must contain initialized headers through the cursor.
-    /// A callback must leave all subsequent headers valid until visited.
-    pub unsafe fn for_each_object<F: FnMut(*mut GcHeader, usize)>(&self, mut visitor: F) {
-        // SAFETY: the caller guarantees a walkable payload. Derive mutable
-        // pointers from the page itself, never from a shared header borrow.
-        for cell in unsafe { self.cells() } {
-            visitor(cell.ptr, cell.offset);
-        }
     }
 
     /// # Safety
@@ -491,6 +565,11 @@ pub(crate) struct PageCell<'a> {
 }
 
 impl PageCell<'_> {
+    /// Only the tracing and disposal ABIs require the original pointer.
+    pub(crate) fn as_ptr(&self) -> *mut GcHeader {
+        self.ptr
+    }
+
     pub(crate) fn payload(&self) -> *const u8 {
         self.ptr.wrapping_add(1).cast()
     }
@@ -510,7 +589,7 @@ impl<'a> PageCells<'a> {
     /// Each header reached by its predecessor's aligned size is initialized
     /// and remains valid for the duration of its borrow.
     unsafe fn new(base: *mut u8, metadata: &'a PageHeader, capacity: usize) -> Self {
-        let limit = metadata.bump_cursor;
+        let limit = metadata.bump_cursor();
         assert!((PAGE_HEADER_SIZE..=capacity).contains(&limit) && limit.is_multiple_of(CELL_SIZE));
         Self {
             base,
@@ -668,8 +747,8 @@ mod tests {
         let first = page.bump_alloc(CELL_SIZE).unwrap();
         for size in [0, CELL_SIZE - 1, PAGE_SIZE, usize::MAX & !(CELL_SIZE - 1)] {
             assert_eq!(page.bump_alloc(size), None);
-            assert_eq!(page.header().allocated_bytes, CELL_SIZE);
-            assert_eq!(page.header().bump_cursor, PAGE_HEADER_SIZE + CELL_SIZE);
+            assert_eq!(page.header().allocated_bytes(), CELL_SIZE);
+            assert_eq!(page.header().bump_cursor(), PAGE_HEADER_SIZE + CELL_SIZE);
         }
         assert_eq!(page.bump_alloc(CELL_SIZE), Some(first + CELL_SIZE as u32));
         page.reset_bump();

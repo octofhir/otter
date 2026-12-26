@@ -141,13 +141,9 @@ impl GcHeap {
         if self.lab_start == 0 {
             return;
         }
-        // SAFETY: the single mutator owns this window until retirement.
-        // All completed allocations have published their initialized cells.
-        unsafe {
-            self.new_space
-                .active_page()
-                .publish_nursery_top(self.lab_start, self.lab.top)
-        };
+        self.new_space
+            .active_page()
+            .publish_nursery_top(self.lab_start, self.lab.top);
     }
 
     /// Retire both machine buffers at a collection or policy boundary.

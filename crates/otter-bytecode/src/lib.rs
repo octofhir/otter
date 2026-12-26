@@ -63,7 +63,7 @@ pub mod wordcode;
 
 pub use opcode_schema::{
     BindingStoreFallback, ContextCoord, LookupGlobalMode, LookupRefTarget, MemberDefinition,
-    MemberKind, StoreRefMode,
+    MemberKind, NamespaceMode, StoreRefMode,
 };
 pub use span_table::{SpanIter, SpanTable};
 pub use verifier::{
@@ -747,42 +747,9 @@ pub enum Op {
     /// - <https://tc39.es/ecma262/#sec-import-call-runtime-semantics-evaluation>
     ImportNamespaceDynamic,
 
-    /// Load an imported module's `module_env` object.
-    /// Operands: `Register(dst), ConstIndex(target_const)`.
-    ///
-    /// The constant pool slot at `target_const` is a
-    /// [`Constant::String`] holding the target module's canonical
-    /// URL. The host resolved the request — specifier plus any
-    /// `type` import attribute — before compilation, so the
-    /// instruction names its target outright and the dispatcher
-    /// writes `Value::Object(module_env)` into `dst` with a single
-    /// lookup. A specifier alone would not identify the target: the
-    /// same specifier imported under two types has two.
-    ///
-    /// Used by:
-    /// - The `<entry>` synthesised driver to allocate fresh
-    ///   `module_env` objects per module before invoking each
-    ///   `<module-init>`.
-    /// - `import * as ns from "./other.ts"` lowering — the load
-    ///   binds `ns` to the source module's `module_env` directly.
-    /// - `import { x } from "./other.ts"` lowering — the compiler
-    ///   loads the source `module_env` once at the top of the
-    ///   importing module's body, hoists the result into a module
-    ///   context slot, then emits per-reference `LoadProperty` against
-    ///   it. Live bindings fall out: every read traverses the
-    ///   exporter's current `module_env.x`.
-    /// - `import("./literal.ts")` (literal-string dynamic import).
-    ///   The slice rejects non-literal `import(expr)` at compile
-    ///   time so this is the only dynamic-import path the runtime
-    ///   needs to support today.
+    /// Resolve a linked module by canonical URL without evaluating it.
+    /// Operands are Register(dst), ConstIndex(target_url), Imm32([NamespaceMode]).
     ImportNamespace,
-    /// Resolve the *deferred* namespace object for a module imported
-    /// via `import defer * as ns from "x"` and write it to `r<dst>`.
-    /// Operands: `Register(dst), ConstIndex(target_url)`. Unlike
-    /// [`Op::ImportNamespace`], the target module's body is **not**
-    /// evaluated here; the returned exotic object triggers evaluation
-    /// on first access (TC39 import defer).
-    ImportNamespaceDeferred,
     /// Evaluate the module with the canonical URL in the constant
     /// operand (and its not-yet-evaluated, non-deferred dependency
     /// closure, in post-order). Idempotent: a module whose body has
@@ -808,30 +775,12 @@ pub enum Op {
     /// local exports take precedence (skip-if-present), and `default`
     /// is never propagated through a star re-export.
     StarReexport,
-    /// Resolve the Module Namespace Exotic Object (ECMA-262 §10.4.6)
-    /// of an imported module and write it to `r<dst>`.
-    /// Operands: `Register(dst), ConstIndex(target_url)`.
-    /// Distinct from [`Op::ImportNamespace`], which yields the raw
-    /// module environment used for named-import indirection; this
-    /// yields the exotic object bound by `import * as ns` /
-    /// `export * as ns`.
-    ModuleNamespaceObject,
     /// Read named import binding `name` from the module environment in
     /// `r<record>` and write it to `r<dst>`. Operands:
     /// `Register(dst), Register(record), ConstIndex(name)`. Unlike
     /// [`Op::LoadProperty`], a binding still in its TDZ (the slot holds
     /// the hole) raises a `ReferenceError` (§9.1.1.5 GetBindingValue).
     LoadImportBinding,
-    /// Wrap the value in `r<src>` as a fulfilled `Promise` and
-    /// write to `r<dst>`. Operands:
-    /// `Register(dst), Register(src)`.
-    ///
-    /// Used by the literal-string dynamic-import lowering: after
-    /// [`Op::ImportNamespace`] resolves the namespace synchronously
-    /// the compiler wraps the result in a pre-fulfilled promise so
-    /// the surface matches `import("./x").then(ns => ...)`.
-    PromiseFulfilledOf,
-
     /// Load an intrinsic well-known symbol for a language operation.
     /// Operands are Register(dst) and ConstIndex(name). Ordinary JavaScript
     /// property reads still resolve the current Symbol binding.
@@ -1410,13 +1359,10 @@ impl Op {
             Op::StoreElementStrict => "STORE_ELEMENT_STRICT",
             Op::Instanceof => "INSTANCEOF",
             Op::ImportNamespace => "IMPORT_NAMESPACE",
-            Op::ImportNamespaceDeferred => "IMPORT_NAMESPACE_DEFERRED",
             Op::EvaluateModule => "EVALUATE_MODULE",
             Op::MarkModuleEvaluated => "MARK_MODULE_EVALUATED",
             Op::StarReexport => "STAR_REEXPORT",
-            Op::ModuleNamespaceObject => "MODULE_NAMESPACE_OBJECT",
             Op::LoadImportBinding => "LOAD_IMPORT_BINDING",
-            Op::PromiseFulfilledOf => "PROMISE_FULFILLED_OF",
             Op::Await => "AWAIT",
             Op::SymbolLoad => "SYMBOL_LOAD",
             Op::TypeOf => "TYPEOF",
@@ -1535,8 +1481,6 @@ impl Op {
             | Op::NewArrayBoilerplate
             | Op::MakeFunction
             | Op::ImportNamespace
-            | Op::ImportNamespaceDeferred
-            | Op::ModuleNamespaceObject
             | Op::SymbolLoad
             | Op::LoadGlobalOrThrow
             | Op::LoadGlobalOrUndefined

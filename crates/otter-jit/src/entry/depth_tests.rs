@@ -76,9 +76,9 @@ unsafe extern "C" fn promote(ctx: *mut JitCtx) -> NativeResultPair {
     NativeResultPair::success(Value::UNDEFINED)
 }
 
-extern "C" fn body(ctx: *mut JitCtx, _opcode: u64, dst: u64, _arg1: u64) -> u64 {
-    // This typed construction-op test entry observes the published frame and
-    // supplies an immediate in its destination without allocating a promise.
+extern "C" fn body(ctx: *mut JitCtx, _opcode: u64, dst: u64, _arg1: u64, _arg2: u64) -> u64 {
+    // This typed module-op test entry observes the published frame and
+    // supplies an immediate in its destination without resolving a module.
     unsafe {
         let observation = &mut *observation(ctx);
         let frame = &mut *(*ctx).native_frame;
@@ -115,7 +115,7 @@ fn transitions() -> TransitionTable {
         prepare as *const () as usize,
     );
     table.replace_entry_for_test(abi::STUB_JIT_PROMOTE_ENTERED, promote as *const () as usize);
-    table.replace_entry_for_test(abi::STUB_JIT_CONSTRUCT_OP, body as *const () as usize);
+    table.replace_entry_for_test(abi::STUB_JIT_MODULE_OP, body as *const () as usize);
     table
 }
 
@@ -126,7 +126,7 @@ fn snapshot() -> JitCompileSnapshot {
         REGISTER_COUNT,
         vec![
             JitTestInstruction::new(
-                Op::PromiseFulfilledOf,
+                Op::ImportMetaResolve,
                 0,
                 0,
                 vec![Operand::Register(3), Operand::Register(0)],

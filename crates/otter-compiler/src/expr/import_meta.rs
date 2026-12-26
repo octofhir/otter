@@ -83,23 +83,21 @@ pub(crate) fn compile_import(
                         )
                     })
                     .flatten();
-            let spec_const = cx.intern_string_constant(&specifier);
             if let Some(target) = deferred_target {
                 let target_const = cx.intern_string_constant(&target);
-                let ns_dst = cx.alloc_scratch();
-                cx.emit(
-                    Op::ImportNamespaceDeferred,
-                    [Operand::Register(ns_dst), Operand::ConstIndex(target_const)],
-                    span,
-                );
                 let promise_dst = cx.alloc_scratch();
                 cx.emit(
-                    Op::PromiseFulfilledOf,
-                    [Operand::Register(promise_dst), Operand::Register(ns_dst)],
+                    Op::ImportNamespace,
+                    [
+                        Operand::Register(promise_dst),
+                        Operand::ConstIndex(target_const),
+                        Operand::Imm32(otter_bytecode::NamespaceMode::DeferredPromise as i32),
+                    ],
                     span,
                 );
                 return Ok(promise_dst);
             }
+            let spec_const = cx.intern_string_constant(&specifier);
             let spec_reg = cx.alloc_scratch();
             cx.emit(
                 Op::LoadString,
@@ -108,9 +106,6 @@ pub(crate) fn compile_import(
             );
             spec_reg
         }
-        // Non-literal: opcode returns a Promise<namespace>
-        // (or Promise<TypeError>) directly, so no
-        // PromiseFulfilledOf wrap is needed.
         other => compile_expr(cx, other, span)?,
     };
     // §13.3.10.1 step 3 — the options expression evaluates after the

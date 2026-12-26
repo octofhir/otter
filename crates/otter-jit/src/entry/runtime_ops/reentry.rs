@@ -345,8 +345,8 @@ pub(crate) extern "C" fn jit_class_value_op_stub(
     )
 }
 
-/// Complete one synchronous module-family opcode. Promise-producing module
-/// evaluation/import opcodes never call this stub and remain exact side exits.
+/// Complete one synchronous module-family opcode. Module evaluation
+/// and dynamic import retain exact side exits.
 pub(crate) extern "C" fn jit_module_op_stub(
     ctx: *mut JitCtx,
     opcode: u64,

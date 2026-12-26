@@ -222,7 +222,6 @@ mod persistent_roots;
 mod prepared_call;
 pub mod promise;
 pub mod promise_dispatch;
-mod promise_ops;
 pub(crate) mod promise_protocol;
 pub mod promise_rejection;
 mod property_atom;

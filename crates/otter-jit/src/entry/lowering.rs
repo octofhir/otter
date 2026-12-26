@@ -387,6 +387,11 @@ enum LoweredOperands {
     ReturnDerived(ReturnDerivedOperands),
     BindingValue(BindingValueOperands),
     GlobalDeclaration(GlobalDeclarationOperands),
+    Namespace {
+        dst: u16,
+        target: u32,
+        mode: otter_bytecode::NamespaceMode,
+    },
     ImportBinding(ImportBindingOperands),
     PropertyLoad(PropertyLoadOperands),
     PropertyStore(PropertyStoreOperands),
@@ -542,6 +547,15 @@ impl LoweredInstr {
             _ => Err(Unsupported::OperandShape(
                 "lowered global-declaration operands",
             )),
+        }
+    }
+
+    pub(crate) fn namespace_operands(
+        self,
+    ) -> Result<(u16, u32, otter_bytecode::NamespaceMode), Unsupported> {
+        match self.operands {
+            LoweredOperands::Namespace { dst, target, mode } => Ok((dst, target, mode)),
+            _ => Err(Unsupported::OperandShape("lowered namespace operands")),
         }
     }
 
@@ -775,16 +789,19 @@ impl BaselinePlan {
                 | Op::LoadBigInt
                 | Op::SymbolLoad
                 | Op::GetTemplateObject
-                | Op::NewPrivateName
-                | Op::ImportNamespace
-                | Op::ImportNamespaceDeferred
-                | Op::ModuleNamespaceObject => LoweredOperands::Constant(ConstantOperands {
+                | Op::NewPrivateName => LoweredOperands::Constant(ConstantOperands {
                     dst: reg(operands, 0)?,
                     constant: const_index(operands, 1)?,
                 }),
                 Op::MarkModuleEvaluated => LoweredOperands::ConstantOnly(ConstantOnlyOperands {
                     constant: const_index(operands, 0)?,
                 }),
+                Op::ImportNamespace => LoweredOperands::Namespace {
+                    dst: reg(operands, 0)?,
+                    target: const_index(operands, 1)?,
+                    mode: otter_bytecode::NamespaceMode::from_imm32(imm32(operands, 2)?)
+                        .ok_or(Unsupported::OperandShape("namespace mode"))?,
+                },
                 Op::LoadImportBinding => LoweredOperands::ImportBinding(ImportBindingOperands {
                     dst: reg(operands, 0)?,
                     module_url: const_index(operands, 1)?,
@@ -829,8 +846,7 @@ impl BaselinePlan {
                 | Op::SpreadAppend
                 | Op::ForInKeys
                 | Op::StarReexport
-                | Op::ImportMetaResolve
-                | Op::PromiseFulfilledOf => LoweredOperands::Unary(UnaryOperands {
+                | Op::ImportMetaResolve => LoweredOperands::Unary(UnaryOperands {
                     dst: reg(operands, 0)?,
                     src: reg(operands, 1)?,
                 }),

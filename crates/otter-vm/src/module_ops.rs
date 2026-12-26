@@ -63,11 +63,8 @@ struct ModuleEvalState {
 }
 
 impl Interpreter {
-    /// `Op::ImportNamespace` — write the raw module environment of the
-    /// import's target to `dst`. The compiler resolved the request
-    /// (specifier plus any `type` attribute) before emitting this, so the
-    /// operand names the target module outright and nothing here re-derives
-    /// it from a specifier that two requests could share.
+    /// The compiler resolved the request including its attributes. Only
+    /// the result mode varies, and no mode evaluates the target body.
     pub(crate) fn run_import_namespace_reg(
         &mut self,
         context: &ExecutionContext,
@@ -75,47 +72,48 @@ impl Interpreter {
         frame_index: usize,
         dst: u16,
         target_idx: u32,
+        mode: otter_bytecode::NamespaceMode,
     ) -> Result<(), VmError> {
+        use otter_bytecode::NamespaceMode;
         let function_id = stack[frame_index].function_id;
         let target = context
             .string_constant_str_for_function(function_id, target_idx)
             .ok_or(VmError::InvalidOperand)?;
-        let namespace = self
-            .module_environments
-            .get(target)
-            .map(crate::gc_trace::RootCell::get)
-            .ok_or_else(|| self.err_unknown_intrinsic(format!("import \"{target}\"").into()))?;
+        let value = match mode {
+            NamespaceMode::Environment => Value::object(
+                self.module_environments
+                    .get(target)
+                    .map(crate::gc_trace::RootCell::get)
+                    .ok_or_else(|| {
+                        self.err_unknown_intrinsic(format!("import \"{target}\"").into())
+                    })?,
+            ),
+            NamespaceMode::Namespace => Value::object(
+                self.get_or_create_module_namespace(target)?
+                    .ok_or_else(|| {
+                        self.err_unknown_intrinsic(format!("import * as \"{target}\"").into())
+                    })?,
+            ),
+            NamespaceMode::Deferred | NamespaceMode::DeferredPromise => {
+                let namespace = Value::object(
+                    self.get_or_create_deferred_namespace(std::sync::Arc::from(target))?,
+                );
+                if mode == NamespaceMode::DeferredPromise {
+                    // Keep the namespace in the published frame across promise allocation.
+                    write_register(&mut stack[frame_index], dst, namespace)?;
+                    Value::promise(
+                        crate::promise_dispatch::PromiseBuilder::with_context(Some(
+                            context.clone(),
+                        ))
+                        .fulfilled_stack_rooted(self, stack, namespace)?,
+                    )
+                } else {
+                    namespace
+                }
+            }
+        };
         let frame = &mut stack[frame_index];
-        write_register(frame, dst, Value::object(namespace))?;
-        frame.advance_pc()?;
-        Ok(())
-    }
-
-    /// `Op::ModuleNamespaceObject` — resolve the Module Namespace
-    /// Exotic Object (§10.4.6) of the import's target and write it to
-    /// `dst`. Used by `import * as ns` / `export * as ns`; distinct from
-    /// the raw module environment yielded by [`Op::ImportNamespace`]. The
-    /// operand is the resolved target URL, as it is there.
-    pub(crate) fn run_module_namespace_object_reg(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        frame_index: usize,
-        dst: u16,
-        target_idx: u32,
-    ) -> Result<(), VmError> {
-        let function_id = stack[frame_index].function_id;
-        let target = context
-            .string_constant_str_for_function(function_id, target_idx)
-            .ok_or(VmError::InvalidOperand)?
-            .to_string();
-        let namespace = self
-            .get_or_create_module_namespace(target.as_str())?
-            .ok_or_else(|| {
-                self.err_unknown_intrinsic(format!("import * as \"{target}\"").into())
-            })?;
-        let frame = &mut stack[frame_index];
-        write_register(frame, dst, Value::object(namespace))?;
+        write_register(frame, dst, value)?;
         frame.advance_pc()?;
         Ok(())
     }
@@ -152,30 +150,6 @@ impl Interpreter {
         }
         let frame = &mut stack[frame_index];
         write_register(frame, dst, value)?;
-        frame.advance_pc()?;
-        Ok(())
-    }
-
-    /// `Op::ImportNamespaceDeferred` — resolve (or lazily create) the
-    /// deferred namespace object of the import's target and write it to
-    /// `dst`. The target module is **not** evaluated here (TC39 import
-    /// defer). The operand is the resolved target URL.
-    pub(crate) fn run_import_namespace_deferred_reg(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        frame_index: usize,
-        dst: u16,
-        target_idx: u32,
-    ) -> Result<(), VmError> {
-        let function_id = stack[frame_index].function_id;
-        let target = context
-            .string_constant_str_for_function(function_id, target_idx)
-            .ok_or(VmError::InvalidOperand)?;
-        let target_url: std::sync::Arc<str> = std::sync::Arc::from(target);
-        let ns = self.get_or_create_deferred_namespace(target_url)?;
-        let frame = &mut stack[frame_index];
-        write_register(frame, dst, Value::object(ns))?;
         frame.advance_pc()?;
         Ok(())
     }

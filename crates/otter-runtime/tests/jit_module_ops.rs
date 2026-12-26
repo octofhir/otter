@@ -92,10 +92,14 @@ globalThis.moduleBump = bump;
 const resolved = import.meta.resolve("./dep.mjs");
 const before = globalThis.moduleEffects;
 const bumped = bump();
+const pending = import.defer("./lazy.mjs");
+const stillLazy = globalThis.moduleEffects;
+pending.then(ns => { globalThis.sameLazy = ns === deferred; });
 const lazyValue = deferred.lazy;
 globalThis.moduleBefore = [
   before,
   bumped,
+  stillLazy,
   lazyValue,
   hot(1000), // Earn normal source-work admission, not a test-only tier threshold.
   globalThis.moduleEffects,
@@ -143,7 +147,7 @@ globalThis.moduleBefore = [
     let completion = runtime
         .run_script(
             SourceInput::from_javascript(
-                "JSON.stringify([moduleBefore, moduleBump(), moduleHot(80), moduleEffects]);",
+                "JSON.stringify([moduleBefore, sameLazy, moduleBump(), moduleHot(80), moduleEffects]);",
             ),
             "module-live-read.js",
         )
@@ -185,5 +189,5 @@ fn synchronous_module_ops_match_interpreter_with_observable_effects() {
     let oracle = run(JitSelection::InterpreterOnly);
     let compiled = run(JitSelection::Template);
     assert_eq!(compiled, oracle);
-    assert_eq!(compiled, "[[1,41,5,45000,14,true],42,3680,17]");
+    assert_eq!(compiled, "[[1,41,4,5,45000,14,true],true,42,3680,17]");
 }

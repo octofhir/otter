@@ -5,8 +5,8 @@
 //! - Shared success, exact-bail, and throw routing.
 //!
 //! # Invariants
-//! - Operand words contain only schema-decoded registers and constant indices.
-//! - Promise-producing module operations are never emitted by this module.
+//! - Operand words contain schema-decoded registers, constant indices and namespace modes.
+//! - Linked deferred calls may produce a fulfilled promise synchronously.
 //! - The VM commits the entire opcode before success fallthrough.
 //!
 //! # See also

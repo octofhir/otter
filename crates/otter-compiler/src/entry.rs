@@ -1669,39 +1669,33 @@ pub fn compile_module_program(
     cx.emit_store_storage(0, env_storage, span0);
     cx.emit_store_storage(1, meta_storage, span0);
 
-    // For each import source, resolve its namespace into the record slot.
-    for request in &import_sources_in_order {
-        let record = cx.module_state.as_ref().unwrap().import_records[request];
-        let scratch = cx.alloc_scratch();
-        let target = import_target_constant(&cx, request);
-        let target_const = cx.intern_string_constant(&target);
-        cx.emit(
-            Op::ImportNamespace,
-            [
-                Operand::Register(scratch),
-                Operand::ConstIndex(target_const),
-            ],
-            span0,
-        );
-        cx.emit_store_storage(scratch, record_storages[usize::from(record)], span0);
-    }
-
-    // For each `import defer` source, resolve a deferred namespace object
-    // without evaluating the module.
-    for request in &deferred_sources_in_order {
-        let record = cx.module_state.as_ref().unwrap().deferred_import_records[request];
-        let scratch = cx.alloc_scratch();
-        let target = import_target_constant(&cx, request);
-        let target_const = cx.intern_string_constant(&target);
-        cx.emit(
-            Op::ImportNamespaceDeferred,
-            [
-                Operand::Register(scratch),
-                Operand::ConstIndex(target_const),
-            ],
-            span0,
-        );
-        cx.emit_store_storage(scratch, record_storages[usize::from(record)], span0);
+    // Resolve eager records first, followed by deferred namespaces.
+    use otter_bytecode::NamespaceMode;
+    for (requests, mode) in [
+        (&import_sources_in_order, NamespaceMode::Environment),
+        (&deferred_sources_in_order, NamespaceMode::Deferred),
+    ] {
+        for request in requests {
+            let state = cx.module_state.as_ref().unwrap();
+            let record = if mode == NamespaceMode::Deferred {
+                state.deferred_import_records[request]
+            } else {
+                state.import_records[request]
+            };
+            let scratch = cx.alloc_scratch();
+            let target = import_target_constant(&cx, request);
+            let target_const = cx.intern_string_constant(&target);
+            cx.emit(
+                Op::ImportNamespace,
+                [
+                    Operand::Register(scratch),
+                    Operand::ConstIndex(target_const),
+                    Operand::Imm32(mode as i32),
+                ],
+                span0,
+            );
+            cx.emit_store_storage(scratch, record_storages[usize::from(record)], span0);
+        }
     }
 
     // §16.2.1.7 InitializeEnvironment — the prologue below runs only

@@ -1,7 +1,7 @@
 //! Compiled allocating-construction transitions.
 //!
 //! # Contents
-//! - Rest arrays, array pushes and fulfilled promises.
+//! - Rest arrays and array pushes.
 //!
 //! # Invariants
 //! - No construction semantics are duplicated in JIT code; each opcode calls the
@@ -47,9 +47,6 @@ impl Interpreter {
             }
             value if value == Op::ArrayPush as u8 => {
                 self.run_array_push_regs(stack, frame_index, arg0, arg1)?;
-            }
-            value if value == Op::PromiseFulfilledOf as u8 => {
-                self.run_promise_fulfilled_of_regs(context, stack, frame_index, arg0, arg1)?;
             }
             _ => return Err(VmError::InvalidOperand),
         }

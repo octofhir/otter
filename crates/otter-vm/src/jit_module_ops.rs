@@ -45,26 +45,8 @@ impl Interpreter {
                     frame_index,
                     arg0 as u16,
                     arg1 as u32,
-                )
-                .map_err(CommittedValueError::JavaScript)?;
-            }
-            value if value == Op::ImportNamespaceDeferred as u8 => {
-                self.run_import_namespace_deferred_reg(
-                    context,
-                    stack,
-                    frame_index,
-                    arg0 as u16,
-                    arg1 as u32,
-                )
-                .map_err(CommittedValueError::JavaScript)?;
-            }
-            value if value == Op::ModuleNamespaceObject as u8 => {
-                self.run_module_namespace_object_reg(
-                    context,
-                    stack,
-                    frame_index,
-                    arg0 as u16,
-                    arg1 as u32,
+                    otter_bytecode::NamespaceMode::from_imm32(arg2 as i32)
+                        .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?,
                 )
                 .map_err(CommittedValueError::JavaScript)?;
             }

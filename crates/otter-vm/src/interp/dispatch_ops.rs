@@ -2948,48 +2948,14 @@ impl Interpreter {
         let top_idx: usize = run.top_idx;
         let dst = instr.reg(0);
         let spec_idx = instr.const_word(1);
-        self.run_import_namespace_reg(context, run.activation.stack(), top_idx, dst, spec_idx)?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::ImportNamespaceDeferred`.
-    #[inline(never)]
-    pub(super) fn op_import_namespace_deferred(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let top_idx: usize = run.top_idx;
-        let dst = instr.reg(0);
-        let spec_idx = instr.const_word(1);
-        self.run_import_namespace_deferred_reg(
+        self.run_import_namespace_reg(
             context,
             run.activation.stack(),
             top_idx,
             dst,
             spec_idx,
-        )?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::ModuleNamespaceObject`.
-    #[inline(never)]
-    pub(super) fn op_module_namespace_object(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let top_idx: usize = run.top_idx;
-        let dst = instr.reg(0);
-        let spec_idx = instr.const_word(1);
-        self.run_module_namespace_object_reg(
-            context,
-            run.activation.stack(),
-            top_idx,
-            dst,
-            spec_idx,
+            otter_bytecode::NamespaceMode::from_imm32(instr.imm(2))
+                .ok_or(VmError::InvalidOperand)?,
         )?;
         Ok(OpStep::Activation)
     }
@@ -3058,21 +3024,6 @@ impl Interpreter {
         let dst = instr.reg(0);
         let spec_reg = instr.reg(1);
         self.run_import_meta_resolve_regs(context, run.activation.stack(), top_idx, dst, spec_reg)?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::PromiseFulfilledOf`.
-    #[inline(never)]
-    pub(super) fn op_promise_fulfilled_of(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let top_idx: usize = run.top_idx;
-        let dst = instr.reg(0);
-        let src = instr.reg(1);
-        self.run_promise_fulfilled_of_regs(context, run.activation.stack(), top_idx, dst, src)?;
         Ok(OpStep::Activation)
     }
 

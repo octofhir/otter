@@ -553,10 +553,7 @@ mod tests {
             "script-mode import.defer should return a dynamic-import promise"
         );
         assert!(
-            !main
-                .code
-                .iter()
-                .any(|i| i.op == Op::ImportNamespaceDeferred),
+            !main.code.iter().any(|i| i.op == Op::ImportNamespace),
             "script-mode import.defer must not use module-only deferred namespace lookup"
         );
     }
@@ -568,15 +565,16 @@ mod tests {
             &host_info(&[("./empty.js", "file:///test/empty.js")]),
         );
         let init = &module.functions[0];
-        assert!(
+        assert_eq!(
             init.code
                 .iter()
-                .any(|i| i.op == Op::ImportNamespaceDeferred),
-            "module-mode import.defer should resolve a deferred namespace"
-        );
-        assert!(
-            init.code.iter().any(|i| i.op == Op::PromiseFulfilledOf),
-            "module-mode import.defer should return a fulfilled promise for the deferred namespace"
+                .filter(|i| i.op == Op::ImportNamespace
+                    && init.code.operand(i, 2)
+                        == Some(otter_bytecode::Operand::Imm32(
+                            otter_bytecode::NamespaceMode::DeferredPromise as i32
+                        )))
+                .count(),
+            1
         );
     }
 

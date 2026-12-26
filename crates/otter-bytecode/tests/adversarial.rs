@@ -782,15 +782,27 @@ fn seed_modules() -> BytecodeModule {
     entry.push(Op::MarkModuleEvaluated, &[Operand::ConstIndex(0)]);
     entry.push(
         Op::ImportNamespace,
-        &[Operand::Register(1), Operand::ConstIndex(0)],
+        &[
+            Operand::Register(1),
+            Operand::ConstIndex(0),
+            Operand::Imm32(0),
+        ],
     );
     entry.push(
-        Op::ImportNamespaceDeferred,
-        &[Operand::Register(2), Operand::ConstIndex(0)],
+        Op::ImportNamespace,
+        &[
+            Operand::Register(2),
+            Operand::ConstIndex(0),
+            Operand::Imm32(1),
+        ],
     );
     entry.push(
-        Op::ModuleNamespaceObject,
-        &[Operand::Register(3), Operand::ConstIndex(0)],
+        Op::ImportNamespace,
+        &[
+            Operand::Register(3),
+            Operand::ConstIndex(0),
+            Operand::Imm32(2),
+        ],
     );
     entry.push(
         Op::LoadImportBinding,

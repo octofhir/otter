@@ -4559,48 +4559,19 @@ fn top_level_async_entry_returns_the_awaited_completion() {
 }
 
 #[test]
-fn promise_fulfilled_of_allocates_the_body_in_old_space() {
-    let main_code = vec![
-        Instruction {
-            pc: 0,
-            op: Op::LoadInt32,
-            operands: vec![Operand::Register(1), Operand::Imm32(211)],
-        },
-        Instruction {
-            pc: 1,
-            op: Op::PromiseFulfilledOf,
-            operands: vec![Operand::Register(0), Operand::Register(1)],
-        },
-        Instruction {
-            pc: 2,
-            op: Op::Return,
-            operands: vec![Operand::Register(0)],
-        },
-    ];
-    let module = BytecodeModule {
-        module: "test.ts".to_string(),
-        template_sites: Vec::new(),
-        source_kind: BcSourceKind::TypeScript,
-        functions: vec![test_function(0, "<main>", 0, 2, main_code)],
-        constants: Vec::new(),
-        module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
-        lazy_environments: Vec::new(),
-        function_source: None,
-    };
+fn fulfilled_promise_allocates_the_body_in_old_space() {
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let context = interp
-        .link_module(module, crate::source_registry::SourceRegistry::default())
-        .expect("valid bytecode fixture");
-    let Some(promise) = (interp.run(&context).unwrap()).as_promise() else {
-        panic!("expected promise");
-    };
+    let value = Value::number(NumberValue::Smi(211));
+    let promise = crate::promise::JsPromiseHandle::fulfilled(interp.gc_heap_mut(), value).unwrap();
     // Promise bodies allocate in old space: handle copies escape into
     // Rust locals across later allocations (combinators, reactions),
     // and a moving young body under a fixed copy was the
     // use-after-move family. The body must survive a full scavenge
     // untouched.
-    interp.force_gc().expect("force GC");
+    interp
+        .gc_heap_mut()
+        .collect_minor_with_roots(&mut |_| {})
+        .unwrap();
     assert_eq!(
         promise.state(interp.gc_heap()),
         crate::promise::PromiseState::Fulfilled(Value::number(NumberValue::Smi(211)))

@@ -2135,6 +2135,22 @@ mod tests {
             assert!(rejects(&lookup(op, -1), ImmediateDomain::ContextDepth));
             assert!(rejects(&lookup(op, 1 << 16), ImmediateDomain::ContextDepth));
         }
+        let namespace = |mode| {
+            module_with_instruction(
+                Op::ImportNamespace,
+                &[
+                    Operand::Register(0),
+                    Operand::ConstIndex(0),
+                    Operand::Imm32(mode),
+                ],
+            )
+        };
+        for mode in 0..=3 {
+            verify_module(&namespace(mode)).expect("linked namespace mode");
+        }
+        for mode in [-1, 4, i32::MAX] {
+            assert!(rejects(&namespace(mode), ImmediateDomain::NamespaceMode));
+        }
         let strict_global = LookupGlobalMode {
             depth: 3,
             strict: true,

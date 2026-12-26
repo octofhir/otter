@@ -787,17 +787,10 @@ impl Interpreter {
                     Op::ValidateGlobalDecl => self.op_validate_global_decl(&mut run, instruction),
                     Op::DefineGlobalVar => self.op_define_global_var(&mut run, instruction),
                     Op::ImportNamespace => self.op_import_namespace(&mut run, instruction),
-                    Op::ImportNamespaceDeferred => {
-                        self.op_import_namespace_deferred(&mut run, instruction)
-                    }
-                    Op::ModuleNamespaceObject => {
-                        self.op_module_namespace_object(&mut run, instruction)
-                    }
                     Op::LoadImportBinding => self.op_load_import_binding(&mut run, instruction),
                     Op::EvaluateModule => self.op_evaluate_module(&mut run, instruction),
                     Op::MarkModuleEvaluated => self.op_mark_module_evaluated(&mut run, instruction),
                     Op::ImportMetaResolve => self.op_import_meta_resolve(&mut run, instruction),
-                    Op::PromiseFulfilledOf => self.op_promise_fulfilled_of(&mut run, instruction),
                     Op::ArrayPush => self.op_array_push(&mut run, instruction),
                     Op::SpreadAppend => self.op_spread_append(&mut run, instruction),
                     Op::SymbolLoad => self.op_symbol_load(&mut run, instruction),

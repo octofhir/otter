@@ -1054,8 +1054,12 @@ fn compile_statement_body(
                     let target = import_target_constant(cx, &source);
                     let target_const = cx.intern_string_constant(&target);
                     cx.emit(
-                        Op::ModuleNamespaceObject,
-                        [Operand::Register(ns_reg), Operand::ConstIndex(target_const)],
+                        Op::ImportNamespace,
+                        [
+                            Operand::Register(ns_reg),
+                            Operand::ConstIndex(target_const),
+                            Operand::Imm32(otter_bytecode::NamespaceMode::Namespace as i32),
+                        ],
                         span,
                     );
                     cx.emit_store_property(env_reg, &exported_alias, ns_reg, span);
@@ -1538,8 +1542,12 @@ fn compile_export_specifiers(
                     let target = import_target_constant(cx, &binding.request);
                     let target_const = cx.intern_string_constant(&target);
                     cx.emit(
-                        Op::ModuleNamespaceObject,
-                        [Operand::Register(dst), Operand::ConstIndex(target_const)],
+                        Op::ImportNamespace,
+                        [
+                            Operand::Register(dst),
+                            Operand::ConstIndex(target_const),
+                            Operand::Imm32(otter_bytecode::NamespaceMode::Namespace as i32),
+                        ],
                         span,
                     );
                     dst

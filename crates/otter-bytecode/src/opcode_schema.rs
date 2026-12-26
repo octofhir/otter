@@ -121,6 +121,34 @@ impl RegisterAccess {
     }
 }
 
+/// Result of a linked module lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum NamespaceMode {
+    /// Environment used for named live bindings.
+    Environment = 0,
+    /// Lazy namespace for a static deferred import.
+    Deferred = 1,
+    /// Module namespace exotic object for a star binding.
+    Namespace = 2,
+    /// Fulfilled promise for a statically resolved deferred import call.
+    DeferredPromise = 3,
+}
+
+impl NamespaceMode {
+    /// Decode the bytecode operand, rejecting unknown modes.
+    #[must_use]
+    pub const fn from_imm32(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Environment),
+            1 => Some(Self::Deferred),
+            2 => Some(Self::Namespace),
+            3 => Some(Self::DeferredPromise),
+            _ => None,
+        }
+    }
+}
+
 /// Typed meaning of one `Imm32` operand of the context and lookup families.
 ///
 /// The verifier admits the operand only when its domain decodes it; the
@@ -128,6 +156,8 @@ impl RegisterAccess {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImmediateDomain {
+    /// Result kind for a linked module lookup.
+    NamespaceMode,
     /// Index into the executing function's [`crate::Function::scopes`].
     ScopeIndex,
     /// A packed [`ContextCoord`] naming one slot.
@@ -160,6 +190,7 @@ impl ImmediateDomain {
             Self::LookupGlobalMode => LookupGlobalMode::from_imm32(value).is_some(),
             Self::StoreFallback => BindingStoreFallback::from_imm32(value).is_some(),
             Self::StoreRefMode => StoreRefMode::from_imm32(value).is_some(),
+            Self::NamespaceMode => NamespaceMode::from_imm32(value).is_some(),
             Self::MemberDefinition => MemberDefinition::from_imm32(value).is_some(),
         }
     }
@@ -1331,7 +1362,6 @@ opcode_schema! {
     Op::ImportMetaResolve,
     Op::ImportNamespaceDynamic,
     Op::ImportNamespace,
-    Op::PromiseFulfilledOf,
     Op::SymbolLoad,
     Op::TypeOf,
     Op::DeleteElement,
@@ -1353,11 +1383,9 @@ opcode_schema! {
     Op::SetSuperProperty,
     Op::SetSuperElement,
     Op::CreateContext,
-    Op::ImportNamespaceDeferred,
     Op::EvaluateModule,
     Op::MarkModuleEvaluated,
     Op::StarReexport,
-    Op::ModuleNamespaceObject,
     Op::LoadImportBinding,
     Op::StoreContextSlotChecked,
     Op::DeclareGlobalVar,
@@ -1564,6 +1592,11 @@ const CONST: OperandSpec = OperandSpec::value(OperandKind::ConstIndex);
 
 const EMPTY: &[OperandSpec] = &[];
 const WRITE: &[OperandSpec] = &[W];
+const IMPORT_NAMESPACE: &[OperandSpec] = &[
+    W,
+    CONST,
+    OperandSpec::immediate(ImmediateDomain::NamespaceMode),
+];
 const WRITE_CONST: &[OperandSpec] = &[W, CONST];
 const WRITE_IMM: &[OperandSpec] = &[W, IMM];
 const WRITE_READ: &[OperandSpec] = &[W, R];
@@ -1708,16 +1741,14 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::MakeFunction
         | Op::LoadGlobalOrThrow
         | Op::LoadGlobalOrUndefined
-        | Op::ImportNamespace
-        | Op::ImportNamespaceDeferred
-        | Op::ModuleNamespaceObject
         | Op::SymbolLoad
         | Op::GetTemplateObject
         | Op::NewPrivateName
         | Op::EvaluateModule => OperandShape::Fixed(WRITE_CONST),
         Op::MakeClosure => OperandShape::Fixed(MAKE_CLOSURE),
         Op::GeneratorStart => OperandShape::Fixed(EMPTY),
-        Op::ImportMetaResolve | Op::PromiseFulfilledOf => OperandShape::Fixed(WRITE_READ),
+        Op::ImportNamespace => OperandShape::Fixed(IMPORT_NAMESPACE),
+        Op::ImportMetaResolve => OperandShape::Fixed(WRITE_READ),
         Op::CallSpread => OperandShape::Fixed(WRITE_READ_READ_READ),
         Op::NewSpread | Op::SuperConstructSpread | Op::ImportNamespaceDynamic => {
             OperandShape::Fixed(WRITE_READ_READ)

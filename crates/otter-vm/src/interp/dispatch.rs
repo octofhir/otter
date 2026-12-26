@@ -486,7 +486,6 @@ impl Interpreter {
                 // allow; every other opcode, and every operand a committed
                 // form refuses, runs the opcode's handler.
                 match op {
-                    Op::Nop => next!(),
                     Op::LoadUndefined => commit!(write(word(0), Value::undefined())),
                     Op::LoadHole => commit!(write(word(0), Value::hole())),
                     Op::LoadTrue => commit!(write(word(0), Value::boolean(true))),
@@ -629,8 +628,7 @@ impl Interpreter {
                 run.activation.frame_mut().pc = pc;
                 tick.pc = pc;
                 let step = match op {
-                    Op::Nop
-                    | Op::LoadUndefined
+                    Op::LoadUndefined
                     | Op::LoadHole
                     | Op::LoadTrue
                     | Op::LoadFalse

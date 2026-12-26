@@ -2234,7 +2234,6 @@ impl<'a> Builder<'a> {
             self.add(Kind::CountInlineCall, &[], Repr::None);
         }
         match op {
-            Op::Nop => {}
             Op::LoadUndefined => self.set_constant(instruction, UNDEFINED),
             Op::LoadHole => self.set_constant(instruction, tag::VALUE_HOLE),
             Op::LoadNull => self.set_constant(instruction, tag::OTHER_TAG),

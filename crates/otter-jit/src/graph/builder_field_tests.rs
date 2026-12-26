@@ -984,7 +984,12 @@ fn selected_inline_append_keeps_numeric_source_and_recovery() {
                         vec![Operand::Register(1), Operand::ConstIndex(1)],
                     )
                 } else {
-                    JitTestInstruction::new(Op::Nop, 1, 4, vec![])
+                    JitTestInstruction::new(
+                        Op::Move,
+                        1,
+                        4,
+                        vec![Operand::Register(1), Operand::Register(1)],
+                    )
                 },
                 JitTestInstruction::new(
                     Op::StoreProperty,

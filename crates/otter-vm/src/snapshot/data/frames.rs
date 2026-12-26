@@ -163,7 +163,6 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
             | Op::NotEqualImm
             | Op::LogicalNot
             | Op::EqualImm
-            | Op::Nop
             | Op::LoadUndefined
             | Op::LoadNull
             | Op::LoadTrue

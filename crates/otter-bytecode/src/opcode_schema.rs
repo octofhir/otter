@@ -1237,7 +1237,7 @@ macro_rules! opcode_schema {
     ($($op:path),+ $(,)?) => {
         /// Dense declarative schema indexed by the canonical `Op` discriminant.
         pub const OPCODE_SCHEMA: &[OpcodeSchema] = &{
-            let mut rows = [OpcodeSchema::new(Op::Nop, 0); [$($op),+].len()];
+            let mut rows = [OpcodeSchema::new(Op::LoadUndefined, 0); [$($op),+].len()];
             $(rows[$op as usize] = OpcodeSchema::new($op, $op as u8);)+
             rows
         };
@@ -1251,7 +1251,6 @@ macro_rules! opcode_schema {
 }
 
 opcode_schema! {
-    Op::Nop,
     Op::LoadUndefined,
     Op::LoadHole,
     Op::Return,
@@ -1617,7 +1616,6 @@ const EVAL: &[OperandSpec] = &[W, R, R, IMM];
 
 const fn operand_shape(op: Op) -> OperandShape {
     match op {
-        Op::Nop => OperandShape::Fixed(EMPTY),
         Op::LoadUndefined
         | Op::LoadHole
         | Op::LoadNull
@@ -2052,8 +2050,7 @@ const fn feedback(op: Op) -> FeedbackKind {
 
 const fn effects(op: Op) -> OpcodeEffects {
     match op {
-        Op::Nop
-        | Op::LoadUndefined
+        Op::LoadUndefined
         | Op::LoadHole
         | Op::LoadTrue
         | Op::LoadFalse
@@ -2094,8 +2091,7 @@ const fn effects(op: Op) -> OpcodeEffects {
 
 const fn baseline_support(op: Op) -> TierSupport {
     match op {
-        Op::Nop
-        | Op::LoadUndefined
+        Op::LoadUndefined
         | Op::LoadTrue
         | Op::LoadFalse
         | Op::LoadNull

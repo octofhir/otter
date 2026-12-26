@@ -1,9 +1,4 @@
-//! Criterion baseline for the foundation interpreter dispatch loop.
-//!
-//! Measures the cost of running 10 000 `NOP` instructions followed
-//! by a single `RETURN`. The number is the harness slice's pinned
-//! baseline — slice tasks compare future dispatch tweaks against
-//! this datum.
+//! Interpreter dispatch cost for 10,000 undefined loads and one return.
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use otter_bytecode::{BytecodeModule, Function, Instruction, Op, Operand, SourceKind, SpanEntry};
@@ -14,8 +9,8 @@ fn bench_dispatch(c: &mut Criterion) {
     for pc in 0..10_000 {
         code.push(Instruction {
             pc,
-            op: Op::Nop,
-            operands: vec![],
+            op: Op::LoadUndefined,
+            operands: vec![Operand::Register(0)],
         });
     }
     code.push(Instruction {
@@ -54,7 +49,7 @@ fn bench_dispatch(c: &mut Criterion) {
         otter_vm::source_registry::SourceRegistry::default(),
     )
     .expect("valid bytecode fixture");
-    c.bench_function("dispatch_10k_nop", |b| {
+    c.bench_function("dispatch_10k_load_undefined", |b| {
         b.iter(|| interp.run(&context).unwrap());
     });
 }

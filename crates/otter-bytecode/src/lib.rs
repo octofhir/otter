@@ -83,8 +83,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
-    /// No operation. Used as a placeholder; cost: one dispatch tick.
-    Nop,
     /// `r<dst> = undefined`.
     LoadUndefined,
     /// `r<dst> = <array hole sentinel>`.
@@ -1330,7 +1328,6 @@ impl Op {
             Op::LessThanImm => "LT_IMM",
             Op::EqualImm => "EQ_IMM",
             Op::NotEqualImm => "NE_IMM",
-            Op::Nop => "NOP",
             Op::LoadUndefined => "LOAD_UNDEFINED",
             Op::LoadHole => "LOAD_HOLE",
             Op::Return => "RETURN",

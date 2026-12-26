@@ -1527,12 +1527,12 @@ mod tests {
         let mut code = FunctionCodeBuilder::new();
         for _ in 0..loop_count {
             code.push(Op::JumpIfFalse, &[Operand::Imm32(2), Operand::Register(0)]);
-            code.push(Op::Nop, &[]);
+            code.push(Op::LoadUndefined, &[Operand::Register(0)]);
             code.push(Op::Jump, &[Operand::Imm32(-3)]);
         }
         // Exercise a nonempty body as well as header-specific entry ownership.
         for _ in 0..8 {
-            code.push(Op::Nop, &[]);
+            code.push(Op::LoadUndefined, &[Operand::Register(0)]);
         }
         code.push(Op::ReturnUndefined, &[]);
         let context = ExecutionContext::from_module(

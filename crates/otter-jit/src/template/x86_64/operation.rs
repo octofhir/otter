@@ -1293,7 +1293,6 @@ pub(crate) fn emit_operation(
             threw,
             fatal,
         ),
-        TemplateOp::NoOp => {}
         TemplateOp::GetIterator { dst, src } => emit_opcode_transition(
             ops,
             relocations,

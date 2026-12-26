@@ -266,8 +266,8 @@ mod tests {
             code: vec![
                 Instruction {
                     pc: 0,
-                    op: Op::Nop,
-                    operands: Vec::new(),
+                    op: Op::Move,
+                    operands: vec![Operand::Register(0), Operand::Register(0)],
                 },
                 Instruction {
                     pc: 1,
@@ -429,8 +429,8 @@ mod tests {
                             vec![
                                 Instruction {
                                     pc: 0,
-                                    op: Op::Nop,
-                                    operands: Vec::new(),
+                                    op: Op::Move,
+                                    operands: vec![Operand::Register(0), Operand::Register(0)],
                                 },
                                 Instruction {
                                     pc: 1,

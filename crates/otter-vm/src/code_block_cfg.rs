@@ -304,7 +304,7 @@ mod tests {
     fn derives_blocks_and_loop_headers_from_schema_successors() {
         let mut builder = FunctionCodeBuilder::new();
         builder.push(Op::JumpIfFalse, &[Operand::Imm32(2), Operand::Register(0)]);
-        builder.push(Op::Nop, &[]);
+        builder.push(Op::LoadUndefined, &[Operand::Register(0)]);
         builder.push(Op::Jump, &[Operand::Imm32(-3)]);
         builder.push(Op::ReturnUndefined, &[]);
         let cfg = cfg(&builder.finish(), &[]);
@@ -317,8 +317,8 @@ mod tests {
     #[test]
     fn innermost_covering_handler_wins_and_targets_start_blocks() {
         let mut builder = FunctionCodeBuilder::new();
-        builder.push(Op::Nop, &[]);
-        builder.push(Op::Nop, &[]);
+        builder.push(Op::LoadUndefined, &[Operand::Register(0)]);
+        builder.push(Op::LoadUndefined, &[Operand::Register(0)]);
         builder.push(Op::ReturnUndefined, &[]);
         builder.push(Op::ReturnUndefined, &[]);
         builder.push(Op::ReturnUndefined, &[]);

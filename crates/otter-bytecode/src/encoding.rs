@@ -1496,7 +1496,7 @@ mod tests {
         ));
 
         let nonzero_padding = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::Nop, 0, [1, 0, 0, 0], NO_OVERFLOW),
+            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [1, 0, 0, 0], NO_OVERFLOW),
             Vec::new(),
         );
         assert!(matches!(
@@ -1527,7 +1527,7 @@ mod tests {
         ));
 
         let trailing_overflow = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::Nop, 0, [0; 4], NO_OVERFLOW),
+            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [0; 4], NO_OVERFLOW),
             vec![0],
         );
         assert!(matches!(
@@ -1556,7 +1556,7 @@ mod tests {
                 Vec::new(),
             ),
             raw_wordcode(
-                WordInstruction::from_raw_parts(Op::Nop, 4, [0; 4], NO_OVERFLOW),
+                WordInstruction::from_raw_parts(Op::ReturnUndefined, 4, [0; 4], NO_OVERFLOW),
                 Vec::new(),
             ),
         ];
@@ -1604,8 +1604,8 @@ mod tests {
     #[test]
     fn handler_table_rejects_bad_ranges_targets_and_nesting() {
         let code = build_wordcode(vec![
-            (Op::Nop, vec![]),
-            (Op::Nop, vec![]),
+            (Op::LoadUndefined, vec![Operand::Register(0)]),
+            (Op::LoadUndefined, vec![Operand::Register(0)]),
             (Op::ReturnUndefined, vec![]),
             (Op::ReturnUndefined, vec![]),
         ]);
@@ -1647,7 +1647,10 @@ mod tests {
 
     #[test]
     fn handler_target_must_not_run_off_the_end() {
-        let code = build_wordcode(vec![(Op::ReturnUndefined, vec![]), (Op::Nop, vec![])]);
+        let code = build_wordcode(vec![
+            (Op::ReturnUndefined, vec![]),
+            (Op::LoadUndefined, vec![Operand::Register(0)]),
+        ]);
         let handler = ExceptionHandler {
             start: 0,
             end: 1,
@@ -1664,7 +1667,7 @@ mod tests {
 
     #[test]
     fn wordcode_verifier_rejects_reachable_function_end() {
-        let code = build_wordcode(vec![(Op::Nop, vec![])]);
+        let code = build_wordcode(vec![(Op::LoadUndefined, vec![Operand::Register(0)])]);
         assert!(matches!(
             verify_wordcode_function(&code),
             Err(VerifyError::ReachableFunctionEnd {
@@ -1701,7 +1704,7 @@ mod tests {
     #[test]
     fn multi_instruction_stream_steps_pc_by_byte_size() {
         let mut writer = BytecodeWriter::new();
-        writer.write(&make_instr(Op::Nop, &[]));
+        writer.write(&make_instr(Op::ReturnUndefined, &[]));
         writer.write(&make_instr(Op::LoadUndefined, &[Operand::Register(1)]));
         writer.write(&make_instr(
             Op::LoadInt32,
@@ -1711,7 +1714,7 @@ mod tests {
 
         let mut pc = 0;
         let (first, next) = decode_instruction(&bytes, pc).unwrap();
-        assert_eq!(first.op, Op::Nop);
+        assert_eq!(first.op, Op::ReturnUndefined);
         pc = next;
 
         let (second, next) = decode_instruction(&bytes, pc).unwrap();
@@ -1774,7 +1777,7 @@ mod tests {
 
     #[test]
     fn authoritative_shape_rejects_wrong_operand_count() {
-        let bytes = [0x01u8, 0]; // LoadUndefined requires one write register.
+        let bytes = [op_to_byte(Op::LoadUndefined), 0]; // LoadUndefined requires one write register.
         assert!(matches!(
             decode_instruction(&bytes, 0),
             Err(DecodeError::InvalidOperandShape {
@@ -1789,7 +1792,7 @@ mod tests {
 
     #[test]
     fn authoritative_shape_rejects_wrong_operand_kind() {
-        let bytes = [0x06u8, 2, 0, 0, 0, 1, 0, 0, 0, 0];
+        let bytes = [op_to_byte(Op::LoadInt32), 2, 0, 0, 0, 1, 0, 0, 0, 0];
         assert!(matches!(
             decode_instruction(&bytes, 0),
             Err(DecodeError::InvalidOperandShape {
@@ -1873,10 +1876,10 @@ mod tests {
     #[test]
     fn authoritative_jump_rejects_target_inside_instruction() {
         let mut writer = BytecodeWriter::new();
-        // Jump byte PC is 0 and relative deltas use base PC+1. Nop starts at
-        // byte 7, so delta 7 resolves to byte 8: the Nop operand-count byte.
+        // Jump byte PC is 0 and relative deltas use base PC+1. ReturnUndefined starts at
+        // byte 7, so delta 7 resolves to byte 8: the ReturnUndefined operand-count byte.
         writer.write(&make_instr(Op::Jump, &[Operand::Imm32(7)]));
-        writer.write(&make_instr(Op::Nop, &[]));
+        writer.write(&make_instr(Op::ReturnUndefined, &[]));
         let bytes = writer.into_bytes();
         assert!(matches!(
             decode_function(&bytes),
@@ -1891,7 +1894,7 @@ mod tests {
     fn authoritative_jump_accepts_instruction_and_end_boundaries() {
         let instructions = [
             make_instr(Op::Jump, &[Operand::Imm32(0)]),
-            make_instr(Op::Nop, &[]),
+            make_instr(Op::ReturnUndefined, &[]),
         ];
         let encoded = encode_function(&instructions);
         assert!(decode_function(&encoded.code).is_ok());
@@ -1986,7 +1989,7 @@ mod tests {
     #[test]
     fn encode_decode_function_roundtrip() {
         let instructions = vec![
-            make_instr(Op::Nop, &[]),
+            make_instr(Op::ReturnUndefined, &[]),
             make_instr(Op::LoadUndefined, &[Operand::Register(0)]),
             make_instr(Op::LoadInt32, &[Operand::Register(1), Operand::Imm32(42)]),
             make_instr(
@@ -2083,7 +2086,7 @@ mod tests {
         // of the byte stream so unwind / source-map clients see a
         // stable PC.
         let instructions = vec![
-            make_instr(Op::Nop, &[]),
+            make_instr(Op::ReturnUndefined, &[]),
             make_instr(Op::Jump, &[Operand::Imm32(0)]),
         ];
         let encoded = encode_function(&instructions);
@@ -2099,10 +2102,10 @@ mod tests {
 
     #[test]
     fn translate_spans_maps_to_byte_offsets() {
-        // Three instructions: LoadInt32 (10), Nop (2), Return (5).
+        // Three instructions: LoadInt32 (10), ReturnUndefined (2), Return (5).
         let instructions = vec![
             make_instr(Op::LoadInt32, &[Operand::Register(0), Operand::Imm32(0)]),
-            make_instr(Op::Nop, &[]),
+            make_instr(Op::ReturnUndefined, &[]),
             make_instr(Op::Return, &[Operand::Register(0)]),
         ];
         let encoded = encode_function(&instructions);
@@ -2134,7 +2137,7 @@ mod tests {
 
     #[test]
     fn translate_spans_out_of_range_pc_falls_back_to_stream_end() {
-        let instructions = vec![make_instr(Op::Nop, &[])];
+        let instructions = vec![make_instr(Op::ReturnUndefined, &[])];
         let encoded = encode_function(&instructions);
         let total = encoded.code.len() as u32;
         let spans = vec![SpanEntry {

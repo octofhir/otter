@@ -579,19 +579,19 @@ mod tests {
                 Op::JumpIfFalse,
                 vec![Operand::Imm32(rel(0, 3)), Operand::Register(0)],
             ),
-            (Op::Nop, vec![]),
+            (Op::LoadUndefined, vec![Operand::Register(1)]),
             (Op::Jump, vec![Operand::Imm32(rel(2, 0))]),
             (
                 Op::JumpIfFalse,
                 vec![Operand::Imm32(rel(3, 6)), Operand::Register(0)],
             ),
-            (Op::Nop, vec![]),
+            (Op::LoadUndefined, vec![Operand::Register(1)]),
             (Op::Jump, vec![Operand::Imm32(rel(5, 3))]),
             (
                 Op::JumpIfFalse,
                 vec![Operand::Imm32(rel(6, 9)), Operand::Register(0)],
             ),
-            (Op::Nop, vec![]),
+            (Op::LoadUndefined, vec![Operand::Register(1)]),
             (Op::Jump, vec![Operand::Imm32(rel(8, 6))]),
             (Op::ReturnUndefined, vec![]),
         ])

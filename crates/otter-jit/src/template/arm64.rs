@@ -2109,7 +2109,6 @@ pub(crate) fn emit_operation<'a>(
                 fatal,
             );
         }
-        TemplateOp::NoOp => {}
         TemplateOp::GetIterator { dst, src } => {
             iterators::emit_get_iterator(
                 ops,

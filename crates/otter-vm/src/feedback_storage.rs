@@ -306,9 +306,9 @@ mod tests {
     fn index_width_follows_typed_payloads_and_preserves_missing_slots() {
         for (slots, width) in [(0, 0), (MAX_SHORT_SLOTS, 2), (MAX_SHORT_SLOTS + 1, 4)] {
             let ops = || {
-                std::iter::once(Op::Nop)
+                std::iter::once(Op::LoadUndefined)
                     .chain(std::iter::repeat_n(Op::NewArray, slots as usize))
-                    .chain(std::iter::once(Op::Nop))
+                    .chain(std::iter::once(Op::LoadUndefined))
             };
             let layout = FeedbackLayout::for_ops(ops());
             assert_eq!(

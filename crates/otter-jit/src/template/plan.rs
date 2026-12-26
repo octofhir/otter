@@ -570,8 +570,6 @@ pub(crate) enum TemplateOp {
         arg1: u64,
         arg2: u64,
     },
-    /// No-op: advance to the next instruction with no effect (`Op::Nop`).
-    NoOp,
     /// Return `r<src>` as the completion value.
     Return { src: u16 },
     /// Return `undefined` as the completion value.
@@ -1549,7 +1547,6 @@ impl TemplatePlan {
                         arg2: 0,
                     }
                 }
-                Op::Nop => TemplateOp::NoOp,
                 Op::Instanceof | Op::HasProperty => {
                     let operands = lowered.triple_operands()?;
                     TemplateOp::ObjectProtocolValue {
@@ -2647,7 +2644,6 @@ mod tests {
                 ],
             ),
             (Op::IteratorClose, vec![Operand::Register(1)]),
-            (Op::Nop, vec![]),
             (
                 Op::GetAsyncIterator,
                 vec![Operand::Register(4), Operand::Register(1)],
@@ -2677,11 +2673,11 @@ mod tests {
             TemplateOp::IteratorClose { iterator: 1 }
         );
         assert_eq!(
-            plan.instructions[4].op,
+            plan.instructions[3].op,
             TemplateOp::GetAsyncIterator { dst: 4, src: 1 }
         );
         assert_eq!(
-            plan.instructions[5].op,
+            plan.instructions[4].op,
             TemplateOp::GetIterator { dst: 5, src: 1 }
         );
     }

@@ -173,7 +173,7 @@ fn osr_bail_policy_only_disables_target_loop_misses() {
             0,
             vec![Operand::Register(0), Operand::Imm32(0)],
         ),
-        jit_instr(Op::Nop, 1, 20, vec![]),
+        jit_instr(Op::LoadUndefined, 1, 20, vec![Operand::Register(1)]),
         jit_instr(Op::Jump, 2, 40, vec![Operand::Imm32(-3)]),
     ];
 
@@ -5499,11 +5499,11 @@ fn missing_return_is_rejected_at_verification() {
     // A body whose end is reachable can no longer reach the interpreter:
     // mandatory verification refuses it before linking. Build the function
     // directly so the fixture helper's terminator cap does not apply.
-    let mut module = module_with(Vec::new(), 0);
+    let mut module = module_with(Vec::new(), 1);
     module.functions[0].code = vec![Instruction {
         pc: 0,
-        op: Op::Nop,
-        operands: vec![],
+        op: Op::LoadUndefined,
+        operands: vec![Operand::Register(0)],
     }]
     .into();
     module.functions[0].spans = otter_bytecode::SpanTable::new(&[SpanEntry {
@@ -6426,8 +6426,8 @@ fn interrupt_handle_breaks_loop() {
         vec![
             Instruction {
                 pc: 0,
-                op: Op::Nop,
-                operands: vec![],
+                op: Op::LoadUndefined,
+                operands: vec![Operand::Register(0)],
             },
             Instruction {
                 pc: 1,

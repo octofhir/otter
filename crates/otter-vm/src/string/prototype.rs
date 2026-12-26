@@ -16,6 +16,8 @@
 //! - Numeric arguments follow each method's coercion and index-range rules.
 //! - `indexOf` polls the runtime interrupt flag every
 //!   [`crate::string::INDEX_OF_INTERRUPT_BUDGET`] iterations.
+//! - Repeat and padding reserve their expansion buffers against the heap budget
+//!   after copying inputs out of the moving heap.
 //! - Split results stay in scoped handles until the array owns them.
 //! - Collecting rope flattening keeps operands in handle scopes and reads
 //!   their updated handles before scanning; contiguous scans do not allocate.
@@ -853,31 +855,56 @@ fn impl_repeat(
     if count == 0 || recv.is_empty() {
         return Ok(Value::string(JsString::empty(ctx.heap_mut())?));
     }
-    let total = u64::from(recv.len()).saturating_mul(count as u64);
-    if total > u32::MAX as u64 {
-        return Err(range_error(
-            "String.prototype",
-            "result would exceed maximum string length",
-        ));
+    if count == 1 {
+        return Ok(Value::string(recv));
     }
-    // A Latin-1 receiver repeats byte-wise: widening it would double the
-    // working buffer only for `from_utf16_units` to narrow the result back.
+    let total = expansion_length(
+        "String.prototype.repeat",
+        u64::from(recv.len()).saturating_mul(count as u64),
+    )?;
+    // Reservation may collect. Only owned input slices survive that point.
     if let Some(bytes) = recv.with_latin1(ctx.heap(), <[u8]>::to_vec) {
-        let mut buf = Vec::with_capacity(total as usize);
-        for _ in 0..count {
-            buf.extend_from_slice(&bytes);
-        }
+        let _budget = ctx.reserve_external(total as u64)?;
+        let mut buf = Vec::with_capacity(total);
+        append_pattern(&mut buf, &bytes, total);
         return Ok(Value::string(JsString::from_latin1(&buf, ctx.heap_mut())?));
     }
-    let units = recv.to_utf16_vec(ctx.heap_mut());
-    let mut buf = Vec::with_capacity(total as usize);
-    for _ in 0..count {
-        buf.extend_from_slice(&units);
-    }
+    let units = recv.to_utf16_vec(ctx.heap());
+    let _budget = ctx.reserve_external(total as u64 * 2)?;
+    let mut buf = Vec::with_capacity(total);
+    append_pattern(&mut buf, &units, total);
     Ok(Value::string(JsString::from_utf16_units(
         &buf,
         ctx.heap_mut(),
     )?))
+}
+
+fn expansion_length(name: &'static str, units: u64) -> Result<usize, NativeError> {
+    u32::try_from(units)
+        .map(|len| len as usize)
+        .map_err(|_| range_error(name, crate::string::STRING_TOO_LONG_MESSAGE))
+}
+
+/// Copy one period, then double the initialized suffix up to the exact
+/// code-unit count. A padEnd receiver precedes the suffix and is never copied.
+fn append_pattern<T: Copy>(out: &mut Vec<T>, pattern: &[T], count: usize) {
+    debug_assert!(!pattern.is_empty());
+    // For large periods, copying the same cache-hot source is cheaper
+    // than reading back a growing prefix of the destination.
+    if std::mem::size_of_val(pattern) >= 1024 {
+        for _ in 0..count / pattern.len() {
+            out.extend_from_slice(pattern);
+        }
+        out.extend_from_slice(&pattern[..count % pattern.len()]);
+        return;
+    }
+    let start = out.len();
+    let end = start + count;
+    out.extend_from_slice(&pattern[..pattern.len().min(count)]);
+    while out.len() < end {
+        let take = (out.len() - start).min(end - out.len());
+        out.extend_from_within(start..start + take);
+    }
 }
 
 /// Pad-direction selector for [`pad_impl`].
@@ -912,18 +939,18 @@ fn pad_impl(
     if pad_units.is_empty() {
         return Ok(Value::string(recv));
     }
-    let pad_count = (target - recv_len) as usize;
-    let recv_units = recv.to_utf16_vec(ctx.heap_mut());
-    let mut buf: Vec<u16> = Vec::with_capacity(target as usize);
-    let mut filled = 0;
+    let name = match side {
+        PadSide::Start => "String.prototype.padStart",
+        PadSide::End => "String.prototype.padEnd",
+    };
+    let target = expansion_length(name, target as u64)?;
+    let recv_units = recv.to_utf16_vec(ctx.heap());
+    let _budget = ctx.reserve_external(target as u64 * 2)?;
+    let mut buf = Vec::with_capacity(target);
     if matches!(side, PadSide::End) {
         buf.extend_from_slice(&recv_units);
     }
-    while filled < pad_count {
-        let take = (pad_count - filled).min(pad_units.len());
-        buf.extend_from_slice(&pad_units[..take]);
-        filled += take;
-    }
+    append_pattern(&mut buf, &pad_units, target - recv_units.len());
     if matches!(side, PadSide::Start) {
         buf.extend_from_slice(&recv_units);
     }
@@ -3389,6 +3416,53 @@ mod tests {
             err,
             NativeError::TypeError { .. } | NativeError::RangeError { .. }
         ));
+    }
+
+    #[test]
+    fn expansion_preserves_code_units_and_partial_periods() {
+        assert_eq!(call_s("repeat", "éx", &[A::N(13)]), "éx".repeat(13));
+        assert_eq!(call_s("repeat", "λ😀", &[A::N(9)]), "λ😀".repeat(9));
+        assert_eq!(call_s("padEnd", "!", &[A::N(10), A::S("λx")]), "!λxλxλxλxλ");
+        assert_eq!(
+            call_s("padStart", "!", &[A::N(10), A::S("λx")]),
+            "λxλxλxλxλ!"
+        );
+        let long = "ab".repeat(512);
+        assert_eq!(
+            call_s("padEnd", "!", &[A::N(2052), A::S(&long)]),
+            format!("!{long}{long}aba")
+        );
+        let mut units = vec![42];
+        append_pattern(&mut units, &[0xd83d_u16, 0xde00], 3);
+        assert_eq!(units, [42, 0xd83d, 0xde00, 0xd83d]);
+    }
+
+    #[test]
+    fn expansion_charges_scratch_before_filling() {
+        let limit = 16 * 1024 * 1024_u64;
+        let mut interp =
+            Interpreter::with_string_heap_cap(limit).expect("fixture interpreter bootstrap");
+        let recv = Value::string(JsString::from_str("x", interp.gc_heap_mut()).unwrap());
+        let mut args = [Value::number(NumberValue::from_f64((limit + 1) as f64))];
+        let err = invoke_raw("repeat", recv, &mut args, &mut interp).unwrap_err();
+        assert!(
+            matches!(err, NativeError::OutOfMemory { requested_bytes, .. } if requested_bytes == limit + 1),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn expansion_rejects_unrepresentable_lengths_after_shortcuts() {
+        for method in ["repeat", "padStart", "padEnd"] {
+            let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
+            let recv = Value::string(JsString::from_str("x", interp.gc_heap_mut()).unwrap());
+            let mut args = [Value::number(NumberValue::from_f64(4294967296.0))];
+            assert!(matches!(
+                invoke_raw(method, recv, &mut args, &mut interp),
+                Err(NativeError::RangeError { .. })
+            ));
+        }
+        assert_eq!(call_s("padEnd", "x", &[A::N(i32::MAX), A::S("")]), "x");
     }
 
     #[test]

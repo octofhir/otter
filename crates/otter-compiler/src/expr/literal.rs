@@ -282,10 +282,12 @@ pub(crate) fn compile_boolean_literal_into(
 
 impl Compiler {
     pub(crate) fn emit_boolean(&mut self, dst: u16, value: bool, span: (u32, u32)) {
-        self.emit(
-            Op::LoadBoolean,
-            [Operand::Register(dst), Operand::Imm32(i32::from(value))],
-            span,
-        );
+        use otter_bytecode::PrimitiveLiteral;
+        let literal = if value {
+            PrimitiveLiteral::True
+        } else {
+            PrimitiveLiteral::False
+        };
+        self.emit(Op::LoadPrimitive, literal.operands(dst), span);
     }
 }

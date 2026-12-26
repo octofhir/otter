@@ -52,7 +52,10 @@ fn fixture(closure: bool, shadow: bool) -> (Interpreter, ExecutionContext, u32) 
     } else {
         main.push(Op::MakeFunction, &[reg(1), Operand::ConstIndex(0)]);
     }
-    main.push(Op::LoadNull, &[reg(2)]);
+    main.push(
+        Op::LoadPrimitive,
+        &otter_bytecode::PrimitiveLiteral::Null.operands(2),
+    );
     if shadow {
         main.push(Op::MakeFunction, &[reg(4), Operand::ConstIndex(3)]);
         main.push(

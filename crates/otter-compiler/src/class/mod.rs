@@ -379,7 +379,11 @@ fn compile_class_strict(
         let done = cx.emit_branch_placeholder(Op::Jump, None, span);
         cx.patch_branch_to_here(to_null);
         let null_reg = cx.alloc_scratch();
-        cx.emit(Op::LoadNull, [Operand::Register(null_reg)], span);
+        cx.emit(
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::Null.operands(null_reg),
+            span,
+        );
         cx.emit(
             Op::SetPrototype,
             [

@@ -31,8 +31,8 @@ fn new_object_named_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(
             0,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(1, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
         instr(
@@ -105,13 +105,13 @@ fn new_object_two_named_stores_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(
             0,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(
             1,
-            Op::LoadBoolean,
-            [Operand::Register(6), Operand::Imm32(0)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::False.operands(6),
         ),
         instr(2, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
         instr(
@@ -194,13 +194,13 @@ fn inherited_writable_data_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(
             0,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(
             1,
-            Op::LoadBoolean,
-            [Operand::Register(6), Operand::Imm32(0)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::False.operands(6),
         ),
         instr(2, Op::NewObject, [Operand::Register(9)]),
         instr(
@@ -289,13 +289,13 @@ fn inherited_non_writable_data_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(
             0,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(
             1,
-            Op::LoadBoolean,
-            [Operand::Register(6), Operand::Imm32(0)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::False.operands(6),
         ),
         instr(2, Op::NewObject, [Operand::Register(9)]),
         instr(3, Op::NewObject, [Operand::Register(7)]),
@@ -414,8 +414,8 @@ fn direct_prototype_missing_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(
             0,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(1, Op::NewObject, [Operand::Register(9)]),
         instr(2, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
@@ -494,13 +494,13 @@ fn primitive_boolean_store_loop(iterations: i32) -> ExecutionContext {
     let code = vec![
         instr(
             0,
-            Op::LoadBoolean,
-            [Operand::Register(0), Operand::Imm32(0)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::False.operands(0),
         ),
         instr(
             1,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(2, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
         instr(

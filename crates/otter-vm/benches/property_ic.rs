@@ -39,8 +39,8 @@ fn named_property_loop(iterations: i32) -> ExecutionContext {
         instr(3, Op::LoadInt32, [Operand::Register(3), Operand::Imm32(1)]),
         instr(
             4,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(
             5,
@@ -137,8 +137,8 @@ fn computed_string_property_loop(iterations: i32) -> ExecutionContext {
         instr(4, Op::LoadInt32, [Operand::Register(3), Operand::Imm32(1)]),
         instr(
             5,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(
             6,
@@ -221,8 +221,8 @@ fn own_named_load_loop(iterations: i32) -> ExecutionContext {
         instr(0, Op::NewObject, [Operand::Register(0)]),
         instr(
             1,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(
             2,
@@ -304,8 +304,8 @@ fn own_named_store_loop(iterations: i32) -> ExecutionContext {
         instr(0, Op::NewObject, [Operand::Register(0)]),
         instr(
             1,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(
             2,
@@ -388,8 +388,8 @@ fn prototype_named_load_loop(iterations: i32) -> ExecutionContext {
         instr(0, Op::NewObject, [Operand::Register(9)]),
         instr(
             1,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(
             2,
@@ -477,8 +477,8 @@ fn named_delete_own_data_loop(iterations: i32) -> ExecutionContext {
         instr(0, Op::NewObject, [Operand::Register(0)]),
         instr(
             1,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(2, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
         instr(
@@ -628,8 +628,8 @@ fn named_delete_inherited_present_loop(iterations: i32) -> ExecutionContext {
         instr(0, Op::NewObject, [Operand::Register(9)]),
         instr(
             1,
-            Op::LoadBoolean,
-            [Operand::Register(4), Operand::Imm32(1)],
+            Op::LoadPrimitive,
+            otter_bytecode::PrimitiveLiteral::True.operands(4),
         ),
         instr(
             2,

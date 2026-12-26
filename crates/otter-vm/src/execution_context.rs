@@ -1012,8 +1012,8 @@ mod tests {
                 instr(0, Op::NewObject, [Operand::Register(0)]),
                 instr(
                     1,
-                    Op::LoadBoolean,
-                    [Operand::Register(1), Operand::Imm32(1)],
+                    Op::LoadPrimitive,
+                    otter_bytecode::PrimitiveLiteral::True.operands(1),
                 ),
                 instr(
                     2,
@@ -1050,8 +1050,8 @@ mod tests {
                 instr(0, Op::NewObject, [Operand::Register(0)]),
                 instr(
                     1,
-                    Op::LoadBoolean,
-                    [Operand::Register(1), Operand::Imm32(1)],
+                    Op::LoadPrimitive,
+                    otter_bytecode::PrimitiveLiteral::True.operands(1),
                 ),
                 instr(
                     2,
@@ -1091,8 +1091,8 @@ mod tests {
                 instr(0, Op::NewObject, [Operand::Register(0)]),
                 instr(
                     1,
-                    Op::LoadBoolean,
-                    [Operand::Register(1), Operand::Imm32(1)],
+                    Op::LoadPrimitive,
+                    otter_bytecode::PrimitiveLiteral::True.operands(1),
                 ),
                 instr(
                     2,
@@ -1133,8 +1133,8 @@ mod tests {
                     instr(0, Op::NewObject, [Operand::Register(0)]),
                     instr(
                         1,
-                        Op::LoadBoolean,
-                        [Operand::Register(1), Operand::Imm32(1)],
+                        Op::LoadPrimitive,
+                        otter_bytecode::PrimitiveLiteral::True.operands(1),
                     ),
                     instr(
                         2,
@@ -1191,8 +1191,8 @@ mod tests {
                     instr(0, Op::NewObject, [Operand::Register(0)]),
                     instr(
                         1,
-                        Op::LoadBoolean,
-                        [Operand::Register(1), Operand::Imm32(1)],
+                        Op::LoadPrimitive,
+                        otter_bytecode::PrimitiveLiteral::True.operands(1),
                     ),
                     instr(
                         2,
@@ -1206,8 +1206,8 @@ mod tests {
                     ),
                     instr(
                         3,
-                        Op::LoadBoolean,
-                        [Operand::Register(5), Operand::Imm32(0)],
+                        Op::LoadPrimitive,
+                        otter_bytecode::PrimitiveLiteral::False.operands(5),
                     ),
                     instr(4, Op::NewObject, [Operand::Register(3)]),
                     instr(
@@ -1227,8 +1227,8 @@ mod tests {
                     instr(7, Op::JumpIfTrue, [Operand::Imm32(2), Operand::Register(5)]),
                     instr(
                         8,
-                        Op::LoadBoolean,
-                        [Operand::Register(5), Operand::Imm32(1)],
+                        Op::LoadPrimitive,
+                        otter_bytecode::PrimitiveLiteral::True.operands(5),
                     ),
                     instr(9, Op::Jump, [Operand::Imm32(-6)]),
                     instr(10, Op::Return, [Operand::Register(4)]),
@@ -1256,8 +1256,8 @@ mod tests {
                 instr(0, Op::NewObject, [Operand::Register(0)]),
                 instr(
                     1,
-                    Op::LoadBoolean,
-                    [Operand::Register(1), Operand::Imm32(1)],
+                    Op::LoadPrimitive,
+                    otter_bytecode::PrimitiveLiteral::True.operands(1),
                 ),
                 instr(
                     2,
@@ -1332,8 +1332,8 @@ mod tests {
                     instr(0, Op::NewObject, [Operand::Register(0)]),
                     instr(
                         1,
-                        Op::LoadBoolean,
-                        [Operand::Register(1), Operand::Imm32(1)],
+                        Op::LoadPrimitive,
+                        otter_bytecode::PrimitiveLiteral::True.operands(1),
                     ),
                     instr(
                         2,
@@ -1444,8 +1444,8 @@ mod tests {
                     instr(0, Op::NewObject, [Operand::Register(0)]),
                     instr(
                         1,
-                        Op::LoadBoolean,
-                        [Operand::Register(1), Operand::Imm32(1)],
+                        Op::LoadPrimitive,
+                        otter_bytecode::PrimitiveLiteral::True.operands(1),
                     ),
                     instr(
                         2,
@@ -1523,8 +1523,8 @@ mod tests {
                 instr(0, Op::NewObject, [Operand::Register(0)]),
                 instr(
                     1,
-                    Op::LoadBoolean,
-                    [Operand::Register(1), Operand::Imm32(1)],
+                    Op::LoadPrimitive,
+                    otter_bytecode::PrimitiveLiteral::True.operands(1),
                 ),
                 instr(
                     2,
@@ -1585,8 +1585,8 @@ mod tests {
                 ),
                 instr(
                     2,
-                    Op::LoadBoolean,
-                    [Operand::Register(2), Operand::Imm32(1)],
+                    Op::LoadPrimitive,
+                    otter_bytecode::PrimitiveLiteral::True.operands(2),
                 ),
                 instr(
                     3,

@@ -488,8 +488,9 @@ impl Interpreter {
                 match op {
                     Op::LoadUndefined => commit!(write(word(0), Value::undefined())),
                     Op::LoadHole => commit!(write(word(0), Value::hole())),
-                    Op::LoadBoolean => commit!(write(word(0), Value::boolean(word(1) != 0))),
-                    Op::LoadNull => commit!(write(word(0), Value::null())),
+                    Op::LoadPrimitive => {
+                        commit!(write(word(0), Value::from_abi_bits(u64::from(word(1)))))
+                    }
                     Op::LoadInt32 => {
                         commit!(write(
                             word(0),
@@ -629,8 +630,7 @@ impl Interpreter {
                 let step = match op {
                     Op::LoadUndefined
                     | Op::LoadHole
-                    | Op::LoadBoolean
-                    | Op::LoadNull
+                    | Op::LoadPrimitive
                     | Op::LoadInt32
                     | Op::Move => unreachable!("committed inline"),
                     Op::Return => self.op_return_value(&mut run, instruction),

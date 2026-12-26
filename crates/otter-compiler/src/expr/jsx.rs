@@ -321,7 +321,11 @@ fn load_string(cx: &mut Compiler, value: &str, span: (u32, u32)) -> u16 {
 
 fn load_null(cx: &mut Compiler, span: (u32, u32)) -> u16 {
     let dst = cx.alloc_scratch();
-    cx.emit(Op::LoadNull, [Operand::Register(dst)], span);
+    cx.emit(
+        Op::LoadPrimitive,
+        otter_bytecode::PrimitiveLiteral::Null.operands(dst),
+        span,
+    );
     dst
 }
 

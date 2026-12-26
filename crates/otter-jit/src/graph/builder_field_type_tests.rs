@@ -438,7 +438,10 @@ fn nullish_comparisons_reuse_consumed_bounds_without_demanding_owner_guards() {
     for consumed in [false, true] {
         let mut ops = vec![
             field_load(2, 0),
-            (Op::LoadNull, vec![Operand::Register(3)]),
+            (
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::Null.operands(3).to_vec(),
+            ),
             (
                 Op::LooseEqual,
                 vec![
@@ -486,7 +489,10 @@ fn nullish_comparison_of_a_proved_receiver_needs_no_owner_guard() {
     let mut view = field_type_view(
         vec![
             field_load(2, 0),
-            (Op::LoadNull, vec![Operand::Register(3)]),
+            (
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::Null.operands(3).to_vec(),
+            ),
             (
                 Op::LooseNotEqual,
                 vec![
@@ -887,7 +893,10 @@ fn strict_null_refinement_keeps_undefined_while_loose_null_removes_it() {
         let mut view = field_type_view(
             vec![
                 field_load(1, 0),
-                (Op::LoadNull, vec![Operand::Register(2)]),
+                (
+                    Op::LoadPrimitive,
+                    otter_bytecode::PrimitiveLiteral::Null.operands(2).to_vec(),
+                ),
                 (
                     comparison,
                     vec![
@@ -953,15 +962,24 @@ fn strict_null_refinement_keeps_undefined_while_loose_null_removes_it() {
 #[test]
 fn strict_nullish_refinement_preserves_polarity_and_live_comparison_values() {
     for (constant, remaining) in [
-        (Op::LoadNull, field_type::UNDEFINED as u8),
-        (Op::LoadUndefined, field_type::NULL as u8),
+        (
+            (
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::Null.operands(2).to_vec(),
+            ),
+            field_type::UNDEFINED as u8,
+        ),
+        (
+            (Op::LoadUndefined, vec![Operand::Register(2)]),
+            field_type::NULL as u8,
+        ),
     ] {
         for (comparison, jump) in [(Op::Equal, Op::JumpIfTrue), (Op::NotEqual, Op::JumpIfFalse)] {
             for result_live in [false, true] {
                 let mut view = field_type_view(
                     vec![
                         field_load(1, 0),
-                        (constant, vec![Operand::Register(2)]),
+                        constant.clone(),
                         (
                             comparison,
                             vec![
@@ -1108,7 +1126,10 @@ fn partially_elided_stores_retain_every_admitted_receiver_arm() {
     for second_expected in [0, field_type::NULL] {
         let mut view = field_type_view(
             vec![
-                (Op::LoadNull, vec![Operand::Register(1)]),
+                (
+                    Op::LoadPrimitive,
+                    otter_bytecode::PrimitiveLiteral::Null.operands(1).to_vec(),
+                ),
                 (
                     Op::StoreProperty,
                     vec![
@@ -1335,7 +1356,13 @@ fn named_store_owner(
         ops.push((shape, field_load(3, 1)));
     }
     if null_value {
-        ops.push((0, (Op::LoadNull, vec![Operand::Register(1)])));
+        ops.push((
+            0,
+            (
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::Null.operands(1).to_vec(),
+            ),
+        ));
     }
     let store_pc = ops.len() as u32;
     let mut view = JitCompileSnapshot::without_feedback(
@@ -1496,7 +1523,10 @@ fn literal_fields_select_records_before_the_collecting_birth() {
         6,
         [
             field_load(3, 1),
-            (Op::LoadNull, vec![Operand::Register(4)]),
+            (
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::Null.operands(4).to_vec(),
+            ),
             (
                 Op::NewObjectLiteral,
                 vec![

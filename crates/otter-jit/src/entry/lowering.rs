@@ -823,13 +823,13 @@ impl BaselinePlan {
                 Op::Return | Op::Throw => LoweredOperands::Source(SourceOperands {
                     src: reg(operands, 0)?,
                 }),
-                Op::LoadInt32 | Op::LoadBoolean => {
+                Op::LoadInt32 | Op::LoadPrimitive => {
                     LoweredOperands::LoadImmediate(LoadImmediateOperands {
                         dst: reg(operands, 0)?,
                         value: imm32(operands, 1)?,
                     })
                 }
-                Op::LoadNumber | Op::LoadUndefined | Op::LoadNull | Op::LoadHole => {
+                Op::LoadNumber | Op::LoadUndefined | Op::LoadHole => {
                     LoweredOperands::Destination(DestinationOperands {
                         dst: reg(operands, 0)?,
                     })

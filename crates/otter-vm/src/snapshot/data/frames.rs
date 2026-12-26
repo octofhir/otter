@@ -164,8 +164,7 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
             | Op::LogicalNot
             | Op::EqualImm
             | Op::LoadUndefined
-            | Op::LoadNull
-            | Op::LoadBoolean
+            | Op::LoadPrimitive
             | Op::LoadString
             | Op::LoadInt32
             | Op::LoadNumber

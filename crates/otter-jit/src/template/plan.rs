@@ -858,16 +858,12 @@ impl TemplatePlan {
                 continue;
             }
             let op = match lowered.op {
-                Op::LoadInt32 | Op::LoadBoolean => {
+                Op::LoadInt32 | Op::LoadPrimitive => {
                     let operands = lowered.load_immediate_operands()?;
                     TemplateOp::LoadImmediate {
                         dst: operands.dst,
-                        bits: if lowered.op == Op::LoadBoolean {
-                            if operands.value != 0 {
-                                value_tag::VALUE_TRUE
-                            } else {
-                                value_tag::VALUE_FALSE
-                            }
+                        bits: if lowered.op == Op::LoadPrimitive {
+                            operands.value as u64
                         } else {
                             value_tag::box_int32(operands.value)
                         },
@@ -886,10 +882,6 @@ impl TemplatePlan {
                 Op::LoadUndefined => TemplateOp::LoadImmediate {
                     dst: lowered.destination_operands()?.dst,
                     bits: value_tag::VALUE_UNDEFINED,
-                },
-                Op::LoadNull => TemplateOp::LoadImmediate {
-                    dst: lowered.destination_operands()?.dst,
-                    bits: value_tag::VALUE_NULL,
                 },
                 Op::LoadHole => TemplateOp::LoadImmediate {
                     dst: lowered.destination_operands()?.dst,
@@ -2502,8 +2494,8 @@ mod tests {
                 vec![Operand::Register(0), Operand::Imm32(-7)],
             ),
             (
-                Op::LoadBoolean,
-                vec![Operand::Register(1), Operand::Imm32(1)],
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::True.operands(1).to_vec(),
             ),
             (
                 Op::LogicalNot,

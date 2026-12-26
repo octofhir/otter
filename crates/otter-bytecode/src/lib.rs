@@ -63,7 +63,7 @@ pub mod wordcode;
 
 pub use opcode_schema::{
     BindingStoreFallback, ContextCoord, IteratorCloseMode, LookupGlobalMode, LookupRefTarget,
-    MemberDefinition, MemberKind, NamespaceMode, StoreRefMode,
+    MemberDefinition, MemberKind, NamespaceMode, PrimitiveLiteral, StoreRefMode,
 };
 pub use span_table::{SpanIter, SpanTable};
 pub use verifier::{
@@ -116,8 +116,8 @@ pub enum Op {
     /// load time; subsequent loads of the same constant share the
     /// compiled engine via the constant pool slot.
     LoadRegExp,
-    /// Load a Boolean constant. Operands are Register(dst), Imm32(0 or 1).
-    LoadBoolean,
+    /// Load a verified [`PrimitiveLiteral`]. Operands are Register(dst), Imm32(bits).
+    LoadPrimitive,
     /// Universal variadic method call. Operands:
     /// `dst, recv, name_const, argc, args...`.
     ///
@@ -203,8 +203,6 @@ pub enum Op {
     /// `r<dst> = (r<lhs> !== imm)`. Returns Boolean.
     NotEqualImm,
 
-    /// `r<dst> = null`.
-    LoadNull,
     /// `r<dst> = !ToBoolean(r<src>)`.
     LogicalNot,
     /// Unconditional relative branch: `pc += imm32(rel)`.
@@ -1262,7 +1260,7 @@ impl Op {
             Op::LoadInt32 => "LOAD_INT32",
             Op::LoadBigInt => "LOAD_BIGINT",
             Op::LoadRegExp => "LOAD_REGEXP",
-            Op::LoadBoolean => "LOAD_BOOLEAN",
+            Op::LoadPrimitive => "LOAD_PRIMITIVE",
             Op::CallMethodValue => "CALL_METHOD_VALUE",
             Op::CallWithThis => "CALL_WITH_THIS",
             Op::CallForwardArguments => "CALL_FORWARD_ARGUMENTS",
@@ -1314,7 +1312,6 @@ impl Op {
             Op::LessEq => "LE",
             Op::GreaterThan => "GT",
             Op::GreaterEq => "GE",
-            Op::LoadNull => "LOAD_NULL",
             Op::LogicalNot => "NOT",
             Op::Jump => "JUMP",
             Op::JumpIfTrue => "JUMP_IF_TRUE",

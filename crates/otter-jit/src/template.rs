@@ -536,10 +536,13 @@ mod tests {
                 vec![Operand::Register(0), Operand::Imm32(-7)],
             ),
             (
-                Op::LoadBoolean,
-                vec![Operand::Register(1), Operand::Imm32(1)],
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::True.operands(1).to_vec(),
             ),
-            (Op::LoadNull, vec![Operand::Register(2)]),
+            (
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::Null.operands(2).to_vec(),
+            ),
             (Op::LoadUndefined, vec![Operand::Register(3)]),
             (Op::Move, vec![Operand::Register(4), Operand::Register(0)]),
             (Op::Move, vec![Operand::Register(5), Operand::Register(4)]),

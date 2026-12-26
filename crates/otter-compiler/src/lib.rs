@@ -1131,12 +1131,13 @@ mod tests {
     }
 
     #[test]
-    fn boolean_literal_lowers() {
-        for (source, value) in [("(true);", 1), ("(false);", 0)] {
+    fn primitive_literal_lowers() {
+        use otter_bytecode::PrimitiveLiteral::*;
+        for (source, value) in [("(true);", True), ("(false);", False), ("(null);", Null)] {
             let module = compile_script_src(source);
             let code = &module.main().code;
-            assert!(code.iter().any(|i| i.op == Op::LoadBoolean
-                && code.operand(i, 1) == Some(otter_bytecode::Operand::Imm32(value))));
+            assert!(code.iter().any(|i| i.op == Op::LoadPrimitive
+                && code.operand(i, 1) == Some(otter_bytecode::Operand::Imm32(value as i32))));
         }
     }
 

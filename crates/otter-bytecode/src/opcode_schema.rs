@@ -171,15 +171,48 @@ impl NamespaceMode {
     }
 }
 
-/// Typed meaning of one `Imm32` operand of the context and lookup families.
+/// Closed set of primitive literals carried directly as non-cell value bits.
+/// The VM checks the encoding against its tagged constants at compile time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum PrimitiveLiteral {
+    /// JavaScript null.
+    Null = 2,
+    /// Boolean false.
+    False = 6,
+    /// Boolean true.
+    True = 7,
+}
+
+impl PrimitiveLiteral {
+    /// Reject every other word, including internal sentinels and heap offsets.
+    pub const fn from_imm32(bits: i32) -> Option<Self> {
+        match bits {
+            x if x == Self::Null as i32 => Some(Self::Null),
+            x if x == Self::False as i32 => Some(Self::False),
+            x if x == Self::True as i32 => Some(Self::True),
+            _ => None,
+        }
+    }
+
+    /// Encode both operands of [`Op::LoadPrimitive`].
+    pub const fn operands(self, dst: u16) -> [crate::Operand; 2] {
+        [
+            crate::Operand::Register(dst),
+            crate::Operand::Imm32(self as i32),
+        ]
+    }
+}
+
+/// Typed meaning of one `Imm32` operand.
 ///
 /// The verifier admits the operand only when its domain decodes it; the
 /// disassembler renders it through the same decoder.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImmediateDomain {
-    /// Boolean literal encoded as zero or one.
-    Boolean,
+    /// A verified null or Boolean value.
+    PrimitiveLiteral,
     /// Incoming completion of a synchronous iterator close.
     IteratorCloseMode,
     /// Result kind for a linked module lookup.
@@ -217,7 +250,7 @@ impl ImmediateDomain {
             Self::StoreFallback => BindingStoreFallback::from_imm32(value).is_some(),
             Self::StoreRefMode => StoreRefMode::from_imm32(value).is_some(),
             Self::IteratorCloseMode => IteratorCloseMode::from_imm32(value).is_some(),
-            Self::Boolean => matches!(value, 0 | 1),
+            Self::PrimitiveLiteral => PrimitiveLiteral::from_imm32(value).is_some(),
             Self::NamespaceMode => NamespaceMode::from_imm32(value).is_some(),
             Self::MemberDefinition => MemberDefinition::from_imm32(value).is_some(),
         }
@@ -1318,7 +1351,7 @@ opcode_schema! {
     Op::LoadInt32,
     Op::LoadBigInt,
     Op::LoadRegExp,
-    Op::LoadBoolean,
+    Op::LoadPrimitive,
     Op::CallMethodValue,
     Op::Add,
     Op::Sub,
@@ -1341,7 +1374,6 @@ opcode_schema! {
     Op::LessEq,
     Op::GreaterThan,
     Op::GreaterEq,
-    Op::LoadNull,
     Op::LogicalNot,
     Op::Jump,
     Op::JumpIfTrue,
@@ -1618,7 +1650,8 @@ const CONST: OperandSpec = OperandSpec::value(OperandKind::ConstIndex);
 
 const EMPTY: &[OperandSpec] = &[];
 const WRITE: &[OperandSpec] = &[W];
-const WRITE_BOOLEAN: &[OperandSpec] = &[W, OperandSpec::immediate(ImmediateDomain::Boolean)];
+const WRITE_PRIMITIVE: &[OperandSpec] =
+    &[W, OperandSpec::immediate(ImmediateDomain::PrimitiveLiteral)];
 const ITER_CLOSE: &[OperandSpec] = &[
     ITER_R,
     OperandSpec::immediate(ImmediateDomain::IteratorCloseMode),
@@ -1680,7 +1713,6 @@ const fn operand_shape(op: Op) -> OperandShape {
     match op {
         Op::LoadUndefined
         | Op::LoadHole
-        | Op::LoadNull
         | Op::LoadThis
         | Op::LoadNewTarget
         | Op::LoadGlobalThis
@@ -1692,7 +1724,7 @@ const fn operand_shape(op: Op) -> OperandShape {
         | Op::LoadRegExp
         | Op::NewArrayBoilerplate => OperandShape::Fixed(WRITE_CONST),
         Op::LoadInt32 => OperandShape::Fixed(WRITE_IMM),
-        Op::LoadBoolean => OperandShape::Fixed(WRITE_BOOLEAN),
+        Op::LoadPrimitive => OperandShape::Fixed(WRITE_PRIMITIVE),
         Op::Jump => OperandShape::Fixed(JUMP),
         Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => OperandShape::Fixed(BRANCH),
         Op::Return => OperandShape::Fixed(&[R]),
@@ -2106,8 +2138,7 @@ const fn effects(op: Op) -> OpcodeEffects {
     match op {
         Op::LoadUndefined
         | Op::LoadHole
-        | Op::LoadBoolean
-        | Op::LoadNull
+        | Op::LoadPrimitive
         | Op::LoadInt32
         | Op::LoadNumber
         | Op::Move
@@ -2145,8 +2176,7 @@ const fn effects(op: Op) -> OpcodeEffects {
 const fn baseline_support(op: Op) -> TierSupport {
     match op {
         Op::LoadUndefined
-        | Op::LoadBoolean
-        | Op::LoadNull
+        | Op::LoadPrimitive
         | Op::LoadString
         | Op::LoadNumber
         | Op::LoadInt32

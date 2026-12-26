@@ -4937,8 +4937,8 @@ fn comparison_branch_preserves_destination_and_charges_each_opcode() {
                 },
                 Instruction {
                     pc: 1,
-                    op: Op::LoadBoolean,
-                    operands: vec![Register(1), Imm32(0)],
+                    op: Op::LoadPrimitive,
+                    operands: otter_bytecode::PrimitiveLiteral::False.operands(1).to_vec(),
                 },
                 Instruction {
                     pc: 2,

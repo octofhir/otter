@@ -99,6 +99,12 @@ pub const FUNCTION_ID_TAG: u64 = OTHER_TAG | 0x20;
 const _: () = assert!(NUMBER_TAG == 0xfffe_0000_0000_0000);
 const _: () = assert!(OTHER_TAG == 0x2);
 const _: () = assert!(BOOL_TAG == 0x4);
+const _: () = {
+    use otter_bytecode::PrimitiveLiteral;
+    assert!(VALUE_NULL == PrimitiveLiteral::Null as u64);
+    assert!(VALUE_FALSE == PrimitiveLiteral::False as u64);
+    assert!(VALUE_TRUE == PrimitiveLiteral::True as u64);
+};
 const _: () = assert!(UNDEFINED_TAG == 0x8);
 const _: () = assert!(DOUBLE_ENCODE_OFFSET == 1 << 49);
 const _: () = assert!(NOT_CELL_MASK == NUMBER_TAG | OTHER_TAG);

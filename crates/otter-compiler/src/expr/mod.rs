@@ -216,8 +216,8 @@ pub(crate) fn compile_expr(
         Expression::NullLiteral(lit) => {
             let dst = cx.alloc_scratch();
             cx.emit(
-                Op::LoadNull,
-                [Operand::Register(dst)],
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::Null.operands(dst),
                 (lit.span.start, lit.span.end),
             );
             Ok(dst)
@@ -523,8 +523,8 @@ pub(crate) fn compile_expr_into_with_inferred_name(
         }
         Expression::NullLiteral(literal) => {
             cx.emit(
-                Op::LoadNull,
-                [Operand::Register(destination)],
+                Op::LoadPrimitive,
+                otter_bytecode::PrimitiveLiteral::Null.operands(destination),
                 (literal.span.start, literal.span.end),
             );
             Ok(destination)

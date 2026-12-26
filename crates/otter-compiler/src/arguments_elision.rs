@@ -262,7 +262,10 @@ mod tests {
         let code = body(&[
             (Op::CollectArguments, &[R(0), R(0)]),
             (Op::JumpIfTrue, &[I(1), R(1)]),
-            (Op::LoadNull, &[R(0)]),
+            (
+                Op::LoadPrimitive,
+                &otter_bytecode::PrimitiveLiteral::Null.operands(0),
+            ),
             (Op::LoadProperty, &[R(2), R(0), K(0)]),
             (Op::Return, &[R(2)]),
         ]);
@@ -337,7 +340,10 @@ mod tests {
     fn a_use_reached_only_by_a_throw_escapes() {
         let code = body(&[
             (Op::CollectArguments, &[R(0), R(0)]),
-            (Op::LoadNull, &[R(1)]),
+            (
+                Op::LoadPrimitive,
+                &otter_bytecode::PrimitiveLiteral::Null.operands(1),
+            ),
             (Op::Return, &[R(1)]),
             (Op::Return, &[R(0)]),
         ]);

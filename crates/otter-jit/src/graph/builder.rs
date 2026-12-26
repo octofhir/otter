@@ -2236,10 +2236,9 @@ impl<'a> Builder<'a> {
         match op {
             Op::LoadUndefined => self.set_constant(instruction, UNDEFINED),
             Op::LoadHole => self.set_constant(instruction, tag::VALUE_HOLE),
-            Op::LoadNull => self.set_constant(instruction, tag::OTHER_TAG),
-            Op::LoadBoolean => {
-                let value = instruction.imm32(1).expect("verified boolean literal");
-                self.set_constant(instruction, tag::OTHER_TAG | tag::BOOL_TAG | value as u64)
+            Op::LoadPrimitive => {
+                let value = instruction.imm32(1).expect("verified primitive literal");
+                self.set_constant(instruction, value as u64)
             }
             Op::LoadInt32 => {
                 let value = self.constant_int32(instruction.imm32(1).unwrap_or(0));

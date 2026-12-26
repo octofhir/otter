@@ -24,7 +24,7 @@
 //! - [`crate::scavenger`] counts and clears site tags.
 
 use super::initialize::Placement;
-use super::{GcHeap, PendingRoots, TrailingInit};
+use super::{CellInit, GcHeap, PendingRoots};
 use crate::compressed::{Gc, cage_base};
 use crate::lab::LinearAllocationArea;
 use crate::oom::OutOfMemory;
@@ -75,7 +75,7 @@ impl GcHeap {
             value,
             extra_bytes,
             placement,
-            TrailingInit::Zeroed,
+            CellInit::ZEROED,
             external_visit,
             initialize,
         )
@@ -106,7 +106,7 @@ impl GcHeap {
             value,
             extra_bytes,
             placement,
-            TrailingInit::Unzeroed,
+            CellInit::UNZEROED,
             external_visit,
             initialize,
         )
@@ -117,32 +117,21 @@ impl GcHeap {
         value: T,
         extra_bytes: usize,
         placement: SitePlacement,
-        tail: TrailingInit,
+        tail: CellInit,
         external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
         match placement {
-            SitePlacement::Young(site) => {
-                let cell = self.alloc_trailing_with_roots_inner(
-                    value,
-                    extra_bytes,
-                    tail,
-                    external_visit,
-                    initialize,
-                )?;
-                if site != 0 {
-                    let header = cell.as_header_ptr();
-                    // SAFETY: the cell was just allocated and is not yet
-                    // observable by any collection.
-                    unsafe {
-                        if (*header).is_young() {
-                            (*header).set_allocation_site(site);
-                            self.allocation_sites.record_created(site);
-                        }
-                    }
-                }
-                Ok(cell)
-            }
+            SitePlacement::Young(site) => self.alloc_trailing_with_roots_inner(
+                value,
+                extra_bytes,
+                CellInit {
+                    young_site: site,
+                    ..tail
+                },
+                external_visit,
+                initialize,
+            ),
             SitePlacement::Old => {
                 self.alloc_tenured_trailing(value, extra_bytes, tail, external_visit, initialize)
             }
@@ -153,7 +142,7 @@ impl GcHeap {
         &mut self,
         mut value: T,
         extra_bytes: usize,
-        tail: TrailingInit,
+        tail: CellInit,
         external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
@@ -189,7 +178,7 @@ impl GcHeap {
         aligned: usize,
         value: T,
         extra_bytes: usize,
-        tail: TrailingInit,
+        tail: CellInit,
         initialize: impl FnOnce(&mut T),
     ) -> Gc<T> {
         let address = self.old_lab.top;

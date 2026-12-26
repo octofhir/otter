@@ -12,7 +12,7 @@
 //! - [`super::accounting`].
 
 use super::initialize::Placement;
-use super::{GcHeap, PendingRoots, TrailingInit};
+use super::{CellInit, GcHeap, PendingRoots};
 use crate::compressed::Gc;
 use crate::oom::OutOfMemory;
 use crate::page::LARGE_OBJECT_THRESHOLD;
@@ -37,7 +37,7 @@ impl GcHeap {
     #[inline]
     pub fn alloc_old<T: SafeTraceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
         let mut empty = |_visitor: &mut crate::BodyTracer<'_>| {};
-        self.alloc_old_with_roots_inner(value, true, 0, TrailingInit::Zeroed, &mut empty, |_| {})
+        self.alloc_old_with_roots_inner(value, true, 0, CellInit::ZEROED, &mut empty, |_| {})
     }
 
     /// Allocate a `T` directly in old-space while keeping caller-supplied
@@ -75,7 +75,7 @@ impl GcHeap {
             value,
             true,
             extra_bytes,
-            TrailingInit::Zeroed,
+            CellInit::ZEROED,
             external_visit,
             |_| {},
         )
@@ -104,7 +104,7 @@ impl GcHeap {
             value,
             false,
             extra_bytes,
-            TrailingInit::Zeroed,
+            CellInit::ZEROED,
             &mut empty,
             initialize,
         )?;
@@ -153,7 +153,7 @@ impl GcHeap {
             value,
             false,
             extra_bytes,
-            TrailingInit::Zeroed,
+            CellInit::ZEROED,
             &mut empty,
             |_| {},
         )?;
@@ -176,7 +176,7 @@ impl GcHeap {
         mut value: T,
         enforce_cap: bool,
         extra_bytes: usize,
-        tail: TrailingInit,
+        tail: CellInit,
         external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
@@ -239,7 +239,7 @@ impl GcHeap {
             value,
             true,
             extra_bytes,
-            TrailingInit::Zeroed,
+            CellInit::ZEROED,
             external_visit,
             |_| {},
         )
@@ -268,7 +268,7 @@ impl GcHeap {
             value,
             true,
             extra_bytes,
-            TrailingInit::Zeroed,
+            CellInit::ZEROED,
             external_visit,
             initialize,
         )

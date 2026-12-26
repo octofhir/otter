@@ -12,7 +12,7 @@
 //! - [`super::machine`].
 
 use super::initialize::Placement;
-use super::{GcHeap, LabRefill, PendingRoots, TrailingInit};
+use super::{CellInit, GcHeap, LabRefill, PendingRoots};
 use crate::collection_goal::FullGcGoal;
 use crate::compressed::Gc;
 use crate::observation::{GcPauseKind, GcPauseTrigger};
@@ -47,7 +47,7 @@ impl GcHeap {
         aligned: usize,
         value: T,
         extra_bytes: usize,
-        tail: TrailingInit,
+        tail: CellInit,
         initialize: impl FnOnce(&mut T),
     ) -> Gc<T> {
         let cell = self.initialize_young(aligned, value, extra_bytes, tail, initialize);
@@ -93,7 +93,7 @@ impl GcHeap {
         extra_bytes: usize,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, T> {
-        self.try_alloc_trailing_no_collect_as(value, extra_bytes, TrailingInit::Zeroed, initialize)
+        self.try_alloc_trailing_no_collect_as(value, extra_bytes, CellInit::ZEROED, initialize)
     }
 
     /// [`Self::try_alloc_trailing_no_collect_or_return`] whose `initialize`
@@ -106,19 +106,14 @@ impl GcHeap {
         extra_bytes: usize,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, T> {
-        self.try_alloc_trailing_no_collect_as(
-            value,
-            extra_bytes,
-            TrailingInit::Unzeroed,
-            initialize,
-        )
+        self.try_alloc_trailing_no_collect_as(value, extra_bytes, CellInit::UNZEROED, initialize)
     }
 
     pub(super) fn try_alloc_trailing_no_collect_as<T: SafeTraceable>(
         &mut self,
         value: T,
         extra_bytes: usize,
-        tail: TrailingInit,
+        tail: CellInit,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, T> {
         if !self.trace_table.registered_as::<T>() {
@@ -187,7 +182,7 @@ impl GcHeap {
         self.alloc_trailing_with_roots_inner(
             value,
             extra_bytes,
-            TrailingInit::Zeroed,
+            CellInit::ZEROED,
             external_visit,
             |_| {},
         )
@@ -222,7 +217,7 @@ impl GcHeap {
         self.alloc_trailing_with_roots_inner(
             value,
             extra_bytes,
-            TrailingInit::Zeroed,
+            CellInit::ZEROED,
             external_visit,
             initialize,
         )
@@ -233,7 +228,7 @@ impl GcHeap {
         &mut self,
         value: T,
         extra_bytes: usize,
-        tail: TrailingInit,
+        tail: CellInit,
         external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {
@@ -268,7 +263,7 @@ impl GcHeap {
         mut value: T,
         aligned: usize,
         extra_bytes: usize,
-        tail: TrailingInit,
+        tail: CellInit,
         external_visit: &mut PendingRoots<'_>,
         initialize: impl FnOnce(&mut T),
     ) -> Result<Gc<T>, OutOfMemory> {

@@ -27,6 +27,22 @@ fn at_site<T: SafeTraceable>(heap: &mut GcHeap, value: T, placement: SitePlaceme
 }
 
 #[test]
+fn forced_old_placements_do_not_count_as_young_site_births() {
+    let mut heap = heap();
+    let site = heap.allocation_sites_mut().register();
+    heap.set_tenure_all(true);
+    for payload in 0..150 {
+        let cell = at_site(
+            &mut heap,
+            OpaqueLeaf { payload },
+            SitePlacement::Young(site),
+        );
+        assert!(!heap.in_young_region(cell.raw()));
+    }
+    assert_eq!(heap.allocation_sites_mut().digest(true), 0);
+}
+
+#[test]
 fn a_scavenge_finds_each_tagged_survivor_once_and_decides_from_survival() {
     let mut heap = heap();
     let scope = HandleScope::new(heap.handle_stack());

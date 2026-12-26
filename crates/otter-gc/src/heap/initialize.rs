@@ -13,7 +13,7 @@
 //! # See also
 //! - [super::machine] admits groups and retires allocation buffers.
 
-use super::{GcHeap, TrailingInit};
+use super::{CellInit, GcHeap};
 use crate::compressed::{Gc, cage_base};
 use crate::header::GcHeader;
 use crate::page::CELL_SIZE;
@@ -62,7 +62,7 @@ impl GcHeap {
         aligned: usize,
         value: T,
         extra_bytes: usize,
-        tail: TrailingInit,
+        tail: CellInit,
         initialize: impl FnOnce(&mut T),
     ) -> Gc<T> {
         let offset = match placement {
@@ -78,6 +78,12 @@ impl GcHeap {
         } else {
             GcHeader::new_young(T::TYPE_TAG, aligned as u32)
         };
+        // Slow paths can change the generation after admission. Only tag
+        // the final young placement, while the header is still owned here.
+        let site = if old { 0 } else { tail.young_site };
+        if site != 0 {
+            header.set_allocation_site(site);
+        }
         let size = header.size_bytes();
         assert!(align_of::<T>() <= CELL_SIZE);
         debug_assert_eq!(size as usize, GcHeap::cell_bytes::<T>(extra_bytes));
@@ -95,6 +101,9 @@ impl GcHeap {
             tail.prepare(payload, size as usize, extra_bytes);
             initialize(&mut *payload);
             crate::cell_map::debug_check_map_word(payload);
+            if site != 0 {
+                self.allocation_sites.record_created(site);
+            }
             std::mem::forget(guard);
         }
         let marking = self.marking.is_marking();
@@ -128,9 +137,7 @@ impl GcHeap {
         // Old parents must remember young edges. A caller-filled young tail
         // also needs insertion barriers during marking. Fast nursery bumps
         // already have their own admission and publication rules.
-        if old
-            || (placement != Placement::NurseryBuffer && marking && tail == TrailingInit::Unzeroed)
-        {
+        if old || (placement != Placement::NurseryBuffer && marking && !tail.zero_tail) {
             // SAFETY: trace the installed body, including its initialized tail,
             // before its handle escapes. Edges belong to this heap.
             unsafe {
@@ -193,7 +200,7 @@ impl GcHeap {
         aligned: usize,
         value: T,
         extra_bytes: usize,
-        tail: TrailingInit,
+        tail: CellInit,
         initialize: impl FnOnce(&mut T),
     ) -> Gc<T> {
         assert!(aligned <= self.lab.remaining());
@@ -246,12 +253,7 @@ impl<'heap> CellCarve<'heap> {
             self.heap.trace_table.registered_as::<T>(),
             "unregistered group type"
         );
-        self.heap.initialize_young(
-            aligned,
-            value,
-            extra_bytes,
-            TrailingInit::Zeroed,
-            initialize,
-        )
+        self.heap
+            .initialize_young(aligned, value, extra_bytes, CellInit::ZEROED, initialize)
     }
 }

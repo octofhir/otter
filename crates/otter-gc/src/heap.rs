@@ -178,17 +178,23 @@ pub fn empty() -> EmptyRoots {
     EmptyRoots
 }
 
-/// How a fresh cell's trailing storage starts.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TrailingInit {
-    /// Zeroed before the initializer runs.
-    Zeroed,
-    /// Readable bytes are initialized by the caller. The allocator clears only
-    /// the alignment padding after the trailing storage.
-    Unzeroed,
+/// Initialization policy carried through retries to the final placement.
+#[derive(Clone, Copy)]
+struct CellInit {
+    zero_tail: bool,
+    young_site: u16,
 }
 
-impl TrailingInit {
+impl CellInit {
+    const ZEROED: Self = Self {
+        zero_tail: true,
+        young_site: 0,
+    };
+    const UNZEROED: Self = Self {
+        zero_tail: false,
+        young_site: 0,
+    };
+
     /// Zero the trailing storage and padding, or only the padding.
     ///
     /// # Safety
@@ -201,9 +207,10 @@ impl TrailingInit {
         }
         let start = std::mem::size_of::<T>();
         let end = aligned - std::mem::size_of::<GcHeader>();
-        let first_zero = match self {
-            Self::Zeroed => start,
-            Self::Unzeroed => start + extra_bytes,
+        let first_zero = if self.zero_tail {
+            start
+        } else {
+            start + extra_bytes
         };
         // SAFETY: the resulting range is inside the cell's trailing storage.
         unsafe { std::ptr::write_bytes(payload.cast::<u8>().add(first_zero), 0, end - first_zero) };

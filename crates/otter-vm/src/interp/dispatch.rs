@@ -370,6 +370,7 @@ impl Interpreter {
                         budget_work.units = 0;
                     }
                 }
+                // Only fixed, at most three-word operations commit in this loop.
                 let word = |index: usize| instruction.inline_word(index);
                 let registers = run.activation.frame().registers.cells();
                 let read = |register: u32| registers[register as usize].get();

@@ -14,7 +14,8 @@
 //! module's size: instruction operand words are LEB128 varints, and a span
 //! table is its delta-encoded bytes, copied verbatim (see
 //! [`crate::span_table`]). A function compiled from its module's own URL does
-//! not repeat it.
+//! not repeat it. Static images lend source text and encoded source maps
+//! directly to the decoded module. Runtime inputs always produce owned data.
 //!
 //! # Contents
 //! - [`encode_module`] — a module as flat bytes.
@@ -128,7 +129,11 @@ fn encode_module_into(
     out.seq(&module.module_inits, Writer::module_init);
     match &module.function_source {
         Some(_) if detach_source => out.u8(DETACHED_FUNCTION_SOURCE),
-        source => out.optional_string(source.as_ref()),
+        Some(text) => {
+            out.u8(1);
+            out.string(text);
+        }
+        None => out.u8(0),
     }
     out.seq(&module.lazy_environments, Writer::lazy_environment);
     out.finish()
@@ -197,7 +202,8 @@ impl std::error::Error for ModuleDecodeError {
 pub fn decode_build_artifact(
     bytes: &'static [u8],
 ) -> Result<VerifiedBytecodeModule, ModuleDecodeError> {
-    let module = decode_unverified_module(bytes).ok_or(ModuleDecodeError::MalformedEncoding)?;
+    let module = decode_module_parts(Reader::embedded(bytes), None)
+        .ok_or(ModuleDecodeError::MalformedEncoding)?;
     VerifiedBytecodeModule::from_build_artifact(module).map_err(ModuleDecodeError::Verify)
 }
 
@@ -210,7 +216,8 @@ pub fn decode_startup_image_module(
     bytes: &'static [u8],
     function_base: u32,
 ) -> Result<VerifiedBytecodeModule, ModuleDecodeError> {
-    let module = decode_unverified_module(bytes).ok_or(ModuleDecodeError::MalformedEncoding)?;
+    let module = decode_module_parts(Reader::embedded(bytes), None)
+        .ok_or(ModuleDecodeError::MalformedEncoding)?;
     VerifiedBytecodeModule::from_build_artifact_at_base(module, function_base)
         .map_err(ModuleDecodeError::Verify)
 }
@@ -235,8 +242,8 @@ pub fn decode_module_with_source(
     bytes: &[u8],
     source: &str,
 ) -> Result<VerifiedBytecodeModule, ModuleDecodeError> {
-    let module =
-        decode_module_parts(bytes, Some(source)).ok_or(ModuleDecodeError::MalformedEncoding)?;
+    let module = decode_module_parts(Reader::new(bytes), Some(source))
+        .ok_or(ModuleDecodeError::MalformedEncoding)?;
     VerifiedBytecodeModule::new(module).map_err(ModuleDecodeError::Verify)
 }
 
@@ -251,15 +258,17 @@ pub fn decode_module_for_link(
     bytes: &[u8],
     source: Option<&str>,
 ) -> Result<BytecodeModule, ModuleDecodeError> {
-    decode_module_parts(bytes, source).ok_or(ModuleDecodeError::MalformedEncoding)
+    decode_module_parts(Reader::new(bytes), source).ok_or(ModuleDecodeError::MalformedEncoding)
 }
 
 fn decode_unverified_module(bytes: &[u8]) -> Option<BytecodeModule> {
-    decode_module_parts(bytes, None)
+    decode_module_parts(Reader::new(bytes), None)
 }
 
-fn decode_module_parts(bytes: &[u8], detached_source: Option<&str>) -> Option<BytecodeModule> {
-    let mut input = Reader::new(bytes);
+fn decode_module_parts(
+    mut input: Reader<'_>,
+    detached_source: Option<&str>,
+) -> Option<BytecodeModule> {
     if input.bytes(MAGIC.len())? != MAGIC {
         return None;
     }
@@ -272,10 +281,17 @@ fn decode_module_parts(bytes: &[u8], detached_source: Option<&str>) -> Option<By
     let module_inits = input.seq(Reader::module_init)?;
     let function_source = match input.u8()? {
         0 => None,
-        1 => Some(input.string()?),
+        1 => Some(if let Some(image) = input.image {
+            let len = input.u32()? as usize;
+            let start = input.at;
+            input.bytes(len)?;
+            std::borrow::Cow::Borrowed(std::str::from_utf8(&image[start..input.at]).ok()?)
+        } else {
+            std::borrow::Cow::Owned(input.string()?)
+        }),
         // The caller supplies a detached source; its copy is bounded by
         // that source, not by the encoded bytes the budget guards.
-        DETACHED_FUNCTION_SOURCE => Some(detached_source?.to_owned()),
+        DETACHED_FUNCTION_SOURCE => Some(std::borrow::Cow::Owned(detached_source?.to_owned())),
         _ => return None,
     };
     let lazy_environments = input.seq(Reader::lazy_environment)?;
@@ -813,12 +829,21 @@ fn lazy_method_kind_from_tag(tag: u8) -> Option<LazyMethodKind> {
 }
 
 struct Reader<'a> {
+    // Only embedded() can retain the input beyond the decode call.
+    image: Option<&'static [u8]>,
     input: &'a [u8],
     at: usize,
     allocation_budget: usize,
 }
 
 impl<'a> Reader<'a> {
+    fn embedded(input: &'static [u8]) -> Self {
+        Self {
+            image: Some(input),
+            ..Self::new(input)
+        }
+    }
+
     fn new(input: &'a [u8]) -> Self {
         let allocation_budget = input
             .len()
@@ -828,6 +853,7 @@ impl<'a> Reader<'a> {
             .min(DECODE_ALLOCATION_HARD_LIMIT_BYTES);
         Self {
             input,
+            image: None,
             at: 0,
             allocation_budget,
         }
@@ -1076,9 +1102,13 @@ impl<'a> Reader<'a> {
         if (count as usize).checked_mul(2)? > len {
             return None;
         }
+        if let Some(image) = self.image {
+            let start = self.at;
+            self.bytes(len)?;
+            return Some(SpanTable::from_image(count, &image[start..self.at]));
+        }
         self.charge_allocation(len)?;
-        let bytes = self.bytes(len)?;
-        Some(SpanTable::from_parts(count, bytes.into()))
+        Some(SpanTable::from_parts(count, self.bytes(len)?.into()))
     }
 
     fn class_hint_site(&mut self) -> Option<ClassHintSite> {
@@ -1558,7 +1588,7 @@ mod tests {
                     class_function_id: 0,
                 }],
             }],
-            function_source: Some("function main() {}".to_string()),
+            function_source: Some("function main() {}".into()),
             constants: vec![
                 Constant::String {
                     utf16: vec![0xD83D, 0xDE00].into(),
@@ -1651,11 +1681,35 @@ mod tests {
     }
 
     #[test]
+    fn embedded_source_and_positions_borrow_only_static_images() {
+        let bytes: &'static [u8] = Box::leak(encode_module(&sample_module()).into_boxed_slice());
+        let owned = decode_module(bytes).unwrap();
+        let image = decode_build_artifact(bytes).unwrap();
+        let snapshot = decode_startup_image_module(bytes, 0).unwrap();
+        let module = owned.module();
+        assert!(matches!(
+            module.function_source,
+            Some(std::borrow::Cow::Owned(_))
+        ));
+        for decoded in [image, snapshot] {
+            let embedded = decoded.module();
+            let source = embedded.function_source.as_deref().unwrap();
+            assert!(bytes.as_ptr_range().contains(&source.as_ptr()));
+            let spans = &embedded.functions[0].spans;
+            assert!(bytes.as_ptr_range().contains(&spans.as_bytes().as_ptr()));
+            assert_eq!(spans, &module.functions[0].spans);
+            assert_eq!(spans.retained_bytes(), 0);
+            assert_eq!(encode_module(embedded), bytes);
+            assert!(embedded.retained_bytes() < module.retained_bytes());
+        }
+    }
+
+    #[test]
     fn a_small_module_decodes_with_a_large_detached_source() {
         // A lazily compiled bundle encodes far fewer bytes than its source.
         let mut module = sample_module();
         let source = "x".repeat(4 * 1024 * 1024);
-        module.function_source = Some(source.clone());
+        module.function_source = Some(source.clone().into());
         let bytes = encode_module_bounded_detached(&module, usize::MAX).expect("encodes");
         assert!(bytes.len() < source.len() / 16);
         let restored = decode_module_with_source(&bytes, &source).expect("decodes");

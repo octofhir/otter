@@ -201,7 +201,7 @@ fn seed_rich() -> BytecodeModule {
                 ..Default::default()
             },
         ],
-        function_source: Some("function main() {}".to_string()),
+        function_source: Some("function main() {}".into()),
         constants: vec![
             Constant::String {
                 utf16: vec![0xD83D, 0xDE00].into(),

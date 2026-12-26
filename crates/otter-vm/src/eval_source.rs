@@ -69,14 +69,14 @@ pub(crate) fn decode_module(module: &mut BytecodeModule) {
 /// the restored surrogate. An escaped half becomes U+FFFD, which is what
 /// `Function.prototype.toString` reported before the escape existed; a doubled
 /// marker still collapses to the single character the author wrote.
-fn decode_source_text(text: &mut String) {
+fn decode_source_text(text: &mut std::borrow::Cow<'_, str>) {
     if !text.contains('\u{E000}') {
         return;
     }
     let mut units: Vec<u16> = text.encode_utf16().collect();
     let len = decode_units(&mut units);
     units.truncate(len);
-    *text = String::from_utf16_lossy(&units);
+    *text = String::from_utf16_lossy(&units).into();
 }
 
 #[cfg(test)]

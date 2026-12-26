@@ -13,7 +13,7 @@
 //!
 //! # Invariants
 //! - Operand kinds come only from the opcode schema.
-//! - Up to four words are instruction-local; longer forms use one function-wide
+//! - Up to three words are instruction-local; longer forms use one function-wide
 //!   dense overflow table. Only the first word stores its offset in that case.
 //! - Frozen bodies use one canonical storage form: inline padding is zero and
 //!   overflow ranges are dense, ordered, and wholly in bounds.
@@ -68,7 +68,7 @@ pub const fn work_units(op: Op) -> u8 {
 }
 
 /// Operand words stored directly in the common instruction record.
-pub const INLINE_OPERAND_WORDS: usize = 4;
+pub const INLINE_OPERAND_WORDS: usize = 3;
 
 /// One compact logical instruction in authoritative compiler wordcode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,7 +81,7 @@ pub struct Instruction {
     words: [u32; INLINE_OPERAND_WORDS],
 }
 
-const _: [(); 20] = [(); std::mem::size_of::<Instruction>()];
+const _: [(); 16] = [(); std::mem::size_of::<Instruction>()];
 const _: [(); 4] = [(); std::mem::align_of::<Instruction>()];
 
 impl Instruction {
@@ -131,7 +131,7 @@ impl Instruction {
         self.work_units
     }
 
-    /// A word of an instruction whose verified shape has at most four words.
+    /// Direct access for verified opcodes with at most three operands.
     #[inline]
     #[must_use]
     pub const fn inline_word(&self, index: usize) -> u32 {
@@ -404,7 +404,20 @@ impl FunctionCodeBuilder {
     /// instruction emitted so far: each of those moves one PC later, and a
     /// relative jump between two of them keeps its offset.
     pub fn insert_first(&mut self, op: Op, operands: &[Operand]) {
-        let instruction = self.instruction(op, operands);
+        let mut instruction = self.instruction(op, operands);
+        if !instruction.operands_are_inline() {
+            // The builder appended this range last. Keep physical overflow
+            // ranges in PC order, including when earlier records already spill.
+            self.overflow_operand_words.rotate_right(operands.len());
+            instruction.words[0] = 0;
+            for previous in &mut self.instructions {
+                if !previous.operands_are_inline() {
+                    previous.words[0] = previous.words[0]
+                        .checked_add(operands.len() as u32)
+                        .expect("function operand overflow table exceeds u32");
+                }
+            }
+        }
         self.instructions.insert(0, instruction);
     }
 
@@ -620,6 +633,22 @@ mod tests {
                 Operand::Register(7),
             ]
         );
+    }
+
+    #[test]
+    fn prepended_four_word_call_keeps_overflow_in_pc_order() {
+        use Operand::{ConstIndex, Register};
+        let mut builder = FunctionCodeBuilder::new();
+        let call = [Register(0), Register(1), ConstIndex(1), Register(2)];
+        builder.push(Op::Call, &call);
+        builder.push(Op::ReturnUndefined, &[]);
+        builder.insert_first(Op::Call, &call);
+        assert!(builder.set_operand(0, 3, Register(u16::MAX)));
+        let code = builder.finish();
+        crate::encoding::verify_wordcode_function(&code).unwrap();
+        assert_eq!(code.operand(&code[0], 3), Some(Register(u16::MAX)));
+        assert_eq!(code.operand(&code[1], 3), Some(Register(2)));
+        assert_eq!(code.operand_words(&code[1]), &[0, 1, 1, 2]);
     }
 
     #[test]

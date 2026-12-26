@@ -1384,7 +1384,7 @@ mod tests {
     #[test]
     fn wordcode_verifier_rejects_each_noncanonical_storage_form() {
         let padded_overflow = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0, 1, 0, 0]),
+            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0, 1, 0]),
             vec![0; 5],
         );
         assert!(matches!(
@@ -1399,7 +1399,7 @@ mod tests {
         ));
 
         let out_of_bounds = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0; 4]),
+            WordInstruction::from_raw_parts(Op::MakeClass, 5, [0; INLINE_OPERAND_WORDS]),
             vec![0; 4],
         );
         assert!(matches!(
@@ -1415,7 +1415,7 @@ mod tests {
         ));
 
         let noncanonical_offset = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::MakeClass, 5, [1, 0, 0, 0]),
+            WordInstruction::from_raw_parts(Op::MakeClass, 5, [1, 0, 0]),
             vec![0; 6],
         );
         assert!(matches!(
@@ -1430,7 +1430,7 @@ mod tests {
         ));
 
         let nonzero_padding = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [1, 0, 0, 0]),
+            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [1, 0, 0]),
             Vec::new(),
         );
         assert!(matches!(
@@ -1445,7 +1445,7 @@ mod tests {
         ));
 
         let invalid_register_word = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::LoadUndefined, 1, [u32::MAX, 0, 0, 0]),
+            WordInstruction::from_raw_parts(Op::LoadUndefined, 1, [u32::MAX, 0, 0]),
             Vec::new(),
         );
         assert!(matches!(
@@ -1461,7 +1461,7 @@ mod tests {
         ));
 
         let trailing_overflow = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [0; 4]),
+            WordInstruction::from_raw_parts(Op::ReturnUndefined, 0, [0; INLINE_OPERAND_WORDS]),
             vec![0],
         );
         assert!(matches!(
@@ -1477,15 +1477,15 @@ mod tests {
     fn wordcode_verifier_rejects_hostile_raw_fields_without_panicking() {
         let hostile_bodies = [
             raw_wordcode(
-                WordInstruction::from_raw_parts(Op::MakeClass, u8::MAX, [u32::MAX, 0, 0, 0]),
+                WordInstruction::from_raw_parts(Op::MakeClass, u8::MAX, [u32::MAX, 0, 0]),
                 Vec::new(),
             ),
             raw_wordcode(
-                WordInstruction::from_raw_parts(Op::LoadUndefined, 1, [u32::MAX, 0, 0, 0]),
+                WordInstruction::from_raw_parts(Op::LoadUndefined, 1, [u32::MAX, 0, 0]),
                 Vec::new(),
             ),
             raw_wordcode(
-                WordInstruction::from_raw_parts(Op::ReturnUndefined, 4, [0; 4]),
+                WordInstruction::from_raw_parts(Op::ReturnUndefined, 4, [0; INLINE_OPERAND_WORDS]),
                 Vec::new(),
             ),
         ];
@@ -1502,7 +1502,7 @@ mod tests {
     #[test]
     fn wordcode_measurement_rejects_malformed_storage_without_operand_view() {
         let code = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::MakeClass, 5, [u32::MAX - 1, 0, 0, 0]),
+            WordInstruction::from_raw_parts(Op::MakeClass, 5, [u32::MAX - 1, 0, 0]),
             Vec::new(),
         );
 

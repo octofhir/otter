@@ -2574,9 +2574,9 @@ pub struct BytecodeModule {
     /// One shared source snapshot each function's
     /// [`Function::source_text_range`] slices for [[SourceText]].
     /// `None` when the linked chunk owns the exact source or when the
-    /// module has no source.
+    /// module has no source. Embedded modules borrow their immutable image.
     #[serde(default)]
-    pub function_source: Option<String>,
+    pub function_source: Option<std::borrow::Cow<'static, str>>,
     /// Module-wide constant pool.
     #[serde(default)]
     pub constants: Vec<Constant>,
@@ -2720,7 +2720,7 @@ impl BytecodeModule {
                 total = total.saturating_sub(function.code.retained_bytes());
             }
         }
-        if let Some(source) = &self.function_source {
+        if let Some(std::borrow::Cow::Owned(source)) = &self.function_source {
             total = total.saturating_add(source.capacity() as u64);
         }
         total = total.saturating_add(

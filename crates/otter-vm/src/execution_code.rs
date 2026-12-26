@@ -218,7 +218,7 @@ impl<'a> CodeBlockInstruction<'a> {
     }
     #[inline]
     pub(crate) fn reg(self, index: usize) -> u16 {
-        self.source.inline_word(index) as u16
+        self.words()[index] as u16
     }
     #[inline]
     pub(crate) fn reg3(self) -> (u16, u16, u16) {
@@ -226,13 +226,14 @@ impl<'a> CodeBlockInstruction<'a> {
     }
     #[inline]
     pub(crate) fn const_word(self, index: usize) -> u32 {
-        self.source.inline_word(index)
+        self.words()[index]
     }
     #[inline]
     pub(crate) fn imm(self, index: usize) -> i32 {
-        self.source.inline_word(index) as i32
+        self.words()[index] as i32
     }
-    pub(super) fn words(self) -> &'a [u32] {
+    #[inline]
+    pub(crate) fn words(self) -> &'a [u32] {
         self.code.body.operand_words(self.source)
     }
 }

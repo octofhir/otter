@@ -49,10 +49,34 @@ fn checkpoint_offset(checkpoint: &Checkpoint) -> Option<usize> {
     .ok()
 }
 
+/// Image-backed tables need no per-function buffer or reference count.
+#[derive(Clone)]
+enum SpanBytes {
+    Image(&'static [u8]),
+    Shared(Arc<[u8]>),
+}
+
+impl Default for SpanBytes {
+    fn default() -> Self {
+        Self::Image(&[])
+    }
+}
+
+impl std::ops::Deref for SpanBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Image(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+}
+
 /// One function's `(pc, span)` entries, delta-encoded.
 #[derive(Default)]
 pub struct SpanTable {
-    bytes: Arc<[u8]>,
+    bytes: SpanBytes,
     count: u32,
     /// Zero until the ordered PC range and source ranges are proved. A
     /// nonzero value is the minimum function length containing them.
@@ -62,7 +86,7 @@ pub struct SpanTable {
 impl Clone for SpanTable {
     fn clone(&self) -> Self {
         Self {
-            bytes: Arc::clone(&self.bytes),
+            bytes: self.bytes.clone(),
             count: self.count,
             verified_window: AtomicU32::new(self.verified_window.load(Ordering::Relaxed)),
         }
@@ -71,7 +95,7 @@ impl Clone for SpanTable {
 
 impl PartialEq for SpanTable {
     fn eq(&self, other: &Self) -> bool {
-        self.count == other.count && self.bytes == other.bytes
+        self.count == other.count && self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -120,7 +144,7 @@ impl SpanTable {
         bytes.extend_from_slice(&checkpoints);
         Self {
             count: u32::try_from(count).expect("span count fits u32"),
-            bytes: bytes.into(),
+            bytes: SpanBytes::Shared(bytes.into()),
             verified_window: AtomicU32::new(if ordered {
                 pc.checked_add(1).unwrap_or(0)
             } else {
@@ -132,6 +156,14 @@ impl SpanTable {
     /// A table from its stored parts, unchecked; see [`Self::well_formed`].
     #[must_use]
     pub fn from_parts(count: u32, bytes: Arc<[u8]>) -> Self {
+        Self::unchecked(count, SpanBytes::Shared(bytes))
+    }
+
+    pub(crate) fn from_image(count: u32, bytes: &'static [u8]) -> Self {
+        Self::unchecked(count, SpanBytes::Image(bytes))
+    }
+
+    fn unchecked(count: u32, bytes: SpanBytes) -> Self {
         Self {
             bytes,
             count,
@@ -261,7 +293,10 @@ impl SpanTable {
     /// Heap bytes this table retains.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
-        self.bytes.len() as u64
+        match &self.bytes {
+            SpanBytes::Image(_) => 0,
+            SpanBytes::Shared(bytes) => bytes.len() as u64,
+        }
     }
 }
 

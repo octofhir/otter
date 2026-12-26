@@ -673,7 +673,7 @@ fn attach_source_text(module: &mut BytecodeModule, source: &str, linked_source: 
         }
     }
     if any_range && !linked_source {
-        module.function_source = Some(source.to_string());
+        module.function_source = Some(source.to_owned().into());
     }
 }
 

@@ -23,7 +23,7 @@
 //!   repeating schema or function-table lookup.
 //! - Executable construction consumes the retained wire length and register
 //!   window; it never re-runs hostile-input validation.
-//! - Up to four operand words live in the canonical instruction. Longer forms
+//! - Up to three operand words live in the canonical instruction. Longer forms
 //!   use the same shared body's overflow table; CodeBlock owns no second stream.
 //! - Branch-class `Imm32` operands hold instruction-index deltas relative to
 //!   the next instruction.
@@ -1067,7 +1067,7 @@ impl CodeBlock {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn operands_are_inline(&self, instr: CodeBlockInstruction<'_>) -> bool {
-        instr.operand_count() <= 4
+        instr.operands_are_inline()
     }
 
     /// Borrowed schema-decoded operand view with no materialisation.
@@ -1772,7 +1772,7 @@ mod tests {
 
         assert_eq!(function.op(instr), Op::Add);
         assert!(function.operands_are_inline(instr));
-        assert_eq!(std::mem::size_of::<otter_bytecode::WordInstruction>(), 20);
+        assert_eq!(std::mem::size_of::<otter_bytecode::WordInstruction>(), 16);
         assert!(
             function
                 .code

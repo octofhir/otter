@@ -11,7 +11,6 @@
 //! - Dense virtual-object graph materialization for optimizing deopt.
 //! - Array push helper used by spread/rest lowering.
 //! - Iterator state allocation for native and interpreter callers.
-//! - WeakRef and FinalizationRegistry allocation.
 //!
 //! # Invariants
 //! - Inputs are decoded from executable operands.
@@ -789,55 +788,6 @@ impl Interpreter {
             crate::array::push(array, &mut vm.gc_heap, value)
         })?;
         let frame = &mut stack[top_idx];
-        frame.advance_pc()?;
-        Ok(())
-    }
-
-    pub(crate) fn run_new_weak_ref_regs(
-        &mut self,
-        stack: &mut ActivationStack,
-        top_idx: usize,
-        dst: u16,
-        target_reg: u16,
-    ) -> Result<(), VmError> {
-        let frame = &stack[top_idx];
-        let target = read_register(frame, target_reg)?;
-        let weak_ref = self.with_allocation_roots(stack, |vm| {
-            vm.with_handle_scope(|vm, scope| {
-                let target = vm.scoped_value(scope, target);
-                crate::weak_refs::alloc_weak_ref(vm, target, None)
-            })
-        })?;
-        let frame = &mut stack[top_idx];
-        write_register(frame, dst, Value::weak_ref(weak_ref))?;
-        frame.advance_pc()?;
-        Ok(())
-    }
-
-    pub(crate) fn run_new_finalization_registry_regs(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        top_idx: usize,
-        dst: u16,
-        callback_reg: u16,
-    ) -> Result<(), VmError> {
-        let frame = &stack[top_idx];
-        let callback = read_register(frame, callback_reg)?;
-        let registry = self.with_allocation_roots(stack, |vm| {
-            let realm_id = vm.reaction_realm(Some(callback), vm.active_realm_id)?;
-            let async_context = vm.async_context();
-            crate::weak_refs::alloc_finalization_registry(
-                &mut vm.gc_heap,
-                callback,
-                Some(context.clone()),
-                realm_id,
-                async_context,
-                None,
-            )
-        })?;
-        let frame = &mut stack[top_idx];
-        write_register(frame, dst, Value::finalization_registry(registry))?;
         frame.advance_pc()?;
         Ok(())
     }

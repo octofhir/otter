@@ -864,8 +864,6 @@ impl BaselinePlan {
                 | Op::ForInKeys
                 | Op::StarReexport
                 | Op::ImportMetaResolve
-                | Op::NewWeakRef
-                | Op::NewFinalizationRegistry
                 | Op::PromiseFulfilledOf => LoweredOperands::Unary(UnaryOperands {
                     dst: reg(operands, 0)?,
                     src: reg(operands, 1)?,
@@ -1111,7 +1109,7 @@ impl BaselinePlan {
                     object: reg(operands, 1)?,
                     name: const_index(operands, 2)?,
                 }),
-                Op::SetSuperProperty | Op::NewError | Op::NewCollection => {
+                Op::SetSuperProperty | Op::NewError => {
                     LoweredOperands::GlobalStore(GlobalStoreOperands {
                         value: reg(operands, 0)?,
                         name: const_index(operands, 1)?,

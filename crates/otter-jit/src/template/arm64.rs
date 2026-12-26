@@ -1986,12 +1986,7 @@ pub(crate) fn emit_operation<'a>(
                 fatal,
             );
         }
-        TemplateOp::ConstructOp {
-            opcode,
-            arg0,
-            arg1,
-            arg2,
-        } => {
+        TemplateOp::ConstructOp { opcode, arg0, arg1 } => {
             construct::emit_construct_op(
                 ops,
                 relocations,
@@ -1999,7 +1994,6 @@ pub(crate) fn emit_operation<'a>(
                 opcode,
                 arg0,
                 arg1,
-                arg2,
                 bail,
                 threw,
                 fatal,

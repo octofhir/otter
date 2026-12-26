@@ -1,16 +1,15 @@
 //! Production template-tier collection-allocation coverage.
 //!
 //! # Contents
-//! - `new Map`/`new Set` (NewCollection), `new WeakRef`, and
+//! - `new Map`/`new Set`, `new WeakRef`, and
 //!   `new FinalizationRegistry` from loop OSR.
 //!
 //! # Invariants
-//! - The allocation opcodes complete in machine code through the shared
-//!   reentrant construction transition; every result matches the interpreter
-//!   oracle.
+//! - Ordinary constructor calls preserve seeded entries and weak targets
+//!   across tier transitions and moving collection.
 //!
 //! # See also
-//! - `otter_vm::Interpreter::jit_runtime_construct_op`
+//! - `collection_allocation_matches_oracle`
 
 use otter_runtime::{JitSelection, Runtime, SourceInput};
 
@@ -55,6 +54,7 @@ fn run(selection: JitSelection) -> (String, u64) {
 fn collection_allocation_matches_oracle() {
     let (oracle, _) = run(JitSelection::InterpreterOnly);
     let (compiled, osr_attempts) = run(JitSelection::Template);
+    assert_eq!(oracle, "32760");
     assert_eq!(compiled, oracle);
     assert!(osr_attempts > 0, "fixture must enter at a loop OSR header");
 }

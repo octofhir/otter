@@ -76,10 +76,9 @@ unsafe extern "C" fn promote(ctx: *mut JitCtx) -> NativeResultPair {
     NativeResultPair::success(Value::UNDEFINED)
 }
 
-extern "C" fn body(ctx: *mut JitCtx, _opcode: u64, dst: u64, _arg1: u64, _arg2: u64) -> u64 {
+extern "C" fn body(ctx: *mut JitCtx, _opcode: u64, dst: u64, _arg1: u64) -> u64 {
     // This typed construction-op test entry observes the published frame and
-    // supplies an immediate in its destination. It allocates no weak ref; the
-    // runtime weak-ref regressions exercise that operation's JS semantics.
+    // supplies an immediate in its destination without allocating a promise.
     unsafe {
         let observation = &mut *observation(ctx);
         let frame = &mut *(*ctx).native_frame;
@@ -127,7 +126,7 @@ fn snapshot() -> JitCompileSnapshot {
         REGISTER_COUNT,
         vec![
             JitTestInstruction::new(
-                Op::NewWeakRef,
+                Op::PromiseFulfilledOf,
                 0,
                 0,
                 vec![Operand::Register(3), Operand::Register(0)],

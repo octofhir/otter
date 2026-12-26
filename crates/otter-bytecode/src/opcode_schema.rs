@@ -1336,9 +1336,6 @@ opcode_schema! {
     Op::ImportNamespaceDynamic,
     Op::ImportNamespace,
     Op::PromiseFulfilledOf,
-    Op::NewCollection,
-    Op::NewWeakRef,
-    Op::NewFinalizationRegistry,
     Op::SymbolLoad,
     Op::TypeOf,
     Op::DeleteElement,
@@ -1747,10 +1744,7 @@ const fn operand_shape(op: Op) -> OperandShape {
         | Op::EvaluateModule => OperandShape::Fixed(WRITE_CONST),
         Op::MakeClosure => OperandShape::Fixed(MAKE_CLOSURE),
         Op::GeneratorStart => OperandShape::Fixed(EMPTY),
-        Op::ImportMetaResolve
-        | Op::PromiseFulfilledOf
-        | Op::NewWeakRef
-        | Op::NewFinalizationRegistry => OperandShape::Fixed(WRITE_READ),
+        Op::ImportMetaResolve | Op::PromiseFulfilledOf => OperandShape::Fixed(WRITE_READ),
         Op::CallSpread => OperandShape::Fixed(WRITE_READ_READ_READ),
         Op::NewSpread | Op::SuperConstructSpread | Op::ImportNamespaceDynamic => {
             OperandShape::Fixed(WRITE_READ_READ)
@@ -1762,7 +1756,7 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::Increment | Op::TestTypeOf => OperandShape::Fixed(WRITE_READ_IMM),
         Op::Eval => OperandShape::Fixed(EVAL),
         Op::DefineGlobalVar => OperandShape::Fixed(CONST_READ),
-        Op::NewCollection | Op::NewError => OperandShape::Fixed(&[W, CONST, R]),
+        Op::NewError => OperandShape::Fixed(&[W, CONST, R]),
         Op::ToPrimitive => OperandShape::Fixed(WRITE_READ_CONST),
         Op::DefineOwnProperty | Op::PrivateSet | Op::DefineDataProperty => {
             OperandShape::Fixed(&[R, R, R])

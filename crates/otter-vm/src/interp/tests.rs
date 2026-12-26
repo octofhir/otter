@@ -4127,76 +4127,6 @@ fn iterator_result_record_uses_runtime_rooted_young_allocation() {
 }
 
 #[test]
-fn new_collection_map_uses_root_aware_allocation_with_frame_roots() {
-    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let pair = crate::array::from_elements_old_for_fixture(
-        interp.gc_heap_mut(),
-        [
-            Value::number(NumberValue::from_i32(1)),
-            Value::number(NumberValue::from_i32(10)),
-        ],
-    )
-    .unwrap();
-    let seed =
-        crate::array::from_elements_old_for_fixture(interp.gc_heap_mut(), [Value::array(pair)])
-            .unwrap();
-    let module = BytecodeModule {
-        module: "test.ts".to_string(),
-        template_sites: Vec::new(),
-        source_kind: BcSourceKind::TypeScript,
-        functions: vec![test_function(0, "<main>", 0, 3, Vec::new())],
-        constants: vec![Constant::String {
-            utf16: "Map".encode_utf16().collect(),
-        }],
-        module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
-        lazy_environments: Vec::new(),
-        function_source: None,
-    };
-    let context = interp
-        .link_module(
-            module.clone(),
-            crate::source_registry::SourceRegistry::default(),
-        )
-        .expect("valid bytecode fixture");
-    let mut stack: crate::test_support::FrameChainFixture =
-        crate::test_support::FrameChainFixture::new();
-    let mut frame = interp
-        .test_frame_for_function(&module.functions[0])
-        .unwrap();
-    frame.registers.set(1, Value::array(seed)).unwrap();
-    stack.push(frame);
-
-    let before_alloc = interp.gc_heap_mut().stats().new_allocated_bytes;
-    let before_reserved = interp.gc_heap_mut().stats().old_allocated_bytes;
-    interp
-        .run_new_collection_regs(&context, &mut stack, 0, 0, 0, 1)
-        .unwrap();
-    let after_alloc = interp.gc_heap_mut().stats().new_allocated_bytes;
-    let after_reserved = interp.gc_heap_mut().stats().old_allocated_bytes;
-
-    assert!(
-        after_alloc > before_alloc,
-        "NewCollection Map should allocate the map body in young space"
-    );
-    assert!(
-        after_reserved > before_reserved,
-        "NewCollection Map should grow backing storage through the root-aware path"
-    );
-    let Some(map) = (stack[0].registers.get(0).unwrap()).as_map() else {
-        panic!("NewCollection Map should write a Map");
-    };
-    assert_eq!(
-        crate::collections::map_get(
-            map,
-            interp.gc_heap(),
-            &Value::number(NumberValue::from_i32(1))
-        ),
-        Some(Value::number(NumberValue::from_i32(10)))
-    );
-}
-
-#[test]
 fn bytecode_new_error_uses_young_allocation_with_frame_roots() {
     let mut module = module_with(
         vec![
@@ -4328,82 +4258,67 @@ fn host_rooted_object_and_array_helpers_use_young_allocation() {
 }
 
 #[test]
-fn bytecode_new_weak_ref_uses_young_allocation_with_frame_roots() {
-    let module = module_with(
-        vec![
-            Instruction {
-                pc: 0,
-                op: Op::NewObject,
-                operands: vec![Operand::Register(1)],
+fn builtin_constructors_use_the_ordinary_new_window() {
+    use Operand::{ConstIndex as K, Register as R};
+    for name in ["WeakRef", "FinalizationRegistry", "Map"] {
+        let (op, operands) = match name {
+            "WeakRef" => (Op::NewObject, vec![R(1)]),
+            "FinalizationRegistry" => (Op::MakeFunction, vec![R(1), K(1)]),
+            _ => (Op::LoadUndefined, vec![R(1)]),
+        };
+        let mut module = module_with(
+            vec![
+                Instruction {
+                    pc: 0,
+                    op: Op::LoadGlobalOrThrow,
+                    operands: vec![R(2), K(0)],
+                },
+                Instruction {
+                    pc: 1,
+                    op,
+                    operands,
+                },
+                Instruction {
+                    pc: 2,
+                    op: Op::New,
+                    operands: vec![R(0), R(2), K(1), R(1)],
+                },
+                Instruction {
+                    pc: 3,
+                    op: Op::Return,
+                    operands: vec![R(0)],
+                },
+            ],
+            3,
+        );
+        module.constants.push(Constant::String {
+            utf16: name.encode_utf16().collect(),
+        });
+        if op == Op::MakeFunction {
+            module
+                .functions
+                .push(test_function(1, "cleanup", 1, 1, vec![]));
+            module.constants.push(Constant::FunctionId { index: 1 });
+        }
+        let mut interp = Interpreter::new().unwrap();
+        let context = interp
+            .link_module(module, crate::source_registry::SourceRegistry::default())
+            .unwrap();
+        let before = interp.gc_heap_mut().stats().new_allocated_bytes;
+        let result = interp.run(&context).unwrap();
+        assert!(
+            match name {
+                "WeakRef" => result.is_weak_ref(),
+                "FinalizationRegistry" => result.is_finalization_registry(),
+                _ => result.as_map().is_some(),
             },
-            Instruction {
-                pc: 1,
-                op: Op::NewWeakRef,
-                operands: vec![Operand::Register(0), Operand::Register(1)],
-            },
-            Instruction {
-                pc: 2,
-                op: Op::Return,
-                operands: vec![Operand::Register(0)],
-            },
-        ],
-        2,
-    );
-    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let before = interp.gc_heap_mut().stats().new_allocated_bytes;
-    let context = interp
-        .link_module(module, crate::source_registry::SourceRegistry::default())
-        .expect("valid bytecode fixture");
-    assert!(interp.run(&context).unwrap().is_weak_ref());
-    let after = interp.gc_heap_mut().stats().new_allocated_bytes;
-    assert!(
-        after > before,
-        "NewWeakRef should allocate the weak-ref body in young space"
-    );
-}
-
-#[test]
-fn bytecode_new_finalization_registry_uses_young_allocation_with_frame_roots() {
-    let cleanup = test_function(1, "cleanup", 1, 1, Vec::new());
-    let main_code = vec![
-        Instruction {
-            pc: 0,
-            op: Op::MakeFunction,
-            operands: vec![Operand::Register(1), Operand::ConstIndex(0)],
-        },
-        Instruction {
-            pc: 1,
-            op: Op::NewFinalizationRegistry,
-            operands: vec![Operand::Register(0), Operand::Register(1)],
-        },
-        Instruction {
-            pc: 2,
-            op: Op::Return,
-            operands: vec![Operand::Register(0)],
-        },
-    ];
-    let module = BytecodeModule {
-        module: "test.ts".to_string(),
-        template_sites: Vec::new(),
-        source_kind: BcSourceKind::TypeScript,
-        functions: vec![test_function(0, "<main>", 0, 2, main_code), cleanup],
-        constants: vec![Constant::FunctionId { index: 1 }],
-        module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
-        lazy_environments: Vec::new(),
-        function_source: None,
-    };
-    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let before = interp.gc_heap_mut().stats().new_allocated_bytes;
-    let context = interp
-        .link_module(module, crate::source_registry::SourceRegistry::default())
-        .expect("valid bytecode fixture");
-    assert!(interp.run(&context).unwrap().is_finalization_registry());
-    let after = interp.gc_heap_mut().stats().new_allocated_bytes;
-    assert!(
-        after > before,
-        "NewFinalizationRegistry should allocate the registry body in young space"
-    );
+            "{name}"
+        );
+        assert!(
+            interp.gc_heap_mut().stats().new_allocated_bytes > before,
+            "{name}"
+        );
+    }
 }
 
 #[test]

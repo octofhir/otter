@@ -506,7 +506,6 @@ pub(crate) extern "C" fn jit_construct_op_stub(
     opcode: u64,
     arg0: u64,
     arg1: u64,
-    arg2: u64,
 ) -> u64 {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
@@ -541,7 +540,14 @@ pub(crate) extern "C" fn jit_construct_op_stub(
         return NativeResultStatus::Throw as u64;
     };
     let context = &owner;
-    match vm.jit_runtime_construct_op(context, stack, frame_index, opcode as u8, arg0, arg1, arg2) {
+    match vm.jit_runtime_construct_op(
+        context,
+        stack,
+        frame_index,
+        opcode as u8,
+        arg0 as u16,
+        arg1 as u16,
+    ) {
         Ok(()) => NativeResultStatus::Success as u64,
         Err(err) => {
             park_jit_error(ctx, err);

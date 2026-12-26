@@ -800,11 +800,6 @@ impl Interpreter {
                     Op::PromiseFulfilledOf => self.op_promise_fulfilled_of(&mut run, instruction),
                     Op::ArrayPush => self.op_array_push(&mut run, instruction),
                     Op::SpreadAppend => self.op_spread_append(&mut run, instruction),
-                    Op::NewWeakRef => self.op_new_weak_ref(&mut run, instruction),
-                    Op::NewFinalizationRegistry => {
-                        self.op_new_finalization_registry(&mut run, instruction)
-                    }
-                    Op::NewCollection => self.op_new_collection(&mut run, instruction),
                     Op::SymbolLoad => self.op_symbol_load(&mut run, instruction),
                     Op::GlobalBindingExists => self.op_global_binding_exists(&mut run, instruction),
                     Op::StoreGlobalChecked => self.op_store_global_checked(&mut run, instruction),

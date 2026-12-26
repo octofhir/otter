@@ -24,18 +24,16 @@ pub(super) fn emit_construct_op(
     relocations: &mut RelocationCapture,
     transitions: &crate::entry::TransitionTable,
     opcode: u8,
-    arg0: u64,
-    arg1: u64,
-    arg2: u64,
+    arg0: u16,
+    arg1: u16,
     bail: DynamicLabel,
     threw: DynamicLabel,
     fatal: DynamicLabel,
 ) {
     dynasm!(ops ; .arch aarch64 ; mov x0, x20);
     emit_load_u64(ops, 1, u64::from(opcode));
-    emit_load_u64(ops, 2, arg0);
-    emit_load_u64(ops, 3, arg1);
-    emit_load_u64(ops, 4, arg2);
+    emit_load_u64(ops, 2, u64::from(arg0));
+    emit_load_u64(ops, 3, u64::from(arg1));
     emit_load_runtime_stub(
         ops,
         relocations,

@@ -410,7 +410,7 @@ mod tests {
     fn optimizer_compiles_every_function_on_its_target() {
         let instructions = vec![
             JitTestInstruction::new(
-                Op::NewWeakRef,
+                Op::PromiseFulfilledOf,
                 0,
                 11,
                 vec![Operand::Register(1), Operand::Register(0)],

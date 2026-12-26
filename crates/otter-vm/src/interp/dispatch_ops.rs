@@ -3181,64 +3181,6 @@ impl Interpreter {
         Ok(OpStep::Activation)
     }
 
-    /// `Op::NewWeakRef`.
-    #[inline(never)]
-    pub(super) fn op_new_weak_ref(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let top_idx: usize = run.top_idx;
-        let dst = instr.reg(0);
-        let target_reg = instr.reg(1);
-        self.run_new_weak_ref_regs(run.activation.stack(), top_idx, dst, target_reg)?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::NewFinalizationRegistry`.
-    #[inline(never)]
-    pub(super) fn op_new_finalization_registry(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let top_idx: usize = run.top_idx;
-        let dst = instr.reg(0);
-        let callback_reg = instr.reg(1);
-        self.run_new_finalization_registry_regs(
-            context,
-            run.activation.stack(),
-            top_idx,
-            dst,
-            callback_reg,
-        )?;
-        Ok(OpStep::Activation)
-    }
-
-    /// `Op::NewCollection`.
-    #[inline(never)]
-    pub(super) fn op_new_collection(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, VmError> {
-        let context: &ExecutionContext = run.context;
-        let top_idx: usize = run.top_idx;
-        let dst = instr.reg(0);
-        let kind_idx = instr.const_word(1);
-        let iter_reg = instr.reg(2);
-        self.run_new_collection_regs(
-            context,
-            run.activation.stack(),
-            top_idx,
-            dst,
-            kind_idx,
-            iter_reg,
-        )?;
-        Ok(OpStep::Activation)
-    }
-
     /// `Op::SymbolLoad`.
     #[inline(never)]
     pub(super) fn op_symbol_load(

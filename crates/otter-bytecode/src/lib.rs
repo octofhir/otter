@@ -858,26 +858,6 @@ pub enum Op {
     /// the surface matches `import("./x").then(ns => ...)`.
     PromiseFulfilledOf,
 
-    /// Build a fresh `Map` / `Set` / `WeakMap` / `WeakSet`. Operands:
-    /// `Register(dst), ConstIndex(kind_const), Register(iterable)`.
-    /// `kind_const` is a string constant naming the collection kind
-    /// (`"Map"`, `"Set"`, `"WeakMap"`, `"WeakSet"`); `iterable` is
-    /// either `Value::Undefined` (no seed) or a `Value::Array` whose
-    /// elements seed the collection. For `Map` / `WeakMap` each
-    /// seed element must itself be a 2-element array `[key, value]`;
-    /// for `Set` / `WeakSet` each element is added directly.
-    NewCollection,
-    /// Build a fresh `WeakRef`. Operands:
-    /// `Register(dst), Register(target)`.
-    ///
-    /// The runtime validates that `target` can be held weakly by the
-    /// current migrated GC value model.
-    NewWeakRef,
-    /// Build a fresh `FinalizationRegistry`. Operands:
-    /// `Register(dst), Register(cleanup_callback)`.
-    ///
-    /// The runtime validates that `cleanup_callback` is callable.
-    NewFinalizationRegistry,
     /// Load an intrinsic well-known symbol for a language operation.
     /// Operands are Register(dst) and ConstIndex(name). Ordinary JavaScript
     /// property reads still resolve the current Symbol binding.
@@ -1535,9 +1515,6 @@ impl Op {
             Op::TypeOf => "TYPEOF",
             Op::TestTypeOf => "TEST_TYPEOF",
             Op::DeleteElement => "DELETE_ELEMENT",
-            Op::NewCollection => "NEW_COLLECTION",
-            Op::NewWeakRef => "NEW_WEAK_REF",
-            Op::NewFinalizationRegistry => "NEW_FINALIZATION_REGISTRY",
             Op::SameValue => "SAME_VALUE",
             Op::ToPrimitive => "TO_PRIMITIVE",
             Op::LooseEqual => "LOOSE_EQ",
@@ -1701,7 +1678,7 @@ impl Op {
             // [dst, url_const, name_const]
             Op::LoadImportBinding => pos == 1 || pos == 2,
             // [reg, kind_const, reg]
-            Op::NewCollection | Op::NewError => pos == 1,
+            Op::NewError => pos == 1,
             Op::SetFunctionName => pos == 2,
             // [reg, name_const, src_reg, scratch_dst]
             Op::StoreProperty | Op::StorePropertyStrict => pos == 1,

@@ -88,7 +88,6 @@ mod code_liveness;
 mod code_space;
 mod coerce;
 pub mod cold_frame;
-mod collection_ops;
 pub mod collections;
 pub mod collections_prototype;
 pub mod console;

@@ -1447,19 +1447,17 @@ fn emit_define_own_property(
     emit_status_word_result(ops, threw, fatal);
 }
 
-/// Calls one typed opcode boundary with `(ctx, opcode, arg0, arg1, arg2)`.
+/// Calls one typed opcode boundary with the context, opcode and operand words.
 /// The VM helper commits the whole opcode before returning success; the only
 /// side exit is a missing published activation, raised before any effect.
 #[allow(clippy::too_many_arguments)]
-fn emit_opcode_transition(
+fn emit_opcode_transition<const N: usize>(
     ops: &mut Assembler,
     relocations: &mut RelocationCapture,
     transitions: &crate::entry::TransitionTable,
     stub: abi::RuntimeStubDescriptor,
     opcode: u8,
-    arg0: u64,
-    arg1: u64,
-    arg2: u64,
+    args: [u64; N],
     bail: DynamicLabel,
     threw: DynamicLabel,
     fatal: DynamicLabel,
@@ -1469,11 +1467,12 @@ fn emit_opcode_transition(
         ; mov rdi, r15
         ; mov esi, i32::from(opcode)
     );
-    emit_load_u64(ops, 2, arg0);
-    emit_load_u64(ops, 1, arg1);
-    emit_load_u64(ops, 8, arg2);
+    const { assert!(N == 2 || N == 3) };
+    for (register, word) in [2, 1, 8].into_iter().zip(args) {
+        emit_load_u64(ops, register, word);
+    }
     emit_load_runtime_stub(ops, relocations, transitions.variadic_entry(stub), stub);
-    emit_variadic_call(ops, stub, 5);
+    emit_variadic_call(ops, stub, 2 + N as u8);
     emit_side_exit_status_result(ops, bail, threw, fatal);
 }
 

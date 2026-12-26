@@ -1,14 +1,12 @@
 //! Compiled allocating-construction transitions.
 //!
 //! # Contents
-//! - `CollectRest`, `ArrayPush`, `NewWeakRef`,
-//!   `NewFinalizationRegistry`, and `NewCollection` completion through the VM's
-//!   allocating construction helpers.
+//! - Rest arrays, array pushes and fulfilled promises.
 //!
 //! # Invariants
 //! - No construction semantics are duplicated in JIT code; each opcode calls the
 //!   same `run_*` helper the interpreter dispatches.
-//! - The published frame is the moving-GC root for the array/collection allocation
+//! - The published frame is the moving-GC root for the allocation
 //!   each helper performs.
 //!
 //! # See also
@@ -20,17 +18,15 @@ use crate::{ExecutionContext, Interpreter, VmError, activation_stack::Activation
 
 impl Interpreter {
     /// Complete one allocating-construction opcode for a published compiled
-    /// frame. `arg0`/`arg1`/`arg2` name the destination plus source/value
-    /// registers or a constant kind index per opcode.
+    /// frame. Operands are register indices.
     pub fn jit_runtime_construct_op(
         &mut self,
         context: &ExecutionContext,
         stack: &mut ActivationStack,
         frame_index: usize,
         opcode: u8,
-        arg0: u64,
-        arg1: u64,
-        arg2: u64,
+        arg0: u16,
+        arg1: u16,
     ) -> Result<(), VmError> {
         self.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         if frame_index + 1 != stack.len() {
@@ -46,42 +42,14 @@ impl Interpreter {
                         .exec_function(stack[frame_index].function_id)
                         .ok_or(VmError::InvalidOperand)?
                         .param_count,
-                    arg0 as u16,
+                    arg0,
                 )?;
             }
             value if value == Op::ArrayPush as u8 => {
-                self.run_array_push_regs(stack, frame_index, arg0 as u16, arg1 as u16)?;
-            }
-            value if value == Op::NewWeakRef as u8 => {
-                self.run_new_weak_ref_regs(stack, frame_index, arg0 as u16, arg1 as u16)?;
-            }
-            value if value == Op::NewFinalizationRegistry as u8 => {
-                self.run_new_finalization_registry_regs(
-                    context,
-                    stack,
-                    frame_index,
-                    arg0 as u16,
-                    arg1 as u16,
-                )?;
-            }
-            value if value == Op::NewCollection as u8 => {
-                self.run_new_collection_regs(
-                    context,
-                    stack,
-                    frame_index,
-                    arg0 as u16,
-                    arg1 as u32,
-                    arg2 as u16,
-                )?;
+                self.run_array_push_regs(stack, frame_index, arg0, arg1)?;
             }
             value if value == Op::PromiseFulfilledOf as u8 => {
-                self.run_promise_fulfilled_of_regs(
-                    context,
-                    stack,
-                    frame_index,
-                    arg0 as u16,
-                    arg1 as u16,
-                )?;
+                self.run_promise_fulfilled_of_regs(context, stack, frame_index, arg0, arg1)?;
             }
             _ => return Err(VmError::InvalidOperand),
         }

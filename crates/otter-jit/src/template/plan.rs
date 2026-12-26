@@ -514,15 +514,8 @@ pub(crate) enum TemplateOp {
         arg1: u64,
         arg2: u64,
     },
-    /// Complete an allocating-construction opcode such as `CollectRest` or
-    /// `ArrayPush` through the shared reentrant construction transition. `arg0`/`arg1`/`arg2` name the destination plus source/value
-    /// registers or a constant kind index.
-    ConstructOp {
-        opcode: u8,
-        arg0: u64,
-        arg1: u64,
-        arg2: u64,
-    },
+    /// Rest, push and fulfilled-promise operations use at most two registers.
+    ConstructOp { opcode: u8, arg0: u16, arg1: u16 },
     /// Complete one structural object opcode (`ForInKeys`,
     /// `CopyDataProperties`) through the shared reentrant structural transition.
     /// `arg0`/`arg1` name the destination/target and source registers.
@@ -1411,30 +1404,16 @@ impl TemplatePlan {
                     let dst = lowered.destination_operands()?.dst;
                     TemplateOp::ConstructOp {
                         opcode: Op::CollectRest as u8,
-                        arg0: u64::from(dst),
+                        arg0: dst,
                         arg1: 0,
-                        arg2: 0,
                     }
                 }
-                Op::ArrayPush
-                | Op::NewWeakRef
-                | Op::NewFinalizationRegistry
-                | Op::PromiseFulfilledOf => {
+                Op::ArrayPush | Op::PromiseFulfilledOf => {
                     let operands = lowered.unary_operands()?;
                     TemplateOp::ConstructOp {
                         opcode: lowered.op as u8,
-                        arg0: u64::from(operands.dst),
-                        arg1: u64::from(operands.src),
-                        arg2: 0,
-                    }
-                }
-                Op::NewCollection => {
-                    let operands = lowered.global_store_operands()?;
-                    TemplateOp::ConstructOp {
-                        opcode: lowered.op as u8,
-                        arg0: u64::from(operands.value),
-                        arg1: u64::from(operands.name),
-                        arg2: u64::from(operands.extra),
+                        arg0: operands.dst,
+                        arg1: operands.src,
                     }
                 }
                 Op::ForInKeys => {

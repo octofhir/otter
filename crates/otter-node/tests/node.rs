@@ -940,6 +940,18 @@ fn node_net_classifies_addresses_and_exposes_its_shapes() {
 }
 
 #[test]
+fn timer_globals_preserve_lazy_utility_hooks_and_destroy_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.mjs");
+    std::fs::write(&main, include_str!("node/timer_lifetime.mjs")).unwrap();
+    let runtime = otter_runtime::Otter::builder()
+        .with_node_apis()
+        .build()
+        .unwrap();
+    runtime.blocking_run_module(&main).unwrap();
+}
+
+#[test]
 fn socket_write_vectors_preserve_bytes_and_callbacks() {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.mjs");

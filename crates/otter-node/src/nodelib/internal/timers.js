@@ -80,6 +80,7 @@ const {
   NumberMIN_SAFE_INTEGER,
   ReflectApply,
   Symbol,
+  SymbolFor,
 } = primordials;
 
 const binding = internalBinding('timers');
@@ -105,18 +106,18 @@ const trigger_async_id_symbol = Symbol('triggerId');
 
 const kHasPrimitive = Symbol('kHasPrimitive');
 
-const {
-  ERR_OUT_OF_RANGE,
-} = require('internal/errors').codes;
-const {
-  validateFunction,
-  validateNumber,
-} = require('internal/validators');
+// Otter: valid callbacks need no error constructors or formatting modules.
+// The canonical validator still owns all diagnostics for invalid arguments.
+function validateFunction(value, name) {
+  if (typeof value !== 'function')
+    require('internal/validators').validateFunction(value, name);
+}
 
 const L = require('internal/linkedlist');
 const PriorityQueue = require('internal/priority_queue');
 
-const { inspect } = require('internal/util/inspect');
+// Otter: only an actual inspection needs the formatter.
+const customInspect = SymbolFor('nodejs.util.inspect.custom');
 let debug = require('internal/util/debuglog').debuglog('timer', (fn) => {
   debug = fn;
 });
@@ -221,7 +222,8 @@ class Timeout {
   }
 
   // Make sure the linked list only shows the minimal necessary information.
-  [inspect.custom](_, options) {
+  [customInspect](_, options) {
+    const { inspect } = require('internal/util/inspect');
     return inspect(this, {
       ...options,
       // Only inspect one level.
@@ -274,7 +276,8 @@ class TimersList {
   }
 
   // Make sure the linked list only shows the minimal necessary information.
-  [inspect.custom](_, options) {
+  [customInspect](_, options) {
+    const { inspect } = require('internal/util/inspect');
     return inspect(this, {
       ...options,
       // Only inspect one level.
@@ -449,8 +452,11 @@ function reuseOrCreateUnrefTimeout(timer, callback, after, arg) {
 
 // Type checking used by timers.enroll() and Socket#setTimeout()
 function getTimerDuration(msecs, name) {
-  validateNumber(msecs, name);
+  // Otter: load diagnostics only for invalid durations.
+  if (typeof msecs !== 'number')
+    require('internal/validators').validateNumber(msecs, name);
   if (msecs < 0 || !NumberIsFinite(msecs)) {
+    const { ERR_OUT_OF_RANGE } = require('internal/errors').codes;
     throw new ERR_OUT_OF_RANGE(name, 'a non-negative finite number', msecs);
   }
 
@@ -724,6 +730,7 @@ class Immediate {
 }
 
 module.exports = {
+  validateFunction, // Otter: shared with the public timer functions.
   TIMEOUT_MAX,
   kTimeout: Symbol('timeout'), // For hiding Timeouts on other internals.
   async_id_symbol,

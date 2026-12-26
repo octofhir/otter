@@ -26,6 +26,7 @@ const {
   ObjectDefineProperties,
   ObjectDefineProperty,
   SymbolDispose,
+  SymbolFor,
   SymbolToPrimitive,
 } = primordials;
 
@@ -50,14 +51,13 @@ const {
   immediateQueue,
   insert,
   knownTimersById,
+  validateFunction, // Otter: shared callback check without eager diagnostics.
 } = require('internal/timers');
-const {
-  promisify: { custom: customPromisify },
-} = require('internal/util');
+// Otter: use the same registry key without loading the utility module.
+const customPromisify = SymbolFor('nodejs.util.promisify.custom');
 let debug = require('internal/util/debuglog').debuglog('timer', (fn) => {
   debug = fn;
 });
-const { validateFunction } = require('internal/validators');
 
 let timersPromises;
 let timers;

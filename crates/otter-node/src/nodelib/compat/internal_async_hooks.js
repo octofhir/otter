@@ -32,7 +32,6 @@ let idCounter = kRootAsyncId;
 // program itself, which every top-level operation triggers.
 const executionStack = [{ asyncId: kRootAsyncId, triggerAsyncId: 0, resource: null }];
 const activeHooks = [];
-const destroyed = new Set();
 
 // Resources whose `destroy` is owed to the collector: the registry holds the
 // id, never the resource, so registration cannot keep it alive.
@@ -90,9 +89,8 @@ function emitAfter(asyncId) {
 }
 
 function emitDestroy(asyncId) {
-  if (typeof asyncId !== 'number' || destroyed.has(asyncId)) return;
-  destroyed.add(asyncId);
-  if (activeHooks.length === 0) return;
+  // Timers guard their own destruction. Never retain their IDs after dispatch.
+  if (activeHooks.length === 0 || typeof asyncId !== 'number') return;
   for (const hook of activeHooks.slice()) {
     callHook(hook, destroy_symbol, [asyncId]);
   }
@@ -124,12 +122,13 @@ function runInAsyncScope(asyncId, triggerId, resource, block, thisArg, args) {
 
 /// Report an operation whose callbacks are owned elsewhere; the returned id
 /// is what the owner later passes to `runInAsyncScope`/`emitDestroy`.
-function registerAsyncResource(resource, type, triggerId = executionAsyncId()) {
+function registerAsyncResource(resource, type, triggerId = executionAsyncId(), manual = false) {
   const asyncId = newAsyncId();
   resource[async_id_symbol] = asyncId;
   resource[trigger_async_id_symbol] = triggerId;
+  // An init hook may destroy the resource synchronously.
+  if (!manual) finalizers.register(resource, asyncId, resource);
   emitInit(asyncId, type, triggerId, resource);
-  finalizers.register(resource, asyncId, resource);
   return asyncId;
 }
 
@@ -174,6 +173,8 @@ function createHook(callbacks) {
 }
 
 class AsyncResource {
+  #destroyed = false;
+
   constructor(type, options = {}) {
     if (typeof type !== 'string') {
       const error = new TypeError('The "type" argument must be of type string.');
@@ -190,7 +191,7 @@ class AsyncResource {
     this[async_context_symbol] = contextNative?.getContext();
     this._type = type;
     this._requireManualDestroy = settings.requireManualDestroy === true;
-    registerAsyncResource(this, type, triggerId);
+    registerAsyncResource(this, type, triggerId, this._requireManualDestroy);
   }
 
   runInAsyncScope(fn, thisArg, ...args) {
@@ -215,6 +216,8 @@ class AsyncResource {
   }
 
   emitDestroy() {
+    if (this.#destroyed) return this;
+    this.#destroyed = true;
     unregisterAsyncResource(this);
     emitDestroy(this[async_id_symbol]);
     return this;

@@ -22,7 +22,7 @@
 //!   cell-aligned allocation.
 //! - `flags` is `AtomicU8`: scavenger threads claim cells through it,
 //!   and the marker and mutator race on mark transitions.
-//! - When the forwarded flag is set the first 8 bytes after the
+//! - After forwarding is published the first 4 bytes after the
 //!   header carry a forwarding offset (`u32`) — this is enforced by
 //!   [`crate::scavenger`] during evacuation, which in turn
 //!   guarantees the minimum payload size on every alloc that ever
@@ -146,13 +146,64 @@ const _: () = assert!(
 );
 const _: () = assert!(FLAG_COPYING & (MARK_COLOR_MASK | FLAG_REMEMBERED | FLAG_FORWARDED) == 0);
 
-/// Outcome of claiming a young cell for evacuation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ForwardingClaim {
-    /// This thread copies the cell; the flag byte it had before the claim.
-    Claimed(u8),
-    /// The cell already lives at this offset.
+/// Only the winner can move the payload. Other visitors acquire its destination.
+pub(crate) enum ForwardingClaim<'a> {
+    Claimed(ClaimedCell<'a>),
     Forwarded(u32),
+}
+
+/// Exclusive access to an unpublished from-space body. The source header
+/// remains shared because competing visitors still poll its atomic flags.
+pub(crate) struct ClaimedCell<'a> {
+    source: &'a GcHeader,
+    body: &'a mut [std::mem::MaybeUninit<u8>],
+    flags: u8,
+}
+
+impl ClaimedCell<'_> {
+    pub(crate) fn size(&self) -> usize {
+        HEADER_SIZE + self.body.len()
+    }
+
+    pub(crate) fn site(&self) -> u16 {
+        self.source.allocation_site()
+    }
+
+    /// Move the body exactly once, then release the initialized copy to waiters.
+    ///
+    /// # Safety
+    /// `offset` identifies an exclusive, aligned reservation of `self.size()`
+    /// bytes outside from-space in this cage. No visitor may see it until
+    /// publication. The forwarded source must never be dropped as a live body.
+    #[inline]
+    pub(crate) unsafe fn move_to(self, cage: *mut u8, offset: u32, promoted: bool, marking: bool) {
+        use std::mem::MaybeUninit;
+        let mut flags = self.flags;
+        if promoted {
+            flags &= !FLAG_YOUNG;
+            if marking {
+                flags = (flags & !MARK_COLOR_MASK) | MarkColor::Gray as u8;
+            }
+        }
+        let header = GcHeader {
+            type_tag: self.source.type_tag,
+            flags: AtomicU8::new(flags),
+            body_bytes: [0; 2],
+            size_bytes: self.source.size_bytes,
+        };
+        // SAFETY: the fresh reservation covers the header and the full
+        // aligned body. Padding and unused capacity may be uninitialized.
+        let destination = unsafe {
+            let dst = cage.add(offset as usize).cast::<GcHeader>();
+            dst.write(header);
+            std::slice::from_raw_parts_mut(dst.add(1).cast::<MaybeUninit<u8>>(), self.body.len())
+        };
+        destination.copy_from_slice(self.body);
+        self.body[..4].copy_from_slice(&offset.to_ne_bytes().map(MaybeUninit::new));
+        self.source
+            .flags
+            .store(self.flags | FLAG_FORWARDED, Ordering::Release);
+    }
 }
 
 /// Tri-color marker state.
@@ -477,13 +528,7 @@ impl GcHeader {
     /// new compressed offset.
     #[inline]
     pub fn is_forwarded(&self) -> bool {
-        self.flags.load(Ordering::Acquire) & FLAG_FORWARDED != 0
-    }
-
-    /// Mark the object as forwarded.
-    #[inline]
-    pub fn set_forwarded(&self) {
-        self.flags.fetch_or(FLAG_FORWARDED, Ordering::Release);
+        self.flags.load(Ordering::Acquire) & (FLAG_FORWARDED | FLAG_COPYING) == FLAG_FORWARDED
     }
 
     /// Read both decisions for an old-space sweep from the same flag byte.
@@ -554,11 +599,14 @@ impl GcHeader {
     /// claimed it has published where it went.
     ///
     /// # Safety
-    /// `this` must address a young cell in from-space during a scavenge.
+    /// `this` must point to a complete aligned from-space allocation valid
+    /// for `'a`, with room for the forwarding word. All accesses to the body
+    /// during evacuation must follow this protocol.
     #[inline]
-    pub(crate) unsafe fn claim_forwarding(this: *const Self) -> ForwardingClaim {
-        // SAFETY: caller contract; the flag byte is atomic.
-        let flags = unsafe { &(*this).flags };
+    pub(crate) unsafe fn claim_forwarding<'a>(this: *mut Self) -> ForwardingClaim<'a> {
+        // SAFETY: the header stays alive and only its atomic flags change.
+        let source = unsafe { &*this };
+        let flags = &source.flags;
         // Only a published forwarding offset is read after another worker
         // wrote it, so only that path acquires: relaxed loads let a worker
         // overlap the cache misses of consecutive cells. A claimed cell's
@@ -584,38 +632,23 @@ impl GcHeader {
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return ForwardingClaim::Claimed(current),
+                Ok(_) => {
+                    let size =
+                        crate::page::align_up(source.size_bytes() as usize, crate::page::CELL_SIZE);
+                    // SAFETY: only this winner may touch the payload before
+                    // publication. Derive it from the original cage pointer.
+                    let body = unsafe {
+                        std::slice::from_raw_parts_mut(this.add(1).cast(), size - HEADER_SIZE)
+                    };
+                    return ForwardingClaim::Claimed(ClaimedCell {
+                        source,
+                        body,
+                        flags: current,
+                    });
+                }
                 Err(actual) => current = actual,
             }
         }
-    }
-
-    /// Publish where a cell this thread claimed went.
-    ///
-    /// # Safety
-    /// `this` must be a cell this thread claimed with
-    /// [`Self::claim_forwarding`], already copied; `claimed` is the flag
-    /// byte the claim returned.
-    #[inline]
-    pub(crate) unsafe fn publish_forwarding(this: *mut Self, target_offset: u32, claimed: u8) {
-        // SAFETY: caller contract; the claimed cell's payload is at least
-        // one word and no other thread reads it before the release below.
-        unsafe {
-            (this.add(1) as *mut u32).write(target_offset);
-            (*this)
-                .flags
-                .store(claimed | FLAG_FORWARDED, Ordering::Release);
-        }
-    }
-
-    /// Give an evacuated copy the flag byte its source had before the claim.
-    ///
-    /// # Safety
-    /// `this` must address a copy no other thread can reach yet.
-    #[inline]
-    pub(crate) unsafe fn restore_flags(this: *mut Self, claimed: u8) {
-        // SAFETY: caller contract.
-        unsafe { (*this).flags.store(claimed, Ordering::Relaxed) };
     }
 
     /// Read the forwarding offset from the first u32 of the
@@ -635,27 +668,6 @@ impl GcHeader {
             debug_assert!((*this).is_forwarded());
             let payload_ptr = this.add(1) as *const u32;
             payload_ptr.read()
-        }
-    }
-
-    /// Write a forwarding offset into the payload area and set
-    /// the forwarded flag.
-    ///
-    /// # Safety
-    ///
-    /// `this` must be a valid `GcHeader` pointer derived from the
-    /// cage allocation; the payload area must be at least 4
-    /// bytes; the caller must hold exclusive access (Phase-1 GC
-    /// is STW, so this is the scavenger thread).
-    #[inline]
-    pub unsafe fn write_forwarding_offset(this: *mut Self, target_offset: u32) {
-        // SAFETY: `this` carries cage-allocation provenance and
-        // the bytes immediately after the header are within the
-        // same allocation.
-        unsafe {
-            let payload_ptr = this.add(1) as *mut u32;
-            payload_ptr.write(target_offset);
-            (*this).set_forwarded();
         }
     }
 }
@@ -721,20 +733,41 @@ mod tests {
 
     #[test]
     fn forwarding_offset_round_trip() {
-        // Allocate a small backing buffer with header + 4-byte
-        // forwarding slot; we write into the buffer rather than
-        // using a real cage page so this is purely a layout test.
-        let mut buf = [0u8; 16];
-        let header_ptr = buf.as_mut_ptr() as *mut GcHeader;
-        // SAFETY: 16-byte buffer is large enough for header +
-        // forwarding u32; we hold exclusive access via &mut buf.
-        unsafe { std::ptr::write(header_ptr, GcHeader::new(0, 16)) };
-        unsafe { GcHeader::write_forwarding_offset(header_ptr, 0xCAFE_BABE) };
-        assert!(unsafe { (*header_ptr).is_forwarded() });
-        assert_eq!(
-            unsafe { GcHeader::read_forwarding_offset(header_ptr) },
-            0xCAFE_BABE
-        );
+        for promoted in [false, true] {
+            let mut cells = [0u64, 0xCAFE_BABE_DEAD_BEEF, 0, 0];
+            let base = cells.as_mut_ptr().cast::<u8>();
+            let src = base.cast::<GcHeader>();
+            // SAFETY: two disjoint aligned 16-byte cells in one buffer.
+            // Only the claimant touches the source body before publication.
+            unsafe {
+                src.write(GcHeader::new_young_at_site(9, 16, 7));
+                let ForwardingClaim::Claimed(cell) = GcHeader::claim_forwarding(src) else {
+                    panic!("first visit")
+                };
+                assert!(!(*src).is_forwarded());
+                assert_eq!(cell.site(), 7);
+                cell.move_to(base, 16, promoted, true);
+                assert!(matches!(
+                    GcHeader::claim_forwarding(src),
+                    ForwardingClaim::Forwarded(16)
+                ));
+                let dst = &*base.add(16).cast::<GcHeader>();
+                assert_eq!(dst.type_tag(), 9);
+                assert_eq!(dst.size_bytes(), 16);
+                assert_eq!(dst.allocation_site(), 0);
+                assert_eq!(dst.is_young(), !promoted);
+                assert!(!dst.is_forwarded());
+                assert_eq!(
+                    dst.mark_color(),
+                    if promoted {
+                        MarkColor::Gray
+                    } else {
+                        MarkColor::White
+                    }
+                );
+            }
+            assert_eq!(cells[3], 0xCAFE_BABE_DEAD_BEEF);
+        }
     }
 }
 

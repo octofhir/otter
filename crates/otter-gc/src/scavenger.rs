@@ -96,10 +96,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::compressed::{RawGc, cage_base};
 use crate::gc_threads::{GcThreads, WorkPool};
-use crate::header::{ForwardingClaim, GcHeader};
+use crate::header::{ClaimedCell, ForwardingClaim, GcHeader};
 use crate::heap::PendingRoots;
 use crate::oom::OutOfMemory;
-use crate::page::{CELL_SIZE, PAGE_HEADER_SIZE, Page, SpaceKind, align_up};
+use crate::page::{CELL_SIZE, PAGE_HEADER_SIZE, Page, SpaceKind};
 use crate::space::{NewSpace, OldSpace};
 use crate::trace::TraceTable;
 
@@ -750,7 +750,15 @@ impl<'s> Worker<'s> {
     ) {
         // SAFETY: per docstring.
         unsafe {
-            let new_offset = self.evacuate(header);
+            let new_offset = match GcHeader::claim_forwarding(header) {
+                ForwardingClaim::Forwarded(offset) => offset,
+                ForwardingClaim::Claimed(cell) => {
+                    let aged = self.in_dirty_scan
+                        || (header as usize) - (Page::page_base_of(header.cast()) as usize)
+                            < Page::age_mark_of(header.cast());
+                    self.evacuate(cell, aged)
+                }
+            };
             slot.relocate(RawGc(new_offset));
             self.stats.slot_updates += 1;
             // Generational invariant: evacuation itself can mint an
@@ -827,75 +835,32 @@ impl<'s> Worker<'s> {
         }
     }
 
-    /// Evacuate one young-gen object: return its copy if another visit
-    /// already moved it, otherwise claim, copy, publish the forwarding
-    /// offset and queue the copy for tracing.
-    ///
-    /// # Safety
-    ///
-    /// `header` must reference a from-space object.
+    /// A remembered edge promotes immediately. Younger survivors stay in
+    /// to-space unless all destination pages are exhausted.
     #[inline(never)]
-    unsafe fn evacuate(&mut self, header: *mut GcHeader) -> u32 {
-        // SAFETY: header is a from-space object per caller. Every
-        // dereference goes through raw pointers so no shared reference
-        // outlives a write through the same allocation.
-        unsafe {
-            let claimed = match GcHeader::claim_forwarding(header) {
-                ForwardingClaim::Forwarded(offset) => return offset,
-                ForwardingClaim::Claimed(flags) => flags,
-            };
-            let size = (*header).size_bytes() as usize;
-            let aligned = align_up(size, CELL_SIZE);
-            // A young object reached from a remembered old parent promotes
-            // immediately: leaving it young re-remembers the parent, and the
-            // parent is then re-traced in full on EVERY scavenge until the
-            // child ages out — for a large promoted graph that made each
-            // scavenge O(old heap) and the run quadratic (the earley-boyer
-            // benchmark spent 20+ minutes inside the scavenger). An object an
-            // old object points at is long-lived with overwhelming likelihood
-            // anyway, so this is the standard generational answer.
-            let promote = self.in_dirty_scan || {
-                let page_base = Page::page_base_of(header as *const u8) as usize;
-                (header as usize) - page_base < Page::age_mark_of(header as *const u8)
-            };
-            let (new_offset, promoted) = if promote {
-                (self.alloc_old(aligned), true)
-            } else {
-                match self.alloc_to(aligned) {
-                    Some(offset) => (offset, false),
-                    None => (self.alloc_old(aligned), true),
-                }
-            };
-
-            // Copy header + payload to the new location, then give the copy
-            // the flags its source had before the claim.
-            let dest_ptr = self.cage.add(new_offset as usize);
-            copy_cell(header as *const u8, dest_ptr, aligned);
-            let dest_header = dest_ptr as *mut GcHeader;
-            GcHeader::restore_flags(dest_header, claimed);
-
-            // A site-tagged cell is found once: its copy drops the tag.
-            let site = (*header).allocation_site();
-            if site != 0 {
-                self.found.record(site, &self.shared.sites);
-                GcHeader::set_allocation_site(dest_header, 0);
-            }
-            if promoted {
-                (*dest_header).promote_to_old();
-                if self.shared.marking {
-                    // An old cell born while marking runs: the marker visits it.
-                    (*dest_header).set_mark_color(crate::header::MarkColor::Gray);
-                    self.promoted_gray.push(RawGc(new_offset));
-                }
-                self.stats.promoted_bytes += aligned;
-                self.local.push(new_offset | PROMOTED_ENTRY);
-            } else {
-                self.stats.copied_bytes += aligned;
-                self.local.push(new_offset);
-            }
-            GcHeader::publish_forwarding(header, new_offset, claimed);
-            new_offset
+    fn evacuate(&mut self, cell: ClaimedCell<'_>, promote: bool) -> u32 {
+        let size = cell.size();
+        let young = if promote { None } else { self.alloc_to(size) };
+        let offset = young.unwrap_or_else(|| self.alloc_old(size));
+        let promoted = young.is_none();
+        let site = cell.site();
+        if site != 0 {
+            self.found.record(site, &self.shared.sites);
         }
+        // SAFETY: both allocators reserve exactly this cell's aligned size
+        // in worker-exclusive space. Forwarded sources skip finalization.
+        unsafe { cell.move_to(self.cage, offset, promoted, self.shared.marking) };
+        if promoted {
+            if self.shared.marking {
+                self.promoted_gray.push(RawGc(offset));
+            }
+            self.stats.promoted_bytes += size;
+            self.local.push(offset | PROMOTED_ENTRY);
+        } else {
+            self.stats.copied_bytes += size;
+            self.local.push(offset);
+        }
+        offset
     }
 
     /// Bump-allocate `size` bytes in a to-space page this worker owns,
@@ -1220,51 +1185,6 @@ impl<'s> Worker<'s> {
                 };
             table.trace_ephemerons(header, &mut visitor);
             pending
-        }
-    }
-}
-
-/// Copy one whole cell, `bytes` a multiple of the cell size.
-///
-/// Most surviving cells are a few words long, and a call into the general
-/// copy routine costs more than moving them: each small size is a fixed-size
-/// copy the compiler emits as plain loads and stores. These are untyped
-/// copies that preserve the initialization state of padding and reserve.
-///
-/// # Safety
-///
-/// `src` and `dst` are cell-aligned, non-overlapping and valid for `bytes`.
-#[inline(always)]
-unsafe fn copy_cell(src: *const u8, dst: *mut u8, bytes: usize) {
-    const WORD: usize = 8;
-    const _: () = assert!(CELL_SIZE.is_multiple_of(WORD));
-    #[inline(always)]
-    unsafe fn words<const N: usize>(src: *const u8, dst: *mut u8) {
-        // SAFETY: forwarded from `copy_cell`.
-        unsafe {
-            core::ptr::copy_nonoverlapping(src.cast::<[u64; N]>(), dst.cast::<[u64; N]>(), 1);
-        }
-    }
-    // SAFETY: forwarded from the caller; every arm copies exactly `bytes`.
-    unsafe {
-        match bytes / WORD {
-            1 => words::<1>(src, dst),
-            2 => words::<2>(src, dst),
-            3 => words::<3>(src, dst),
-            4 => words::<4>(src, dst),
-            5 => words::<5>(src, dst),
-            6 => words::<6>(src, dst),
-            7 => words::<7>(src, dst),
-            8 => words::<8>(src, dst),
-            9 => words::<9>(src, dst),
-            10 => words::<10>(src, dst),
-            11 => words::<11>(src, dst),
-            12 => words::<12>(src, dst),
-            13 => words::<13>(src, dst),
-            14 => words::<14>(src, dst),
-            15 => words::<15>(src, dst),
-            16 => words::<16>(src, dst),
-            _ => core::ptr::copy_nonoverlapping(src, dst, bytes),
         }
     }
 }

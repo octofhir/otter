@@ -13,7 +13,7 @@
 //! # See also
 //! - [`super::TraceTable`] and [`crate::page::PageCell`].
 
-use super::{BodyTracer, TraceTable};
+use super::{BodyTracer, TracePass, TraceTable};
 use crate::compressed::RawGc;
 use crate::header::{FREE_TAG, GcHeader};
 use crate::host_refs::HostRefTable;
@@ -126,6 +126,17 @@ impl<'a> TraceBody<'a> {
         RawGc(self.ptr.addr().get() as u32)
     }
 
+    /// A forwarding word is readable only after the evacuation winner
+    /// publishes it. Absence implies death only after all workers join.
+    #[inline]
+    pub(crate) fn forwarded(&self) -> Option<crate::header::Evacuated> {
+        self.header().is_forwarded().then(|| {
+            // SAFETY: the acquire above observed the completed copy. The
+            // pinned mapping covers the cell including its forwarding word.
+            unsafe { GcHeader::read_forwarding(self.ptr.as_ptr()) }
+        })
+    }
+
     #[inline]
     pub(crate) fn space(&self) -> crate::page::SpaceKind {
         // SAFETY: the mapping is pinned by this body.
@@ -164,10 +175,9 @@ impl<'a> TraceBody<'a> {
     }
 }
 
-/// A registered payload borrowed exclusively during a stopped page walk.
+/// A stopped walk binds the live payload to its registered dispatch once.
 pub(crate) struct TraceCell<'a> {
     body: TraceBody<'a>,
-    offset: usize,
     trace: super::TraceFn,
 }
 
@@ -176,14 +186,30 @@ impl<'a> TraceCell<'a> {
         self.body.header()
     }
 
-    pub(crate) fn offset(&self) -> usize {
-        self.offset
+    pub(crate) fn raw(&self) -> RawGc {
+        self.body.raw()
+    }
+
+    #[inline]
+    fn run(&mut self, pass: TracePass<'_, '_>) {
+        // SAFETY: only a stopped walk can bind the registered handler
+        // to this exclusive body. The visitor cannot retain either borrow.
+        unsafe { (self.trace)(&mut self.body, pass) }
     }
 
     #[inline]
     pub(crate) fn trace(&mut self, visitor: &mut BodyTracer<'_>) {
-        // SAFETY: the registration and exclusive borrow were established together.
-        unsafe { (self.trace)(&mut self.body, visitor) }
+        self.run(TracePass::Full(visitor));
+    }
+
+    #[inline]
+    pub(crate) fn trace_remembered(&mut self, visitor: &mut BodyTracer<'_>) {
+        self.run(TracePass::Remembered(visitor));
+    }
+
+    #[inline]
+    pub(crate) fn ephemerons(&mut self, visitor: &mut super::EphemeronVisitor<'_>) {
+        self.run(TracePass::Ephemerons(visitor));
     }
 
     #[inline]
@@ -193,6 +219,17 @@ impl<'a> TraceCell<'a> {
 }
 
 impl TraceTable {
+    /// # Safety
+    /// The body belongs to this table and its initialized payload is
+    /// exclusively available for the entire returned borrow.
+    #[inline]
+    pub(crate) unsafe fn bind<'a>(&self, body: TraceBody<'a>) -> TraceCell<'a> {
+        let trace = self
+            .get(body.header().type_tag())
+            .expect("registered live cell");
+        TraceCell { body, trace }
+    }
+
     /// # Safety
     /// The page belongs to this table's heap and grants exclusive access to
     /// all live payloads until the iterator and every yielded cell are dropped.
@@ -206,12 +243,8 @@ impl TraceTable {
             if header.type_tag() == FREE_TAG || header.is_swept() || header.is_forwarded() {
                 return None;
             }
-            let trace = self.get(header.type_tag()).expect("registered live cell");
-            Some(TraceCell {
-                body: TraceBody::from_cell(&cell),
-                offset: cell.offset,
-                trace,
-            })
+            // SAFETY: the page walk yields each exclusive live payload once.
+            Some(unsafe { self.bind(TraceBody::from_cell(&cell)) })
         })
     }
 
@@ -223,11 +256,14 @@ impl TraceTable {
         cell: &PageCell<'_>,
         relocation: &crate::Relocation,
     ) -> bool {
-        let Some(trace) = self.image_trace(cell.header.type_tag()) else {
+        let Some(trace) = self.get(cell.header.type_tag()) else {
             return false;
         };
-        // SAFETY: the image owner supplies matching payload and relocation map.
-        unsafe { trace(&mut TraceBody::from_cell(cell), relocation) };
+        let mut cell = TraceCell {
+            body: TraceBody::from_cell(cell),
+            trace,
+        };
+        cell.run(TracePass::Image(relocation));
         true
     }
 
@@ -235,12 +271,8 @@ impl TraceTable {
     /// The caller owns the restored body exclusively after relocation.
     pub(crate) unsafe fn retrace_cell(&self, cell: PageCell<'_>) {
         // SAFETY: the image owner retained this registered cell through relocation.
-        unsafe {
-            self.trace(
-                &mut TraceBody::from_cell(&cell),
-                &mut super::body_tracer(&mut |_| {}),
-            )
-        };
+        unsafe { self.bind(TraceBody::from_cell(&cell)) }
+            .trace(&mut super::body_tracer(&mut |_| {}));
     }
 
     /// # Safety

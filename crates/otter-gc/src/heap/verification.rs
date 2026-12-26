@@ -126,7 +126,7 @@ impl GcHeap {
         {
             // SAFETY: STW pause; every non-filler cell is a registered body.
             unsafe { trace_table.live_cells(page) }.for_each(|mut cell| {
-                let offset = page.cage_offset() + cell.offset() as u32;
+                let offset = cell.raw().0;
                 headers.insert(offset, (cell.header(), page.header().space));
                 let traced = young || cell.header().is_remembered();
                 cell.trace(&mut crate::trace::body_tracer(&mut |slot| {
@@ -143,7 +143,7 @@ impl GcHeap {
         for page in old_pages() {
             // SAFETY: as above.
             unsafe { trace_table.live_cells(page) }.for_each(|mut cell| {
-                let offset = page.cage_offset() + cell.offset() as u32;
+                let offset = cell.raw().0;
                 // The incoming-owner index is immutable throughout this
                 // walk. Resolve it once per body, including bodies whose
                 // slots are covered by another trace. Still trace every
@@ -214,10 +214,7 @@ impl GcHeap {
             // SAFETY: the final scavenge published every surviving nursery
             // header and the stopped marker owns all tenured pages.
             for cell in unsafe { trace_table.live_cells(page) } {
-                headers.insert(
-                    page.cage_offset() + cell.offset() as u32,
-                    (cell.header(), page.header().space),
-                );
+                headers.insert(cell.raw().0, (cell.header(), page.header().space));
             }
         }
         for page in pages {
@@ -227,7 +224,7 @@ impl GcHeap {
                     return;
                 }
                 let header = cell.header();
-                let offset = page.cage_offset() as usize + cell.offset();
+                let offset = cell.raw().0;
                 cell.edges(|edge| {
                     let raw = edge.0;
                     if raw == 0 {

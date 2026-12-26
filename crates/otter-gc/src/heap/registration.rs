@@ -273,19 +273,19 @@ mod tests {
         let mut customized = GcHeap::new().unwrap();
         customized.register_traceable::<OpaquePair>();
         layouts.install(&mut customized);
-        assert!(customized.trace_table().get(OpaquePair::TYPE_TAG).is_some());
-        assert!(customized.trace_table().get(OpaqueLeaf::TYPE_TAG).is_some());
+        assert!(customized.trace_table().registered_as::<OpaquePair>());
+        assert!(customized.trace_table().registered_as::<OpaqueLeaf>());
 
         let mut first = GcHeap::new().unwrap();
         let mut second = GcHeap::new().unwrap();
         layouts.install(&mut first);
         layouts.install(&mut second);
         assert!(std::ptr::eq(first.trace_table(), second.trace_table()));
-        assert!(first.trace_table().get(OpaqueLeaf::TYPE_TAG).is_some());
-        assert!(first.trace_table().get(OpaquePair::TYPE_TAG).is_none());
+        assert!(first.trace_table().registered_as::<OpaqueLeaf>());
+        assert!(!first.trace_table().registered_as::<OpaquePair>());
         first.register_traceable::<OpaquePair>();
         assert!(!std::ptr::eq(first.trace_table(), second.trace_table()));
-        assert!(first.trace_table().get(OpaquePair::TYPE_TAG).is_some());
-        assert!(second.trace_table().get(OpaquePair::TYPE_TAG).is_none());
+        assert!(first.trace_table().registered_as::<OpaquePair>());
+        assert!(!second.trace_table().registered_as::<OpaquePair>());
     }
 }

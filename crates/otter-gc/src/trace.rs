@@ -7,8 +7,7 @@
 //!
 //! # Contents
 //!
-//! - `TraceFn` / `EphemeronTraceFn` — function-pointer
-//!   signatures stored in the table.
+//! - `TracePass` selects one of the stopped walks after typed dispatch.
 //! - [`ConcurrentSnapshot`] — typed, pinned access for background readers.
 //! - `TraceBody` — pinned header and payload access for registered hooks.
 //! - [`BodyTracer`] — exclusive field borrows for [`SafeTraceable`] bodies.
@@ -272,23 +271,56 @@ pub type EphemeronValueVisitor<'a> = dyn FnMut(&mut dyn FnMut(&mut RawGc)) + 'a;
 /// ```
 pub type EphemeronVisitor<'a> = dyn FnMut(&mut RawGc, &mut EphemeronValueVisitor<'_>) + 'a;
 
-/// Function-pointer signature for `type_tag → trace` table
-/// entries. The registered wrapper lends a typed body to the tracer.
-///
-/// # Safety
-///
-/// The dispatch table selects the registered payload type. Stopped traces
-/// own the payload exclusively. Concurrent visits only read snapshots.
-pub(crate) type TraceFn = unsafe fn(body: &mut TraceBody<'_>, visitor: &mut BodyTracer<'_>);
+/// A stopped pass borrows its visitor only for one typed call. The
+/// concurrent reader has a different access contract and a separate table.
+enum TracePass<'call, 'visitor> {
+    Full(&'call mut BodyTracer<'visitor>),
+    Remembered(&'call mut BodyTracer<'visitor>),
+    Ephemerons(&'call mut EphemeronVisitor<'visitor>),
+    Image(&'call crate::Relocation),
+}
+
+impl TracePass<'_, '_> {
+    #[inline]
+    fn visit<T: SafeTraceable>(self, body: &mut T) {
+        match self {
+            Self::Full(visitor) => body.trace_slots_safe(visitor),
+            Self::Remembered(visitor) => body.trace_remembered_slots_safe(visitor),
+            Self::Ephemerons(visitor) => body.trace_ephemeron_slots_safe(visitor),
+            Self::Image(relocation) => relocate_body(body, relocation),
+        }
+    }
+}
+
+/// Relocate strong handles before following them to weak storage. Slots
+/// shared by several owners may already point into the destination.
+fn relocate_body<T: SafeTraceable>(body: &mut T, relocation: &crate::Relocation) {
+    let mut visit = |slot: RelocationSlot<'_>| {
+        if let Some(offset) = relocation.relocate(slot.load().0) {
+            slot.relocate(RawGc(offset));
+        }
+    };
+    let trace = T::IMAGE_SLOTS.unwrap_or(T::trace_slots_safe);
+    trace(body, &mut body_tracer(&mut visit));
+    let mut relocate = |slot: &mut RawGc| {
+        if let Some(offset) = relocation.relocate(slot.0) {
+            *slot = RawGc(offset);
+        }
+    };
+    body.trace_ephemeron_slots_safe(&mut |key, values| {
+        relocate(key);
+        values(&mut relocate);
+    });
+}
+
+/// The payload must be initialized, exclusively borrowed and registered as T.
+type TraceFn = unsafe fn(&mut TraceBody<'_>, TracePass<'_, '_>);
 
 /// Function-pointer signature of a concurrent-marking visit: `false` when the
 /// body's current layout cannot be read beside the mutator, and the final
 /// pause must visit it instead.
 pub(crate) type ConcurrentTraceFn =
     unsafe fn(body: &TraceBody<'_>, visitor: &mut ConcurrentSlotVisitor<'_>) -> bool;
-
-/// Function-pointer signature for type-specific ephemeron tracing.
-type EphemeronTraceFn = unsafe fn(body: &mut TraceBody<'_>, visitor: &mut EphemeronVisitor<'_>);
 
 /// Signature of a sweep-time host-ref release wrapper.
 type HostReleaseFn = unsafe fn(&mut TraceBody<'_>, &mut crate::host_refs::HostRefTable);
@@ -440,10 +472,6 @@ pub trait SafeTraceable: 'static {
     }
 }
 
-/// Identical payload contract to `TraceFn`. Only the image walk passes
-/// the relocation map, allowing each typed wrapper to inline slot updates.
-type ImageTraceFn = unsafe fn(&mut TraceBody<'_>, &crate::Relocation);
-
 /// A 256-entry array of `TraceFn` pointers, indexed by
 /// [`GcHeader::type_tag`]. Empty slots stay `None`.
 #[derive(Clone)]
@@ -451,10 +479,8 @@ pub struct TraceTable {
     table: [Option<TraceFn>; 256],
     // Unit cannot be a payload (zero-sized), so it marks unused tags.
     types: [TypeId; 256],
-    remembered_table: [Option<TraceFn>; 256],
     /// Concurrent-marking visits include the registered type's lock policy.
     concurrent_table: [Option<ConcurrentTraceFn>; 256],
-    ephemeron_table: [Option<EphemeronTraceFn>; 256],
     /// Drop functions used by the sweeper to invoke `T`'s `Drop`
     /// on dead objects (so e.g. boxed strings get their backing
     /// freed). `None` for plain-old-data types.
@@ -466,7 +492,6 @@ pub struct TraceTable {
     cleanup_table: [bool; 256],
     sever_restored_table: [Option<SeverRestoredFn>; 256],
     image_trace_once: [bool; 256],
-    image_trace: [Option<ImageTraceFn>; 256],
     /// Sweep-time finalizers for bodies that impl [`SafeFinalize`].
     /// `None` for every other tag. Fires *before* `drop_table`.
     finalize_table: [Option<unsafe fn(&mut TraceBody<'_>)>; 256],
@@ -490,16 +515,13 @@ impl TraceTable {
         Self {
             table: [None; 256],
             types: [TypeId::of::<()>(); 256],
-            remembered_table: [None; 256],
             concurrent_table: [None; 256],
-            ephemeron_table: [None; 256],
             drop_table: [None; 256],
             finalize_table: [None; 256],
             host_release_table: [None; 256],
             cleanup_table: [false; 256],
             sever_restored_table: [None; 256],
             image_trace_once: [false; 256],
-            image_trace: [None; 256],
             name_table: [None; 256],
             map_word_table: [crate::cell_map::MapWord::Internal; 256],
         }
@@ -511,9 +533,7 @@ impl TraceTable {
         self.types[T::TYPE_TAG as usize] == TypeId::of::<T>()
     }
 
-    /// Register a [`SafeTraceable`] implementation. The wrapper
-    /// `trace_wrapper` casts the raw header pointer to `*mut T`
-    /// (skipping the header) and forwards to `T::trace_slots_safe`.
+    /// Register one typed handler for all stopped walks of this payload.
     pub fn register<T: SafeTraceable>(&mut self) {
         const {
             // A scavenge stores the forwarding offset in the first four
@@ -531,21 +551,15 @@ impl TraceTable {
         );
         unsafe fn trace_wrapper<T: SafeTraceable>(
             body: &mut TraceBody<'_>,
-            visitor: &mut BodyTracer<'_>,
+            pass: TracePass<'_, '_>,
         ) {
-            // SAFETY: dispatch selected the registered type for this exclusive body.
-            unsafe { (*body.payload::<T>()).trace_slots_safe(visitor) }
+            // SAFETY: the table binds each tag to exactly one T and the
+            // stopped walk lends its live payload only for this invocation.
+            pass.visit(unsafe { &mut *body.payload::<T>() });
         }
         unsafe fn drop_wrapper<T: SafeTraceable>(body: &mut TraceBody<'_>) {
             // SAFETY: dispatch selected the registered type for this exclusive body.
             unsafe { core::ptr::drop_in_place(body.payload::<T>()) }
-        }
-        unsafe fn remembered_wrapper<T: SafeTraceable>(
-            body: &mut TraceBody<'_>,
-            visitor: &mut BodyTracer<'_>,
-        ) {
-            // SAFETY: dispatch selected the registered type for this exclusive body.
-            unsafe { (*body.payload::<T>()).trace_remembered_slots_safe(visitor) }
         }
         unsafe fn concurrent_wrapper<T: SafeTraceable>(
             body: &TraceBody<'_>,
@@ -568,49 +582,6 @@ impl TraceTable {
                 read()
             }
         }
-        unsafe fn ephemeron_wrapper<T: SafeTraceable>(
-            body: &mut TraceBody<'_>,
-            visitor: &mut EphemeronVisitor<'_>,
-        ) {
-            // SAFETY: dispatch selected the registered type for this exclusive body.
-            unsafe { (*body.payload::<T>()).trace_ephemeron_slots_safe(visitor) }
-        }
-        // Unlike marking, relocation must update *all* ephemeron edges.
-        // A single typed dispatch lets types without weak entries compile
-        // away the second visit. Strong slots must move before following
-        // backing-store handles to their weak entries.
-        unsafe fn image_wrapper<T: SafeTraceable>(
-            body: &mut TraceBody<'_>,
-            relocation: &crate::Relocation,
-        ) {
-            // SAFETY: both wrappers operate on this same live T and expose
-            // writable slots only for the duration of the visitor. A shared
-            // slot already rewritten into a destination page is left alone.
-            unsafe {
-                let mut relocate = |slot: &mut RawGc| {
-                    if let Some(offset) = relocation.relocate(slot.0) {
-                        *slot = RawGc(offset);
-                    }
-                };
-                let mut visit = |slot: RelocationSlot<'_>| {
-                    if let Some(offset) = relocation.relocate(slot.load().0) {
-                        slot.relocate(RawGc(offset));
-                    }
-                };
-                if let Some(trace) = T::IMAGE_SLOTS {
-                    // As in trace_wrapper, registration guarantees that the
-                    // header precedes a fully initialized, exclusive T.
-                    let payload = body.payload::<T>();
-                    trace(&mut *payload, &mut body_tracer(&mut visit));
-                } else {
-                    trace_wrapper::<T>(body, &mut body_tracer(&mut visit));
-                }
-                ephemeron_wrapper::<T>(body, &mut |key, values| {
-                    relocate(key);
-                    values(&mut relocate);
-                });
-            }
-        }
         let tag = T::TYPE_TAG as usize;
         if self.table[tag].is_some() {
             assert!(
@@ -622,10 +593,7 @@ impl TraceTable {
         self.types[tag] = TypeId::of::<T>();
         self.table[tag] = Some(trace_wrapper::<T>);
         self.image_trace_once[tag] = T::IMAGE_TRACE_ONCE;
-        self.image_trace[tag] = Some(image_wrapper::<T>);
-        self.remembered_table[tag] = Some(remembered_wrapper::<T>);
         self.concurrent_table[tag] = T::CONCURRENT_MARKING.then_some(concurrent_wrapper::<T>);
-        self.ephemeron_table[tag] = Some(ephemeron_wrapper::<T>);
         self.name_table[tag] = Some(std::any::type_name::<T>());
         self.map_word_table[tag] = T::MAP_WORD;
         // Only set drop if needed — saves one indirect call per
@@ -634,10 +602,6 @@ impl TraceTable {
             self.drop_table[tag] = Some(drop_wrapper::<T>);
             self.cleanup_table[tag] = true;
         }
-    }
-
-    pub(crate) fn image_trace(&self, tag: u8) -> Option<ImageTraceFn> {
-        self.image_trace[tag as usize]
     }
 
     pub(crate) fn needs_image_retrace(&self, tag: u8) -> bool {
@@ -668,7 +632,7 @@ impl TraceTable {
 
     /// Look up the trace function for a given type tag.
     #[inline]
-    pub(crate) fn get(&self, tag: u8) -> Option<TraceFn> {
+    fn get(&self, tag: u8) -> Option<TraceFn> {
         self.table[tag as usize]
     }
 
@@ -782,75 +746,6 @@ impl TraceTable {
         self.register::<T>();
         self.finalize_table[tag] = Some(finalize_wrapper::<T>);
         self.cleanup_table[tag] = true;
-    }
-
-    /// Visit strong targets by value. Callers cannot retain or rewrite a
-    /// field, even when a packed layout lends a temporary word.
-    ///
-    /// # Safety
-    /// Same exclusive, live payload requirement as [`Self::trace`].
-    #[inline]
-    pub(crate) unsafe fn edges(&self, body: &mut TraceBody<'_>, visit: impl FnMut(RawGc)) {
-        // SAFETY: caller provides the live registered body for this walk.
-        observe_edges(|tracer| unsafe { self.trace(body, tracer) }, visit);
-    }
-
-    /// Invoke the trace function for `body`, if registered.
-    ///
-    /// # Safety
-    ///
-    /// The pinned body has a header whose type tag
-    /// matches a registered entry. The payload must be initialized and
-    /// exclusively available for the duration of this walk.
-    #[inline]
-    pub(crate) unsafe fn trace(&self, body: &mut TraceBody<'_>, visitor: &mut BodyTracer<'_>) {
-        // SAFETY: precondition delegated to the caller.
-        unsafe {
-            let tag = body.header().type_tag();
-            if let Some(f) = self.table[tag as usize] {
-                f(body, visitor);
-            }
-        }
-    }
-
-    /// Invoke the remembered-parent trace function for `body`.
-    ///
-    /// # Safety
-    ///
-    /// Same payload-validity contract as [`Self::trace`]. The caller must be
-    /// tracing an old remembered parent during a minor collection.
-    #[inline]
-    pub(crate) unsafe fn trace_remembered(
-        &self,
-        body: &mut TraceBody<'_>,
-        visitor: &mut BodyTracer<'_>,
-    ) {
-        // SAFETY: the caller upholds the registered payload contract.
-        unsafe {
-            if let Some(trace) = self.remembered_table[body.header().type_tag() as usize] {
-                trace(body, visitor);
-            }
-        }
-    }
-
-    /// Invoke the ephemeron trace function for `body`, if registered.
-    ///
-    /// # Safety
-    ///
-    /// Same payload-validity contract as [`Self::trace`].
-    #[inline]
-    pub(crate) unsafe fn trace_ephemerons(
-        &self,
-        body: &mut TraceBody<'_>,
-        visitor: &mut EphemeronVisitor<'_>,
-    ) {
-        // SAFETY: precondition delegated to the caller.
-        unsafe {
-            let tag = body.header().type_tag();
-            if let Some(f) = self.ephemeron_table[tag as usize] {
-                f(body, visitor);
-            }
-        }
     }
 }
 

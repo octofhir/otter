@@ -101,7 +101,7 @@ use crate::heap::PendingRoots;
 use crate::oom::OutOfMemory;
 use crate::page::{PAGE_HEADER_SIZE, Page, SpaceKind};
 use crate::space::{NewSpace, OldSpace};
-use crate::trace::TraceTable;
+use crate::trace::{TraceBody, TraceCage, TraceCell, TraceTable};
 
 /// Stats returned by [`scavenge`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -255,15 +255,25 @@ struct Worker<'s> {
     stats: ScavengeStats,
     /// Allocation-site found counts not yet in the shared records.
     found: crate::pretenuring::LocalFound,
-    /// True while a remembered parent or a freshly promoted body is traced:
-    /// its young children promote immediately, and its slots count toward
-    /// the remembered/promoted work counter. This policy does not select the
-    /// trace callback: newly promoted bodies always receive a full walk.
-    in_dirty_scan: bool,
-    /// Whether the body being traced lives in old or large space, so a young
-    /// child it keeps must enter the remembered set. Classified once per
-    /// traced body rather than per slot.
-    parent_old: bool,
+}
+
+/// Per-walk policy. A weak value in an old table may remain young and
+/// re-dirty its owner. Strong children of promoted parents promote too.
+#[derive(Clone, Copy)]
+enum Parent<'a> {
+    Root,
+    Young(&'a GcHeader),
+    Old(&'a GcHeader),
+    WeakOld(&'a GcHeader),
+}
+
+impl<'a> Parent<'a> {
+    fn header(self) -> Option<&'a GcHeader> {
+        match self {
+            Self::Root => None,
+            Self::Young(h) | Self::Old(h) | Self::WeakOld(h) => Some(h),
+        }
+    }
 }
 
 use crate::trace::RelocationSlot;
@@ -386,7 +396,7 @@ pub unsafe fn scavenge(
             let mut root = |slot: RelocationSlot<'_>| {
                 main.stats.root_slots_scanned += 1;
                 // SAFETY: roots name live targets of this stopped heap.
-                unsafe { main.visit(slot, None) };
+                unsafe { main.visit(slot, Parent::Root) };
             };
             visit_cells(&mut |cell| root(RelocationSlot::compressed(cell)));
             visit_roots(&mut crate::trace::body_tracer(&mut root));
@@ -394,14 +404,11 @@ pub unsafe fn scavenge(
             // 2) Remembered parents and every copied body, on every worker.
             if let Some(shared) = helper {
                 threads.run(
-                    // SAFETY: STW; only the collecting thread can borrow main.
-                    || unsafe { main.drain() },
+                    || main.drain(),
                     move || {
                         shared.pool.join();
                         let mut worker = Worker::new(&shared);
-                        // SAFETY: STW; each helper owns its worker and takes
-                        // distinct work from the shared pool.
-                        unsafe { worker.drain() };
+                        worker.drain();
                         let output = worker.finish();
                         shared
                             .finished
@@ -411,8 +418,7 @@ pub unsafe fn scavenge(
                     },
                 );
             } else {
-                // SAFETY: STW; the collecting thread is the only worker.
-                unsafe { main.drain() };
+                main.drain();
             }
 
             // 3) Minor-GC ephemeron processing. This may evacuate values for keys
@@ -515,22 +521,23 @@ unsafe fn finalize_and_drop_dead_from_space(
     trace_table: &TraceTable,
     host_refs: &mut crate::host_refs::HostRefTable,
 ) {
-    let cage = cage_base();
-    // SAFETY: per docstring; the trace table matches every allocated tag.
+    let cage = TraceCage::current();
+    #[cfg(debug_assertions)]
+    // SAFETY: all workers joined and from-space is still pinned.
     unsafe {
-        #[cfg(debug_assertions)]
-        verify_cleanup_tracked(new_space, trace_table);
-        let tracked = new_space.take_cleanup();
-        for offset in tracked {
-            let header = cage.add(offset as usize).cast::<GcHeader>();
-            if (*header).is_forwarded() {
-                let target = GcHeader::read_forwarding(header);
-                if !target.promoted() {
-                    new_space.track_cleanup(target.offset());
-                }
-                continue;
+        verify_cleanup_tracked(new_space, trace_table)
+    };
+    for offset in new_space.take_cleanup() {
+        let raw = RawGc(offset);
+        // SAFETY: tracked entries retain their headers until the flip.
+        let body = unsafe { cage.resolve(&raw) };
+        if let Some(target) = body.forwarded() {
+            if !target.promoted() {
+                new_space.track_cleanup(target.offset());
             }
-            trace_table.reclaim(RawGc(offset), host_refs);
+        } else {
+            // SAFETY: this unique unforwarded entry still owns its payload.
+            unsafe { trace_table.reclaim(raw, host_refs) };
         }
     }
 }
@@ -584,16 +591,14 @@ pub(crate) fn gc_verify_enabled() -> bool {
 /// Report a slot whose target is not a plausible live object. See
 /// [`gc_verify_enabled`]. Never mutates heap state — pure diagnostic.
 #[cold]
-unsafe fn verify_child_slot(
+fn verify_child_slot(
     table: &TraceTable,
     slot: usize,
     raw: u32,
-    header_ptr: *const GcHeader,
+    header: &GcHeader,
     parent_header: Option<&GcHeader>,
 ) {
-    // SAFETY: `header_ptr` is an in-cage address by construction; reading the
-    // header word is safe even if the object is stale (still mapped memory).
-    let (size, tag) = unsafe { ((*header_ptr).size_bytes(), (*header_ptr).type_tag()) };
+    let (size, tag) = (header.size_bytes(), header.type_tag());
     if table.header_could_be_live(raw, size, tag) {
         return; // plausible object
     }
@@ -642,8 +647,6 @@ impl<'s> Worker<'s> {
             promoted_gray: Vec::new(),
             stats: ScavengeStats::default(),
             found: crate::pretenuring::LocalFound::new(),
-            in_dirty_scan: false,
-            parent_old: false,
         }
     }
 
@@ -677,12 +680,12 @@ impl<'s> Worker<'s> {
     ///
     /// The target and optional parent are live in this worker's heap.
     #[inline(always)]
-    unsafe fn visit(&mut self, slot: RelocationSlot<'_>, parent_header: Option<&GcHeader>) {
+    unsafe fn visit(&mut self, slot: RelocationSlot<'_>, parent: Parent<'_>) {
         // SAFETY: slot is dereferenceable per precondition.
         unsafe {
             // Roots are visited before workers scan any parent. Keep
             // parent-only accounting out of their per-edge callback.
-            if parent_header.is_some() && self.in_dirty_scan {
+            if matches!(parent, Parent::Old(_)) {
                 // Count both remembered-parent scans and the promoted-body
                 // closure whose children use the same immediate-promotion
                 // policy.
@@ -698,8 +701,8 @@ impl<'s> Worker<'s> {
                     &self.shared.trace_table,
                     slot.address(),
                     raw,
-                    header_ptr,
-                    parent_header,
+                    &*header_ptr,
+                    parent.header(),
                 );
             }
             // Classify the target by its page: an old or large target is
@@ -720,7 +723,7 @@ impl<'s> Worker<'s> {
                     let copy = match GcHeader::claim_forwarding(header_ptr) {
                         ForwardingClaim::Forwarded(entry) => entry,
                         ForwardingClaim::Claimed(cell) => {
-                            let promote = self.in_dirty_scan
+                            let promote = matches!(parent, Parent::Old(_))
                                 || (header_ptr as usize)
                                     - (Page::page_base_of(header_ptr.cast()) as usize)
                                     < Page::age_mark_of(header_ptr.cast());
@@ -736,9 +739,7 @@ impl<'s> Worker<'s> {
             }
             // Both a direct to-space edge and a forwarded young survivor
             // require the old parent to be scanned again after the flip.
-            if self.parent_old
-                && let Some(parent) = parent_header
-            {
+            if let Parent::Old(parent) | Parent::WeakOld(parent) = parent {
                 self.remember(parent);
             }
         }
@@ -873,22 +874,17 @@ impl<'s> Worker<'s> {
     }
 
     /// Trace every queued copy, every remembered parent and every chunk other
-    /// workers share until all workers run dry.
-    ///
-    /// # Safety
-    ///
-    /// STW scavenge.
-    unsafe fn drain(&mut self) {
+    /// workers share until all workers run dry. Each worker belongs to
+    /// the stopped scavenge that owns its queues and remembered snapshot.
+    fn drain(&mut self) {
         loop {
             while let Some(entry) = self.local.pop() {
-                // SAFETY: entries name live copies this scavenge made.
-                unsafe { self.trace_entry(entry) };
+                self.trace_entry(entry);
                 if self.local.len() > SHARE_THRESHOLD && self.shared.pool.has_idle() {
                     self.share();
                 }
             }
-            // SAFETY: STW scavenge.
-            if unsafe { self.trace_next_remembered() } {
+            if self.trace_next_remembered() {
                 continue;
             }
             let shared = self.shared;
@@ -899,15 +895,10 @@ impl<'s> Worker<'s> {
         }
     }
 
-    /// Trace only this worker's own queue, for the single-threaded phases.
-    ///
-    /// # Safety
-    ///
-    /// STW scavenge; no other worker runs.
-    unsafe fn drain_local(&mut self) {
+    /// After the helpers join only the ephemeron walk produces new copies.
+    fn drain_local(&mut self) {
         while let Some(entry) = self.local.pop() {
-            // SAFETY: entries name live copies this scavenge made.
-            unsafe { self.trace_entry(entry) };
+            self.trace_entry(entry);
         }
     }
 
@@ -928,11 +919,7 @@ impl<'s> Worker<'s> {
     /// (and re-sets the bit on) a parent that still points young; only the
     /// worker tracing a parent reads or sets its bit. `false` once every
     /// chunk is claimed.
-    ///
-    /// # Safety
-    ///
-    /// STW scavenge; the snapshot holds in-cage old/large parent offsets.
-    unsafe fn trace_next_remembered(&mut self) -> bool {
+    fn trace_next_remembered(&mut self) -> bool {
         let total = self.shared.remembered.len();
         let start = self
             .shared
@@ -942,71 +929,53 @@ impl<'s> Worker<'s> {
             return false;
         }
         let end = (start + REMEMBERED_CHUNK).min(total);
-        self.in_dirty_scan = true;
-        for index in start..end {
-            let parent = self.shared.remembered[index];
-            self.stats.dirty_cards_scanned += 1; // remembered-set entries scanned
-            // SAFETY: per docstring.
-            unsafe {
-                let header = self.cage.add(parent.0 as usize) as *mut GcHeader;
-                (*header).clear_remembered();
-                // Skip swept corpses: a full-GC sweep drops dead old/large
-                // objects in place (freeing their payload buffers, e.g. a
-                // string `Vec<u16>`) but leaves the header walkable. Tracing
-                // such a corpse would read its freed — and possibly reused —
-                // backing as live GC slots (use-after-free). A full GC also
-                // prunes dead parents from the buffer, so this is
-                // belt-and-suspenders.
-                if (*header).size_bytes() != 0 && !(*header).is_swept_settled() {
-                    self.stats.objects_retraced += 1;
-                    self.trace_one(parent, TraceKind::Remembered);
-                }
+        for parent in &self.shared.remembered[start..end] {
+            self.stats.dirty_cards_scanned += 1;
+            // SAFETY: the scavenge pins every recorded old header. This
+            // worker alone claimed the chunk and each parent occurs once.
+            let body = unsafe { TraceBody::resolve(parent) };
+            let header = body.header();
+            header.clear_remembered();
+            // A swept header may still be walkable after its body was dropped.
+            if header.size_bytes() != 0 && !header.is_swept_settled() {
+                self.stats.objects_retraced += 1;
+                // SAFETY: only the owner of this chunk visits the live payload.
+                let cell = unsafe { self.shared.trace_table.bind(body) };
+                self.trace_one(cell, TraceKind::Remembered);
             }
         }
-        self.in_dirty_scan = false;
         true
     }
 
-    /// Trace one queued copy. Children of a freshly promoted body promote
-    /// too (same policy as the remembered re-trace): leaving them young
-    /// would re-remember every promoted parent and re-trace it on all later
-    /// scavenges — the transitive closure of an old graph must reach old
-    /// space within this scavenge.
-    ///
-    /// # Safety
-    ///
-    /// `entry` names a live copy this scavenge made.
-    unsafe fn trace_entry(&mut self, entry: Evacuated) {
-        let offset = entry.offset();
-        self.in_dirty_scan = entry.promoted();
-        // SAFETY: per docstring.
-        unsafe {
-            self.trace_one(RawGc(offset), TraceKind::Full);
-        }
-        self.in_dirty_scan = false;
+    /// A queue entry belongs to exactly one worker. Its promotion bit
+    /// already describes its generation, even for an in-place large object.
+    fn trace_entry(&mut self, entry: Evacuated) {
+        let raw = RawGc(entry.offset());
+        // SAFETY: only initialized evacuation winners enter a worker queue.
+        // The copy is pinned until all workers have joined.
+        let cell = unsafe { self.shared.trace_table.bind(TraceBody::resolve(&raw)) };
+        self.trace_one(
+            cell,
+            if entry.promoted() {
+                TraceKind::Promoted
+            } else {
+                TraceKind::Young
+            },
+        );
     }
 
-    /// Trace one header — the visitor evacuates any from-space child. The
-    /// tracing scope is independent of the policy that promotes an old
-    /// body's children: newly promoted bodies require full tracing even
-    /// under that policy.
-    ///
-    /// # Safety
-    ///
-    /// `raw` names a live body this worker alone traces.
-    unsafe fn trace_one(&mut self, raw: RawGc, kind: TraceKind) {
-        // SAFETY: per docstring; the trace table registers the type tag.
-        unsafe {
-            let mut body = crate::trace::TraceBody::resolve(&raw);
-            let header = body.header();
-            self.parent_old = is_old_body(&body);
-            let table = &self.shared.trace_table;
-            let mut visitor = |slot: RelocationSlot<'_>| self.visit(slot, Some(header));
-            let mut visitor = crate::trace::body_tracer(&mut visitor);
-            match kind {
-                TraceKind::Full => table.trace(&mut body, &mut visitor),
-                TraceKind::Remembered => table.trace_remembered(&mut body, &mut visitor),
-            }
+    fn trace_one(&mut self, mut cell: TraceCell<'_>, kind: TraceKind) {
+        let parent = match kind {
+            TraceKind::Young => Parent::Young(cell.header()),
+            TraceKind::Promoted | TraceKind::Remembered => Parent::Old(cell.header()),
+        };
+        // SAFETY: the registered walk lends only live slots of the stopped
+        // heap. A visitor cannot outlive this exclusive cell borrow.
+        let mut visit = |slot: RelocationSlot<'_>| unsafe { self.visit(slot, parent) };
+        let mut visitor = crate::trace::body_tracer(&mut visit);
+        match kind {
+            TraceKind::Remembered => cell.trace_remembered(&mut visitor),
+            TraceKind::Promoted | TraceKind::Young => cell.trace(&mut visitor),
         }
     }
 
@@ -1021,15 +990,11 @@ impl<'s> Worker<'s> {
             return None;
         }
         // SAFETY: the stopped heap retains both semispaces until the flip.
-        unsafe {
-            let header = self.cage.add(raw.0 as usize).cast::<GcHeader>();
-            if !(*header).is_young() || Page::space_of(header.cast()) == SpaceKind::NewTo {
-                Some(raw)
-            } else if (*header).is_forwarded() {
-                Some(RawGc(GcHeader::read_forwarding(header).offset()))
-            } else {
-                None
-            }
+        let body = unsafe { TraceBody::resolve(&raw) };
+        if !body.header().is_young() || body.space() == SpaceKind::NewTo {
+            Some(raw)
+        } else {
+            body.forwarded().map(|entry| RawGc(entry.offset()))
         }
     }
 
@@ -1092,15 +1057,15 @@ impl<'s> Worker<'s> {
                     for entry in tables {
                         *entry = self.resolve_observation(*entry).unwrap_or(RawGc::NULL);
                         if pending_keys && !entry.is_null() {
-                            self.shared.trace_table.trace_ephemerons(
-                                &mut crate::trace::TraceBody::resolve(entry),
-                                &mut |key, _| {
+                            self.shared
+                                .trace_table
+                                .bind(TraceBody::resolve(entry))
+                                .ephemerons(&mut |key, _| {
                                     if !key.is_null() && self.forwarded_target(*key).is_none() {
                                         *key = RawGc::NULL;
                                         self.stats.slot_updates += 1;
                                     }
-                                },
-                            );
+                                });
                         }
                     }
                     break;
@@ -1118,10 +1083,13 @@ impl<'s> Worker<'s> {
     unsafe fn trace_ephemeron_table(&mut self, raw: RawGc) -> bool {
         // SAFETY: per docstring.
         unsafe {
-            let table = &self.shared.trace_table;
-            let mut body = crate::trace::TraceBody::resolve(&raw);
-            let header = body.header();
-            self.parent_old = is_old_body(&body);
+            let body = TraceBody::resolve(&raw);
+            let parent = if is_old_body(&body) {
+                Parent::WeakOld(body.header())
+            } else {
+                Parent::Young(body.header())
+            };
+            let mut cell = self.shared.trace_table.bind(body);
             let mut pending = false;
             let mut visitor =
                 |key: &mut RawGc, values: &mut crate::trace::EphemeronValueVisitor<'_>| {
@@ -1135,11 +1103,11 @@ impl<'s> Worker<'s> {
                     values(&mut |edge| {
                         self.visit(
                             RelocationSlot::compressed(std::cell::Cell::from_mut(edge)),
-                            Some(header),
+                            parent,
                         );
                     });
                 };
-            table.trace_ephemerons(&mut body, &mut visitor);
+            cell.ephemerons(&mut visitor);
             pending
         }
     }
@@ -1157,7 +1125,8 @@ fn is_old_body(body: &crate::trace::TraceBody<'_>) -> bool {
 
 /// Whether a body came from the old remembered set or a worklist.
 enum TraceKind {
-    Full,
+    Young,
+    Promoted,
     Remembered,
 }
 

@@ -134,7 +134,8 @@ impl GcHeap {
         // SAFETY: per docstring.
         unsafe {
             self.trace_table
-                .edges(&mut crate::trace::TraceBody::resolve(&raw), visitor);
+                .bind(crate::trace::TraceBody::resolve(&raw))
+                .edges(visitor);
         }
     }
 

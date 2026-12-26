@@ -536,14 +536,14 @@ unsafe fn mark_one(
     // SAFETY: per docstring.
     unsafe {
         let raw = entry.raw();
-        let mut body = cage.resolve(&raw);
+        let body = cage.resolve(&raw);
         let Some(first) = body.header().try_begin_visit() else {
             return 0;
         };
-        trace_table.trace(
-            &mut body,
-            &mut crate::trace::BodyTracer::marking(cage, local),
-        );
-        if first { body.account_live() } else { 0 }
+        let live = if first { body.account_live() } else { 0 };
+        trace_table
+            .bind(body)
+            .trace(&mut crate::trace::BodyTracer::marking(cage, local));
+        live
     }
 }

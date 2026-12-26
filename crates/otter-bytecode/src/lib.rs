@@ -62,8 +62,8 @@ pub mod verifier;
 pub mod wordcode;
 
 pub use opcode_schema::{
-    BindingStoreFallback, ContextCoord, LookupGlobalMode, LookupRefTarget, MemberDefinition,
-    MemberKind, NamespaceMode, StoreRefMode,
+    BindingStoreFallback, ContextCoord, IteratorCloseMode, LookupGlobalMode, LookupRefTarget,
+    MemberDefinition, MemberKind, NamespaceMode, StoreRefMode,
 };
 pub use span_table::{SpanIter, SpanTable};
 pub use verifier::{
@@ -398,15 +398,10 @@ pub enum Op {
     /// returning `done = true`. A fast-array record advances its cursor in
     /// place and holds `true` as its cursor once exhausted.
     IteratorNext,
-    /// §7.4.11 IteratorClose for a normal completion: a done iterator is
-    /// left alone; otherwise its `return` runs and must produce an Object.
-    /// Operands: `Register(iter)`, an iterator register pair.
+    /// §7.4.11 Close a non-exhausted iterator. The completion mode
+    /// determines whether a failed `return` replaces the incoming result.
+    /// Operands are Register(iter) naming a pair and Imm32([IteratorCloseMode]).
     IteratorClose,
-    /// §7.4.11 IteratorClose for a throw completion: a done iterator is
-    /// left alone; otherwise its `return` runs and every error it raises
-    /// is discarded, so the caller rethrows the original value. Operands:
-    /// `Register(iter)`, an iterator register pair.
-    IteratorCloseThrow,
     /// §7.4.11 AsyncIteratorClose steps 3-5: read the iterator's
     /// `return`, and call it when it is neither `undefined` nor `null`.
     /// Operands: `Register(result_dst), Register(called_dst),
@@ -1283,7 +1278,6 @@ impl Op {
             Op::GetAsyncIterator => "GET_ASYNC_ITERATOR",
             Op::IteratorNext => "ITERATOR_NEXT",
             Op::IteratorClose => "ITERATOR_CLOSE",
-            Op::IteratorCloseThrow => "ITERATOR_CLOSE_THROW",
             Op::AsyncIteratorReturn => "ASYNC_ITERATOR_RETURN",
             Op::CheckIteratorResult => "CHECK_ITERATOR_RESULT",
             Op::ArrayPush => "ARRAY_PUSH",

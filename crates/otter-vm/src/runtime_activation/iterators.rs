@@ -53,9 +53,7 @@ impl RuntimeCall<'_> {
             value if value == Op::IteratorNext as u8 => {
                 self.step_builtin_iterator(arg0, arg1, arg2)
             }
-            value if value == Op::IteratorClose as u8 || value == Op::IteratorCloseThrow as u8 => {
-                self.close_fast_record(arg0)
-            }
+            value if value == Op::IteratorClose as u8 => self.close_fast_record(arg0),
             _ => Ok(IteratorRuntimeOutcome::Bail),
         }
     }

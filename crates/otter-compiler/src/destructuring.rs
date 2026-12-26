@@ -200,17 +200,17 @@ pub(crate) fn with_open_iterator(
         IteratorTail::Drained => {}
         IteratorTail::Done(done_reg) => {
             let skip_close = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(done_reg), span);
-            cx.emit(Op::IteratorClose, [Operand::Register(iterator)], span);
+            cx.emit_iterator_close(iterator, otter_bytecode::IteratorCloseMode::Normal, span);
             cx.patch_branch_to_here(skip_close);
         }
         IteratorTail::Open => {
-            cx.emit(Op::IteratorClose, [Operand::Register(iterator)], span);
+            cx.emit_iterator_close(iterator, otter_bytecode::IteratorCloseMode::Normal, span);
         }
     }
     let after = cx.emit_branch_placeholder(Op::Jump, None, span);
     if let Some(landing) = landing {
         cx.patch_handler_to_here(landing);
-        cx.emit(Op::IteratorCloseThrow, [Operand::Register(iterator)], span);
+        cx.emit_iterator_close(iterator, otter_bytecode::IteratorCloseMode::Throw, span);
         cx.emit(Op::Throw, [Operand::Register(exc_reg)], span);
     }
     cx.leave_iterator_scope(span);

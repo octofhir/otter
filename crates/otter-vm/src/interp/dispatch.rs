@@ -662,9 +662,7 @@ impl Interpreter {
                     Op::GetIterator => self.op_get_iterator(&mut run, instruction),
                     Op::GetAsyncIterator => self.op_get_async_iterator(&mut run, instruction),
                     Op::IteratorNext => self.op_iterator_next(&mut run, instruction),
-                    Op::IteratorClose | Op::IteratorCloseThrow => {
-                        self.op_iterator_close(&mut run, instruction)
-                    }
+                    Op::IteratorClose => self.op_iterator_close(&mut run, instruction),
                     Op::AsyncIteratorReturn => self.op_async_iterator_return(&mut run, instruction),
                     Op::CheckIteratorResult => self.op_check_iterator_result(&mut run, instruction),
                     Op::HasNamedProperty => self.op_has_named_property(&mut run, instruction),

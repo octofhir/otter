@@ -1245,13 +1245,13 @@ pub(crate) fn emit_operation(
             threw,
             fatal,
         ),
-        TemplateOp::IteratorClose { iterator, opcode } => emit_opcode_transition(
+        TemplateOp::IteratorClose { iterator, mode } => emit_opcode_transition(
             ops,
             relocations,
             transitions,
             abi::STUB_JIT_ITERATOR_OP,
-            opcode as u8,
-            [u64::from(iterator), 0, 0],
+            otter_bytecode::Op::IteratorClose as u8,
+            [u64::from(iterator), mode as u64, 0],
             runtime_transition,
             threw,
             fatal,

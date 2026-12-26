@@ -157,7 +157,7 @@ pub(crate) fn compile_for_of_statement(
             }
             cx.patch_branch_to_here(closed);
         } else {
-            cx.emit(Op::IteratorCloseThrow, [Operand::Register(iter_reg)], span);
+            cx.emit_iterator_close(iter_reg, otter_bytecode::IteratorCloseMode::Throw, span);
         }
         cx.emit(Op::Throw, [Operand::Register(exc_reg)], span);
     }

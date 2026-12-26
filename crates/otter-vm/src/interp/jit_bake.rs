@@ -1294,7 +1294,7 @@ impl Baker<'_> {
         let iterates = view.instructions.iter().any(|instr| {
             matches!(
                 instr.op(&view.code_block),
-                Op::GetIterator | Op::IteratorClose | Op::IteratorCloseThrow | Op::SpreadAppend
+                Op::GetIterator | Op::IteratorClose | Op::SpreadAppend
             )
         });
         if !iterates {

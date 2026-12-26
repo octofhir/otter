@@ -2135,6 +2135,13 @@ mod tests {
             assert!(rejects(&lookup(op, -1), ImmediateDomain::ContextDepth));
             assert!(rejects(&lookup(op, 1 << 16), ImmediateDomain::ContextDepth));
         }
+        for mode in [-1, 2, 256] {
+            let close = module_with_instruction(
+                Op::IteratorClose,
+                &[Operand::Register(0), Operand::Imm32(mode)],
+            );
+            assert!(rejects(&close, ImmediateDomain::IteratorCloseMode));
+        }
         let namespace = |mode| {
             module_with_instruction(
                 Op::ImportNamespace,

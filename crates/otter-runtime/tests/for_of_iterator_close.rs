@@ -136,3 +136,46 @@ fn dstr_target_key_throwing_closes() {
          log.join(',');";
     assert_eq!(run_trace(src), "return");
 }
+
+#[test]
+fn failing_return_preserves_only_an_incoming_throw() {
+    let source = r#"
+        let calls = 0;
+        const bodyError = {}, closeError = {};
+        const iterator = {
+            [Symbol.iterator]() { return this; },
+            next() { return { value: 1, done: false }; },
+            return() { calls++; throw closeError; }
+        };
+        function close(abrupt) {
+            try {
+                for (const x of iterator) {
+                    if (abrupt) throw bodyError;
+                    break;
+                }
+            } catch (e) {
+                return e === (abrupt ? bodyError : closeError);
+            }
+            return false;
+        }
+        let correct = 0;
+        for (let i = 0; i < 96; ++i) {
+            if (close(i % 2 === 0)) correct++;
+        }
+        [calls, correct].join(',');
+    "#;
+    for tier in [
+        otter_runtime::JitSelection::InterpreterOnly,
+        otter_runtime::JitSelection::Template,
+    ] {
+        let mut runtime = Runtime::builder()
+            .jit_compile_threads(0)
+            .jit_selection(tier)
+            .build()
+            .unwrap();
+        let result = runtime
+            .run_script(SourceInput::from_javascript(source), "<close-errors>")
+            .unwrap();
+        assert_eq!(result.completion_string(), "96,96");
+    }
+}

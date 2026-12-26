@@ -33,7 +33,7 @@ impl Interpreter {
     /// Complete one iterator-lifecycle opcode for a published compiled frame.
     ///
     /// The operand words are decoded by the template lowering and name frame
-    /// registers.  This is deliberately a single VM-owned completion path:
+    /// registers or the close mode. This is deliberately a single VM-owned completion path:
     /// it delegates user iterators, generators, and iterator helpers to the
     /// same full semantic helpers used by the interpreter.
     #[allow(clippy::too_many_arguments)]
@@ -92,13 +92,16 @@ impl Interpreter {
                 stack[frame_index].pc = saved_pc;
                 Ok(())
             }
-            value if value == Op::IteratorClose as u8 || value == Op::IteratorCloseThrow as u8 => {
+            value if value == Op::IteratorClose as u8 => {
                 self.close_iterator_record(
                     context,
                     stack,
                     frame_index,
                     arg0 as u16,
-                    value == Op::IteratorCloseThrow as u8,
+                    i32::try_from(arg1)
+                        .ok()
+                        .and_then(otter_bytecode::IteratorCloseMode::from_imm32)
+                        .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?,
                 )?;
                 stack[frame_index].pc = saved_pc;
                 Ok(())

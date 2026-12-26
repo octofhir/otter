@@ -121,6 +121,28 @@ impl RegisterAccess {
     }
 }
 
+/// Completion entering a synchronous iterator close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum IteratorCloseMode {
+    /// Propagate errors from the iterator's return method.
+    Normal = 0,
+    /// Preserve the original exception over catchable close failures.
+    Throw = 1,
+}
+
+impl IteratorCloseMode {
+    /// Reject words outside the two completion modes.
+    #[must_use]
+    pub const fn from_imm32(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Normal),
+            1 => Some(Self::Throw),
+            _ => None,
+        }
+    }
+}
+
 /// Result of a linked module lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -156,6 +178,8 @@ impl NamespaceMode {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImmediateDomain {
+    /// Incoming completion of a synchronous iterator close.
+    IteratorCloseMode,
     /// Result kind for a linked module lookup.
     NamespaceMode,
     /// Index into the executing function's [`crate::Function::scopes`].
@@ -190,6 +214,7 @@ impl ImmediateDomain {
             Self::LookupGlobalMode => LookupGlobalMode::from_imm32(value).is_some(),
             Self::StoreFallback => BindingStoreFallback::from_imm32(value).is_some(),
             Self::StoreRefMode => StoreRefMode::from_imm32(value).is_some(),
+            Self::IteratorCloseMode => IteratorCloseMode::from_imm32(value).is_some(),
             Self::NamespaceMode => NamespaceMode::from_imm32(value).is_some(),
             Self::MemberDefinition => MemberDefinition::from_imm32(value).is_some(),
         }
@@ -1374,7 +1399,6 @@ opcode_schema! {
     Op::CopyDataProperties,
     Op::DefineOwnProperty,
     Op::IteratorClose,
-    Op::IteratorCloseThrow,
     Op::GeneratorStart,
     Op::GetAsyncIterator,
     Op::BindThisValue,
@@ -1592,6 +1616,10 @@ const CONST: OperandSpec = OperandSpec::value(OperandKind::ConstIndex);
 
 const EMPTY: &[OperandSpec] = &[];
 const WRITE: &[OperandSpec] = &[W];
+const ITER_CLOSE: &[OperandSpec] = &[
+    ITER_R,
+    OperandSpec::immediate(ImmediateDomain::IteratorCloseMode),
+];
 const IMPORT_NAMESPACE: &[OperandSpec] = &[
     W,
     CONST,
@@ -1714,7 +1742,7 @@ const fn operand_shape(op: Op) -> OperandShape {
         Op::StoreElement => OperandShape::Fixed(READ_READ_READ),
         Op::StoreElementStrict => OperandShape::Fixed(READ_READ_READ),
         Op::IteratorNext => OperandShape::Fixed(&[W, W, ITER_RW]),
-        Op::IteratorClose | Op::IteratorCloseThrow => OperandShape::Fixed(&[ITER_R]),
+        Op::IteratorClose => OperandShape::Fixed(ITER_CLOSE),
         Op::CheckIteratorResult => OperandShape::Fixed(&[R]),
         Op::AsyncIteratorReturn => OperandShape::Fixed(WRITE_WRITE_READ),
         Op::ForInKeys => OperandShape::Fixed(WRITE_READ),

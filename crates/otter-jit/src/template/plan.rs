@@ -433,8 +433,11 @@ pub(crate) enum TemplateOp {
         done_dst: u16,
         iterator: u16,
     },
-    /// The source opcode selects normal completion or preservation of a throw.
-    IteratorClose { iterator: u16, opcode: Op },
+    /// The mode selects normal completion or preservation of a throw.
+    IteratorClose {
+        iterator: u16,
+        mode: otter_bytecode::IteratorCloseMode,
+    },
     /// Obtain an iterator through the VM's full observable `@@iterator`
     /// transition: built-in iterables, user `[Symbol.iterator]()` methods
     /// (called synchronously through the shared reentrant path), and
@@ -1271,10 +1274,10 @@ impl TemplatePlan {
                         iterator: operands.third,
                     }
                 }
-                Op::IteratorClose | Op::IteratorCloseThrow => TemplateOp::IteratorClose {
-                    iterator: lowered.source_operands()?.src,
-                    opcode: lowered.op,
-                },
+                Op::IteratorClose => {
+                    let (iterator, mode) = lowered.iterator_close_operands()?;
+                    TemplateOp::IteratorClose { iterator, mode }
+                }
                 Op::GetIterator => {
                     let operands = lowered.unary_operands()?;
                     TemplateOp::GetIterator {
@@ -2580,7 +2583,10 @@ mod tests {
     #[test]
     fn plan_maps_iterator_lifecycle_completion() {
         let v = view(&[
-            (Op::IteratorCloseThrow, vec![Operand::Register(1)]),
+            (
+                Op::IteratorClose,
+                vec![Operand::Register(1), Operand::Imm32(1)],
+            ),
             (
                 Op::IteratorNext,
                 vec![
@@ -2589,7 +2595,10 @@ mod tests {
                     Operand::Register(1),
                 ],
             ),
-            (Op::IteratorClose, vec![Operand::Register(1)]),
+            (
+                Op::IteratorClose,
+                vec![Operand::Register(1), Operand::Imm32(0)],
+            ),
             (
                 Op::GetAsyncIterator,
                 vec![Operand::Register(4), Operand::Register(1)],
@@ -2606,7 +2615,7 @@ mod tests {
             plan.instructions[0].op,
             TemplateOp::IteratorClose {
                 iterator: 1,
-                opcode: Op::IteratorCloseThrow
+                mode: otter_bytecode::IteratorCloseMode::Throw
             }
         );
         assert_eq!(
@@ -2621,7 +2630,7 @@ mod tests {
             plan.instructions[2].op,
             TemplateOp::IteratorClose {
                 iterator: 1,
-                opcode: Op::IteratorClose
+                mode: otter_bytecode::IteratorCloseMode::Normal
             }
         );
         assert_eq!(

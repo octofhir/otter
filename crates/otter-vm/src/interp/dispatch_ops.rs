@@ -1135,7 +1135,8 @@ impl Interpreter {
             run.activation.stack(),
             top_idx,
             instr.reg(0),
-            instr.op == Op::IteratorCloseThrow,
+            otter_bytecode::IteratorCloseMode::from_imm32(instr.imm(1))
+                .ok_or(VmError::InvalidOperand)?,
         ) {
             Ok(()) => {}
             Err(error) => return OpStep::failed(error),

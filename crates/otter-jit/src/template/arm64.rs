@@ -1804,13 +1804,13 @@ pub(crate) fn emit_operation<'a>(
                 fatal,
             )?;
         }
-        TemplateOp::IteratorClose { iterator, opcode } => {
+        TemplateOp::IteratorClose { iterator, mode } => {
             iterators::emit_iterator_close(
                 ops,
                 relocations,
                 transitions,
                 view,
-                opcode,
+                mode,
                 iterator,
                 bail,
                 threw,

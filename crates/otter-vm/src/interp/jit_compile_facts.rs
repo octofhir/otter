@@ -56,7 +56,7 @@ impl Interpreter {
                         self.prepare_closure_context(&owner, function_id);
                     }
                 }
-                Op::GetIterator | Op::IteratorClose | Op::IteratorCloseThrow => iterates = true,
+                Op::GetIterator | Op::IteratorClose => iterates = true,
                 _ => {}
             }
         }

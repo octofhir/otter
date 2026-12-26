@@ -194,8 +194,9 @@ impl Interpreter {
         stack: &mut ActivationStack,
         frame_index: usize,
         record: u16,
-        throw_completion: bool,
+        mode: otter_bytecode::IteratorCloseMode,
     ) -> Result<(), CommittedValueError> {
+        let throw_completion = mode == otter_bytecode::IteratorCloseMode::Throw;
         let cursor =
             RecordCursor::read(&stack[frame_index], record).map_err(CommittedValueError::Fatal)?;
         if cursor != RecordCursor::Generic {

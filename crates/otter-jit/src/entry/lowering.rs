@@ -371,6 +371,10 @@ enum LoweredOperands {
     Raw,
     Destination(DestinationOperands),
     Source(SourceOperands),
+    IteratorClose {
+        iterator: u16,
+        mode: otter_bytecode::IteratorCloseMode,
+    },
     Constant(ConstantOperands),
     ConstantOnly(ConstantOnlyOperands),
     LoadInt32(LoadInt32Operands),
@@ -423,6 +427,15 @@ impl LoweredInstr {
         match self.operands {
             LoweredOperands::Destination(operands) => Ok(operands),
             _ => Err(Unsupported::OperandShape("lowered destination operands")),
+        }
+    }
+
+    pub(crate) fn iterator_close_operands(
+        self,
+    ) -> Result<(u16, otter_bytecode::IteratorCloseMode), Unsupported> {
+        match self.operands {
+            LoweredOperands::IteratorClose { iterator, mode } => Ok((iterator, mode)),
+            _ => Err(Unsupported::OperandShape("iterator close operands")),
         }
     }
 
@@ -764,11 +777,11 @@ impl BaselinePlan {
                 continue;
             }
             let operands = match op {
-                Op::Throw | Op::IteratorClose | Op::IteratorCloseThrow => {
-                    LoweredOperands::Source(SourceOperands {
-                        src: reg(operands, 0)?,
-                    })
-                }
+                Op::IteratorClose => LoweredOperands::IteratorClose {
+                    iterator: reg(operands, 0)?,
+                    mode: otter_bytecode::IteratorCloseMode::from_imm32(imm32(operands, 1)?)
+                        .ok_or(Unsupported::OperandShape("iterator close mode"))?,
+                },
                 Op::TdzError => LoweredOperands::Immediate(ImmediateOperands {
                     value: imm32(operands, 0)?,
                 }),
@@ -807,7 +820,7 @@ impl BaselinePlan {
                     module_url: const_index(operands, 1)?,
                     binding_name: const_index(operands, 2)?,
                 }),
-                Op::Return => LoweredOperands::Source(SourceOperands {
+                Op::Return | Op::Throw => LoweredOperands::Source(SourceOperands {
                     src: reg(operands, 0)?,
                 }),
                 Op::LoadInt32 => LoweredOperands::LoadInt32(LoadInt32Operands {

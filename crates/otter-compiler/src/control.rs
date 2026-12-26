@@ -287,6 +287,19 @@ impl FunctionContext {
         self.patch_branch_to_here(normal);
     }
 
+    pub(crate) fn emit_iterator_close(
+        &mut self,
+        iterator: u16,
+        mode: otter_bytecode::IteratorCloseMode,
+        span: (u32, u32),
+    ) {
+        self.emit(
+            Op::IteratorClose,
+            [Operand::Register(iterator), Operand::Imm32(mode as i32)],
+            span,
+        );
+    }
+
     /// Open an iterator scope for `iterator`; abrupt completions crossing it
     /// close the iterator first.
     pub(crate) fn enter_iterator_scope(&mut self, iterator: u16, is_async: bool) {
@@ -313,7 +326,11 @@ impl FunctionContext {
             if scope.is_async {
                 crate::for_loops::emit_async_iterator_close(self, scope.iterator, true, span);
             } else {
-                self.emit(Op::IteratorClose, [Operand::Register(scope.iterator)], span);
+                self.emit_iterator_close(
+                    scope.iterator,
+                    otter_bytecode::IteratorCloseMode::Normal,
+                    span,
+                );
             }
             let value = (command == Command::Return).then_some(scope.value);
             self.emit_abrupt(command, value, span);

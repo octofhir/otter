@@ -109,7 +109,7 @@ pub(super) fn emit_get_iterator(
     Ok(())
 }
 
-/// `IteratorClose` / `IteratorCloseThrow` (`opcode`) of the record at
+/// `IteratorClose` with the incoming completion mode of the record at
 /// `record`. An exhausted fast record is done, and a live one runs nothing
 /// while the baked proof keeps `return` absent; anything else runs the VM
 /// operation.
@@ -119,7 +119,7 @@ pub(super) fn emit_iterator_close(
     relocations: &mut RelocationCapture,
     transitions: &crate::entry::TransitionTable,
     view: &JitCompileSnapshot,
-    opcode: Op,
+    mode: otter_bytecode::IteratorCloseMode,
     record: u16,
     bail: DynamicLabel,
     threw: DynamicLabel,
@@ -147,9 +147,9 @@ pub(super) fn emit_iterator_close(
         ops,
         relocations,
         transitions,
-        opcode as u8,
+        Op::IteratorClose as u8,
         u64::from(record),
-        0,
+        mode as u64,
         0,
         bail,
         threw,

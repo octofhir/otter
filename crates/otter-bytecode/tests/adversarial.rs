@@ -406,8 +406,14 @@ fn seed_iterators() -> BytecodeModule {
     let exit = code.push(Op::JumpIfTrue, &[Operand::Imm32(0), Operand::Register(3)]);
     let back = code.push(Op::Jump, &[Operand::Imm32(0)]);
     let after = code.next_pc();
-    code.push(Op::IteratorClose, &[Operand::Register(1)]);
-    code.push(Op::IteratorCloseThrow, &[Operand::Register(1)]);
+    code.push(
+        Op::IteratorClose,
+        &[Operand::Register(1), Operand::Imm32(0)],
+    );
+    code.push(
+        Op::IteratorClose,
+        &[Operand::Register(1), Operand::Imm32(1)],
+    );
     code.push(
         Op::GetAsyncIterator,
         &[Operand::Register(4), Operand::Register(0)],

@@ -2565,7 +2565,7 @@ impl Interpreter {
         self.iterator_close_record(stack, context, iterator, false)
     }
 
-    /// `Op::IteratorClose` / `Op::IteratorCloseThrow` for the activation at
+    /// `Op::IteratorClose` for the activation at
     /// `frame_index`: a throw completion keeps its own value over the
     /// close's catchable failures.
     pub(crate) fn iterator_close_op(

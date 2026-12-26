@@ -220,7 +220,7 @@ pub(crate) fn compile_yield(
         // No `throw` method: close the inner iterator, then raise
         // TypeError (protocol violation).
         cx.patch_branch_to_here(throw_absent);
-        cx.emit(Op::IteratorClose, [Operand::Register(iter_reg)], span);
+        cx.emit_iterator_close(iter_reg, otter_bytecode::IteratorCloseMode::Normal, span);
         emit_yield_star_type_error(cx, "The iterator does not provide a 'throw' method", span);
 
         // kind == return (§27.5.3.7 step 7.c).

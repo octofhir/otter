@@ -34,6 +34,7 @@ const {
   NumberIsNaN,
   NumberParseInt,
   ObjectDefineProperty,
+  ObjectPrototypeHasOwnProperty,
   ObjectSetPrototypeOf,
   Symbol,
   SymbolAsyncDispose,
@@ -153,6 +154,7 @@ const kLastWriteQueueSize = Symbol('lastWriteQueueSize');
 const { getOptionValue } = require('internal/options');
 
 // Lazy loaded to improve startup performance.
+const builtinCache = globalThis.__otterRequireCache;
 let cluster;
 let dns;
 let BlockList;
@@ -2348,9 +2350,16 @@ function listenInCluster(server, address, port, addressType,
                          backlog, fd, exclusive, flags, options) {
   exclusive = !!exclusive;
 
-  if (cluster === undefined) cluster = require('cluster');
+  // Otter: a standalone listener needs no cluster IPC. Worker setup
+  // consumes NODE_UNIQUE_ID, so an already loaded cluster takes precedence.
+  if (cluster === undefined &&
+      (builtinCache == null || builtinCache['node:cluster'] !== undefined ||
+       builtinCache['internal/otter/cluster'] !== undefined ||
+       ObjectPrototypeHasOwnProperty(process.env, 'NODE_UNIQUE_ID'))) {
+    cluster = require('cluster');
+  }
 
-  if (cluster.isPrimary || exclusive) {
+  if (cluster === undefined || cluster.isPrimary || exclusive) {
     // Will create a new handle
     // _listen2 sets up the listened handle, it is still named like this
     // to avoid breaking code that wraps this method

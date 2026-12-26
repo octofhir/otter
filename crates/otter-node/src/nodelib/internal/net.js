@@ -7,7 +7,6 @@ const {
 } = primordials;
 
 const Buffer = require('buffer').Buffer;
-const { writeBuffer } = internalBinding('fs');
 const {
   UVException,
 } = require('internal/errors');
@@ -63,6 +62,8 @@ function isIP(s) {
 }
 
 function makeSyncWrite(fd) {
+  // Otter: TCP sockets do not need the filesystem bindings.
+  const { writeBuffer } = internalBinding('fs');
   return function(chunk, enc, cb) {
     if (enc !== 'buffer')
       chunk = Buffer.from(chunk, enc);

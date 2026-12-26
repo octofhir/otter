@@ -919,6 +919,23 @@ fn node_net_classifies_addresses_and_exposes_its_shapes() {
         if (server.listening) throw new Error("a fresh server is listening");
         if (server.address() !== null) throw new Error("a fresh server has an address");
 
+        // Observe listener routing without opening a host socket.
+        const cache = globalThis.__otterRequireCache;
+        let local = 0;
+        server._listen2 = () => local++;
+        server.listen(0);
+        if (local !== 1 || cache["node:cluster"] || cache["internal/otter/fs_binding"])
+            throw new Error("standalone listener loaded cluster or filesystem bindings");
+
+        // A worker has already consumed its environment id after setup.
+        const cluster = process.getBuiltinModule("cluster");
+        let shared = 0;
+        cluster.isPrimary = false;
+        cluster._getServer = () => shared++;
+        server.listen(0);
+        server.listen({ port: 0, exclusive: true });
+        if (local !== 2 || shared !== 1) throw new Error("wrong worker listen path");
+
         // A socket that was never connected is pending and carries no peer.
         const socket = new net.Socket();
         if (!socket.pending) throw new Error("a fresh socket is not pending");
@@ -1110,6 +1127,19 @@ fn node_events_once_listener_survives_a_compiled_emit() {
         e.once("ping", (v) => { got = v; });
         e.emit("ping", 42);
         if (got !== 42) throw new Error("once listener saw " + got);
+
+        const cache = globalThis.__otterRequireCache;
+        if (cache["internal/util/inspect"] || cache["node:util"])
+            throw new Error("event dispatch loaded diagnostics");
+        const types = process.binding("util");
+        if (!types.isDate(new Date()) || types !== process.binding("util"))
+            throw new Error("invalid util binding");
+        const context = { reason: "lost" };
+        let error;
+        try { e.emit("error", context); } catch (err) { error = err; }
+        if (error?.code !== "ERR_UNHANDLED_ERROR" || error.context !== context ||
+            !error.message.includes("lost") || !cache["internal/util/inspect"])
+            throw new Error("missing event diagnostic");
 
         const f = function () { return this.v; }.bind({ v: 7 });
         let s = 0;

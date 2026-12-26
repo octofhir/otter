@@ -30,7 +30,7 @@ if (typeof target === 'object' && typeof target.getBuiltinModule !== 'function')
 }
 if (typeof target === 'object') {
   const { internalBinding } = require('internal/bootstrap/realm');
-  const utilTypes = require('util').types;
+  const utilTypes = require('internal/util/types');
   const utilBindingKeys = [
     'isAnyArrayBuffer', 'isArrayBuffer', 'isArrayBufferView', 'isAsyncFunction',
     'isDataView', 'isDate', 'isExternal', 'isMap', 'isMapIterator',

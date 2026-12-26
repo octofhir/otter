@@ -54,10 +54,11 @@ const kRejection = SymbolFor('nodejs.rejection');
 
 const { kEmptyObject, spliceOne } = require('internal/util');
 
-const {
-  inspect,
-  identicalSequenceRange,
-} = require('internal/util/inspect');
+// Otter: ordinary event dispatch needs no diagnostic formatter.
+let inspectModule;
+function lazyInspect() {
+  return inspectModule ??= require('internal/util/inspect');
+}
 
 let FixedQueue;
 let kFirstEventParam;
@@ -439,7 +440,7 @@ function enhanceStackTrace(err, own) {
   const ownStack = ArrayPrototypeSlice(
     StringPrototypeSplit(own.stack, '\n'), 1);
 
-  const { len, offset } = identicalSequenceRange(ownStack, errStack);
+  const { len, offset } = lazyInspect().identicalSequenceRange(ownStack, errStack);
   if (len > 0) {
     ArrayPrototypeSplice(ownStack, offset + 1, len - 2,
                          '    [... lines matching original stack trace ...]');
@@ -470,7 +471,7 @@ function getUnhandledErrorException(ee, args) {
 
   let stringifiedEr;
   try {
-    stringifiedEr = inspect(er);
+    stringifiedEr = lazyInspect().inspect(er);
   } catch {
     stringifiedEr = er;
   }
@@ -603,7 +604,7 @@ function warnMaxListenersExceeded(target, type, existing, m) {
   // No error code for this since it is a Warning
   const w = genericNodeError(
     `Possible EventEmitter memory leak detected. ${existing.length} ${String(type)} listeners ` +
-    `added to ${inspect(target, { depth: -1 })}. MaxListeners is ${m}. Use emitter.setMaxListeners() to increase limit`,
+    `added to ${lazyInspect().inspect(target, { depth: -1 })}. MaxListeners is ${m}. Use emitter.setMaxListeners() to increase limit`,
     { name: 'MaxListenersExceededWarning', emitter: target, type: type, count: existing.length });
   process.emitWarning(w);
 }

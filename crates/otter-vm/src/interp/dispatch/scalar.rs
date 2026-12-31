@@ -11,14 +11,15 @@
 //! produce a boxed boolean just like equality.
 //!
 //! # See also
-//! [super::Block] owns opcode selection and [super::flow] evaluates branch conditions.
+//! [super] owns the PC, metering and the single opcode match.
 
 #![forbid(unsafe_code)]
 use super::{
-    Action, BinaryOperator, Cell, CodeBlock, Interpreter, LooseCoercion, NumberValue, Op,
-    UnaryNumeric, Value, WordInstruction, arithmetic_dispatch,
+    BinaryOperator, CodeBlock, CodeBlockInstruction, CommittedValueError, Interpreter, NumberValue,
+    Op, OpRun, OpStep, Value, WordInstruction,
 };
-
+use crate::arithmetic_dispatch::{self, LooseCoercion, UnaryNumeric};
+use std::cell::Cell;
 #[inline]
 fn binary_inputs(registers: &[Cell<Value>], inst: &WordInstruction) -> (u16, Value, Value, bool) {
     let immediate = matches!(
@@ -35,49 +36,62 @@ fn binary_inputs(registers: &[Cell<Value>], inst: &WordInstruction) -> (u16, Val
     (dst, lhs, rhs, immediate)
 }
 
-#[inline(always)]
-pub(super) fn binary(
-    registers: &[Cell<Value>],
-    inst: &WordInstruction,
-    index: usize,
-    tier: Option<&CodeBlock>,
-    operator: BinaryOperator,
-) -> Action<'static> {
-    let (dst, lhs, rhs, immediate) = binary_inputs(registers, inst);
-    let comparison = matches!(
-        operator,
-        BinaryOperator::LessThan
-            | BinaryOperator::LessEq
-            | BinaryOperator::GreaterThan
-            | BinaryOperator::GreaterEq
-    );
-    let record = !comparison && !immediate;
-    let cell = tier.and_then(|f| f.feedback_recorder_at(index));
-    let pair = if let Some((a, b)) = lhs.int32_pair(rhs) {
-        Some((NumberValue::Smi(a), NumberValue::Smi(b)))
-    } else {
-        lhs.as_number().zip(rhs.as_number())
-    };
-    let Some((a, b)) = pair else {
-        if let Some(cell) = cell {
-            cell.record_arith(lhs, rhs);
-        }
-        return Action::Binary(operator, lhs, rhs, record);
-    };
-    let value = if comparison {
-        if let Some(cell) = cell {
-            cell.record_numeric(a, b, None);
-        }
-        Value::boolean(arithmetic_dispatch::compare_numbers(operator, a, b))
-    } else {
-        let result = arithmetic_dispatch::fold_numbers(operator, a, b);
-        if let Some(cell) = cell {
-            cell.record_numeric(a, b, record.then_some(result));
-        }
-        Value::number(result)
-    };
-    registers[dst as usize].set(value);
-    Action::Fallthrough
+impl Interpreter {
+    #[inline(always)]
+    pub(super) fn binary_registers(
+        &mut self,
+        run: &mut OpRun<'_, '_>,
+        inst: CodeBlockInstruction<'_>,
+        operator: BinaryOperator,
+    ) -> Result<OpStep, CommittedValueError> {
+        let index = inst.instruction_pc as usize;
+        let registers = run.activation.frame().registers.cells();
+        let (dst, lhs, rhs, immediate) = binary_inputs(registers, &inst);
+        let comparison = matches!(
+            operator,
+            BinaryOperator::LessThan
+                | BinaryOperator::LessEq
+                | BinaryOperator::GreaterThan
+                | BinaryOperator::GreaterEq
+        );
+        let record = !comparison && !immediate;
+        let cell = run
+            .jit_installed
+            .then_some(run.function)
+            .and_then(|f| f.feedback_recorder_at(index));
+        let pair = if let Some((a, b)) = lhs.int32_pair(rhs) {
+            Some((NumberValue::Smi(a), NumberValue::Smi(b)))
+        } else {
+            lhs.as_number().zip(rhs.as_number())
+        };
+        let Some((a, b)) = pair else {
+            if let Some(cell) = cell {
+                cell.record_arith(lhs, rhs);
+            }
+            return self.op_binary(
+                run.publish(inst.instruction_pc),
+                inst,
+                operator,
+                lhs,
+                rhs,
+                record,
+            );
+        };
+        let value = if comparison {
+            if let Some(cell) = cell {
+                cell.record_numeric(a, b, None);
+            }
+            Value::boolean(arithmetic_dispatch::compare_numbers(operator, a, b))
+        } else {
+            let result = arithmetic_dispatch::fold_numbers(operator, a, b);
+            if let Some(cell) = cell {
+                cell.record_numeric(a, b, record.then_some(result));
+            }
+            Value::number(result)
+        };
+        registers[dst as usize].set(value);
+        Ok(OpStep::Next)
+    }
 }
 
 #[inline(always)]
@@ -159,4 +173,28 @@ pub(super) fn equality(
         }
     };
     Ok(equal ^ matches!(op, Op::NotEqual | Op::NotEqualImm | Op::LooseNotEqual))
+}
+
+/// Test the branch at its own PC before any backedge poll.
+pub(super) fn branch(
+    vm: &Interpreter,
+    word: &WordInstruction,
+    registers: &[Cell<Value>],
+    index: usize,
+    tier: Option<&CodeBlock>,
+) -> Option<i32> {
+    let value = || registers[word.direct_word(1) as usize].get();
+    let taken = match word.op {
+        Op::Jump => true,
+        Op::JumpIfNullish => value().is_nullish(),
+        Op::JumpIfTrue | Op::JumpIfFalse => {
+            let taken = value().to_boolean(&vm.gc_heap) == (word.op == Op::JumpIfTrue);
+            if let Some(cell) = tier.and_then(|function| function.feedback_recorder_at(index)) {
+                cell.record_branch(taken);
+            }
+            taken
+        }
+        _ => unreachable!("branch dispatch"),
+    };
+    taken.then(|| word.direct_word(0) as i32)
 }

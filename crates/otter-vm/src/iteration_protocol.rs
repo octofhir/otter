@@ -324,7 +324,7 @@ impl Interpreter {
             && (primordial || self.iterable_proven(Iterable::Array))
     }
 
-    /// Query the same live cells for register execution and code generation.
+    /// Check live iterator cells before exposing them to code generation.
     /// An intact iterator chain with an overridden next is a negative proof.
     fn array_record_proofs(&self) -> Option<(&Proof<bool>, &Proof<IteratorFacts>)> {
         let proofs = &self.realm_intrinsics().iteration;
@@ -334,20 +334,6 @@ impl Interpreter {
             return None;
         }
         Some((iterable.as_ref()?, iterator.as_ref()?))
-    }
-
-    /// Never install a chain or allocate while a register segment is live.
-    pub(crate) fn can_open_array_record(&self, value: Value, primordial: bool) -> bool {
-        value.is_array()
-            && (primordial || self.array_record_proofs().is_some())
-            && matches!(self.plain_iterable(value), Some(Iterable::Array))
-    }
-
-    /// Closing observes the current return method independently of next.
-    pub(crate) fn can_skip_array_close(&self) -> bool {
-        let proofs = &self.realm_intrinsics().iteration;
-        Proof::current(&proofs.iterators[origin_index(BuiltinIteratorOrigin::Array)])
-            .is_some_and(|facts| facts.close)
     }
 
     /// Populate the active realm's cells before compilation. May allocate

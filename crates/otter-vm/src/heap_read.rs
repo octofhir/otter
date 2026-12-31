@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - [store_object_word] guards and publishes an inline field under one object pin.
-//! - [WordAllocation] binds a pending body and its sources to one exclusive heap loan.
+//! - [words_from] binds a pending body and its sources to one exclusive heap loan.
 //! - [RootCurrent], [CurrentMutation], [CurrentEdit] and [CurrentPayload] consume current
 //!   VM edges at the operation that publishes, mutates or reads a body.
 //! - [`HeapRead`] — what reading object, shape and context bodies needs: a
@@ -685,66 +685,21 @@ pub(crate) fn install_bank<T: otter_gc::heap::WordPayload<Word = u64>, V: GcStor
     )
 }
 
-/// One pending body with an exclusive heap loan. Its inputs cannot go
-/// stale between choosing a layout and consuming the allocation. The
-/// initializer gets the same pinned inputs and word bank in either case.
-pub(crate) trait WordAllocation<T>: Sized {
-    fn try_place(self) -> Option<Gc<T>>;
-    fn allocate(
-        self,
-        roots: &mut otter_gc::raw::PendingRoots<'_>,
-    ) -> Result<Gc<T>, otter_gc::OutOfMemory>;
-}
-
-struct WordRequest<'a, T, S, F, const N: usize> {
-    heap: &'a mut GcHeap,
-    inputs: [Gc<S>; N],
-    value: T,
-    capacity: usize,
-    fill: F,
-}
-
-impl<T: SafeTraceable, S: SafeTraceable, F, const N: usize> WordAllocation<T>
-    for WordRequest<'_, T, S, F, N>
-where
-    F: for<'h> FnOnce(&mut T, [GcRef<'h, S>; N], &mut [u64]),
-{
-    #[inline]
-    fn try_place(self) -> Option<Gc<T>> {
-        resolve(
-            (self.heap, self.inputs),
-            otter_gc::raw::AllocateWords(self.value, self.capacity, (), self.fill),
-        )
-    }
-
-    #[inline]
-    fn allocate(
-        self,
-        roots: &mut otter_gc::raw::PendingRoots<'_>,
-    ) -> Result<Gc<T>, otter_gc::OutOfMemory> {
-        resolve(
-            (self.heap, self.inputs),
-            otter_gc::raw::AllocateWords(self.value, self.capacity, roots, self.fill),
-        )
-    }
-}
-
-/// Bind the current inputs before lending the heap to either allocator.
+/// Allocate one initialized trailing bank. The allocator traces the pending
+/// body and source handles on refill, then pins them for the initializer.
 #[inline]
 pub(crate) fn words_from<T: SafeTraceable, S: SafeTraceable, const N: usize>(
     heap: &mut GcHeap,
     inputs: [Gc<S>; N],
     value: T,
     capacity: usize,
+    roots: &mut otter_gc::raw::PendingRoots<'_>,
     fill: impl for<'h> FnOnce(&mut T, [GcRef<'h, S>; N], &mut [u64]),
-) -> impl WordAllocation<T> {
-    WordRequest {
-        heap,
-        inputs,
-        value,
-        capacity,
-        fill,
-    }
+) -> Result<Gc<T>, otter_gc::OutOfMemory> {
+    resolve(
+        (heap, inputs),
+        otter_gc::raw::AllocateWords(value, capacity, roots, fill),
+    )
 }
 
 /// Grow trailing storage in place, measured in u64 slots. Both sizing and initialization use

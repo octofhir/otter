@@ -34,7 +34,6 @@ mod reads;
 use crate::heap_read::CurrentPayload as _;
 use crate::jit::{JitElementFamily, JitElementRepr};
 use crate::{Interpreter, Value, feedback::InstructionFeedbackRecorder};
-pub(crate) use reads::dense_load;
 
 /// The unfinished part of one computed read. No payload borrows the heap
 /// or carries a moving value across publication of the source frame.

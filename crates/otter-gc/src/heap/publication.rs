@@ -712,8 +712,8 @@ impl<
 }
 
 /// The allocator owns the input slots until it has run the initializer.
-/// A root visitor allows collection. A unit request can only try the nursery
-/// and returns no handle on refusal, without running the initializer.
+/// The nursery fast path and a collecting refill share the same request.
+/// The visitor exposes pending edges outside the source handles.
 /// The initializer receives a zeroed u64 slice of exactly the requested length.
 /// Its pins cannot escape or be reused for a later allocation.
 ///
@@ -726,37 +726,16 @@ impl<
 ///         |_: &mut OpaqueLeaf, [pin]: [GcRef<'_,OpaqueLeaf>;1], _: &mut [u64]| saved=Some(pin)))};
 /// }
 /// ```
-pub struct AllocateWords<T, R, F>(pub T, pub usize, pub R, pub F);
+pub struct AllocateWords<'a, 'r, T, F>(
+    pub T,
+    pub usize,
+    pub &'a mut crate::raw::PendingRoots<'r>,
+    pub F,
+);
 
-impl<T, S, R, F, const N: usize> Sealed<AllocateWords<T, R, F>> for (&mut GcHeap, [Gc<S>; N]) {}
-impl<T: SafeTraceable, S: SafeTraceable, F, const N: usize> Access<AllocateWords<T, (), F>>
+impl<T, S, F, const N: usize> Sealed<AllocateWords<'_, '_, T, F>> for (&mut GcHeap, [Gc<S>; N]) {}
+impl<T: SafeTraceable, S: SafeTraceable, F, const N: usize> Access<AllocateWords<'_, '_, T, F>>
     for (&mut GcHeap, [Gc<S>; N])
-where
-    F: for<'h> FnOnce(&mut T, [GcRef<'h, S>; N], &mut [u64]),
-{
-    type Output = Option<Gc<T>>;
-    #[inline(always)]
-    fn resolve_input(
-        self,
-        Input(AllocateWords(value, count, (), fill)): Input<AllocateWords<T, (), F>>,
-    ) -> Self::Output {
-        let inputs = self.1.map(crate::SharedHandle::new);
-        self.0
-            .try_place_no_collect(
-                value,
-                count.checked_mul(size_of::<u64>())?,
-                0,
-                PinnedInputs {
-                    inputs: &inputs,
-                    fill,
-                },
-            )
-            .ok()
-    }
-}
-
-impl<T: SafeTraceable, S: SafeTraceable, F, const N: usize>
-    Access<AllocateWords<T, &mut crate::raw::PendingRoots<'_>, F>> for (&mut GcHeap, [Gc<S>; N])
 where
     F: for<'h> FnOnce(&mut T, [GcRef<'h, S>; N], &mut [u64]),
 {
@@ -764,9 +743,7 @@ where
     #[inline(always)]
     fn resolve_input(
         self,
-        Input(AllocateWords(value, count, roots, fill)): Input<
-            AllocateWords<T, &mut crate::raw::PendingRoots<'_>, F>,
-        >,
+        Input(AllocateWords(value, count, roots, fill)): Input<AllocateWords<'_, '_, T, F>>,
     ) -> Self::Output {
         let inputs = self.1.map(crate::SharedHandle::new);
         self.0.alloc_trailing_with_roots_inner(

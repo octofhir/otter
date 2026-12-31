@@ -64,8 +64,8 @@ pub(crate) use template::{ClosureTemplate, LexicalInputs};
 
 use crate::Value;
 use crate::closure_construct::{ClosureRareBody, ClosureRareHandle};
+use crate::heap_read::CurrentMutation as _;
 use crate::heap_read::CurrentPayload as _;
-use crate::heap_read::{CurrentMutation as _, WordAllocation};
 use crate::object::JsObject;
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
@@ -697,39 +697,14 @@ pub fn alloc_closure_with_roots(
         .allocate(heap, external_visit)
 }
 
-/// Lexical values occupy the initialized suffix selected by the call header.
-/// The same suffix feeds the rooted visitor and the noncollecting writer.
+/// The call header fixes the traced suffix before admission. The initializer
+/// reads only the rewritten lexical inputs, after any collection has finished.
 pub(crate) struct ClosureInit {
     body: JsClosureBody,
     bound: [Cell<Value>; 2],
 }
 
 impl ClosureInit {
-    fn words(
-        heap: &mut GcHeap,
-        body: JsClosureBody,
-        bound: &[Cell<Value>],
-    ) -> impl WordAllocation<JsClosureBody> {
-        crate::heap_read::words_from(
-            heap,
-            [] as [JsClosureHandle; 0],
-            body,
-            bound.len(),
-            move |_, [], slots| {
-                for (slot, value) in slots.iter_mut().zip(bound) {
-                    *slot = value.get().to_abi_bits();
-                }
-            },
-        )
-    }
-
-    pub(crate) fn try_place(self, heap: &mut GcHeap) -> Option<JsClosure> {
-        let header = self.body.call_header;
-        let handle =
-            Self::words(heap, self.body, &self.bound[..header.bound_words()]).try_place()?;
-        Some(JsClosure::from_parts(handle, header.function_id))
-    }
-
     pub(crate) fn allocate(
         self,
         heap: &mut GcHeap,
@@ -737,12 +712,23 @@ impl ClosureInit {
     ) -> Result<JsClosure, OutOfMemory> {
         let header = self.body.call_header;
         let bound = &self.bound[..header.bound_words()];
-        let handle = Self::words(heap, self.body, bound).allocate(&mut |visitor| {
-            external_visit(visitor);
-            for value in bound {
-                Value::trace_body_cell(value, visitor);
-            }
-        })?;
+        let handle = crate::heap_read::words_from(
+            heap,
+            [] as [JsClosureHandle; 0],
+            self.body,
+            bound.len(),
+            &mut |visitor| {
+                external_visit(visitor);
+                for value in bound {
+                    Value::trace_body_cell(value, visitor);
+                }
+            },
+            |_, [], slots| {
+                for (slot, value) in slots.iter_mut().zip(bound) {
+                    *slot = value.get().to_abi_bits();
+                }
+            },
+        )?;
         Ok(JsClosure::from_parts(handle, header.function_id))
     }
 }

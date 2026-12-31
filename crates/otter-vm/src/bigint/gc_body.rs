@@ -130,14 +130,19 @@ pub(super) fn alloc_digits<const N: usize>(
         len: 0,
         negative: false,
     };
-    use crate::heap_read::WordAllocation as _;
-    crate::heap_read::words_from(heap, inputs, empty, capacity, |body, operands, digits| {
-        let negative = fill(operands, digits);
-        let len = super::digits::significant_len(digits);
-        body.len = len as u32;
-        body.negative = negative && len != 0;
-    })
-    .allocate(roots)
+    crate::heap_read::words_from(
+        heap,
+        inputs,
+        empty,
+        capacity,
+        roots,
+        |body, operands, digits| {
+            let negative = fill(operands, digits);
+            let len = super::digits::significant_len(digits);
+            body.len = len as u32;
+            body.negative = negative && len != 0;
+        },
+    )
 }
 
 #[cfg(test)]

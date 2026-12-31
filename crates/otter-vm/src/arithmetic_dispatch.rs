@@ -35,7 +35,7 @@ use crate::native_abi::CommittedValueError;
 use otter_bytecode::Op;
 
 use crate::{
-    BinaryOperator, Frame, Interpreter, JsString, NumberValue, Value, VmError, abstract_ops,
+    BinaryOperator, Interpreter, JsString, NumberValue, Value, VmError, abstract_ops,
     activation_stack::ActivationStack, bigint, number, oom_to_vm,
 };
 
@@ -733,16 +733,6 @@ fn bigint_to_vm_error(interp: &Interpreter, err: bigint::ops::OpError) -> VmErro
         bigint::ops::OpError::OutOfMemory(oom) => oom_to_vm(oom),
         other => interp.err_range(other.to_string().into()),
     }
-}
-
-/// The allocation-site cell of the `+` instruction `frame` is executing.
-pub(crate) fn add_site<'a>(
-    context: &'a crate::execution_context::ExecutionContext,
-    frame: &Frame,
-) -> Option<&'a std::sync::atomic::AtomicU16> {
-    context
-        .exec_function(frame.header.function_id)?
-        .allocation_site_at(frame.header.pc as usize)
 }
 
 #[cfg(test)]

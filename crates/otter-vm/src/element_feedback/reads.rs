@@ -24,7 +24,7 @@ use crate::heap_read::CurrentPayload as _;
 use crate::{Interpreter, Value, feedback::InstructionFeedbackRecorder};
 
 #[inline(always)]
-pub(crate) fn dense_load(
+fn dense_load(
     slab: &crate::array::elements::SlabRead<'_>,
     key: Value,
     missing_is_undefined: bool,

@@ -7,7 +7,7 @@
 //! boxed values.
 //!
 //! # Contents
-//! - Rooted and register-window allocation of `CreateContext`, `CopyContext`, and the module-init SELF
+//! - Rooted allocation of `CreateContext`, `CopyContext`, and the module-init SELF
 //!   closure.
 //! - Noncollecting [slot] access with deferred diagnostics: `LoadContextSlot[Checked]`, `StoreContextSlot[Checked]`,
 //!   `BindThisContextSlot`, with descriptor-named TDZ errors.
@@ -36,7 +36,6 @@
 mod slot;
 pub(crate) use slot::{SlotFault, SlotWrite};
 
-use crate::heap_read::WordAllocation as _;
 use crate::native_abi::CommittedValueError;
 use otter_bytecode::{
     BindingStoreFallback, ContextCoord, EvalCallerChain, EvalCallerScope, LookupGlobalMode,
@@ -164,33 +163,6 @@ impl Interpreter {
                 .map_err(|_| VmError::InvalidOperand)?,
             has_extension: descriptor.flags.has_extension,
         })
-    }
-
-    /// Linked code owns its scope descriptors. A derived receiver needs
-    /// a frame field update, so leave the entire instruction to that owner.
-    pub(crate) fn try_place_context(
-        &mut self,
-        function: &crate::CodeBlock,
-        scope_index: u32,
-        parent: Value,
-    ) -> Option<Value> {
-        let index = u16::try_from(scope_index).ok()?;
-        let descriptor = function.scopes.get(usize::from(index))?;
-        if descriptor.derived_this_slot().is_some() {
-            return None;
-        }
-        let shape = Self::context_shape(function.id, index, descriptor, parent).ok()?;
-        context::fresh_context(&mut self.gc_heap, shape, parent, |i| {
-            descriptor.initial_hole(i)
-        })
-        .try_place()
-        .map(Value::context)
-    }
-
-    pub(crate) fn try_copy_context(&mut self, source: Value) -> Option<Value> {
-        context::copied_context(&mut self.gc_heap, source.as_context()?)
-            .try_place()
-            .map(Value::context)
     }
 
     /// `CreateContext dst, parent, scope` over the running frame's own scope

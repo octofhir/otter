@@ -161,26 +161,6 @@ impl Interpreter {
         Some(key)
     }
 
-    #[cfg(test)]
-    pub(crate) fn warm_keyed_load(
-        &mut self,
-        slot: PropertyFeedbackSlot<'_>,
-        obj: object::JsObject,
-        raw: Value,
-    ) -> LoadHit {
-        let (local, key) = self.bind_keyed_site_name(Some(slot), raw).unwrap();
-        let mut spelling = None;
-        let key = key.materialize(self, &mut spelling).unwrap();
-        self.resolve_site_property(
-            local.unwrap(),
-            obj,
-            key,
-            PropertyStorageProjection::Receiver,
-        )
-        .into_load_hit()
-        .unwrap()
-    }
-
     /// Resolve a register miss. An already guarded atom failed its shape
     /// probe. A newly bound name can still hit an existing handler, for
     /// example when a different string has the same spelling.

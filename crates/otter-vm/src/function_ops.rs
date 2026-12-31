@@ -5,7 +5,7 @@
 //!
 //! # Contents
 //! - Distinct function identities over no context for `MakeFunction`.
-//! - Shared rooted and noncollecting construction over one context for `MakeClosure`.
+//! - Rooted construction over one context for `MakeClosure`.
 //! - Class constructor wrapper construction for `MakeClass`.
 //! - `Function.prototype.bind` metadata and bound-function construction.
 //! - Own callable descriptors and legacy restricted properties.
@@ -98,29 +98,8 @@ impl Interpreter {
         let closure = init
             .allocate(&mut self.gc_heap, &mut |_| {})
             .map_err(crate::oom_to_vm)?;
-        Ok(self.finish_callable(context, closure))
-    }
-
-    pub(crate) fn try_place_callable(
-        &mut self,
-        context: &ExecutionContext,
-        function_index: u32,
-        captures: Option<LexicalInputs>,
-    ) -> Option<Value> {
-        let init = ClosureInit::literal(context, function_index, captures).ok()?;
-        let closure = init.try_place(&mut self.gc_heap)?;
-        Some(self.finish_callable(context, closure))
-    }
-
-    /// Observation cannot collect or reenter the guest. A failed
-    /// reservation must never train context provenance or lookup flags.
-    fn finish_callable(
-        &mut self,
-        context: &ExecutionContext,
-        closure: crate::closure::JsClosure,
-    ) -> Value {
         self.note_closure_context(context, closure);
-        Value::closure(closure)
+        Ok(Value::closure(closure))
     }
 
     pub(crate) fn run_make_class_regs(

@@ -60,7 +60,7 @@
 //! - `benchmarks/measurements/2026-09-27-environments-contract.md`.
 
 use crate::heap_read::CurrentMutation as _;
-use crate::heap_read::{CurrentPayload as _, WordAllocation};
+use crate::heap_read::CurrentPayload as _;
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::OutOfMemory;
@@ -212,16 +212,6 @@ pub(crate) fn alloc_context_with_roots(
     initial_hole: impl Fn(usize) -> bool,
     external_visit: &mut PendingRoots<'_>,
 ) -> Result<ContextHandle, OutOfMemory> {
-    fresh_context(heap, shape, parent, initial_hole).allocate(external_visit)
-}
-
-/// Bind the parent to an exclusive heap loan until the context is initialized.
-pub(crate) fn fresh_context(
-    heap: &mut GcHeap,
-    shape: ContextShape,
-    parent: Value,
-    initial_hole: impl Fn(usize) -> bool,
-) -> impl WordAllocation<ContextBody> {
     debug_assert!(parent.is_undefined() || parent.as_context().is_some());
     let body = ContextBody {
         scope_function_id: shape.scope_function_id,
@@ -236,6 +226,7 @@ pub(crate) fn fresh_context(
         [] as [ContextHandle; 0],
         body,
         count,
+        external_visit,
         move |_, [], words| {
             let (slots, extension) = words.split_at_mut(shape.slot_count as usize);
             for (index, slot) in slots.iter_mut().enumerate() {
@@ -258,15 +249,6 @@ pub(crate) fn copy_context_with_roots(
     source: ContextHandle,
     external_visit: &mut PendingRoots<'_>,
 ) -> Result<ContextHandle, OutOfMemory> {
-    copied_context(heap, source).allocate(external_visit)
-}
-
-/// A copy takes the live parent and slot bank from a single source pin
-/// after admission, even when it replaces its own source register.
-pub(crate) fn copied_context(
-    heap: &mut GcHeap,
-    source: ContextHandle,
-) -> impl WordAllocation<ContextBody> {
     let body = heap.read_resident(source, |body| {
         debug_assert!(
             ContextBody::extension_word(body).is_undefined(),
@@ -281,14 +263,21 @@ pub(crate) fn copied_context(
         }
     });
     let count = body.traced_word_count();
-    crate::heap_read::words_from(heap, [source], body, count, |body, [source], words| {
-        source.read_words(|from, source| {
-            body.parent = from.parent;
-            let (slots, extension) = words.split_at_mut(body.slot_count as usize);
-            slots.copy_from_slice(&source[..slots.len()]);
-            extension.fill(Value::undefined().to_bits());
-        });
-    })
+    crate::heap_read::words_from(
+        heap,
+        [source],
+        body,
+        count,
+        external_visit,
+        |body, [source], words| {
+            source.read_words(|from, source| {
+                body.parent = from.parent;
+                let (slots, extension) = words.split_at_mut(body.slot_count as usize);
+                slots.copy_from_slice(&source[..slots.len()]);
+                extension.fill(Value::undefined().to_bits());
+            });
+        },
+    )
 }
 
 /// `(scope_function_id, scope_index)` of `context`.

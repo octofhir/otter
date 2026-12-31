@@ -18,9 +18,7 @@
 
 use super::{PropertyDescriptor, PropertyFlags, SlotData};
 use crate::Value;
-use crate::heap_read::{
-    CurrentPayload as _, WordAllocation as _, inspect, install_bank, words_from,
-};
+use crate::heap_read::{CurrentPayload as _, inspect, install_bank, words_from};
 use crate::symbol::{JsSymbol, SymbolHandle, WellKnown};
 use otter_gc::{BodyTracer, GcHeap, heap::PendingRoots, trace::WordTrace};
 
@@ -230,17 +228,22 @@ pub(crate) fn reserve_table(
     // Reload the source only after collecting admission. Birth traces the
     // completed words once, with no intermediate descriptor allocation.
     let replacement = if handle.is_null() {
-        words_from::<_, SymbolPropsBody, 0>(heap, [], empty, words, |_, _, _| {})
-            .allocate(external_visit)?
+        words_from::<_, SymbolPropsBody, 0>(heap, [], empty, words, external_visit, |_, _, _| {})?
     } else {
-        words_from(heap, [*handle], empty, words, |target, [source], dst| {
-            source.read_words(|body, src| {
-                let used = body.len() * WIDTH;
-                dst[..used].copy_from_slice(&src[..used]);
-                target.len = body.len;
-            });
-        })
-        .allocate(external_visit)?
+        words_from(
+            heap,
+            [*handle],
+            empty,
+            words,
+            external_visit,
+            |target, [source], dst| {
+                source.read_words(|body, src| {
+                    let used = body.len() * WIDTH;
+                    dst[..used].copy_from_slice(&src[..used]);
+                    target.len = body.len;
+                });
+            },
+        )?
     };
     *handle = replacement;
     Ok(())

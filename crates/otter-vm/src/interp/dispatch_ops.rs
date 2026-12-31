@@ -6,8 +6,7 @@
 //! - [`DispatchFrame`] — scoped access to the executing frame or its stack.
 //! - [`OpRun`] — the activation state an opcode reads: its chunk, stack,
 //!   frame and CodeBlock.
-//! - Family handlers decode the fetched instruction. Indexed misses reuse the
-//!   probe inputs and named misses retain the original feedback slot.
+//! - Family handlers consume the instruction selected by the activation loop.
 //! - Primitive conversion parks the next method and consumes each return once.
 //! - Shared register commits reacquire the frame after observable operations.
 //! - Named and computed reads share one result write or getter continuation.
@@ -37,7 +36,7 @@
 //!   receive the decoded operator and original operands after feedback, before any coercion.
 //!   Each read releases its borrows before a store. Its probe records
 //!   feedback once before publishing the remaining store action.
-//! - The fetch loop in [`super::dispatch`] publishes the PC on handler entry.
+//! - The fetch loop and family handlers publish the PC before observable effects.
 //!   Synchronous kernels return `OpStep::Next` after committing their results.
 //!   The fetch loop advances its local PC without touching the frame again.
 //! - A protocol call parks its continuation on the caller. Child delivery
@@ -52,7 +51,6 @@
 use crate::activation_stack::{DispatchFrame, Transfer};
 use crate::arithmetic_dispatch::UnaryNumeric;
 use crate::binding_dispatch::BindingSite;
-use crate::feedback::PropertyFeedbackSlot;
 use crate::frame_state::PendingProtocol;
 use crate::iterator_ops::IteratorStep;
 use crate::runtime_activation::CommittedValueError::{Fatal, JavaScript};
@@ -80,6 +78,14 @@ pub(super) struct OpRun<'c, 's> {
 }
 
 impl OpRun<'_, '_> {
+    /// Publish before hooks, guest calls, allocation, recovery or transfer.
+    /// Plain register operations use the driver's local PC.
+    #[inline]
+    pub(super) fn publish(&mut self, pc: u32) -> &mut Self {
+        self.activation.frame_mut().pc = pc;
+        self
+    }
+
     /// Reborrow after any guest calls and publish the result before advancing.
     #[inline]
     pub(super) fn write_result(
@@ -97,11 +103,13 @@ impl OpRun<'_, '_> {
         &mut self,
         dst: u16,
         base: u16,
+        pc: u32,
         outcome: LoadHit,
     ) -> Result<OpStep, CommittedValueError> {
         match outcome {
             LoadHit::Value(value) => self.write_result(dst, value),
             LoadHit::Getter(getter) => {
+                self.publish(pc);
                 let receiver = read_register(self.activation.frame(), base).map_err(Fatal)?;
                 self.activation
                     .stage_call(
@@ -494,15 +502,39 @@ impl Interpreter {
         &mut self,
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
-        cursor: crate::iterator_record::RecordCursor,
     ) -> Result<OpStep, CommittedValueError> {
-        let context: &ExecutionContext = run.context;
-        let top_idx: usize = run.top_idx;
-        // §7.4.8 IteratorStepValue — a throw out of `next` or out
-        // of the result's getters sets the record's [[Done]], so
-        // a handler's IteratorClose leaves it alone.
-        let (dst, done_dst, iter_reg) = (instr.reg(0), instr.reg(1), instr.reg(2));
-        let (value, done) = if let crate::iterator_record::RecordCursor::Fast(index) = cursor {
+        use crate::iterator_record::RecordCursor;
+        let context = run.context;
+        let top_idx = run.top_idx;
+        let (dst, done_dst, iter_reg) = instr.reg3();
+        let registers = run.activation.frame().registers.cells();
+        let cursor_slot = &registers[iter_reg as usize + 1];
+        let cursor = RecordCursor::of(cursor_slot.get());
+        // The cursor advances before either result, even when registers alias.
+        let ready = match cursor {
+            RecordCursor::Exhausted => Some((Value::UNDEFINED, true)),
+            RecordCursor::Generic => None,
+            RecordCursor::Fast(index) => {
+                let feedback = run
+                    .jit_installed
+                    .then_some(run.function)
+                    .and_then(|f| f.feedback_recorder_at(instr.instruction_pc as usize));
+                let receiver = registers[iter_reg as usize].get();
+                self.probe_array_step(receiver, index, feedback)
+                    .map_err(JavaScript)?
+                    .map(|step| {
+                        cursor_slot.set(step.cursor);
+                        (step.value, step.done())
+                    })
+            }
+        };
+        if let Some((value, done)) = ready {
+            write_iterator_result(run.activation.frame_mut(), dst, done_dst, value, done)?;
+            return Ok(OpStep::Next);
+        }
+        run.publish(instr.instruction_pc);
+        // §7.4.8: a throw from next or its result getters closes the record.
+        let (value, done) = if let RecordCursor::Fast(index) = cursor {
             self.step_observable_array_record(
                 context,
                 run.activation.stack(),
@@ -620,89 +652,6 @@ impl Interpreter {
         }
     }
 
-    /// A proxy or key coercion can reenter. Read both inputs before the
-    /// operation and reacquire the destination after it returns.
-    pub(super) fn op_has_property(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-        inherited: Option<crate::property_atom::AtomId>,
-    ) -> Result<OpStep, CommittedValueError> {
-        let frame = run.activation.frame();
-        let result = if instr.op == Op::HasNamedProperty {
-            let (_, base, name) = instr.triple();
-            let receiver = read_register(frame, base).map_err(JavaScript)?;
-            let key = run
-                .context
-                .property_atom(name)
-                .ok_or(JavaScript(VmError::InvalidOperand))?;
-            let slot = run.function.property_feedback_at(
-                instr.instruction_pc as usize,
-                crate::property_ic::PropertyIcKind::Load,
-            );
-            self.has_named_property_miss(run.context, run.activation.stack(), receiver, key, slot)
-                .map(Value::boolean)
-        } else {
-            let (_, key, receiver) = instr.reg3();
-            let key = read_register(frame, key).map_err(JavaScript)?;
-            let receiver = read_register(frame, receiver).map_err(JavaScript)?;
-            self.has_property_miss(
-                run.activation.stack(),
-                run.context,
-                key,
-                receiver,
-                inherited,
-            )
-        };
-        run.write_result(instr.first_register(), result?)
-    }
-
-    /// The dispatch probe already recorded the attempt and any getter hit.
-    #[inline(never)]
-    pub(super) fn op_load_property(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-        slot: PropertyFeedbackSlot<'_>,
-        pending: crate::property_cache::NamedMiss,
-    ) -> Result<OpStep, CommittedValueError> {
-        let (dst, obj, name) = instr.triple();
-        let key = run
-            .context
-            .property_atom(name)
-            .ok_or(JavaScript(VmError::InvalidOperand))?;
-        let outcome =
-            self.resolve_named_load(run.activation.stack(), run.context, obj, key, slot, pending)?;
-        run.finish_get(dst, obj, outcome)
-    }
-
-    pub(super) fn op_load_element(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        view: CodeBlockInstruction<'_>,
-        miss: crate::element_feedback::LoadMiss,
-    ) -> Result<OpStep, CommittedValueError> {
-        let (dst, base, key) = view.reg3();
-        let registers = run.activation.frame().registers.cells();
-        let (receiver, key) = (
-            registers[base as usize].get(),
-            registers[key as usize].get(),
-        );
-        let outcome = self.with_handle_scope(|vm, scope| {
-            let owner = vm.scoped_value(scope, receiver);
-            vm.resolve_element_load(
-                run.activation.stack(),
-                run.context,
-                scope,
-                owner,
-                key,
-                miss,
-                view.property_slot(),
-            )
-        })?;
-        run.finish_get(dst, base, outcome)
-    }
-
     /// Loads have [dst, base, key], stores have [base, key, value].
     /// The kernels root the base and receiver before computed key coercion.
     #[inline(never)]
@@ -721,54 +670,6 @@ impl Interpreter {
             run.function.is_strict,
         )
         .map(|_| OpStep::Next)
-    }
-
-    /// Finish the pending transition before falling back to observable Set.
-    pub(super) fn op_store_property(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-        slot: PropertyFeedbackSlot<'_>,
-        pending: crate::property_ic::NamedStore<'_>,
-    ) -> Result<OpStep, CommittedValueError> {
-        let &[obj, name, src, scratch] = instr
-            .wide::<4>()
-            .ok_or(JavaScript(VmError::InvalidOperand))?;
-        let Some(key) = run.context.property_atom(name) else {
-            return Err(Fatal(VmError::InvalidOperand));
-        };
-        let registers = run.activation.frame().registers.cells();
-        let base = registers[obj as usize].get();
-        let value = registers[src as usize].get();
-        if let Some(receiver) = base.as_object()
-            && pending
-                .finish(receiver, &mut self.gc_heap, key, value)
-                .map_err(|error| JavaScript(error.into()))?
-        {
-            return Ok(OpStep::Next);
-        }
-        let strict = instr.op == Op::StorePropertyStrict || run.function.is_strict;
-        let Some(setter) = self.store_named_property(
-            run.activation.stack(),
-            run.context,
-            base,
-            key,
-            value,
-            slot,
-            strict,
-        )?
-        else {
-            return Ok(OpStep::Next);
-        };
-        run.activation
-            .stage_call(
-                setter,
-                otter_bytecode::wordcode::CallKind::Method(base),
-                scratch as u16,
-                otter_bytecode::wordcode::ArgumentRegisters::Words(&[src]),
-            )
-            .map_err(Fatal)?;
-        Ok(OpStep::Call)
     }
 
     /// Traps and getters may replace the active frame. Only SetPrototype
@@ -795,12 +696,19 @@ impl Interpreter {
                 source(1).map_err(JavaScript)?,
                 Value::undefined(),
             ),
-            Op::Instanceof => (
-                Protocol::Instanceof,
-                Some(instr.reg(0)),
-                source(1).map_err(JavaScript)?,
-                source(2).map_err(JavaScript)?,
-            ),
+            Op::Instanceof => {
+                let value = source(1).map_err(JavaScript)?;
+                let target = source(2).map_err(JavaScript)?;
+                if let Some(answer) = self.probe_instanceof(value, target) {
+                    return run.write_result(instr.first_register(), Value::boolean(answer));
+                }
+                (
+                    Protocol::Instanceof,
+                    Some(instr.first_register()),
+                    value,
+                    target,
+                )
+            }
             _ => return Err(JavaScript(VmError::InvalidOperand)),
         };
         let result =
@@ -850,14 +758,26 @@ impl Interpreter {
         run.write_result(dst, value)
     }
 
-    /// The register loop has already declined the incoming argument window.
-    #[inline(never)]
-    pub(super) fn op_arguments_miss(
+    /// Only materialize after the incoming window or mapped binding declined.
+    pub(super) fn read_argument(
         &mut self,
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
-        key: Option<Value>,
     ) -> Result<OpStep, CommittedValueError> {
+        let frame = run.activation.frame();
+        let key = if instr.op == Op::LoadArgumentsLength {
+            None
+        } else {
+            Some(frame.registers.cells()[instr.reg(1) as usize].get())
+        };
+        let mapped = (instr.op == Op::LoadMappedArgument).then_some(run.function);
+        if let Some(value) = self
+            .unmaterialized_argument_read(ActiveFrameRef::from_frame(frame), key, mapped)
+            .map_err(JavaScript)?
+        {
+            return run.write_result(instr.first_register(), value);
+        }
+        run.publish(instr.instruction_pc);
         let result = self.read_materialized_frame_arguments(
             run.context,
             run.activation.stack(),
@@ -940,7 +860,6 @@ impl Interpreter {
             Op::EvaluateModule => {
                 self.evaluate_module_constant(context, run.activation.stack(), function_id, idx)
             }
-            Op::LoadString | Op::LoadBigInt => self.materialize_literal(context, idx, instr.op),
             Op::LoadRegExp => self.load_regexp_literal_value(context, function_id, idx),
             Op::MakeFunction => self.make_function_value(context, idx),
             _ => Err(VmError::InvalidOperand),
@@ -976,7 +895,7 @@ impl Interpreter {
         Ok(OpStep::Next)
     }
 
-    /// Both literal formats have a verified count and a register-only tail.
+    /// Only a refused placement needs a published frame and rooted values.
     /// Gather once before the allocator takes over tracing. The destination
     /// may alias an input, and only a fresh frame borrow may commit the result.
     #[inline(never)]
@@ -986,6 +905,15 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
         let dst = instr.reg(0);
+        if let Some(value) = self.try_place_literal(
+            run.context,
+            run.function,
+            instr,
+            run.activation.frame().registers.cells(),
+        ) {
+            return run.write_result(dst, value);
+        }
+        run.publish(instr.instruction_pc);
         if instr.op == Op::NewObject {
             let object = self
                 .allocate_object_literal_value(run.function_id)
@@ -1088,15 +1016,17 @@ impl Interpreter {
         Ok(OpStep::Next)
     }
 
-    /// A getter or realm transition may collect. Resolve the original
-    /// miss exactly once and reacquire the destination after the call.
-    #[inline(never)]
-    pub(super) fn op_global_miss(
+    /// The miss owns the lookup already attempted by the global probe.
+    pub(super) fn read_global(
         &mut self,
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
-        miss: crate::global_ops::GlobalLoadMiss,
     ) -> Result<OpStep, CommittedValueError> {
+        let miss = match self.probe_global_identifier(run.function_id, instr.direct_word(1)) {
+            Ok(value) => return run.write_result(instr.first_register(), value),
+            Err(miss) => miss,
+        };
+        run.publish(instr.instruction_pc);
         use otter_bytecode::opcode_schema::BindingMissing;
         let missing = match instr.op {
             Op::LoadGlobalOrThrow => BindingMissing::Throw,
@@ -1237,7 +1167,8 @@ impl Interpreter {
         record: bool,
     ) -> Result<OpStep, CommittedValueError> {
         let site = if operator == crate::BinaryOperator::Add {
-            crate::arithmetic_dispatch::add_site(run.context, run.activation.frame())
+            run.function
+                .allocation_site_at(instr.instruction_pc as usize)
         } else {
             None
         };

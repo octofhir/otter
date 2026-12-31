@@ -4,15 +4,11 @@
 //! - [Transfer] is the direct exit to the trampoline. [OpStep] covers
 //!   successful handlers. [Failure] keeps explicit throws separate from VM errors.
 //! - Each JS invocation runs on its published activation until transfer or return.
-//! - Register runs and single stepping share the same opcode bodies.
-//!   A run publishes its PC before handing control to an effectful operation.
-//! - [Interpreter::execute_opcode] handles instructions outside register execution.
-//! - Local arguments reads resolve live mapped slots before a property miss.
-//! - Global load misses carry the original binding site to published lookup.
-//! - [register_run] owns noncollecting operations and plain branches.
-//! - [heap_ops] owns noncollecting writes and placement probes over live registers.
-//! - The driver borrows the entering frame, publishes PCs, runs hooks and hands
-//!   committed requests to [super::dispatch_ops].
+//! - One exhaustive opcode match serves ordinary execution, observation and OSR.
+//! - [scalar] evaluates numeric operands and branches on the live register bank.
+//! - [properties] resolves each property probe through its remaining effects.
+//! - [registers] owns frame inputs, conversions and lexical slot access.
+//! - [super::dispatch_ops] owns reentrant operations and child continuations.
 //!
 //! # Invariants
 //! The source PC is visible before any hook or handler. Register hits and
@@ -29,9 +25,11 @@
 //! - [super::jit_retraining] for deopt replacement admission.
 //! - [crate::arithmetic_dispatch] for primitive kernels and guest conversion.
 #![forbid(unsafe_code)]
-mod heap_ops;
-mod register_run;
+mod properties;
+mod registers;
+mod scalar;
 use super::call_dispatch::Failure::{self, Operation};
+use super::dispatch_ops::OpRun;
 use super::dispatch_ops::OpStep;
 use crate::activation_stack::{DispatchFrame, Transfer};
 use crate::native_abi::NativeResultPair;
@@ -172,66 +170,99 @@ impl Interpreter {
                     .map_err(|error| Operation(JavaScript(error)));
             }
         }
+        use BinaryOperator as B;
+        let tier = jit_installed.then_some(function);
         let mut pc = run.activation.frame().pc;
-        use register_run::Action;
         loop {
             debug_assert!(run.activation.is_current());
-            let (view, action) = {
-                let traced = if has_hooks {
-                    run.activation.frame_mut().pc = pc;
-                    let view = code
-                        .get(pc as usize)
-                        .ok_or(JavaScript(VmError::MissingReturn))?;
-                    charge_word(work_units, &view);
-                    if jit_installed {
-                        source_work.count();
-                    }
-                    let checkpoint = enforce_budget.then(|| std::mem::take(work_units));
-                    self.run_step_hooks(&run, view, checkpoint)
-                        .map_err(JavaScript)?;
-                    Some(view)
-                } else {
-                    None
-                };
-
-                let frame = run.activation.frame();
-                let mut block = register_run::Block {
-                    function,
-                    context,
-                    registers: frame.registers.cells(),
-                    frame,
-                    vm: self,
-                };
-                if let Some(view) = traced {
-                    (
-                        view,
-                        block
-                            .execute(view, jit_installed.then_some(function))
-                            .map_err(JavaScript)?,
-                    )
-                } else {
-                    let exit = block.run(
-                        work_units,
-                        &mut pc,
-                        jit_installed.then_some(&mut source_work),
-                    );
-                    run.activation.frame_mut().pc = pc;
-                    let (view, action) = exit
-                        .map_err(JavaScript)?
-                        .ok_or(JavaScript(VmError::MissingReturn))?;
-                    charge_word(work_units, &view);
-                    if jit_installed {
-                        source_work.count();
-                    }
-                    (view, action)
-                }
+            let index = pc as usize;
+            let Some(view) = code.get(index) else {
+                run.publish(pc);
+                return Err(Operation(JavaScript(VmError::MissingReturn)));
             };
-            let step = match action {
-                Action::Fallthrough => Ok(OpStep::Next),
-                Action::Branch(offset) => {
-                    apply_branch(&mut pc, offset, &self.interrupt).map_err(JavaScript)?;
+            charge_word(work_units, &view);
+            if jit_installed {
+                source_work.count();
+            }
+            if has_hooks {
+                let checkpoint = enforce_budget.then(|| std::mem::take(work_units));
+                self.run_step_hooks(run.publish(pc), view, checkpoint)
+                    .map_err(JavaScript)?;
+            }
+
+            // Direct operations borrow the bank only for this word. Every
+            // collecting or reentrant operation publishes the source first.
+            let registers = run.activation.frame().registers.cells();
+            let step = match view.op {
+                Op::Move => run.write_result(
+                    view.first_register(),
+                    registers[view.direct_word(1) as usize].get(),
+                ),
+                Op::LoadUndefined => run.write_result(view.first_register(), Value::UNDEFINED),
+                Op::LoadHole => run.write_result(view.first_register(), Value::hole()),
+                Op::LoadInt32 => run.write_result(
+                    view.first_register(),
+                    Value::number_i32(view.direct_word(1) as i32),
+                ),
+                Op::LoadPrimitive => run.write_result(
+                    view.first_register(),
+                    Value::from_abi_bits(u64::from(view.direct_word(1))),
+                ),
+                Op::ToNumber | Op::ToNumeric | Op::ToObject | Op::ToPropertyKey | Op::TypeOf => {
+                    self.convert_register(&mut run, view)
+                }
+                Op::ToPrimitive => self.primitive_register(&mut run, view),
+                Op::Neg | Op::Increment | Op::BitwiseNot => {
+                    match scalar::unary(&view, registers, index, tier) {
+                        Ok(value) => run.write_result(view.first_register(), value),
+                        Err((operation, input)) => {
+                            self.op_unary_numeric(run.publish(pc), view, operation, input)
+                        }
+                    }
+                }
+                Op::Add | Op::AddImm => self.binary_registers(&mut run, view, B::Add),
+                Op::Sub | Op::SubImm => self.binary_registers(&mut run, view, B::Sub),
+                Op::Mul => self.binary_registers(&mut run, view, B::Mul),
+                Op::Div => self.binary_registers(&mut run, view, B::Div),
+                Op::Rem => self.binary_registers(&mut run, view, B::Rem),
+                Op::Pow => self.binary_registers(&mut run, view, B::Pow),
+                Op::BitwiseAnd | Op::BitwiseAndImm => {
+                    self.binary_registers(&mut run, view, B::BitwiseAnd)
+                }
+                Op::BitwiseOr => self.binary_registers(&mut run, view, B::BitwiseOr),
+                Op::BitwiseXor => self.binary_registers(&mut run, view, B::BitwiseXor),
+                Op::Shl => self.binary_registers(&mut run, view, B::Shl),
+                Op::Shr => self.binary_registers(&mut run, view, B::Shr),
+                Op::Ushr => self.binary_registers(&mut run, view, B::Ushr),
+                Op::LessThan | Op::LessThanImm => {
+                    self.binary_registers(&mut run, view, B::LessThan)
+                }
+                Op::LessEq => self.binary_registers(&mut run, view, B::LessEq),
+                Op::GreaterThan => self.binary_registers(&mut run, view, B::GreaterThan),
+                Op::GreaterEq => self.binary_registers(&mut run, view, B::GreaterEq),
+
+                Op::Equal
+                | Op::NotEqual
+                | Op::EqualImm
+                | Op::NotEqualImm
+                | Op::LooseEqual
+                | Op::LooseNotEqual => {
+                    match scalar::equality(&view, registers, index, tier, self) {
+                        Ok(equal) => run.write_result(view.first_register(), Value::boolean(equal)),
+                        Err(pair) => self.op_loose_equal(run.publish(pc), view, pair),
+                    }
+                }
+                Op::Jump | Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => {
+                    let Some(offset) = scalar::branch(self, &view, registers, index, tier) else {
+                        pc += 1;
+                        continue;
+                    };
+                    if let Err(error) = apply_branch(&mut pc, offset, &self.interrupt) {
+                        run.publish(view.instruction_pc);
+                        return Err(Operation(JavaScript(error)));
+                    }
                     if jit_installed && offset < 0 && source_work.osr_due(pc, self) {
-                        run.activation.frame_mut().pc = pc;
+                        run.publish(pc);
                         if let Some(entry) = self
                             .note_backedge_and_maybe_osr(
                                 run.activation.stack(),
@@ -244,60 +275,144 @@ impl Interpreter {
                             return Ok(Transfer::Tier(entry));
                         }
                     }
-                    run.activation.frame_mut().pc = pc;
                     continue;
                 }
-                Action::Binary(operator, lhs, rhs, record) => {
-                    self.op_binary(&mut run, view, operator, lhs, rhs, record)
+                Op::LoadElement => self.op_load_element(&mut run, view),
+                Op::StoreElement | Op::StoreElementStrict => self.op_store_element(&mut run, view),
+                Op::LoadProperty => self.op_load_property(&mut run, view),
+                Op::StoreProperty | Op::StorePropertyStrict => {
+                    self.op_store_property(&mut run, view)
                 }
-                Action::Unary(operation, value) => {
-                    self.op_unary_numeric(&mut run, view, operation, value)
+                Op::HasProperty | Op::HasNamedProperty => self.op_has_property(&mut run, view),
+                Op::LoadContextSlot | Op::LoadContextSlotChecked => self.read_slot(&mut run, view),
+                Op::StoreContextSlot | Op::StoreContextSlotChecked | Op::BindThisContextSlot => {
+                    self.write_slot(&mut run, view)
                 }
-                Action::ToPrimitive(obj, hint) => {
-                    self.op_to_primitive(&mut run, view.first_register(), obj, hint)
+                Op::IteratorNext => self.op_iterator_next(&mut run, view),
+                Op::LoadArgumentsLength | Op::LoadMappedArgument | Op::LoadArgumentsElement => {
+                    self.read_argument(&mut run, view)
                 }
-                Action::Convert(input) => self
-                    .scalar_conversion(run.activation.stack(), context, view.op, input)
-                    .and_then(|result| run.write_result(view.first_register(), result)),
-                Action::Loose(pair) => self.op_loose_equal(&mut run, view, pair),
-                Action::ArgumentsMiss(key) => self.op_arguments_miss(&mut run, view, key),
-                Action::Getter(getter) => run.finish_get(
-                    view.first_register(),
-                    view.reg(1),
-                    crate::LoadHit::Getter(getter),
-                ),
-                Action::NamedLoad(slot, pending) => {
-                    self.op_load_property(&mut run, view, slot, pending)
+                Op::LoadGlobalOrThrow | Op::LoadGlobalOrUndefined => {
+                    self.read_global(&mut run, view)
                 }
-                Action::NamedStore(slot, pending) => {
-                    self.op_store_property(&mut run, view, slot, pending)
+                Op::GlobalBindingExists | Op::StoreGlobalBinding | Op::StoreGlobalChecked => {
+                    self.global_binding(&mut run, view)
                 }
-                Action::IndexedStore(site, inputs, pending) => self
-                    .finish_indexed_set(run.activation.stack(), context, site, inputs, pending)
-                    .map(|_| OpStep::Next),
-                Action::Invoke => self.op_call(&mut run, view),
-                Action::Method => self.op_call_method_value(&mut run, view),
-                Action::Throw(value) => return Err(Failure::Throw { value, pc }),
-                Action::Return(value) => {
+                Op::CreateContext | Op::CopyContext => {
+                    self.op_allocate_context(run.publish(pc), view)
+                }
+                Op::NewObject | Op::NewObjectLiteral | Op::NewArray | Op::NewArrayBoilerplate => {
+                    self.op_literal(&mut run, view)
+                }
+                Op::LoadString | Op::LoadBigInt => self.read_literal(&mut run, view),
+                Op::LogicalNot
+                | Op::IsEvalIntrinsic
+                | Op::LoadGlobalThis
+                | Op::TestTypeOf
+                | Op::LoadNumber
+                | Op::LoadThis
+                | Op::LoadNewTarget
+                | Op::LoadSelf
+                | Op::LoadClosureContext
+                | Op::SymbolLoad => self.load_value(&mut run, view),
+                Op::Call
+                | Op::CallWithThis
+                | Op::New
+                | Op::TailCall
+                | Op::CallSpread
+                | Op::SuperConstruct
+                | Op::NewSpread
+                | Op::SuperConstructSpread
+                | Op::CallForwardArguments => self.op_call(run.publish(pc), view),
+                Op::CallMethodValue => self.op_call_method_value(run.publish(pc), view),
+                Op::Throw => {
+                    let value = registers[view.first_register() as usize].get();
+                    run.publish(pc);
+                    return Err(Failure::Throw { value, pc });
+                }
+                Op::Return | Op::ReturnUndefined => {
+                    let value = if view.op == Op::Return {
+                        registers[view.first_register() as usize].get()
+                    } else {
+                        Value::UNDEFINED
+                    };
+                    run.publish(pc);
                     return self
                         .complete_activation(run.activation, value, None)
                         .map(|value| Transfer::Complete(NativeResultPair::success(value)))
                         .map_err(|error| Operation(JavaScript(error)));
                 }
-                Action::IteratorNext(cursor) => self.op_iterator_next(&mut run, view, cursor),
-                Action::Global(miss) => self.op_global_miss(&mut run, view, miss),
-                Action::IndexedLoad(miss) => self.op_load_element(&mut run, view, miss),
-                Action::HasPrototype(atom) => self.op_has_property(&mut run, view, Some(atom)),
-                Action::SlotFault(fault) => Err(JavaScript(fault.error(self, run.context))),
-                Action::InvalidOperand => Err(Fatal(VmError::InvalidOperand)),
-                Action::Opcode => self.execute_opcode(&mut run, view),
+                Op::ReturnDerived => self.op_return_derived(run.publish(pc), view),
+                Op::Await => self.op_await(run.publish(pc), view),
+                Op::YieldDelegate | Op::Yield | Op::GeneratorStart => {
+                    self.op_suspend_generator(run.publish(pc), view)
+                }
+                Op::Instanceof | Op::GetPrototype | Op::SetPrototype => {
+                    self.op_object_protocol(run.publish(pc), view)
+                }
+                Op::GetIterator
+                | Op::IteratorClose
+                | Op::GetAsyncIterator
+                | Op::AsyncIteratorReturn
+                | Op::CheckIteratorResult => self.op_iterator_record(run.publish(pc), view),
+                Op::LoadSuperProperty
+                | Op::SetSuperProperty
+                | Op::LoadSuperElement
+                | Op::SetSuperElement => self.op_super_access(run.publish(pc), view),
+                Op::DeleteProperty | Op::DeleteElement => self.op_delete(run.publish(pc), view),
+                Op::Eval => self.op_eval(run.publish(pc), view),
+                Op::CollectArguments | Op::CollectRest => {
+                    self.op_collect_arguments(run.publish(pc), view)
+                }
+                Op::MakeFunction
+                | Op::MakeClosure
+                | Op::LoadRegExp
+                | Op::GetTemplateObject
+                | Op::NewPrivateName
+                | Op::EvaluateModule => self.op_load_constant(run.publish(pc), view),
+                Op::NewError => self.op_new_error(run.publish(pc), view),
+                Op::MakeClass | Op::ClassCheck | Op::SetFunctionName | Op::BindThisValue => {
+                    self.op_class_initialization(run.publish(pc), view)
+                }
+                Op::LoadLookupSlot
+                | Op::StoreLookupSlot
+                | Op::DeleteLookupSlot
+                | Op::LoadLookupGlobal
+                | Op::TypeofLookupGlobal
+                | Op::StoreLookupGlobal
+                | Op::DeleteLookupGlobal
+                | Op::ResolveLookupRef
+                | Op::StoreRef
+                | Op::DeclareEvalVar
+                | Op::StoreVarScope
+                | Op::DeclareGlobalVar
+                | Op::DeclareGlobalLex
+                | Op::DefineGlobalVar
+                | Op::DefineGlobalFunction
+                | Op::ValidateGlobalDecl
+                | Op::InitGlobalLex => self.op_binding(run.publish(pc), view),
+                Op::DefineDataProperty
+                | Op::DefineMember
+                | Op::DefineOwnProperty
+                | Op::CopyDataProperties => self.op_property_effect(run.publish(pc), view),
+                Op::PrivateGet
+                | Op::PrivateSet
+                | Op::PrivateBrandCheck
+                | Op::ImportNamespace
+                | Op::LoadImportBinding
+                | Op::MarkModuleEvaluated
+                | Op::StarReexport
+                | Op::ImportMetaResolve => self.op_private_or_module(run.publish(pc), view),
+                Op::ArrayPush | Op::SpreadAppend => self.op_array_append(run.publish(pc), view),
+                Op::TdzError => Err(JavaScript(VmError::TemporalDeadZone {
+                    local_index: view.const_word(0),
+                })),
+                Op::ImportNamespaceDynamic => self.op_dynamic_import(run.publish(pc), view),
+                Op::ForInKeys => self.op_for_in_keys(run.publish(pc), view),
             };
-            if step.is_err() && run.activation.is_current() {
-                run.activation.frame_mut().pc = pc;
-            }
-            match step? {
-                OpStep::Next => {
-                    debug_assert_eq!(run.activation.frame().pc, pc);
+            match step {
+                Ok(OpStep::Next) => {
+                    debug_assert!(run.activation.is_current());
                     debug_assert!(!run.activation.stack().has_pending_call());
                     debug_assert!(
                         !run.activation
@@ -308,97 +423,20 @@ impl Interpreter {
                     );
                     pc += 1;
                 }
-                OpStep::Call => return Ok(Transfer::Call),
-                OpStep::Return(value) => {
+                Ok(OpStep::Call) => {
+                    debug_assert_eq!(run.activation.frame().pc, pc);
+                    return Ok(Transfer::Call);
+                }
+                Ok(OpStep::Return(value)) => {
                     return Ok(Transfer::Complete(NativeResultPair::success(value)));
                 }
+                Err(error) => {
+                    if run.activation.is_current() {
+                        run.publish(pc);
+                    }
+                    return Err(Operation(error));
+                }
             }
-        }
-    }
-
-    /// Execute the fetched word after the register borrow ends.
-    fn execute_opcode(
-        &mut self,
-        run: &mut super::dispatch_ops::OpRun<'_, '_>,
-        view: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, CommittedValueError> {
-        match view.op {
-            Op::CreateContext | Op::CopyContext => self.op_allocate_context(run, view),
-            Op::NewObject | Op::NewObjectLiteral | Op::NewArray | Op::NewArrayBoilerplate => {
-                self.op_literal(run, view)
-            }
-            Op::HasProperty | Op::HasNamedProperty => self.op_has_property(run, view, None),
-            Op::ReturnDerived => self.op_return_derived(run, view),
-            Op::Await => self.op_await(run, view),
-            Op::YieldDelegate | Op::Yield | Op::GeneratorStart => {
-                self.op_suspend_generator(run, view)
-            }
-            Op::Instanceof | Op::GetPrototype | Op::SetPrototype => {
-                self.op_object_protocol(run, view)
-            }
-            Op::GetIterator
-            | Op::IteratorClose
-            | Op::GetAsyncIterator
-            | Op::AsyncIteratorReturn
-            | Op::CheckIteratorResult => self.op_iterator_record(run, view),
-            Op::LoadSuperProperty
-            | Op::SetSuperProperty
-            | Op::LoadSuperElement
-            | Op::SetSuperElement => self.op_super_access(run, view),
-            Op::DeleteProperty | Op::DeleteElement => self.op_delete(run, view),
-            Op::Eval => self.op_eval(run, view),
-            Op::CollectArguments | Op::CollectRest => self.op_collect_arguments(run, view),
-            Op::LoadString
-            | Op::LoadBigInt
-            | Op::MakeFunction
-            | Op::MakeClosure
-            | Op::LoadRegExp
-            | Op::GetTemplateObject
-            | Op::NewPrivateName
-            | Op::EvaluateModule => self.op_load_constant(run, view),
-            Op::NewError => self.op_new_error(run, view),
-            Op::MakeClass | Op::ClassCheck | Op::SetFunctionName | Op::BindThisValue => {
-                self.op_class_initialization(run, view)
-            }
-            Op::GlobalBindingExists
-            | Op::StoreGlobalBinding
-            | Op::StoreGlobalChecked
-            | Op::LoadLookupSlot
-            | Op::StoreLookupSlot
-            | Op::DeleteLookupSlot
-            | Op::LoadLookupGlobal
-            | Op::TypeofLookupGlobal
-            | Op::StoreLookupGlobal
-            | Op::DeleteLookupGlobal
-            | Op::ResolveLookupRef
-            | Op::StoreRef
-            | Op::DeclareEvalVar
-            | Op::StoreVarScope
-            | Op::DeclareGlobalVar
-            | Op::DeclareGlobalLex
-            | Op::DefineGlobalVar
-            | Op::DefineGlobalFunction
-            | Op::ValidateGlobalDecl
-            | Op::InitGlobalLex => self.op_binding(run, view),
-            Op::DefineDataProperty
-            | Op::DefineMember
-            | Op::DefineOwnProperty
-            | Op::CopyDataProperties => self.op_property_effect(run, view),
-            Op::PrivateGet
-            | Op::PrivateSet
-            | Op::PrivateBrandCheck
-            | Op::ImportNamespace
-            | Op::LoadImportBinding
-            | Op::MarkModuleEvaluated
-            | Op::StarReexport
-            | Op::ImportMetaResolve => self.op_private_or_module(run, view),
-            Op::ArrayPush | Op::SpreadAppend => self.op_array_append(run, view),
-            Op::TdzError => Err(JavaScript(VmError::TemporalDeadZone {
-                local_index: view.const_word(0),
-            })),
-            Op::ImportNamespaceDynamic => self.op_dynamic_import(run, view),
-            Op::ForInKeys => self.op_for_in_keys(run, view),
-            _ => unreachable!("register operation has its own exit"),
         }
     }
 
@@ -1201,7 +1239,7 @@ mod tests {
             Double(f64::INFINITY),
         ] {
             let value = Value::number(number);
-            let action = register_run::branch(
+            let action = scalar::branch(
                 &vm,
                 &function.code.wordcode()[0],
                 &[std::cell::Cell::new(value)],
@@ -1247,7 +1285,7 @@ mod tests {
             charge_word(&mut work, inst);
             source.count();
             let registers = [std::cell::Cell::new(Value::boolean(result))];
-            match register_run::branch(&vm, inst, &registers, pc as usize, Some(&function)) {
+            match scalar::branch(&vm, inst, &registers, pc as usize, Some(&function)) {
                 Some(offset) => apply_branch(&mut pc, offset, &interrupt).unwrap(),
                 None => pc += 1,
             }

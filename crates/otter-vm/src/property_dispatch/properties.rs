@@ -230,7 +230,9 @@ impl Interpreter {
                 slot.record_hit();
                 Ok(hit)
             }
-            Err(miss) => self.resolve_named_load(stack, context, recv_reg, key, slot, miss),
+            Err(miss) => {
+                self.resolve_named_load(stack, context, recv_reg, recv_value, key, slot, miss)
+            }
         }
     }
 

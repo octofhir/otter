@@ -1,7 +1,7 @@
 //! End-to-end contracts for plain and instrumented JS calls.
 //!
 //! # Contents
-//! Recursive windows, incoming arguments, lexical receivers, binding effects,
+//! Recursive calls, incoming arguments, lexical receivers, binding effects,
 //! mixed captured and indexed loops, computed fields, iterator publication,
 //! lexical captures, literal prototype selection, inline object and array literals, methods and pre-shaped constructors.
 //! Constructor cases compare actual canonical allocation counts and exercise
@@ -12,7 +12,7 @@
 //! return identical effects and charge identical logical work and depth.
 //!
 //! # See also
-//! The VM's call-window tests inspect the published continuations directly.
+//! The VM activation stack owns incoming arguments and child delivery.
 
 use otter_runtime::{
     JitSelection, Runtime, SourceInput,
@@ -107,7 +107,7 @@ fn numeric_loop_commits_each_store_before_coercion_and_backedge() {
 }
 
 #[test]
-fn recursive_calls_cross_the_window_limit_and_resume_after_effects() {
+fn recursive_calls_resume_after_effects_and_unwind_to_the_original_handler() {
     compare(
         r#"
         function rec(n) { return n === 0 ? 1 : 1 + rec(n-1); }
@@ -251,7 +251,7 @@ fn nested_methods_share_live_fields_and_publish_before_getters() {
 }
 
 #[test]
-fn constructor_windows_omit_only_finalized_unobserved_activations() {
+fn constructor_field_plans_preserve_one_receiver_per_call() {
     for (body, fields) in [
         ("function Row(a, b) {}", false),
         (
@@ -278,11 +278,9 @@ fn constructor_windows_omit_only_finalized_unobserved_activations() {
             }}
         "#
         ));
-        assert_eq!(traced, 24);
-        assert!((7..=24).contains(&plain));
-        if std::env::var_os("OTTER_GC_STRESS").is_none() {
-            assert!(plain < traced, "{body}: no direct receiver allocation");
-        }
+        // A finalized family can initialize fields at entry. The entered
+        // constructor still owns exactly one receiver in both modes.
+        assert_eq!([plain, traced], [24, 24], "{body}");
     }
 }
 
@@ -1180,7 +1178,7 @@ fn dense_reads_release_storage_before_effects_and_recheck_the_receiver() {
 }
 
 #[test]
-fn nested_windows_keep_original_actuals_and_clear_reused_formals() {
+fn nested_calls_keep_original_actuals_and_clear_reused_formals() {
     compare(
         r#"
         function leaf(a, b, c) {

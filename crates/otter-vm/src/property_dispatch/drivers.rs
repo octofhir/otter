@@ -42,14 +42,13 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         obj_reg: u16,
+        receiver: Value,
         atomized_key: AtomizedPropertyKey<'_>,
         slot: crate::feedback::PropertyFeedbackSlot<'_>,
         pending: crate::property_cache::NamedMiss,
     ) -> Result<LoadHit, CommittedValueError> {
         use crate::property_cache::NamedMiss;
         let top_idx = stack.len() - 1;
-        let receiver =
-            read_register(&stack[top_idx], obj_reg).map_err(CommittedValueError::Fatal)?;
         let (current, base, hops) = match (pending, receiver.as_object()) {
             (NamedMiss::Projected(source), _) => {
                 let cursor = match self.finish_projection(source, slot, receiver, atomized_key) {

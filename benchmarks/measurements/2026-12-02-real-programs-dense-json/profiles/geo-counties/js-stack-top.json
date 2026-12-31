@@ -1,0 +1,181 @@
+{
+  "total": 575,
+  "top": [
+    {
+      "samples": 204,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 693903
+    },
+    {
+      "samples": 143,
+      "functionName": "arc",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 4523
+    },
+    {
+      "samples": 79,
+      "functionName": "boundsOfCounty",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 690711
+    },
+    {
+      "samples": 45,
+      "functionName": "line",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 4816
+    },
+    {
+      "samples": 30,
+      "functionName": "reverse_default",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 3562
+    },
+    {
+      "samples": 22,
+      "functionName": "arc",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 4523
+    },
+    {
+      "samples": 10,
+      "functionName": "line",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 4850
+    },
+    {
+      "samples": 10,
+      "functionName": "boundsOfCounty",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 690629
+    },
+    {
+      "samples": 10,
+      "functionName": "boundsOfCounty",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 690671
+    },
+    {
+      "samples": 6,
+      "functionName": "line",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 4816
+    },
+    {
+      "samples": 4,
+      "functionName": "arc",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 4579
+    },
+    {
+      "samples": 2,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 693972
+    },
+    {
+      "samples": 1,
+      "functionName": "installWebGlobals",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 3297
+    },
+    {
+      "samples": 1,
+      "functionName": "now",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 13232
+    },
+    {
+      "samples": 1,
+      "functionName": "arc",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 4503
+    },
+    {
+      "samples": 1,
+      "functionName": "geometry",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 5729
+    },
+    {
+      "samples": 1,
+      "functionName": "reverse_default",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 3573
+    },
+    {
+      "samples": 1,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 693935
+    },
+    {
+      "samples": 1,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 693928
+    },
+    {
+      "samples": 1,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/geo-counties.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 693883
+    },
+    {
+      "samples": 1,
+      "functionName": "<anonymous>",
+      "scriptId": "0",
+      "url": "internal/bootstrap/realm",
+      "lineNumber": 0,
+      "columnNumber": 2210
+    },
+    {
+      "samples": 1,
+      "functionName": "<anonymous>",
+      "scriptId": "0",
+      "url": "internal/bootstrap/realm",
+      "lineNumber": 0,
+      "columnNumber": 98909
+    }
+  ]
+}

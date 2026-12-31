@@ -1,0 +1,142 @@
+{
+  "platform": "macOS 26.5 (25F71), Apple arm64",
+  "beforeRevision": "c05ec1f58ed4e46887e9937346410b9e5ab2232d",
+  "beforeBinarySha256": "56f180e5e756831e9641f6280edbbe303f81a975933f43d8851ddb04052ba813",
+  "candidateBinarySha256": "c88667bb29334bdaca1997c34efd2d7aa788feeae219e6117ec9825353a52248",
+  "profile": {
+    "firstRenderBaselineIsolateSamples": 187,
+    "dispatchTicksInclusive": 67,
+    "includesPerfMapWrites": true,
+    "sourceCausalPath": "A taken interpreter backedge published source work and tested new compilation admission before looking up the current OSR header.",
+    "sourceAccounting": "Queued compilation and exact installed entry are now resolved before replacement admission. Unscheduled backedges batch source work, for up to 256 opcode attempts before becoming eligible at the next backedge. A worker completion or retraining bypasses the work wait.",
+    "instrumentedFirstLifecycle": {
+      "previous": {
+        "compiled": {
+          "template": 92,
+          "optimizing": 114
+        },
+        "osrCompiles": 33,
+        "cffIndexHeaderFirstCompileWork": 29896
+      },
+      "otter": {
+        "compiled": {
+          "template": 92,
+          "optimizing": 113
+        },
+        "osrCompiles": 34,
+        "cffIndexHeaderFirstCompileWork": 7354
+      }
+    },
+    "lifecycleNote": "One instrumented replay per binary. Source-work counts reflect observed scheduling and trigger point, independent of the uninstrumented A/B."
+  },
+  "checks": {
+    "vmTests": 4,
+    "releaseRuntimeTests": 22,
+    "modeAndGcComparisons": 27,
+    "stressStrides": [
+      0,
+      1,
+      4
+    ],
+    "compiledAndInterpretedTimeoutModes": 3
+  },
+  "comparisons": {
+    "first-paired": {
+      "driverSha256": "23d583220eae0a03cab94e98139e254c2020f64d049218ebe1ad6379f025253e",
+      "quietPairs": 9,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 136.4449169486761,
+          "instructions": 1980442192,
+          "rssBytes": 109527040,
+          "footprintBytes": 92047104,
+          "setupMs": 7.7962909999999965,
+          "firstMs": 73.34045900000001
+        },
+        "otter": {
+          "wallMs": 128.7803747691214,
+          "instructions": 1898387331,
+          "rssBytes": 106905600,
+          "footprintBytes": 89360064,
+          "setupMs": 8.270333,
+          "firstMs": 68.782084
+        }
+      },
+      "pairedRatios": {
+        "wallMs": 0.9450226907573402,
+        "instructions": 0.962520379661429,
+        "footprintBytes": 0.9727624673239317,
+        "firstMs": 0.9061312801437471
+      },
+      "pairedWins": {
+        "wallMs": 9,
+        "instructions": 9,
+        "footprintBytes": 9,
+        "firstMs": 9
+      }
+    },
+    "long": {
+      "driverSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietPairs": 6,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 1857.9320828430355,
+          "instructions": 27719850534.5,
+          "rssBytes": 412958720.0,
+          "footprintBytes": 383339008.0,
+          "msPerRender": 9.616153427083333
+        },
+        "otter": {
+          "wallMs": 1885.2102914825082,
+          "instructions": 28320029631.0,
+          "rssBytes": 421519360.0,
+          "footprintBytes": 392899072.0,
+          "msPerRender": 9.780780161458333
+        }
+      },
+      "pairedRatios": {
+        "wallMs": 1.0046705831067526,
+        "instructions": 1.0228372236590948,
+        "footprintBytes": 1.016581120246465,
+        "msPerRender": 1.0177004618925145
+      },
+      "pairedWins": {
+        "wallMs": 3,
+        "instructions": 3,
+        "footprintBytes": 2,
+        "msPerRender": 2
+      }
+    },
+    "typescript": {
+      "driverSha256": "5f7c8789994ad60b8e046374e3c7c0708cf8ca72877f22f01dcbbf1537cf60a0",
+      "quietPairs": 5,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 1976.4959998428822,
+          "instructions": 25469133996,
+          "rssBytes": 359677952,
+          "footprintBytes": 338545024
+        },
+        "otter": {
+          "wallMs": 1975.2955827862024,
+          "instructions": 25443863701,
+          "rssBytes": 365592576,
+          "footprintBytes": 346556800
+        }
+      },
+      "pairedRatios": {
+        "wallMs": 1.005154239110461,
+        "instructions": 0.9977419930354205,
+        "footprintBytes": 1.0037770233945806
+      },
+      "pairedWins": {
+        "wallMs": 2,
+        "instructions": 3,
+        "footprintBytes": 1
+      }
+    }
+  }
+}

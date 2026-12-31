@@ -1,0 +1,245 @@
+{
+  "total": 3714,
+  "top": [
+    {
+      "samples": 2045,
+      "functionName": "encode",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 15399
+    },
+    {
+      "samples": 258,
+      "functionName": "decodeUtf8",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 17149
+    },
+    {
+      "samples": 236,
+      "functionName": "longest_match",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 26063
+    },
+    {
+      "samples": 227,
+      "functionName": "crc32",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 20159
+    },
+    {
+      "samples": 211,
+      "functionName": "crc32",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 20159
+    },
+    {
+      "samples": 144,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 35971
+    },
+    {
+      "samples": 140,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1684209
+    },
+    {
+      "samples": 53,
+      "functionName": "inflate_fast",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 72809
+    },
+    {
+      "samples": 46,
+      "functionName": "slide_hash",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 23768
+    },
+    {
+      "samples": 38,
+      "functionName": "slide_hash",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 23645
+    },
+    {
+      "samples": 26,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 34688
+    },
+    {
+      "samples": 22,
+      "functionName": "longest_match",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 26317
+    },
+    {
+      "samples": 22,
+      "functionName": "inflate_fast",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 68112
+    },
+    {
+      "samples": 19,
+      "functionName": "compress_block",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 10339
+    },
+    {
+      "samples": 18,
+      "functionName": "inflate_fast",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 72190
+    },
+    {
+      "samples": 8,
+      "functionName": "encode",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 15379
+    },
+    {
+      "samples": 8,
+      "functionName": "encode",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 15718
+    },
+    {
+      "samples": 7,
+      "functionName": "encode",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 15465
+    },
+    {
+      "samples": 7,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36108
+    },
+    {
+      "samples": 7,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36047
+    },
+    {
+      "samples": 6,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36029
+    },
+    {
+      "samples": 6,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 35969
+    },
+    {
+      "samples": 6,
+      "functionName": "compress_block",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 10339
+    },
+    {
+      "samples": 5,
+      "functionName": "encode",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 15732
+    },
+    {
+      "samples": 5,
+      "functionName": "encode",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 15411
+    },
+    {
+      "samples": 5,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36011
+    },
+    {
+      "samples": 5,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36021
+    },
+    {
+      "samples": 4,
+      "functionName": "encode",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 15722
+    },
+    {
+      "samples": 4,
+      "functionName": "encode",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 15470
+    },
+    {
+      "samples": 4,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36221
+    }
+  ]
+}

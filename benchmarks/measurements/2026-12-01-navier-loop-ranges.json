@@ -1,0 +1,796 @@
+{
+  "baseCommit": "670cac8559a22f3f7f5772af3dba40dbb2147ee6",
+  "baselineBinarySha256": "ccd686b29d284547a5fefbf3bb477ddfdb980e9632be3823c015d7bf51e9399b",
+  "platform": "macOS arm64",
+  "node": "v24.16.0",
+  "bun": "1.4.3",
+  "build": "cargo build --locked --offline --release -p otter-cli --bin otter",
+  "workload": {
+    "path": "benchmarks/fixtures/fixed-work/navier-stokes.js",
+    "sha256": "cc079f5aff2d665b7b2da6cd58c86b5f4b14181581053f024c748d0279da25cb",
+    "launcher": "Same byte-identical .cjs fixture in a fresh process for every engine.",
+    "timing": "Total wall milliseconds. The fixture includes the solver checksum."
+  },
+  "profile": {
+    "source": "project inlining the numerical body of lin_solve",
+    "bytePcs": [
+      655,
+      699,
+      754,
+      809,
+      864
+    ],
+    "baseline": {
+      "codeObjectId": 55,
+      "block": 51,
+      "boundsChecks": 5,
+      "int32OverflowChecks": 4,
+      "firstHotLoadOffset": 3636
+    },
+    "afterRangeHoisting": {
+      "codeObjectId": 53,
+      "block": 51,
+      "boundsChecks": 0,
+      "int32OverflowChecks": 0,
+      "firstHotLoadOffset": 4404,
+      "loadsBeforeFloatingArithmetic": 4
+    },
+    "sourceArithmetic": "The last build also folds the inlined 1.0 multiplier and the literal reciprocal.",
+    "final": {
+      "codeObjectId": 57,
+      "sourceFunctionId": 547,
+      "firstHotLoadOffset": 3976,
+      "unitMultiplierBytePc": 831,
+      "unitMultiplierBytes": 0,
+      "retainedMultiplicationBytePc": 853,
+      "numericStoreOffset": 4020
+    }
+  },
+  "iterations": [
+    {
+      "name": "counted-loop-ranges",
+      "candidateSha256": "d64eb47ad7a4af76351260992a91b20f15edd13134b08b36ecd09e6edb683ada",
+      "navier": {
+        "runs": [
+          {
+            "engine": "previous",
+            "wallMs": 4256.497541908175,
+            "instructions": 7439751762,
+            "rssBytes": 33275904
+          },
+          {
+            "engine": "otter",
+            "wallMs": 3667.471124790609,
+            "instructions": 4947158281,
+            "rssBytes": 32997376
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2766.1726670339704,
+            "instructions": 5988842669,
+            "rssBytes": 27377664
+          },
+          {
+            "engine": "node",
+            "wallMs": 2713.949500117451,
+            "instructions": 8145290286,
+            "rssBytes": 60145664
+          },
+          {
+            "engine": "node",
+            "wallMs": 2273.010707926005,
+            "instructions": 8098104772,
+            "rssBytes": 59359232
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1801.085916813463,
+            "instructions": 6063751993,
+            "rssBytes": 26836992
+          },
+          {
+            "engine": "otter",
+            "wallMs": 2242.6745002157986,
+            "instructions": 4999975318,
+            "rssBytes": 33193984
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1360.4660420678556,
+            "instructions": 7416855111,
+            "rssBytes": 33865728
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1148.2062498107553,
+            "instructions": 5079182469,
+            "rssBytes": 33472512
+          },
+          {
+            "engine": "node",
+            "wallMs": 1231.0886248014867,
+            "instructions": 8232016352,
+            "rssBytes": 59801600
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1563.6328752152622,
+            "instructions": 7687241692,
+            "rssBytes": 34947072
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1355.2389577962458,
+            "instructions": 5861080451,
+            "rssBytes": 28033024
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1308.263249695301,
+            "instructions": 5637404120,
+            "rssBytes": 26427392
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1078.27691687271,
+            "instructions": 7437073863,
+            "rssBytes": 32833536
+          },
+          {
+            "engine": "node",
+            "wallMs": 972.0102092251182,
+            "instructions": 8149333998,
+            "rssBytes": 60096512
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1019.1202093847096,
+            "instructions": 5063760572,
+            "rssBytes": 33325056
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1177.0407501608133,
+            "instructions": 7446594524,
+            "rssBytes": 32997376
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1005.1642078906298,
+            "instructions": 5087352519,
+            "rssBytes": 33062912
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1042.2215000726283,
+            "instructions": 5905727132,
+            "rssBytes": 27377664
+          },
+          {
+            "engine": "node",
+            "wallMs": 927.7035831473768,
+            "instructions": 8108338535,
+            "rssBytes": 59752448
+          },
+          {
+            "engine": "node",
+            "wallMs": 983.3153751678765,
+            "instructions": 8118978687,
+            "rssBytes": 59244544
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1122.8328333236277,
+            "instructions": 5859113820,
+            "rssBytes": 28065792
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1056.0388332232833,
+            "instructions": 5027466987,
+            "rssBytes": 33521664
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1024.833916220814,
+            "instructions": 7401452501,
+            "rssBytes": 32522240
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1001.3228333555162,
+            "instructions": 5113373672,
+            "rssBytes": 32817152
+          },
+          {
+            "engine": "node",
+            "wallMs": 995.7788749597967,
+            "instructions": 8127700882,
+            "rssBytes": 59129856
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1105.1006247289479,
+            "instructions": 7568176472,
+            "rssBytes": 34062336
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1046.4102919213474,
+            "instructions": 5624535695,
+            "rssBytes": 26525696
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1145.3274171799421,
+            "instructions": 5879878045,
+            "rssBytes": 28262400
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1231.181540992111,
+            "instructions": 7623877968,
+            "rssBytes": 33456128
+          },
+          {
+            "engine": "node",
+            "wallMs": 965.5062924139202,
+            "instructions": 8182796550,
+            "rssBytes": 59752448
+          },
+          {
+            "engine": "otter",
+            "wallMs": 909.5887080766261,
+            "instructions": 5068706023,
+            "rssBytes": 33914880
+          }
+        ],
+        "medians": {
+          "previous": {
+            "wallMs": 1204.1111455764621,
+            "instructions": 7443173143.0,
+            "rssBytes": 33366016.0
+          },
+          "otter": {
+            "wallMs": 1037.5795213039964,
+            "instructions": 5066233297.5,
+            "rssBytes": 33259520.0
+          },
+          "bun": {
+            "wallMs": 1226.7953334376216,
+            "instructions": 5870479248.0,
+            "rssBytes": 27377664.0
+          },
+          "node": {
+            "wallMs": 989.5471250638366,
+            "instructions": 8136495584.0,
+            "rssBytes": 59752448.0
+          }
+        }
+      },
+      "pdfjs": {
+        "runs": [
+          {
+            "engine": "previous",
+            "msPerRender": 17.28125
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 18.40625
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 16.40625
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 12.59375
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 18.375
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 17.125
+          }
+        ],
+        "medians": {
+          "previous": 17.28125,
+          "otter": 17.125
+        }
+      },
+      "splay": {
+        "runs": [
+          {
+            "engine": "previous",
+            "wallMs": 507.39558367058635,
+            "instructions": 4126170317,
+            "rssBytes": 388808704
+          },
+          {
+            "engine": "otter",
+            "wallMs": 458.0846247263253,
+            "instructions": 4102222921,
+            "rssBytes": 306135040
+          },
+          {
+            "engine": "otter",
+            "wallMs": 507.214582990855,
+            "instructions": 4292424150,
+            "rssBytes": 290127872
+          },
+          {
+            "engine": "previous",
+            "wallMs": 490.0134578347206,
+            "instructions": 4439728401,
+            "rssBytes": 327467008
+          },
+          {
+            "engine": "previous",
+            "wallMs": 412.60450007393956,
+            "instructions": 4159335268,
+            "rssBytes": 308805632
+          },
+          {
+            "engine": "otter",
+            "wallMs": 392.92487502098083,
+            "instructions": 4150827981,
+            "rssBytes": 327139328
+          }
+        ],
+        "medians": {
+          "previous": {
+            "wallMs": 490.0134578347206,
+            "instructions": 4159335268,
+            "rssBytes": 327467008
+          },
+          "otter": {
+            "wallMs": 458.0846247263253,
+            "instructions": 4150827981,
+            "rssBytes": 306135040
+          }
+        }
+      }
+    },
+    {
+      "name": "invariant-limit-and-float64-folding",
+      "candidateSha256": "ac520c275234d8c684a7aa1fe5ddb1decd0ba141d93b8c741eed50b1b26fb98d",
+      "navier": {
+        "runs": [
+          {
+            "engine": "previous",
+            "wallMs": 959.2816671356559,
+            "instructions": 7433760720,
+            "rssBytes": 33734656
+          },
+          {
+            "engine": "otter",
+            "wallMs": 625.9633339941502,
+            "instructions": 4930760654,
+            "rssBytes": 32980992
+          },
+          {
+            "engine": "bun",
+            "wallMs": 945.5382921732962,
+            "instructions": 6080940558,
+            "rssBytes": 26476544
+          },
+          {
+            "engine": "node",
+            "wallMs": 740.8845419995487,
+            "instructions": 8096545559,
+            "rssBytes": 59768832
+          },
+          {
+            "engine": "node",
+            "wallMs": 737.591166049242,
+            "instructions": 8124248390,
+            "rssBytes": 59850752
+          },
+          {
+            "engine": "bun",
+            "wallMs": 860.8370828442276,
+            "instructions": 5858361809,
+            "rssBytes": 25804800
+          },
+          {
+            "engine": "otter",
+            "wallMs": 626.3104588724673,
+            "instructions": 4942200502,
+            "rssBytes": 32980992
+          },
+          {
+            "engine": "previous",
+            "wallMs": 904.6200420707464,
+            "instructions": 7325400472,
+            "rssBytes": 33718272
+          },
+          {
+            "engine": "otter",
+            "wallMs": 638.8768749311566,
+            "instructions": 4947106232,
+            "rssBytes": 33718272
+          },
+          {
+            "engine": "node",
+            "wallMs": 750.7810001261532,
+            "instructions": 8086818711,
+            "rssBytes": 59801600
+          },
+          {
+            "engine": "previous",
+            "wallMs": 906.121791806072,
+            "instructions": 7321451420,
+            "rssBytes": 33734656
+          },
+          {
+            "engine": "bun",
+            "wallMs": 864.252416882664,
+            "instructions": 5865953896,
+            "rssBytes": 25804800
+          },
+          {
+            "engine": "bun",
+            "wallMs": 861.3603329285979,
+            "instructions": 5860555285,
+            "rssBytes": 25804800
+          },
+          {
+            "engine": "previous",
+            "wallMs": 988.9783333055675,
+            "instructions": 7340657275,
+            "rssBytes": 33128448
+          },
+          {
+            "engine": "node",
+            "wallMs": 738.5628749616444,
+            "instructions": 8098306356,
+            "rssBytes": 59867136
+          },
+          {
+            "engine": "otter",
+            "wallMs": 625.0935839489102,
+            "instructions": 4946496122,
+            "rssBytes": 32980992
+          },
+          {
+            "engine": "previous",
+            "wallMs": 907.3872920125723,
+            "instructions": 7315674292,
+            "rssBytes": 33112064
+          },
+          {
+            "engine": "otter",
+            "wallMs": 623.106624931097,
+            "instructions": 4951033225,
+            "rssBytes": 32964608
+          },
+          {
+            "engine": "bun",
+            "wallMs": 860.2058752439916,
+            "instructions": 5858884963,
+            "rssBytes": 25821184
+          },
+          {
+            "engine": "node",
+            "wallMs": 736.571541056037,
+            "instructions": 8091489227,
+            "rssBytes": 59703296
+          },
+          {
+            "engine": "node",
+            "wallMs": 737.3187923803926,
+            "instructions": 8108896681,
+            "rssBytes": 60096512
+          },
+          {
+            "engine": "bun",
+            "wallMs": 860.0990842096508,
+            "instructions": 5856771522,
+            "rssBytes": 26476544
+          },
+          {
+            "engine": "otter",
+            "wallMs": 626.6014999710023,
+            "instructions": 4935376182,
+            "rssBytes": 33243136
+          },
+          {
+            "engine": "previous",
+            "wallMs": 906.8259578198195,
+            "instructions": 7326313723,
+            "rssBytes": 33587200
+          },
+          {
+            "engine": "otter",
+            "wallMs": 624.3345830589533,
+            "instructions": 4948399737,
+            "rssBytes": 33062912
+          },
+          {
+            "engine": "node",
+            "wallMs": 737.5317080877721,
+            "instructions": 8079939797,
+            "rssBytes": 59768832
+          },
+          {
+            "engine": "previous",
+            "wallMs": 904.8473332077265,
+            "instructions": 7318950021,
+            "rssBytes": 33112064
+          },
+          {
+            "engine": "bun",
+            "wallMs": 860.764916986227,
+            "instructions": 5855007031,
+            "rssBytes": 25772032
+          },
+          {
+            "engine": "bun",
+            "wallMs": 859.1389576904476,
+            "instructions": 5856087597,
+            "rssBytes": 25772032
+          },
+          {
+            "engine": "previous",
+            "wallMs": 905.6322919204831,
+            "instructions": 7317813674,
+            "rssBytes": 32718848
+          },
+          {
+            "engine": "node",
+            "wallMs": 736.5538752637804,
+            "instructions": 8103676814,
+            "rssBytes": 59736064
+          },
+          {
+            "engine": "otter",
+            "wallMs": 622.858707793057,
+            "instructions": 4932042736,
+            "rssBytes": 33701888
+          }
+        ],
+        "medians": {
+          "previous": {
+            "wallMs": 906.4738748129457,
+            "instructions": 7323425946.0,
+            "rssBytes": 33357824.0
+          },
+          "otter": {
+            "wallMs": 625.5284589715302,
+            "instructions": 4944348312.0,
+            "rssBytes": 33021952.0
+          },
+          "bun": {
+            "wallMs": 860.8009999152273,
+            "instructions": 5858623386.0,
+            "rssBytes": 25804800.0
+          },
+          "node": {
+            "wallMs": 737.5614370685071,
+            "instructions": 8097425957.5,
+            "rssBytes": 59785216.0
+          }
+        }
+      },
+      "pdfjs": {
+        "runs": [
+          {
+            "engine": "previous",
+            "msPerRender": 10.84375
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 10.8125
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 10.71875
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 10.8125
+          },
+          {
+            "engine": "previous",
+            "msPerRender": 10.78125
+          },
+          {
+            "engine": "otter",
+            "msPerRender": 10.65625
+          }
+        ],
+        "medians": {
+          "previous": 10.8125,
+          "otter": 10.71875
+        }
+      },
+      "splay": {
+        "runs": [
+          {
+            "engine": "previous",
+            "wallMs": 332.0627077482641,
+            "instructions": 4477358012,
+            "rssBytes": 298254336
+          },
+          {
+            "engine": "otter",
+            "wallMs": 323.39025009423494,
+            "instructions": 4249729904,
+            "rssBytes": 304742400
+          },
+          {
+            "engine": "otter",
+            "wallMs": 329.2619581334293,
+            "instructions": 4500233988,
+            "rssBytes": 301514752
+          },
+          {
+            "engine": "previous",
+            "wallMs": 326.39824971556664,
+            "instructions": 4228272549,
+            "rssBytes": 285163520
+          },
+          {
+            "engine": "previous",
+            "wallMs": 315.7685841433704,
+            "instructions": 4173233917,
+            "rssBytes": 282263552
+          },
+          {
+            "engine": "otter",
+            "wallMs": 317.47808307409286,
+            "instructions": 4277444374,
+            "rssBytes": 336576512
+          }
+        ],
+        "medians": {
+          "previous": {
+            "wallMs": 326.39824971556664,
+            "instructions": 4228272549,
+            "rssBytes": 285163520
+          },
+          "otter": {
+            "wallMs": 323.39025009423494,
+            "instructions": 4277444374,
+            "rssBytes": 304742400
+          }
+        }
+      }
+    }
+  ],
+  "independentRepeatedSeries": {
+    "fixtureSha256": "cc079f5aff2d665b7b2da6cd58c86b5f4b14181581053f024c748d0279da25cb",
+    "wallMs": {
+      "otter": [
+        623.0855,
+        620.725584,
+        619.855208,
+        4852.075583,
+        6173.332792,
+        4570.81575,
+        5702.679917,
+        2898.066458,
+        2372.874834
+      ],
+      "node": [
+        734.185084,
+        739.192291,
+        736.932,
+        793.702583,
+        6788.695083,
+        5738.333875,
+        5482.658958,
+        4649.335958,
+        2947.600375
+      ],
+      "bun": [
+        855.733666,
+        857.911042,
+        845.793625,
+        971.269417,
+        8150.101833,
+        3957.962417,
+        5346.266416,
+        3529.146416,
+        2581.176917
+      ]
+    },
+    "order": [
+      [
+        "node",
+        "bun",
+        "otter"
+      ],
+      [
+        "bun",
+        "otter",
+        "node"
+      ],
+      [
+        "otter",
+        "node",
+        "bun"
+      ],
+      [
+        "node",
+        "bun",
+        "otter"
+      ],
+      [
+        "bun",
+        "otter",
+        "node"
+      ],
+      [
+        "node",
+        "bun",
+        "otter"
+      ],
+      [
+        "otter",
+        "node",
+        "bun"
+      ],
+      [
+        "node",
+        "otter",
+        "bun"
+      ],
+      [
+        "bun",
+        "node",
+        "otter"
+      ]
+    ],
+    "medians": {
+      "otter": 2898.066458,
+      "node": 2947.600375,
+      "bun": 2581.176917
+    },
+    "hostObservation": "Unrelated Java work used several cores. Each engine ran several times slower than in the primary series, and wall-time ordering changed."
+  },
+  "validation": {
+    "loopElementRanges": {
+      "stencil": {
+        "codeObjectId": 7,
+        "tripCounts": 1,
+        "ranges": 2,
+        "innerBoundsChecks": 0,
+        "resumePc": 2,
+        "exitReason": "boundsGuard"
+      },
+      "finalIncrement": {
+        "codeObjectId": 6,
+        "tripCounts": 1,
+        "ranges": 2,
+        "innerBoundsChecks": 0,
+        "resumePc": 2,
+        "exitReason": "boundsGuard"
+      },
+      "accumulate": {
+        "codeObjectId": 8,
+        "tripCounts": 1,
+        "ranges": 2,
+        "innerBoundsChecks": 0,
+        "resumePc": 2,
+        "exitReason": "boundsGuard"
+      }
+    },
+    "interpreterVsTemplateAndGraph": "passed",
+    "targetedCorpora": [
+      "typed_array_affine_copy",
+      "typed_array_checked_base",
+      "packed_int32_arrays"
+    ],
+    "movingGcVerifiedStrides": [
+      1,
+      2,
+      4
+    ],
+    "floatingPointFoldTest": "passed",
+    "x86_64DarwinCodegenCrossCheck": "passed",
+    "standardArm64ReleaseBuild": "passed"
+  }
+}

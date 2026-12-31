@@ -1,0 +1,338 @@
+//! Ordinary rooted allocation and initialized young-cell publication.
+//!
+//! # Contents
+//! - Fast LAB bumps and noncollecting placement with a young allocation site.
+//! - Pending payload roots, stress ticks and cold placement policy.
+//!
+//! # Invariants
+//! - Pending payloads and caller roots survive every collecting admission.
+//! - Initialization and barriers precede publication; alignment checks remain.
+//!
+//! # See also
+//! - [`super::machine`].
+
+use super::initialize::{CellLayout, Direct};
+use super::{GcHeap, LabRefill, PendingRoots, SitePlacement};
+use crate::collection_goal::FullGcGoal;
+use crate::compressed::Gc;
+use crate::observation::{GcPauseKind, GcPauseTrigger};
+use crate::oom::OutOfMemory;
+use crate::page::LARGE_OBJECT_THRESHOLD;
+use crate::trace::SafeTraceable;
+
+impl GcHeap {
+    /// Allocate a `T` on the GC heap.
+    ///
+    /// The header gets `T::TYPE_TAG`; the value is moved into the
+    /// payload area. When marking is active the new object starts
+    /// black (black-allocation — a freshly published object is not
+    /// traced this cycle).
+    ///
+    /// # Errors
+    ///
+    /// - [`OutOfMemory::HeapCapExceeded`] — the configured per-heap
+    ///   cap was exceeded and an emergency full GC could not free
+    ///   enough room. The slot is **not** materialised.
+    /// - [`OutOfMemory::CageExhausted`] — the cage cannot satisfy
+    ///   a fresh page request.
+    #[inline]
+    pub fn alloc<T: SafeTraceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
+        let mut empty = |_visitor: &mut crate::BodyTracer<'_>| {};
+        self.alloc_with_roots(value, &mut empty)
+    }
+
+    #[inline(always)]
+    pub(super) fn publish_lab_cell<T: SafeTraceable>(
+        &mut self,
+        layout: CellLayout<T>,
+        value: T,
+        young_site: u16,
+        initialize: impl super::Initialize<T>,
+    ) -> Gc<T> {
+        let aligned = layout.bytes();
+        let cell = self.initialize_young(layout, value, young_site, initialize);
+        self.count_lab_cell::<T>(aligned);
+        cell
+    }
+
+    #[inline(always)]
+    pub(super) fn count_lab_cell<T: SafeTraceable>(&mut self, aligned: usize) {
+        self.runtime_lab_bytes += aligned as u64;
+        self.count_runtime_alloc(T::TYPE_TAG, aligned);
+    }
+
+    /// Try to allocate a `T` in young space without running any collection.
+    ///
+    /// This is the compiled-code fast-path primitive: it succeeds only when the
+    /// nursery already has room and cap accounting can be booked immediately.
+    /// Any condition that would require a safepoint, emergency full GC, minor
+    /// scavenge, old-space overflow, or large-object handling returns `None` so
+    /// the caller can enter the normal rooted allocation path.
+    #[inline]
+    pub fn try_alloc_no_collect<T: SafeTraceable>(&mut self, value: T) -> Option<Gc<T>> {
+        self.try_alloc_no_collect_or_return(value, SitePlacement::Young(0))
+            .ok()
+    }
+
+    /// Try to allocate a `T` in young space without running any collection,
+    /// returning the original payload when a safepoint-free allocation is not
+    /// possible or the site requires old space. Young cells keep their site.
+    ///
+    /// Compound payload callers can use this to build an owned body once, try
+    /// the compiled-code fast boundary, and then hand the same body to
+    /// [`Self::alloc_with_roots`] if any guard requires the normal rooted path.
+    #[inline]
+    pub fn try_alloc_no_collect_or_return<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        placement: SitePlacement,
+    ) -> Result<Gc<T>, T> {
+        let SitePlacement::Young(site) = placement else {
+            return Err(value);
+        };
+        self.try_place_no_collect(value, 0, site, |_: &mut T, _: super::InitRead<'_>| {})
+    }
+
+    #[inline]
+    pub(super) fn try_place_no_collect<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        young_site: u16,
+        initialize: impl super::Initialize<T>,
+    ) -> Result<Gc<T>, T> {
+        if !self.trace_table.registered_as::<T>() {
+            self.register_traceable::<T>();
+        }
+        let Ok(layout) = CellLayout::<T>::new(extra_bytes) else {
+            return Err(value);
+        };
+        let aligned = layout.bytes();
+        if aligned > LARGE_OBJECT_THRESHOLD {
+            return Err(value);
+        }
+        if aligned > self.lab.remaining()
+            && (self.major_gc_due() || self.refill_lab(aligned) != LabRefill::Ready)
+        {
+            return Err(value);
+        }
+        Ok(self.publish_lab_cell(layout, value, young_site, initialize))
+    }
+
+    /// Allocate a `T` while exposing caller-owned root slots to any
+    /// emergency full GC or minor scavenge triggered by the allocation.
+    ///
+    /// Use this for mutator allocation sites whose live roots are not stored
+    /// in the heap's handle/global tables, such as VM interpreter frames held
+    /// on the Rust call stack. The visitor may be called during this
+    /// allocation and must yield rewriteable `RawGc` slots.
+    ///
+    /// If collection is triggered before the payload is materialised in a heap
+    /// cell, the pending `value` is traced as part of the temporary root set.
+    /// This keeps GC-bearing fields inside arrays, objects, or other compound
+    /// payloads valid across allocation-triggered collection.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::alloc`].
+    #[inline]
+    pub fn alloc_with_roots<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        external_visit: &mut PendingRoots<'_>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.alloc_trailing_with_roots(value, 0, external_visit)
+    }
+
+    /// Allocate `T` followed by `extra_bytes` of zeroed trailing storage,
+    /// under the ordinary generational policy.
+    ///
+    /// This is how a body carries a variable-length array without owning
+    /// memory outside the heap. `T` stores the element count; its trace impl
+    /// reads the trailing array through that count.
+    ///
+    /// Unlike [`Self::alloc_variable_with_roots`] the result is young when
+    /// the nursery has room, so a body that dies young — a temporary string,
+    /// say — is reclaimed by a scavenge instead of waiting for a major GC.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::alloc`].
+    #[inline]
+    pub fn alloc_trailing_with_roots<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        external_visit: &mut PendingRoots<'_>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.alloc_trailing_with_roots_inner(
+            value,
+            extra_bytes,
+            0,
+            external_visit,
+            super::inline_words::NoInit,
+        )
+    }
+
+    /// [`Self::alloc_trailing_with_roots`] that initializes the trailing
+    /// storage before the cell can be observed by any collection.
+    ///
+    /// `initialize` runs once the fixed body and zeroed tail sit at their
+    /// final address and before any barrier scan of the new cell: in the
+    /// nursery it runs right after the payload write; when the body lands in
+    /// old space (bootstrap tenuring, a large body, or nursery overflow) it
+    /// runs before the allocator records the cell's outgoing edges, exactly
+    /// as in [`Self::alloc_variable_with_roots_initialized`]. No safepoint
+    /// separates the allocation from the initializer, so a body whose trace
+    /// reads the tail never exposes uninitialized slots. Values the
+    /// initializer copies in must be reachable from `external_visit` (or be
+    /// immediates), so a collection this allocation triggers rewrites them
+    /// before the copy. Use the supplied `InitRead` to resolve rooted
+    /// sources at their final locations inside the initializer.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::alloc`].
+    #[inline]
+    pub fn alloc_trailing_with_roots_initialized<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        external_visit: &mut PendingRoots<'_>,
+        initialize: impl FnOnce(&mut T, super::InitRead<'_>),
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.alloc_trailing_with_roots_inner(value, extra_bytes, 0, external_visit, initialize)
+    }
+
+    #[inline]
+    pub(super) fn alloc_trailing_with_roots_inner<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        young_site: u16,
+        external_visit: &mut PendingRoots<'_>,
+        initialize: impl super::Initialize<T>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        // Lazy register so callers never forget. Idempotent.
+        if !self.trace_table.registered_as::<T>() {
+            self.register_traceable::<T>();
+        }
+        let layout = CellLayout::<T>::new(extra_bytes)?;
+        let aligned = layout.bytes();
+        // The buffer is non-empty only when a plain young cell is legal, so
+        // the bump is the whole policy test; heap cap, stress, marking,
+        // tenuring and major-GC triggers run when the slow path refills it.
+        if aligned <= LARGE_OBJECT_THRESHOLD && aligned <= self.lab.remaining() {
+            return Ok(self.publish_lab_cell(layout, value, young_site, initialize));
+        }
+        self.alloc_trailing_slow(value, layout, young_site, external_visit, initialize)
+    }
+
+    /// Allocation path behind an empty or exhausted buffer: bootstrap
+    /// tenuring, stress and major collections, buffer refill, and the
+    /// per-object placements (marking, heap-cap limit, nursery overflow,
+    /// large bodies).
+    #[inline(never)]
+    fn alloc_trailing_slow<T: SafeTraceable>(
+        &mut self,
+        mut value: T,
+        layout: CellLayout<T>,
+        young_site: u16,
+        external_visit: &mut PendingRoots<'_>,
+        initialize: impl super::Initialize<T>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        let aligned = layout.bytes();
+        if self.tenure_all {
+            return self.alloc_old_with_roots_inner(
+                value,
+                true,
+                layout.extra(),
+                external_visit,
+                initialize,
+            );
+        }
+        let mut allocation_roots = |visitor: &mut crate::BodyTracer<'_>| {
+            external_visit(visitor);
+            // The payload is still on the stack. Its tail does not exist.
+            value.trace_pending_slots_safe(visitor);
+        };
+
+        // GC-stress ("gc-zeal"): force a collection so any unrooted
+        // `Value`/`Gc<T>` held by the caller across this allocation reads
+        // a moved object and fails deterministically. Off unless
+        // `OTTER_GC_STRESS` is set. `allocation_roots` keeps the pending
+        // payload + caller's roots safe; everything else is meant to move.
+        if self.stress_collection_armed() {
+            self.gc_stress_counter = self.gc_stress_counter.saturating_add(1);
+            if self.gc_stress_counter >= self.gc_stress_stride {
+                self.gc_stress_counter = 0;
+                if self.gc_stress_full {
+                    // Ticks alternate between starting a concurrent cycle,
+                    // which runs beside the next ticks' worth of mutation,
+                    // and finishing it.
+                    if !self.marking.is_marking() && self.gc_threads.workers() > 1 {
+                        self.with_gc_pause_result(
+                            GcPauseKind::MarkStart,
+                            GcPauseTrigger::Stress,
+                            |heap| heap.start_concurrent_marking_work(&mut allocation_roots),
+                        )?;
+                    } else {
+                        self.in_major_gc = true;
+                        let collect_result = self.collect_full_observed(
+                            &mut allocation_roots,
+                            GcPauseTrigger::Stress,
+                            FullGcGoal::Throughput,
+                        );
+                        self.in_major_gc = false;
+                        collect_result?;
+                    }
+                } else {
+                    self.collect_minor_observed(&mut allocation_roots, GcPauseTrigger::Stress)?;
+                }
+            }
+        }
+
+        // Growth-ratio major GC bounds old-space occupancy before the
+        // cage exhausts — independent of (and complementary to) the byte
+        // cap, whose default equals the cage size and so never protects
+        // against page-level exhaustion. O(1) page-count check.
+        self.maybe_major_gc(&mut allocation_roots)?;
+
+        let young = aligned <= LARGE_OBJECT_THRESHOLD;
+        let mut scavenged = false;
+        if young {
+            let mut refill = self.refill_lab(aligned);
+            if refill == LabRefill::NurseryFull && self.always_allocate_depth == 0 {
+                self.collect_minor_observed(
+                    &mut allocation_roots,
+                    GcPauseTrigger::NurseryCapacity,
+                )?;
+                scavenged = true;
+                refill = self.refill_lab(aligned);
+            }
+            if refill == LabRefill::Ready {
+                return Ok(self.publish_lab_cell(layout, value, young_site, initialize));
+            }
+        } else {
+            // Large admission can consume the same budget as the current
+            // buffer. Publish its actual cursor and refund its unused tail
+            // before testing the nursery and heap caps.
+            self.retire_lab();
+        }
+
+        // Per-object placement. The buffer's cursor and charge are retired.
+        // Check the heap cap before carving a slot.
+        if self.max_heap_bytes != 0 {
+            self.account_or_collect_with_roots(aligned as u64, &mut allocation_roots)?;
+        }
+
+        self.install_direct(
+            Direct::Nursery { scavenged },
+            layout,
+            value,
+            young_site,
+            external_visit,
+            initialize,
+        )
+    }
+}

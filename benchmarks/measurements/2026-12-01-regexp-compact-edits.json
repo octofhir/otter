@@ -1,0 +1,1031 @@
+{
+  "baseCommit": "de98379d6c52ab4e2ba4520d73dc58a680a0e778",
+  "binarySha256": {
+    "baseline": "4256e7ca25749387d34232f932126ad87d24219fd6c69234104a4e20c0b19d54",
+    "candidate": "3345ea5fa08b8afd4cca806608fdf9dcd761edaa1e9c7c747670bb515f5f83b1"
+  },
+  "platform": "macOS 26.5 (25F71), ARM64",
+  "engines": {
+    "node": "v24.16.0",
+    "bun": "1.4.3",
+    "jsc": {
+      "distribution": "system JavaScriptCore CLI",
+      "sha256": "fd6aada32218dfec5bdeb7930e0afe0f8115fe643189469e582c2f50c4b47e9b"
+    }
+  },
+  "profile": {
+    "binaryBaseCommit": "526dc22e484e1dff26a576832100295aee8335a3",
+    "tool": "Same-process Instruments Time Profiler and Otter JIT artifacts",
+    "isolateSamples": 881,
+    "underRegexpReplace": 82,
+    "underReplaceDirectSelf": 16,
+    "priorCompactPlanProfile": {
+      "isolatesSamples": 962,
+      "underRegexpReplace": 94,
+      "bytePc": 590,
+      "operation": "v261 BuiltinMethod(StringReplace)"
+    },
+    "source": "benchmarks/fixtures/fixed-work/regexp.js:536",
+    "pattern": "/^\\s*|\\s*$/g",
+    "sourceFunction": "runBlock0",
+    "functionId": 543,
+    "codeObjectId": 17,
+    "operation": "v261 BuiltinMethod(StringReplace)",
+    "bytePc": 590,
+    "codeBytes": {
+      "start": 5440,
+      "endExclusive": 5588,
+      "runtimeStubRelocation": 5520
+    },
+    "runtimeStub": "jit_string_method",
+    "change": "Skip unchanged replacements, store only changed ranges and copy a single output. Complete literal scans feed the edit plan directly without acquiring matcher scratch. A terminal miss preserves the last successful legacy capture data.",
+    "reference": "https://github.com/WebKit/WebKit/blob/main/Source/JavaScriptCore/runtime/StringPrototypeInlines.h"
+  },
+  "regexp": {
+    "source": "benchmarks/fixtures/fixed-work/regexp.js",
+    "sourceSha256": "ea6a9c7680ffd560e9dcc3008cde7f6435729dab426c1397a4da0bfb07f6d0f1",
+    "method": "Unchanged fixed-work sources, checksum 1666109, four interleaved fresh processes per engine and order.",
+    "first": {
+      "runs": [
+        {
+          "engine": "previous",
+          "wallMs": 792.8484580479562,
+          "userMs": 870.0,
+          "instructions": 12603591617,
+          "rssBytes": 133988352,
+          "footprintBytes": 117131136
+        },
+        {
+          "engine": "jsc",
+          "wallMs": 402.171874884516,
+          "userMs": 460.0,
+          "instructions": 6411685960,
+          "rssBytes": 349552640,
+          "footprintBytes": 345130944
+        },
+        {
+          "engine": "otter",
+          "wallMs": 847.6077090017498,
+          "userMs": 920.0,
+          "instructions": 12506226576,
+          "rssBytes": 125468672,
+          "footprintBytes": 108414720
+        },
+        {
+          "engine": "bun",
+          "wallMs": 469.3260840140283,
+          "userMs": 470.0,
+          "instructions": 5980914821,
+          "rssBytes": 62144512,
+          "footprintBytes": 43009664
+        },
+        {
+          "engine": "node",
+          "wallMs": 485.6573329307139,
+          "userMs": 510.0,
+          "instructions": 7328177491,
+          "rssBytes": 79478784,
+          "footprintBytes": 41657984
+        },
+        {
+          "engine": "node",
+          "wallMs": 479.6017501503229,
+          "userMs": 500.0,
+          "instructions": 7314415921,
+          "rssBytes": 79314944,
+          "footprintBytes": 41477696
+        },
+        {
+          "engine": "bun",
+          "wallMs": 383.27400013804436,
+          "userMs": 430.0,
+          "instructions": 5740678832,
+          "rssBytes": 63438848,
+          "footprintBytes": 43779776
+        },
+        {
+          "engine": "otter",
+          "wallMs": 766.8185411021113,
+          "userMs": 860.0,
+          "instructions": 12457383360,
+          "rssBytes": 130383872,
+          "footprintBytes": 113526720
+        },
+        {
+          "engine": "jsc",
+          "wallMs": 376.20624992996454,
+          "userMs": 440.0,
+          "instructions": 6397831212,
+          "rssBytes": 349634560,
+          "footprintBytes": 345262016
+        },
+        {
+          "engine": "previous",
+          "wallMs": 799.4328341446817,
+          "userMs": 880.0,
+          "instructions": 12556825590,
+          "rssBytes": 128909312,
+          "footprintBytes": 112117696
+        },
+        {
+          "engine": "jsc",
+          "wallMs": 375.3696670755744,
+          "userMs": 440.0,
+          "instructions": 6400801181,
+          "rssBytes": 349634560,
+          "footprintBytes": 345130880
+        },
+        {
+          "engine": "otter",
+          "wallMs": 779.3650422245264,
+          "userMs": 870.0,
+          "instructions": 12531548679,
+          "rssBytes": 137117696,
+          "footprintBytes": 120309760
+        },
+        {
+          "engine": "node",
+          "wallMs": 447.62870762497187,
+          "userMs": 480.0,
+          "instructions": 7304784669,
+          "rssBytes": 79331328,
+          "footprintBytes": 41477632
+        },
+        {
+          "engine": "previous",
+          "wallMs": 796.9166673719883,
+          "userMs": 880.0,
+          "instructions": 12624818880,
+          "rssBytes": 135184384,
+          "footprintBytes": 118359936
+        },
+        {
+          "engine": "bun",
+          "wallMs": 381.39629224315286,
+          "userMs": 430.0,
+          "instructions": 5736486108,
+          "rssBytes": 62128128,
+          "footprintBytes": 41338496
+        },
+        {
+          "engine": "bun",
+          "wallMs": 374.91025030612946,
+          "userMs": 420.0,
+          "instructions": 5745704035,
+          "rssBytes": 63242240,
+          "footprintBytes": 43943552
+        },
+        {
+          "engine": "previous",
+          "wallMs": 796.1733331903815,
+          "userMs": 870.0,
+          "instructions": 12758818329,
+          "rssBytes": 134070272,
+          "footprintBytes": 117295040
+        },
+        {
+          "engine": "jsc",
+          "wallMs": 375.23195799440145,
+          "userMs": 440.0,
+          "instructions": 6399912047,
+          "rssBytes": 349650944,
+          "footprintBytes": 345163648
+        },
+        {
+          "engine": "node",
+          "wallMs": 443.36958322674036,
+          "userMs": 480.0,
+          "instructions": 7296565643,
+          "rssBytes": 79216640,
+          "footprintBytes": 41330304
+        },
+        {
+          "engine": "otter",
+          "wallMs": 767.9208749905229,
+          "userMs": 860.0,
+          "instructions": 12400303595,
+          "rssBytes": 128974848,
+          "footprintBytes": 112084800
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 796.5450002811849,
+          "userMs": 875.0,
+          "instructions": 12614205248.5,
+          "rssBytes": 134029312.0,
+          "footprintBytes": 117213088.0
+        },
+        "otter": {
+          "wallMs": 773.6429586075246,
+          "userMs": 865.0,
+          "instructions": 12481804968.0,
+          "rssBytes": 129679360.0,
+          "footprintBytes": 112805760.0
+        },
+        "node": {
+          "wallMs": 463.6152288876474,
+          "userMs": 490.0,
+          "instructions": 7309600295.0,
+          "rssBytes": 79323136.0,
+          "footprintBytes": 41477664.0
+        },
+        "bun": {
+          "wallMs": 382.3351461905986,
+          "userMs": 430.0,
+          "instructions": 5743191433.5,
+          "rssBytes": 62693376.0,
+          "footprintBytes": 43394720.0
+        },
+        "jsc": {
+          "wallMs": 375.78795850276947,
+          "userMs": 440.0,
+          "instructions": 6400356614.0,
+          "rssBytes": 349634560.0,
+          "footprintBytes": 345147296.0
+        }
+      }
+    },
+    "holdout": {
+      "runs": [
+        {
+          "engine": "otter",
+          "wallMs": 772.9823342524469,
+          "userMs": 860.0,
+          "instructions": 12473729155,
+          "rssBytes": 137052160,
+          "footprintBytes": 120244160
+        },
+        {
+          "engine": "jsc",
+          "wallMs": 370.60700030997396,
+          "userMs": 430.0,
+          "instructions": 6400301596,
+          "rssBytes": 349749248,
+          "footprintBytes": 345491392
+        },
+        {
+          "engine": "node",
+          "wallMs": 448.72245797887444,
+          "userMs": 480.0,
+          "instructions": 7295759220,
+          "rssBytes": 79216640,
+          "footprintBytes": 41395840
+        },
+        {
+          "engine": "previous",
+          "wallMs": 781.722083222121,
+          "userMs": 870.0,
+          "instructions": 12607724694,
+          "rssBytes": 130695168,
+          "footprintBytes": 113837888
+        },
+        {
+          "engine": "bun",
+          "wallMs": 380.81762474030256,
+          "userMs": 430.0,
+          "instructions": 5738248432,
+          "rssBytes": 63029248,
+          "footprintBytes": 43959872
+        },
+        {
+          "engine": "bun",
+          "wallMs": 375.2555828541517,
+          "userMs": 430.0,
+          "instructions": 5749695781,
+          "rssBytes": 62980096,
+          "footprintBytes": 44648064
+        },
+        {
+          "engine": "previous",
+          "wallMs": 789.8406251333654,
+          "userMs": 870.0,
+          "instructions": 12580720255,
+          "rssBytes": 134217728,
+          "footprintBytes": 117360512
+        },
+        {
+          "engine": "node",
+          "wallMs": 443.227750249207,
+          "userMs": 470.0,
+          "instructions": 7294508595,
+          "rssBytes": 79314944,
+          "footprintBytes": 41494400
+        },
+        {
+          "engine": "jsc",
+          "wallMs": 378.1767087057233,
+          "userMs": 440.0,
+          "instructions": 6402045585,
+          "rssBytes": 349601792,
+          "footprintBytes": 345081728
+        },
+        {
+          "engine": "otter",
+          "wallMs": 787.8473750315607,
+          "userMs": 860.0,
+          "instructions": 12669454424,
+          "rssBytes": 139673600,
+          "footprintBytes": 122849088
+        },
+        {
+          "engine": "jsc",
+          "wallMs": 376.2052906677127,
+          "userMs": 440.0,
+          "instructions": 6400394103,
+          "rssBytes": 349929472,
+          "footprintBytes": 345507712
+        },
+        {
+          "engine": "previous",
+          "wallMs": 780.0061670131981,
+          "userMs": 860.0,
+          "instructions": 12556925124,
+          "rssBytes": 135561216,
+          "footprintBytes": 118753152
+        },
+        {
+          "engine": "otter",
+          "wallMs": 771.0087918676436,
+          "userMs": 850.0,
+          "instructions": 12437775892,
+          "rssBytes": 128876544,
+          "footprintBytes": 112084928
+        },
+        {
+          "engine": "bun",
+          "wallMs": 377.0017079077661,
+          "userMs": 430.0,
+          "instructions": 5748508694,
+          "rssBytes": 63029248,
+          "footprintBytes": 43730624
+        },
+        {
+          "engine": "node",
+          "wallMs": 442.0573329553008,
+          "userMs": 470.0,
+          "instructions": 7296133228,
+          "rssBytes": 79282176,
+          "footprintBytes": 41412032
+        },
+        {
+          "engine": "node",
+          "wallMs": 447.5704999640584,
+          "userMs": 470.0,
+          "instructions": 7294937472,
+          "rssBytes": 79118336,
+          "footprintBytes": 41363264
+        },
+        {
+          "engine": "bun",
+          "wallMs": 381.58095767721534,
+          "userMs": 430.0,
+          "instructions": 5733118741,
+          "rssBytes": 62619648,
+          "footprintBytes": 43746944
+        },
+        {
+          "engine": "jsc",
+          "wallMs": 375.58949971571565,
+          "userMs": 440.0,
+          "instructions": 6403660771,
+          "rssBytes": 349798400,
+          "footprintBytes": 345376640
+        },
+        {
+          "engine": "otter",
+          "wallMs": 768.7753750942647,
+          "userMs": 850.0,
+          "instructions": 12463474871,
+          "rssBytes": 129875968,
+          "footprintBytes": 113067968
+        },
+        {
+          "engine": "previous",
+          "wallMs": 796.2722922675312,
+          "userMs": 880.0,
+          "instructions": 12532711935,
+          "rssBytes": 130252800,
+          "footprintBytes": 113412032
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 785.7813541777432,
+          "userMs": 870.0,
+          "instructions": 12568822689.5,
+          "rssBytes": 132456448.0,
+          "footprintBytes": 115599200.0
+        },
+        "otter": {
+          "wallMs": 771.9955630600452,
+          "userMs": 855.0,
+          "instructions": 12468602013.0,
+          "rssBytes": 133464064.0,
+          "footprintBytes": 116656064.0
+        },
+        "node": {
+          "wallMs": 445.3991251066327,
+          "userMs": 470.0,
+          "instructions": 7295348346.0,
+          "rssBytes": 79249408.0,
+          "footprintBytes": 41403936.0
+        },
+        "bun": {
+          "wallMs": 378.90966632403433,
+          "userMs": 430.0,
+          "instructions": 5743378563.0,
+          "rssBytes": 63004672.0,
+          "footprintBytes": 43853408.0
+        },
+        "jsc": {
+          "wallMs": 375.89739519171417,
+          "userMs": 440.0,
+          "instructions": 6401219844.0,
+          "rssBytes": 349773824.0,
+          "footprintBytes": 345434016.0
+        }
+      }
+    }
+  },
+  "pdfjs": {
+    "sourcesSha256": {
+      "base.js": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "pdfjs.js": "ced89e66a178a4b63a69ea33fc6f47d405bf9bd379817be25f060a4b2dcce351",
+      "steady.js": "19861d3969520ba1af067f0ceee50a66a68ad1d706853e71afe396034fe73712"
+    },
+    "method": "Unchanged workload, 24 warmups and 32 measured renders per fresh process. All engines check 56 renders.",
+    "first": {
+      "runs": [
+        {
+          "engine": "previous",
+          "msPerRender": 10.5,
+          "userMs": 1010.0,
+          "instructions": 12768946336,
+          "rssBytes": 238632960,
+          "footprintBytes": 221235328
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 11.0,
+          "userMs": 1030.0,
+          "instructions": 13031117254,
+          "rssBytes": 217776128,
+          "footprintBytes": 200362112
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.375,
+          "userMs": 1160.0,
+          "instructions": 13791616322,
+          "rssBytes": 331055104,
+          "footprintBytes": 316939712
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.59375,
+          "userMs": 1250.0,
+          "instructions": 12456719990,
+          "rssBytes": 215564288,
+          "footprintBytes": 171231104
+        },
+        {
+          "engine": "jsc",
+          "msPerRender": 10.0625,
+          "userMs": 1020.0,
+          "instructions": 11125467928,
+          "rssBytes": 423903232,
+          "footprintBytes": 397396096
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.75,
+          "userMs": 1210.0,
+          "instructions": 12235899016,
+          "rssBytes": 199032832,
+          "footprintBytes": 153126848
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.78125,
+          "userMs": 1010.0,
+          "instructions": 12979054718,
+          "rssBytes": 211255296,
+          "footprintBytes": 193824832
+        },
+        {
+          "engine": "jsc",
+          "msPerRender": 10.84375,
+          "userMs": 1140.0,
+          "instructions": 12365160747,
+          "rssBytes": 442302464,
+          "footprintBytes": 388188416
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.34375,
+          "userMs": 1170.0,
+          "instructions": 13787325478,
+          "rssBytes": 353189888,
+          "footprintBytes": 339522304
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.71875,
+          "userMs": 1000.0,
+          "instructions": 12973736645,
+          "rssBytes": 209551360,
+          "footprintBytes": 192120896
+        },
+        {
+          "engine": "jsc",
+          "msPerRender": 10.1875,
+          "userMs": 1050.0,
+          "instructions": 11313567164,
+          "rssBytes": 433012736,
+          "footprintBytes": 396626048
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.0625,
+          "userMs": 1090.0,
+          "instructions": 13401786799,
+          "rssBytes": 338329600,
+          "footprintBytes": 324464576
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.34375,
+          "userMs": 1000.0,
+          "instructions": 12715780080,
+          "rssBytes": 219348992,
+          "footprintBytes": 201934976
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.5625,
+          "userMs": 1200.0,
+          "instructions": 12211674762,
+          "rssBytes": 208404480,
+          "footprintBytes": 173000576
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.84375,
+          "userMs": 1010.0,
+          "instructions": 12993571164,
+          "rssBytes": 212418560,
+          "footprintBytes": 194971648
+        }
+      ],
+      "medians": {
+        "previous": {
+          "msPerRender": 10.5,
+          "userMs": 1000.0,
+          "instructions": 12768946336,
+          "rssBytes": 219348992,
+          "footprintBytes": 201934976
+        },
+        "otter": {
+          "msPerRender": 10.84375,
+          "userMs": 1010.0,
+          "instructions": 12993571164,
+          "rssBytes": 212418560,
+          "footprintBytes": 194971648
+        },
+        "node": {
+          "msPerRender": 11.34375,
+          "userMs": 1160.0,
+          "instructions": 13787325478,
+          "rssBytes": 338329600,
+          "footprintBytes": 324464576
+        },
+        "bun": {
+          "msPerRender": 11.59375,
+          "userMs": 1210.0,
+          "instructions": 12235899016,
+          "rssBytes": 208404480,
+          "footprintBytes": 171231104
+        },
+        "jsc": {
+          "msPerRender": 10.1875,
+          "userMs": 1050.0,
+          "instructions": 11313567164,
+          "rssBytes": 433012736,
+          "footprintBytes": 396626048
+        }
+      }
+    },
+    "holdout": {
+      "runs": [
+        {
+          "engine": "otter",
+          "msPerRender": 10.75,
+          "userMs": 1040.0,
+          "instructions": 12968877582,
+          "rssBytes": 211222528,
+          "footprintBytes": 193792064
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.46875,
+          "userMs": 1210.0,
+          "instructions": 12067450566,
+          "rssBytes": 193708032,
+          "footprintBytes": 156436288
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.34375,
+          "userMs": 1000.0,
+          "instructions": 12792881820,
+          "rssBytes": 236208128,
+          "footprintBytes": 218777600
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.53125,
+          "userMs": 1170.0,
+          "instructions": 13748298429,
+          "rssBytes": 350814208,
+          "footprintBytes": 337245248
+        },
+        {
+          "engine": "jsc",
+          "msPerRender": 10.5625,
+          "userMs": 1120.0,
+          "instructions": 12021929589,
+          "rssBytes": 432652288,
+          "footprintBytes": 383879296
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.84375,
+          "userMs": 1020.0,
+          "instructions": 12983108191,
+          "rssBytes": 214171648,
+          "footprintBytes": 196741184
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.3125,
+          "userMs": 1130.0,
+          "instructions": 13590974825,
+          "rssBytes": 352157696,
+          "footprintBytes": 338966656
+        },
+        {
+          "engine": "jsc",
+          "msPerRender": 10.21875,
+          "userMs": 1030.0,
+          "instructions": 11159221062,
+          "rssBytes": 422445056,
+          "footprintBytes": 384321664
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.53125,
+          "userMs": 990.0,
+          "instructions": 12693904385,
+          "rssBytes": 235208704,
+          "footprintBytes": 217811072
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.625,
+          "userMs": 1210.0,
+          "instructions": 12268296441,
+          "rssBytes": 202899456,
+          "footprintBytes": 164022144
+        },
+        {
+          "engine": "jsc",
+          "msPerRender": 10.1875,
+          "userMs": 1040.0,
+          "instructions": 11148651170,
+          "rssBytes": 423706624,
+          "footprintBytes": 378128512
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.375,
+          "userMs": 1200.0,
+          "instructions": 12086374112,
+          "rssBytes": 204652544,
+          "footprintBytes": 171165632
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.28125,
+          "userMs": 1170.0,
+          "instructions": 13778445477,
+          "rssBytes": 349503488,
+          "footprintBytes": 335704960
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.6875,
+          "userMs": 1020.0,
+          "instructions": 12970943760,
+          "rssBytes": 214646784,
+          "footprintBytes": 197183424
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.46875,
+          "userMs": 980.0,
+          "instructions": 12638029150,
+          "rssBytes": 225984512,
+          "footprintBytes": 208570496
+        }
+      ],
+      "medians": {
+        "previous": {
+          "msPerRender": 10.46875,
+          "userMs": 1000.0,
+          "instructions": 12792881820,
+          "rssBytes": 225984512,
+          "footprintBytes": 208570496
+        },
+        "otter": {
+          "msPerRender": 10.6875,
+          "userMs": 1020.0,
+          "instructions": 12968877582,
+          "rssBytes": 214646784,
+          "footprintBytes": 197183424
+        },
+        "node": {
+          "msPerRender": 11.3125,
+          "userMs": 1170.0,
+          "instructions": 13748298429,
+          "rssBytes": 350814208,
+          "footprintBytes": 337245248
+        },
+        "bun": {
+          "msPerRender": 11.46875,
+          "userMs": 1210.0,
+          "instructions": 12086374112,
+          "rssBytes": 202899456,
+          "footprintBytes": 164022144
+        },
+        "jsc": {
+          "msPerRender": 10.21875,
+          "userMs": 1040.0,
+          "instructions": 11159221062,
+          "rssBytes": 423706624,
+          "footprintBytes": 383879296
+        }
+      }
+    }
+  },
+  "resourceProbes": {
+    "method": "Six alternating pairs of fresh processes per fixture, verified output. Peak RSS and physical footprint are in bytes.",
+    "empty-deletions.js": {
+      "runs": [
+        {
+          "engine": "previous",
+          "wallMs": 60.84599997848272,
+          "userMs": 40.0,
+          "instructions": 461670189,
+          "rssBytes": 60129280,
+          "footprintBytes": 44189056
+        },
+        {
+          "engine": "otter",
+          "wallMs": 20.36304073408246,
+          "userMs": 0.0,
+          "instructions": 98473758,
+          "rssBytes": 25985024,
+          "footprintBytes": 9897344
+        },
+        {
+          "engine": "otter",
+          "wallMs": 21.447791252285242,
+          "userMs": 0.0,
+          "instructions": 96954762,
+          "rssBytes": 25821184,
+          "footprintBytes": 9946496
+        },
+        {
+          "engine": "previous",
+          "wallMs": 56.919083930552006,
+          "userMs": 40.0,
+          "instructions": 467296290,
+          "rssBytes": 60342272,
+          "footprintBytes": 44418496
+        },
+        {
+          "engine": "previous",
+          "wallMs": 57.399332989007235,
+          "userMs": 40.0,
+          "instructions": 467187931,
+          "rssBytes": 60489728,
+          "footprintBytes": 44565952
+        },
+        {
+          "engine": "otter",
+          "wallMs": 21.89545799046755,
+          "userMs": 0.0,
+          "instructions": 95999524,
+          "rssBytes": 25755648,
+          "footprintBytes": 9864512
+        },
+        {
+          "engine": "otter",
+          "wallMs": 18.71274970471859,
+          "userMs": 0.0,
+          "instructions": 96278995,
+          "rssBytes": 25772032,
+          "footprintBytes": 9880960
+        },
+        {
+          "engine": "previous",
+          "wallMs": 59.790083672851324,
+          "userMs": 40.0,
+          "instructions": 467157255,
+          "rssBytes": 60440576,
+          "footprintBytes": 44516800
+        },
+        {
+          "engine": "previous",
+          "wallMs": 57.352999690920115,
+          "userMs": 40.0,
+          "instructions": 459399407,
+          "rssBytes": 60194816,
+          "footprintBytes": 44271040
+        },
+        {
+          "engine": "otter",
+          "wallMs": 20.646166056394577,
+          "userMs": 0.0,
+          "instructions": 95916729,
+          "rssBytes": 25739264,
+          "footprintBytes": 9864576
+        },
+        {
+          "engine": "otter",
+          "wallMs": 18.40412523597479,
+          "userMs": 0.0,
+          "instructions": 96538093,
+          "rssBytes": 25722880,
+          "footprintBytes": 9831808
+        },
+        {
+          "engine": "previous",
+          "wallMs": 58.58408287167549,
+          "userMs": 40.0,
+          "instructions": 467293751,
+          "rssBytes": 60342272,
+          "footprintBytes": 44402048
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 57.99170793034136,
+          "userMs": 40.0,
+          "instructions": 467172593.0,
+          "rssBytes": 60342272.0,
+          "footprintBytes": 44410272.0
+        },
+        "otter": {
+          "wallMs": 20.50460339523852,
+          "userMs": 0.0,
+          "instructions": 96408544.0,
+          "rssBytes": 25763840.0,
+          "footprintBytes": 9872768.0
+        }
+      },
+      "source": "const input = \"abcd\".repeat(32768);\nconst rx = /^/g;\nlet sum = 0;\nfor (let i = 0; i < 10000; i++) {\n  const result = input.replace(rx, \"\");\n  sum += result.length + result.charCodeAt(i & 131071);\n}\nif (sum !== 1311705000 || rx.lastIndex !== 0) throw Error(\"wrong output \" + sum);\n"
+    },
+    "nonempty-deletions.js": {
+      "runs": [
+        {
+          "engine": "previous",
+          "wallMs": 71.71750022098422,
+          "userMs": 50.0,
+          "instructions": 901572762,
+          "rssBytes": 33013760,
+          "footprintBytes": 19138048
+        },
+        {
+          "engine": "otter",
+          "wallMs": 43.97975001484156,
+          "userMs": 30.0,
+          "instructions": 560578109,
+          "rssBytes": 31621120,
+          "footprintBytes": 17646912
+        },
+        {
+          "engine": "otter",
+          "wallMs": 43.827499728649855,
+          "userMs": 30.0,
+          "instructions": 559060876,
+          "rssBytes": 31440896,
+          "footprintBytes": 17663360
+        },
+        {
+          "engine": "previous",
+          "wallMs": 71.19554188102484,
+          "userMs": 50.0,
+          "instructions": 901284730,
+          "rssBytes": 33030144,
+          "footprintBytes": 19170816
+        },
+        {
+          "engine": "previous",
+          "wallMs": 70.25250000879169,
+          "userMs": 50.0,
+          "instructions": 901318643,
+          "rssBytes": 33062912,
+          "footprintBytes": 19203584
+        },
+        {
+          "engine": "otter",
+          "wallMs": 42.386624962091446,
+          "userMs": 30.0,
+          "instructions": 558511094,
+          "rssBytes": 31473664,
+          "footprintBytes": 17712576
+        },
+        {
+          "engine": "otter",
+          "wallMs": 44.90250023081899,
+          "userMs": 30.0,
+          "instructions": 558753770,
+          "rssBytes": 31457280,
+          "footprintBytes": 17663296
+        },
+        {
+          "engine": "previous",
+          "wallMs": 70.59912523254752,
+          "userMs": 50.0,
+          "instructions": 901208701,
+          "rssBytes": 33013760,
+          "footprintBytes": 19154432
+        },
+        {
+          "engine": "previous",
+          "wallMs": 70.66137529909611,
+          "userMs": 50.0,
+          "instructions": 901271181,
+          "rssBytes": 33079296,
+          "footprintBytes": 19236416
+        },
+        {
+          "engine": "otter",
+          "wallMs": 44.75345881655812,
+          "userMs": 30.0,
+          "instructions": 561075896,
+          "rssBytes": 31440896,
+          "footprintBytes": 17630528
+        },
+        {
+          "engine": "otter",
+          "wallMs": 43.10737503692508,
+          "userMs": 30.0,
+          "instructions": 558729343,
+          "rssBytes": 31457280,
+          "footprintBytes": 17679744
+        },
+        {
+          "engine": "previous",
+          "wallMs": 72.60841690003872,
+          "userMs": 50.0,
+          "instructions": 901269184,
+          "rssBytes": 33062912,
+          "footprintBytes": 19203584
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 70.92845859006047,
+          "userMs": 50.0,
+          "instructions": 901277955.5,
+          "rssBytes": 33046528.0,
+          "footprintBytes": 19187200.0
+        },
+        "otter": {
+          "wallMs": 43.903624871745706,
+          "userMs": 30.0,
+          "instructions": 558907323.0,
+          "rssBytes": 31457280.0,
+          "footprintBytes": 17663328.0
+        }
+      },
+      "source": "const input = \"ab\".repeat(65536);\nconst rx = /a/g;\nlet sum = 0;\nfor (let i = 0; i < 60; i++) {\n  const result = input.replace(rx, \"\");\n  sum += result.length + result.charCodeAt(i);\n}\nif (sum !== 3938040 || rx.lastIndex !== 0) throw Error(\"wrong output \" + sum);\n"
+    }
+  },
+  "checks": {
+    "scope": "Interpreter, Template and production, selected moving-GC strides 1 and 4 with heap verification.",
+    "observations": 30,
+    "matcherBufferUnitTests": 3,
+    "replacementUnitTests": 6,
+    "literalMatcherUnitTests": 5,
+    "corpus": [
+      "regexp_compact_replacement.js",
+      "regexp_replace_borrowed.js",
+      "regexp_replace_widths.js",
+      "regexp_whole_subject_capture.js"
+    ]
+  }
+}

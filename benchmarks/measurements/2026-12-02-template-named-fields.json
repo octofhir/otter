@@ -1,0 +1,230 @@
+{
+  "platform": "macOS 26.5 (25F71), Apple arm64",
+  "beforeRevision": "9e24e2c42910ff21ed4c3632108ebb0485d05aaf",
+  "beforeBinarySha256": "c88667bb29334bdaca1997c34efd2d7aa788feeae219e6117ec9825353a52248",
+  "candidateBinarySha256": "ae497ce6003099acaf900e70e00e63be7d5a33bf2cc1c655008b20baa5dd7a4a",
+  "profiling": {
+    "source": "TypeScript Parser.prototype.parseStatement (byte 464451, line 9304 of typescript-compiler.js)",
+    "currentBeforeSameProcessMap": {
+      "codeObjectId": 184,
+      "codeBytes": 412500,
+      "isolateLeafSamples": 53,
+      "isolateInclusiveSamples": 604
+    },
+    "beforeCodeMap": "A prior diagnostic replay with the same property emitter generated the same full Template size and bytecode. Instance codeObjectIds need not match across runs.",
+    "beforeReadSitesWithoutCacheIRPrograms": 476,
+    "linkedNativeSites": [
+      {
+        "bundle": "jit-0281-template-f1233-c177",
+        "codeBytes": 412500,
+        "bytecodeBytes": 32947,
+        "sites": {
+          "LoadProperty": 925,
+          "StoreProperty": 152
+        },
+        "nativeSiteBytes": {
+          "LoadProperty": 148000,
+          "StoreProperty": 27360
+        }
+      },
+      {
+        "bundle": "jit-0284-template-f1233-c173",
+        "codeBytes": 332028,
+        "bytecodeBytes": 32947,
+        "sites": {
+          "LoadProperty": 925,
+          "StoreProperty": 152
+        },
+        "nativeSiteBytes": {
+          "LoadProperty": 82384,
+          "StoreProperty": 12504
+        }
+      }
+    ],
+    "fixtureMachineCode": [
+      {
+        "function": "inlineSite",
+        "bytePc": 30,
+        "before": 156,
+        "after": 44,
+        "selectedLines": [
+          "+0x00000414: relocation x16, routine(store) ; encoded-bytes=4 redacted"
+        ]
+      },
+      {
+        "function": "inlineSite",
+        "bytePc": 46,
+        "before": 144,
+        "after": 44,
+        "selectedLines": [
+          "+0x0000043c: relocation x16, routine(load) ; encoded-bytes=4 redacted"
+        ]
+      },
+      {
+        "function": "inlineSite",
+        "bytePc": 97,
+        "before": 156,
+        "after": 108,
+        "selectedLines": [
+          "+0x000004d8: 37f800ce  tbnz w14, #31, L000004f0",
+          "+0x000004dc: f82e4989  str x9, [x12, w14, uxtw]",
+          "+0x000004e4: relocation x16, routine(storeTail) ; encoded-bytes=4 redacted",
+          "+0x000004f0: relocation x16, routine(store) ; encoded-bytes=4 redacted"
+        ]
+      },
+      {
+        "function": "inlineSite",
+        "bytePc": 113,
+        "before": 144,
+        "after": 100,
+        "selectedLines": [
+          "+0x00000540: 37f8008e  tbnz w14, #31, L00000550",
+          "+0x00000544: f86e4929  ldr x9, [x9, w14, uxtw]",
+          "+0x00000550: relocation x16, routine(load) ; encoded-bytes=4 redacted"
+        ]
+      },
+      {
+        "function": "slabSite",
+        "bytePc": 30,
+        "before": 156,
+        "after": 44,
+        "selectedLines": [
+          "+0x00000414: relocation x16, routine(store) ; encoded-bytes=4 redacted"
+        ]
+      },
+      {
+        "function": "slabSite",
+        "bytePc": 46,
+        "before": 144,
+        "after": 44,
+        "selectedLines": [
+          "+0x0000043c: relocation x16, routine(load) ; encoded-bytes=4 redacted"
+        ]
+      },
+      {
+        "function": "slabSite",
+        "bytePc": 97,
+        "before": 156,
+        "after": 128,
+        "selectedLines": [
+          "+0x000004d8: 36f8016e  tbz w14, #31, L00000504",
+          "+0x000004ec: 2a2e03ee  mvn w14, w14",
+          "+0x000004f0: f82e4a09  str x9, [x16, w14, uxtw]",
+          "+0x000004f8: relocation x16, routine(storeTail) ; encoded-bytes=4 redacted",
+          "+0x00000504: relocation x16, routine(store) ; encoded-bytes=4 redacted"
+        ]
+      },
+      {
+        "function": "slabSite",
+        "bytePc": 113,
+        "before": 144,
+        "after": 120,
+        "selectedLines": [
+          "+0x00000554: 36f8012e  tbz w14, #31, L00000578",
+          "+0x00000568: 2a2e03ee  mvn w14, w14",
+          "+0x0000056c: f86e4a09  ldr x9, [x16, w14, uxtw]",
+          "+0x00000578: relocation x16, routine(load) ; encoded-bytes=4 redacted"
+        ]
+      }
+    ],
+    "implementation": "Cold Template named sites enter the shared IC. A warmed site checks the current shape and selects one address base. A byte displacement in the slot avoids inline bank decoding. Compiler readers copy the bounded PIC in one inline buffer."
+  },
+  "verification": {
+    "focusedVmPropertyTests": 24,
+    "focusedJitTests": 49,
+    "releaseRuntimeTests": 27,
+    "interpreterTemplateGraphComparisons": 27,
+    "stressStrides": [
+      0,
+      1,
+      4
+    ],
+    "exactReentrantSetterStores": 6,
+    "x86_64": "Checked otter-vm and otter-jit with tests for x86_64-apple-darwin."
+  },
+  "comparisons": {
+    "typescript": {
+      "driverSha256": "5f7c8789994ad60b8e046374e3c7c0708cf8ca72877f22f01dcbbf1537cf60a0",
+      "quietPairs": 7,
+      "contendedPairs": 1,
+      "medians": {
+        "previous": {
+          "wallMs": 1806.832792237401,
+          "instructions": 25402063216,
+          "rssBytes": 358957056,
+          "footprintBytes": 338495872
+        },
+        "otter": {
+          "wallMs": 1799.4755418039858,
+          "instructions": 25115640614,
+          "rssBytes": 370163712,
+          "footprintBytes": 348604800
+        }
+      },
+      "pairedRatios": {
+        "wallMs": 0.9752521889195489,
+        "instructions": 0.9892036915006471,
+        "footprintBytes": 1.0199184602994278
+      },
+      "pairedWallWins": 6
+    },
+    "first": {
+      "driverSha256": "23d583220eae0a03cab94e98139e254c2020f64d049218ebe1ad6379f025253e",
+      "quietPairs": 7,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 123.13220789656043,
+          "instructions": 1863380262,
+          "rssBytes": 106725376,
+          "footprintBytes": 89212608,
+          "setupMs": 7.622416000000001,
+          "firstMs": 63.650666
+        },
+        "otter": {
+          "wallMs": 121.84574967250228,
+          "instructions": 1875766393,
+          "rssBytes": 106414080,
+          "footprintBytes": 89016064,
+          "setupMs": 7.623165999999991,
+          "firstMs": 63.080084
+        }
+      },
+      "pairedRatios": {
+        "wallMs": 0.9867238984290935,
+        "instructions": 1.001152944604844,
+        "footprintBytes": 1.0056737091685997,
+        "firstMs": 0.9687372772989742
+      },
+      "pairedWallWins": 6
+    },
+    "long": {
+      "driverSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietPairs": 5,
+      "contendedPairs": 0,
+      "medians": {
+        "previous": {
+          "wallMs": 1789.8103748448193,
+          "instructions": 28247352287,
+          "rssBytes": 409665536,
+          "footprintBytes": 383683072,
+          "msPerRender": 9.08011501041667
+        },
+        "otter": {
+          "wallMs": 1766.2740829400718,
+          "instructions": 28336661425,
+          "rssBytes": 423641088,
+          "footprintBytes": 402246144,
+          "msPerRender": 9.21673828125
+        }
+      },
+      "pairedRatios": {
+        "wallMs": 1.003797726602927,
+        "instructions": 1.0062280714513514,
+        "footprintBytes": 1.0003417820841467,
+        "msPerRender": 1.0375383435297827
+      },
+      "pairedWallWins": 2
+    }
+  }
+}

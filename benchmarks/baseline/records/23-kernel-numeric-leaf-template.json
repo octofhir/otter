@@ -1,0 +1,126 @@
+{
+  "benchmark": {
+    "suite": "engine",
+    "name": "kernel-numeric-leaf",
+    "parameters": {
+      "expected": "-700000",
+      "function": "engineKernel",
+      "source": "benchmarks/scripts/numeric-leaf.js"
+    }
+  },
+  "provenance": {
+    "capturedAtUnixMs": 1784410273425,
+    "commit": "be4aae99351fe695a941951b24bb74d5d1823da9",
+    "dirty": false,
+    "platform": {
+      "os": "macos",
+      "arch": "aarch64",
+      "kernel": "Darwin 25.5.0",
+      "cpu": "aarch64"
+    },
+    "rustToolchain": "rustc 1.96.0 (ac68faa20 2026-05-25)\nbinary: rustc\ncommit-hash: ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96\ncommit-date: 2026-05-25\nhost: aarch64-apple-darwin\nrelease: 1.96.0\nLLVM version: 22.1.2",
+    "buildProfile": "release"
+  },
+  "configuration": {
+    "surface": "vm",
+    "jitPolicy": "template",
+    "gcPolicy": "normal",
+    "gcStressStride": null,
+    "runtimeReuse": "not-applicable",
+    "cacheState": "not-applicable"
+  },
+  "sampling": {
+    "warmupCount": 5,
+    "sampleCount": 20,
+    "iterationsPerSample": 1,
+    "timeoutMs": null
+  },
+  "metrics": [
+    {
+      "name": "wall-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "primary",
+      "samples": [
+        17121583,
+        16917500,
+        16850708,
+        17782542,
+        17127708,
+        16976000,
+        17255708,
+        17015250,
+        16911500,
+        17030542,
+        16873500,
+        16793000,
+        17067875,
+        17220166,
+        17577792,
+        17156542,
+        17031417,
+        16979250,
+        16690833,
+        17503083
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 17030979.5
+      }
+    },
+    {
+      "name": "execution-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        17121583,
+        16917500,
+        16850708,
+        17782542,
+        17127708,
+        16976000,
+        17255708,
+        17015250,
+        16911500,
+        17030542,
+        16873500,
+        16793000,
+        17067875,
+        17220166,
+        17577792,
+        17156542,
+        17031417,
+        16979250,
+        16690833,
+        17503083
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 17030979.5
+      }
+    }
+  ],
+  "outcome": {
+    "status": "validated",
+    "validationMarker": "return=-700000;bits=0xc1255cc000000000;function=engineKernel",
+    "processExitCode": null,
+    "failure": null
+  },
+  "command": [
+    "target/release/otter-engine-benchmark",
+    "kernel",
+    "--source",
+    "benchmarks/scripts/numeric-leaf.js",
+    "--function",
+    "engineKernel",
+    "--expected",
+    "-700000",
+    "--jit-tier",
+    "template",
+    "--samples",
+    "20",
+    "--warmup",
+    "5"
+  ]
+}

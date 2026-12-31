@@ -1,0 +1,116 @@
+//! Typed C ABI entries for baseline JIT runtime slow paths.
+//!
+//! # Contents
+//! - Fixed-operand descriptor operations and compile-owned variadic entries.
+//! - [`reentry`] — exception, coercion, and non-call reentrant completion.
+//! - [`literals`] — committed allocation from boxed-value spans.
+//! - [`vm_ops`] — typed VM operations.
+//!
+//! # Invariants
+//! - No entry accepts a byte PC. Most operands are decoded during compilation;
+//!   fixed-value named-property entries retain source identity in their IC
+//!   cells. Bindings use the published function/logical-PC identity. Shared
+//!   code/safepoint recipes describe inline sources during cold operations.
+//! - Raw metadata pointers target immutable boxed slices retained by the
+//!   active code object for the executable mapping's full lifetime.
+//! - JS values remain in the published frame window or its precise safepoint
+//!   spill map across every allocating or throwing operation. Binding and
+//!   declaration entries receive only fixed boxed values; names, flags,
+//!   indices, and destinations never cross their ABI.
+//! - Arithmetic and coercion entries validate machine-word operands, then use
+//!   the VM-owned typed runtime boundary; no VM/container pointer escapes.
+//!
+//! # See also
+//! - `crate::template::code` for metadata ownership.
+//! - `otter_vm::jit_runtime_ops` for the safe typed VM operations.
+
+use otter_vm::{
+    VmError,
+    native_abi::{CommittedValueError, NativeResultStatus},
+};
+
+use super::JitCtx;
+
+mod array_splice;
+mod deopt;
+mod forward_arguments;
+mod literals;
+mod reentry;
+mod vm_ops;
+pub(crate) use array_splice::*;
+pub(crate) use deopt::*;
+pub(crate) use forward_arguments::*;
+pub(crate) use literals::*;
+pub(crate) use reentry::*;
+pub(crate) use vm_ops::*;
+
+fn park_result(ctx: &mut JitCtx, result: Result<(), CommittedValueError>) -> u64 {
+    match result {
+        Ok(()) => NativeResultStatus::Success as u64,
+        Err(CommittedValueError::JavaScript(error)) => {
+            park_jit_error(ctx, error);
+            NativeResultStatus::Throw as u64
+        }
+        Err(CommittedValueError::Fatal(error)) => {
+            park_jit_error(ctx, error);
+            NativeResultStatus::Fatal as u64
+        }
+    }
+}
+
+/// Validate one machine-word register operand before it enters VM semantics.
+pub(super) fn decode_register(raw: u64) -> Result<u16, VmError> {
+    u16::try_from(raw).map_err(|_| VmError::InvalidOperand)
+}
+
+fn complete_add(ctx: &mut JitCtx, dst: u16, lhs: u16, rhs: u16) -> Result<(), CommittedValueError> {
+    ctx.runtime_call()
+        .map_err(CommittedValueError::Fatal)?
+        .add(dst, lhs, rhs)
+}
+
+pub(super) extern "C" fn jit_add_stub(ctx: *mut JitCtx, dst: u64, lhs: u64, rhs: u64) -> u64 {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let result = (|| {
+        complete_add(
+            ctx,
+            decode_register(dst).map_err(CommittedValueError::Fatal)?,
+            decode_register(lhs).map_err(CommittedValueError::Fatal)?,
+            decode_register(rhs).map_err(CommittedValueError::Fatal)?,
+        )
+    })();
+    park_result(ctx, result)
+}
+
+pub(super) extern "C" fn jit_define_data_property_stub(
+    ctx: *mut JitCtx,
+    object: u64,
+    key: u64,
+    value: u64,
+) -> u64 {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let result = (|| {
+        ctx.runtime_call()
+            .map_err(CommittedValueError::Fatal)?
+            .define_data_property(object as u16, key as u16, value as u16)
+    })();
+    park_result(ctx, result)
+}
+
+pub(super) extern "C" fn jit_define_own_property_stub(
+    ctx: *mut JitCtx,
+    target: u64,
+    key: u64,
+    descriptor: u64,
+) -> u64 {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let result = (|| {
+        ctx.runtime_call()
+            .map_err(CommittedValueError::Fatal)?
+            .define_own_property(target as u16, key as u16, descriptor as u16)
+    })();
+    park_result(ctx, result)
+}

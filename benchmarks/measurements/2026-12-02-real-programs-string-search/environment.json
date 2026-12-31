@@ -1,0 +1,117 @@
+{
+  "versions": {
+    "otter": {
+      "version": "otter 0.1.0",
+      "commit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+      "sha256": "0b904ad05259dd29ed6c6e467bbe0e7baaba50b4455624d8c53edeb02139fc92"
+    },
+    "jsc": {
+      "version": "21624.2.5.11.4",
+      "sha256": "fd6aada32218dfec5bdeb7930e0afe0f8115fe643189469e582c2f50c4b47e9b"
+    },
+    "bun": {
+      "version": "1.4.3",
+      "sha256": "2c9efee3b1575bd33749036b466cc09674ad1d5c51b67a217ea72b221104a52f"
+    },
+    "node26": {
+      "versions": {
+        "node": "26.14.0",
+        "acorn": "8.19.0",
+        "ada": "4.0.0",
+        "amaro": "1.3.0",
+        "ares": "1.34.9",
+        "brotli": "1.2.1",
+        "cldr": "48.0",
+        "icu": "78.3",
+        "libffi": "3.8.0",
+        "lief": "1.0.0",
+        "llhttp": "9.4.4",
+        "merve": "1.2.2",
+        "modules": "147",
+        "napi": "10",
+        "nbytes": "0.1.4",
+        "ncrypto": "0.0.1",
+        "nghttp2": "1.71.0",
+        "nghttp3": "",
+        "ngtcp2": "",
+        "openssl": "3.5.9",
+        "simdjson": "5.1.1",
+        "simdutf": "7.7.0",
+        "sqlite": "3.54.1",
+        "tz": "2026e",
+        "undici": "8.12.4",
+        "unicode": "17.0",
+        "uv": "1.52.1",
+        "uvwasi": "0.0.23",
+        "v8": "14.6.202.34-node.58",
+        "zlib": "1.3.2.1-motley-9f9f52c",
+        "zstd": "1.5.7"
+      },
+      "fnm": "fnm 1.39.0",
+      "sha256": "dd4bddbcbdb164dad81b35c610223711f43b3ff77c6c93115eb1dfa54aed1c13"
+    },
+    "before": {
+      "version": "otter 0.1.0",
+      "commit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+      "sha256": "986866b77707558586355df759f4a3d8db0b90849cc894dc04d6822f3c8e5c44"
+    }
+  },
+  "commands": {
+    "before": [
+      "/tmp/otter-dense-json-proof/otter",
+      "--timeout",
+      "0",
+      "run"
+    ],
+    "jsc": [
+      "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"
+    ],
+    "otter": [
+      "/tmp/otter-string-search-proof/otter",
+      "--timeout",
+      "0",
+      "run"
+    ],
+    "bun": [
+      "/Users/alexanderstreltsov/.bun/bin/bun"
+    ],
+    "node26": [
+      "/Users/alexanderstreltsov/Library/Application Support/fnm/node-versions/v26.14.0/installation/bin/node"
+    ]
+  },
+  "dateUtc": "2026-12-02T14:43:24Z",
+  "os": [
+    "ProductName:\t\tmacOS",
+    "ProductVersion:\t\t26.5",
+    "BuildVersion:\t\t25F71"
+  ],
+  "machine": [
+    "hw.model: MacBookPro17,1",
+    "hw.memsize: 17179869184",
+    "hw.ncpu: 8",
+    "machdep.cpu.brand_string: Apple M1"
+  ],
+  "battery": [
+    "Now drawing from 'AC Power'",
+    " -InternalBattery-0 (id=25821283)\t79%; AC attached; not charging present: true"
+  ],
+  "otterRuntime": "otter v0.1.0 (foundation, production)",
+  "environment": {
+    "TZ": "UTC",
+    "LC_ALL": "C",
+    "NODE_DISABLE_COMPILE_CACHE": "1"
+  },
+  "harness": {
+    "run.py": "39582fdbf67a71efefe49d84f1cf9689941c45e4320e7d0e97dc30d2d59c422a",
+    "suite.json": "0a059f1d82aee119900f5d986756f543c8ace0c966c6c8ddbe47ca2c37bbcb7e"
+  },
+  "inputLockSha256": "a7cae2202bc2adf34a7c020ee14d48723e0e67fa52cf130d62322dbace9ae6ce",
+  "oracleSha256": "1b01b514645857fb49d0b5046c15b3e5e3df71eb4be12d3a2d8a2a5148a6ecbf",
+  "measurementCases": [
+    "ts-zod",
+    "css-live",
+    "xml-icons",
+    "marked-handbook"
+  ],
+  "rotation": "Five rotations in each case and phase. When close, reverse rounds one and two."
+}

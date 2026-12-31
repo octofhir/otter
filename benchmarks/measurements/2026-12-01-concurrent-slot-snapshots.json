@@ -1,0 +1,113 @@
+{
+  "baselineRevision": "ae1e4ac10d148ad2bc4224de97088b5a3760af66",
+  "baselineBinarySha256": "2f58cf695063385f08fd99773ac399010e46873c79952277ab8c6c21c0a7b0ad",
+  "candidateBinarySha256": "fecd0571d39c4bf9c464991a29255f9b77024aa93e7894450ef5a14754466ca9",
+  "platform": "macOS 26.5 arm64",
+  "diagnosis": {
+    "workload": "octane/pdfjs.js",
+    "fault": "EXC_BAD_ACCESS in the old-generation concurrent marker",
+    "tagWordDisassemblyAddress": "0x1012a51fc",
+    "offsetReloadDisassemblyAddress": "0x1006eccd4",
+    "faultingInstructionDisassemblyAddress": "0x1006eccfc",
+    "mechanism": "The old marker reread a compressed offset from the tagged slot after the object tracer had classified the full word. The mutator could publish a Number in that window."
+  },
+  "regression": {
+    "fixture": "crates/otter-difftest/corpus/concurrent_gc_tagged_slots.js",
+    "fixtureSha256": "0d94a0ea342bd9e6b40126251a24b9b75cafab48955396eca79e8cc3ae2e54f6",
+    "expected": "ok:concurrent-tagged-slots -4604054",
+    "nativeTests": [
+      "concurrent_tagged_slot_never_visits_a_replacement_immediate",
+      "old_allocation_during_marking_is_born_black"
+    ],
+    "movingGc": {
+      "modes": [
+        "interpreter",
+        "Template",
+        "production"
+      ],
+      "strides": [
+        1,
+        2,
+        4
+      ],
+      "fixtures": [
+        "reduced concurrent_gc_tagged_slots.js",
+        "own_field_gc_barrier.js"
+      ],
+      "matchedRuns": 18
+    }
+  },
+  "pdfjs": {
+    "mode": "24 warm and 32 measured renders. Unchanged fixture and harness.",
+    "runs": [
+      {
+        "engine": "previous",
+        "status": 0,
+        "msPerRender": 10.5,
+        "userMs": 1010.0,
+        "instructions": 12757017501,
+        "peakRssBytes": 300843008
+      },
+      {
+        "engine": "otter",
+        "status": 0,
+        "msPerRender": 10.84375,
+        "userMs": 1030.0,
+        "instructions": 13008145644,
+        "peakRssBytes": 310558720
+      },
+      {
+        "engine": "otter",
+        "status": 0,
+        "msPerRender": 10.6875,
+        "userMs": 1010.0,
+        "instructions": 12823273223,
+        "peakRssBytes": 304300032
+      },
+      {
+        "engine": "previous",
+        "status": 0,
+        "msPerRender": 10.75,
+        "userMs": 1010.0,
+        "instructions": 12748936405,
+        "peakRssBytes": 298237952
+      },
+      {
+        "engine": "previous",
+        "status": 0,
+        "msPerRender": 10.78125,
+        "userMs": 1010.0,
+        "instructions": 12676271454,
+        "peakRssBytes": 298336256
+      },
+      {
+        "engine": "otter",
+        "status": 0,
+        "msPerRender": 10.8125,
+        "userMs": 1030.0,
+        "instructions": 12947984612,
+        "peakRssBytes": 296665088
+      }
+    ],
+    "medians": {
+      "previous": {
+        "msPerRender": 10.75,
+        "userMs": 1010.0,
+        "instructions": 12748936405,
+        "peakRssBytes": 298336256
+      },
+      "otter": {
+        "msPerRender": 10.8125,
+        "userMs": 1030.0,
+        "instructions": 12947984612,
+        "peakRssBytes": 304300032
+      }
+    },
+    "repeatCompletion": {
+      "candidatePasses": 12,
+      "candidateRuns": 12,
+      "previousConversionBuildPasses": 12,
+      "previousConversionBuildRuns": 12
+    }
+  }
+}

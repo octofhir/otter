@@ -1,0 +1,286 @@
+{
+  "baseCommit": "b19769071",
+  "binarySha256": {
+    "baseline": "2146cc175fe794d660a51322ee11460b1bbf4716d3ec3759d7e6c89a6ee55ef5",
+    "candidate": "3205efe177b1fe45218ccced0eefb8398e7687d665a8c1efd2ca3d557e87ae8e"
+  },
+  "platform": "macOS ARM64",
+  "engines": {
+    "node": "v24.16.0",
+    "bun": "1.4.3"
+  },
+  "profile": {
+    "workload": "Eight unchanged Octane TypeScript parses, checks and emits in one process.",
+    "source": "Scanner.prototype.getSourceChar inlined in Scanner.prototype.scanIdentifier",
+    "sourceOperationSamples": 149,
+    "sourceFunctionId": 1316,
+    "outerFunctionId": 1345,
+    "machineRegions": {
+      "baseline": [
+        {
+          "codeObject": "jit-0173-optimizing-f1345-c177",
+          "source": "Scanner.prototype.getSourceChar inlined in scanIdentifier",
+          "regions": [
+            {
+              "bytePc": 67,
+              "operation": "LoadOwnField { field: FieldLocation(2147483671), atom: 3154 }",
+              "block": 64,
+              "inLoop": true,
+              "machineBytes": 4
+            },
+            {
+              "bytePc": 80,
+              "operation": "LoadNamedProperty { byte_pc: 80, programs: [0], receiver: Unknown, dictionary: false }",
+              "block": 64,
+              "inLoop": true,
+              "machineBytes": 92
+            },
+            {
+              "bytePc": 111,
+              "operation": "CheckNative(105, WrongValue)",
+              "block": 64,
+              "inLoop": true,
+              "machineBytes": 40
+            },
+            {
+              "bytePc": 111,
+              "operation": "StringCharCodeAt { code_point: false, string_proved: false }",
+              "block": 64,
+              "inLoop": true,
+              "machineBytes": 124
+            }
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "codeObject": "jit-0175-optimizing-f1345-c179",
+          "source": "Scanner.prototype.getSourceChar inlined in scanIdentifier",
+          "regions": [
+            {
+              "bytePc": 67,
+              "operation": "LoadOwnField { field: FieldLocation(2147483671), atom: 3154 }",
+              "block": 35,
+              "inLoop": false,
+              "machineBytes": 8
+            },
+            {
+              "bytePc": 80,
+              "operation": "LoadNamedProperty { byte_pc: 80, programs: [0], receiver: Unknown, dictionary: false, string_prototype_atom: Some(342) }",
+              "block": 35,
+              "inLoop": false,
+              "machineBytes": 96
+            },
+            {
+              "bytePc": 111,
+              "operation": "CheckNative(105, WrongValue)",
+              "block": 35,
+              "inLoop": false,
+              "machineBytes": 40
+            },
+            {
+              "bytePc": 111,
+              "operation": "StringCharCodeAt { code_point: false, string_proved: true }",
+              "block": 64,
+              "inLoop": true,
+              "machineBytes": 100
+            }
+          ]
+        }
+      ]
+    },
+    "substring": "Both native encoders resolve the direct Latin-1 parent and offset before a noncollecting short-copy nursery fit."
+  },
+  "typescript": {
+    "sources": {
+      "octane/base.js": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "octane/typescript.js": "fbc5ec16d9c60b1bdcca7e7b9f66fba2fe46c0e04da64088203052e47922ff21",
+      "octane/typescript-input.js": "e23d2fe7b3df9dc069c720ab3fb112006c235d0eb416556ecde7c3a2766a0396",
+      "octane/typescript-compiler.js": "9e99fe0ddfe48a2462eca622ade1e1ddd13bf49f8e461a6c53463bbbc1d5363a",
+      "/tmp/otter-next-typescript/fixed.js": "5f7c8789994ad60b8e046374e3c7c0708cf8ca72877f22f01dcbbf1537cf60a0"
+    },
+    "runs": [
+      {
+        "engine": "previous",
+        "wallMs": 2265.522792004049,
+        "instructions": 27173758487,
+        "rssBytes": 410501120
+      },
+      {
+        "engine": "node",
+        "wallMs": 1331.9365829229355,
+        "instructions": 21103826881,
+        "rssBytes": 456851456
+      },
+      {
+        "engine": "otter",
+        "wallMs": 3294.7454168461263,
+        "instructions": 27132553538,
+        "rssBytes": 408043520
+      },
+      {
+        "engine": "bun",
+        "wallMs": 1234.4100829213858,
+        "instructions": 22239392441,
+        "rssBytes": 369950720
+      },
+      {
+        "engine": "bun",
+        "wallMs": 1299.9437917023897,
+        "instructions": 22987534601,
+        "rssBytes": 367509504
+      },
+      {
+        "engine": "otter",
+        "wallMs": 2195.2649583108723,
+        "instructions": 26917306207,
+        "rssBytes": 381616128
+      },
+      {
+        "engine": "node",
+        "wallMs": 1313.1724167615175,
+        "instructions": 21133484237,
+        "rssBytes": 456654848
+      },
+      {
+        "engine": "previous",
+        "wallMs": 2210.855375044048,
+        "instructions": 27532821013,
+        "rssBytes": 368345088
+      },
+      {
+        "engine": "otter",
+        "wallMs": 2145.360041875392,
+        "instructions": 26899630034,
+        "rssBytes": 369950720
+      },
+      {
+        "engine": "bun",
+        "wallMs": 1190.2269162237644,
+        "instructions": 22255785974,
+        "rssBytes": 374308864
+      },
+      {
+        "engine": "previous",
+        "wallMs": 2159.38250022009,
+        "instructions": 27401376973,
+        "rssBytes": 409321472
+      },
+      {
+        "engine": "node",
+        "wallMs": 1330.8762921951711,
+        "instructions": 21069010817,
+        "rssBytes": 457048064
+      },
+      {
+        "engine": "node",
+        "wallMs": 1360.1084998808801,
+        "instructions": 21195481891,
+        "rssBytes": 460095488
+      },
+      {
+        "engine": "previous",
+        "wallMs": 2165.7877499237657,
+        "instructions": 27361810435,
+        "rssBytes": 413777920
+      },
+      {
+        "engine": "bun",
+        "wallMs": 1130.9440420009196,
+        "instructions": 21706665745,
+        "rssBytes": 542621696
+      },
+      {
+        "engine": "otter",
+        "wallMs": 2149.715249892324,
+        "instructions": 26909287931,
+        "rssBytes": 364871680
+      }
+    ],
+    "medians": {
+      "previous": {
+        "wallMs": 2188.3215624839067,
+        "instructions": 27381593704.0,
+        "rssBytes": 409911296.0
+      },
+      "node": {
+        "wallMs": 1331.4064375590533,
+        "instructions": 21118655559.0,
+        "rssBytes": 456949760.0
+      },
+      "otter": {
+        "wallMs": 2172.4901041015983,
+        "instructions": 26913297069.0,
+        "rssBytes": 375783424.0
+      },
+      "bun": {
+        "wallMs": 1212.318499572575,
+        "instructions": 22247589207.5,
+        "rssBytes": 372129792.0
+      }
+    }
+  },
+  "pdfjsControl": {
+    "sources": {
+      "octane/base.js": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "octane/pdfjs.js": "ced89e66a178a4b63a69ea33fc6f47d405bf9bd379817be25f060a4b2dcce351",
+      "/tmp/otter-pdf-round52/steady.js": "19861d3969520ba1af067f0ceee50a66a68ad1d706853e71afe396034fe73712"
+    },
+    "runs": [
+      {
+        "engine": "previous",
+        "msPerRender": 10.78125
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 10.46875
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 10.46875
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 10.875
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 10.84375
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 10.90625
+      }
+    ],
+    "medians": {
+      "previous": {
+        "msPerRender": 10.84375
+      },
+      "otter": {
+        "msPerRender": 10.46875
+      }
+    }
+  },
+  "validation": {
+    "interpreterAndGraph": [
+      "string_scanner_loop",
+      "short_string_copy",
+      "string_char_code_at",
+      "string_rope_indexed_reads",
+      "string_numeric_char_code"
+    ],
+    "templateAndMovingGcVerifiedStrides": {
+      "string_scanner_loop": [
+        1,
+        2,
+        4
+      ],
+      "short_string_copy": [
+        1,
+        2,
+        4
+      ]
+    },
+    "x86_64DarwinCompileAndTestSources": "passed"
+  }
+}

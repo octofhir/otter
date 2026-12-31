@@ -1,0 +1,192 @@
+error[E0277]: `Rc<handle::StackState>` cannot be sent between threads safely
+ --> tests/compile_fail/heap_is_not_send.rs:9:17
+  |
+9 |     assert_send(heap);
+  |     ----------- ^^^^ `Rc<handle::StackState>` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: within `GcHeap`, the trait `Send` is not implemented for `Rc<handle::StackState>`
+note: required because it appears within the type `HandleStack`
+ --> $WORKSPACE/crates/otter-gc/src/handle.rs
+  |
+  | pub struct HandleStack(Rc<StackState>);
+  |            ^^^^^^^^^^^
+note: required because it appears within the type `GcHeap`
+ --> $WORKSPACE/crates/otter-gc/src/heap.rs
+  |
+  | pub struct GcHeap {
+  |            ^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/heap_is_not_send.rs:5:19
+  |
+5 | fn assert_send<T: Send>(_t: T) {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `Rc<RefCell<Vec<RootPublication>>>` cannot be sent between threads safely
+ --> tests/compile_fail/heap_is_not_send.rs:9:17
+  |
+9 |     assert_send(heap);
+  |     ----------- ^^^^ `Rc<RefCell<Vec<RootPublication>>>` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: within `GcHeap`, the trait `Send` is not implemented for `Rc<RefCell<Vec<RootPublication>>>`
+note: required because it appears within the type `otter_gc::frame_queue::FrameStack`
+ --> $WORKSPACE/crates/otter-gc/src/frame_queue.rs
+  |
+  | pub(crate) struct FrameStack {
+  |                   ^^^^^^^^^^
+note: required because it appears within the type `GcHeap`
+ --> $WORKSPACE/crates/otter-gc/src/heap.rs
+  |
+  | pub struct GcHeap {
+  |            ^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/heap_is_not_send.rs:5:19
+  |
+5 | fn assert_send<T: Send>(_t: T) {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `Rc<RefCell<heap::sources::SourceStack>>` cannot be sent between threads safely
+ --> tests/compile_fail/heap_is_not_send.rs:9:17
+  |
+9 |     assert_send(heap);
+  |     ----------- ^^^^ `Rc<RefCell<heap::sources::SourceStack>>` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: within `GcHeap`, the trait `Send` is not implemented for `Rc<RefCell<heap::sources::SourceStack>>`
+note: required because it appears within the type `Option<Rc<RefCell<heap::sources::SourceStack>>>`
+ --> $RUST/core/src/option.rs
+note: required because it appears within the type `heap::sources::SourceRegistry`
+ --> $WORKSPACE/crates/otter-gc/src/heap/sources.rs
+  |
+  | pub(super) struct SourceRegistry {
+  |                   ^^^^^^^^^^^^^^
+note: required because it appears within the type `GcHeap`
+ --> $WORKSPACE/crates/otter-gc/src/heap.rs
+  |
+  | pub struct GcHeap {
+  |            ^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/heap_is_not_send.rs:5:19
+  |
+5 | fn assert_send<T: Send>(_t: T) {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `Rc<branded::SessionRoots>` cannot be sent between threads safely
+ --> tests/compile_fail/heap_is_not_send.rs:9:17
+  |
+9 |     assert_send(heap);
+  |     ----------- ^^^^ `Rc<branded::SessionRoots>` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: within `GcHeap`, the trait `Send` is not implemented for `Rc<branded::SessionRoots>`
+note: required because it appears within the type `Option<Rc<branded::SessionRoots>>`
+ --> $RUST/core/src/option.rs
+note: required because it appears within the type `heap::sources::SourceRegistry`
+ --> $WORKSPACE/crates/otter-gc/src/heap/sources.rs
+  |
+  | pub(super) struct SourceRegistry {
+  |                   ^^^^^^^^^^^^^^
+note: required because it appears within the type `GcHeap`
+ --> $WORKSPACE/crates/otter-gc/src/heap.rs
+  |
+  | pub struct GcHeap {
+  |            ^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/heap_is_not_send.rs:5:19
+  |
+5 | fn assert_send<T: Send>(_t: T) {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `(dyn RootStorage + 'static)` cannot be sent between threads safely
+ --> tests/compile_fail/heap_is_not_send.rs:9:17
+  |
+9 |     assert_send(heap);
+  |     ----------- ^^^^ `(dyn RootStorage + 'static)` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: the trait `Send` is not implemented for `(dyn RootStorage + 'static)`
+  = note: required for `std::ptr::Unique<(dyn RootStorage + 'static)>` to implement `Send`
+note: required because it appears within the type `Box<(dyn RootStorage + 'static)>`
+ --> $RUST/alloc/src/boxed.rs
+note: required because it appears within the type `Option<Box<(dyn RootStorage + 'static)>>`
+ --> $RUST/core/src/option.rs
+note: required because it appears within the type `GcHeap`
+ --> $WORKSPACE/crates/otter-gc/src/heap.rs
+  |
+  | pub struct GcHeap {
+  |            ^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/heap_is_not_send.rs:5:19
+  |
+5 | fn assert_send<T: Send>(_t: T) {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `(dyn IsolateData + 'static)` cannot be sent between threads safely
+ --> tests/compile_fail/heap_is_not_send.rs:9:17
+  |
+9 |     assert_send(heap);
+  |     ----------- ^^^^ `(dyn IsolateData + 'static)` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: the trait `Send` is not implemented for `(dyn IsolateData + 'static)`
+  = note: required for `std::ptr::Unique<(dyn IsolateData + 'static)>` to implement `Send`
+note: required because it appears within the type `Box<(dyn IsolateData + 'static)>`
+ --> $RUST/alloc/src/boxed.rs
+note: required because it appears within the type `isolate_data::IsolateDataSlot`
+ --> $WORKSPACE/crates/otter-gc/src/isolate_data.rs
+  |
+  | pub(crate) struct IsolateDataSlot {
+  |                   ^^^^^^^^^^^^^^^
+note: required because it appears within the type `Option<isolate_data::IsolateDataSlot>`
+ --> $RUST/core/src/option.rs
+note: required because it appears within the type `GcHeap`
+ --> $WORKSPACE/crates/otter-gc/src/heap.rs
+  |
+  | pub struct GcHeap {
+  |            ^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/heap_is_not_send.rs:5:19
+  |
+5 | fn assert_send<T: Send>(_t: T) {}
+  |                   ^^^^ required by this bound in `assert_send`
+
+error[E0277]: `(dyn Any + 'static)` cannot be sent between threads safely
+ --> tests/compile_fail/heap_is_not_send.rs:9:17
+  |
+9 |     assert_send(heap);
+  |     ----------- ^^^^ `(dyn Any + 'static)` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: the trait `Send` is not implemented for `(dyn Any + 'static)`
+  = note: required for `std::ptr::Unique<(dyn Any + 'static)>` to implement `Send`
+note: required because it appears within the type `Box<(dyn Any + 'static)>`
+ --> $RUST/alloc/src/boxed.rs
+note: required because it appears within the type `PhantomData<Box<(dyn Any + 'static)>>`
+ --> $RUST/core/src/marker.rs
+note: required because it appears within the type `alloc::raw_vec::RawVec<Box<(dyn Any + 'static)>>`
+ --> $RUST/alloc/src/raw_vec/mod.rs
+note: required because it appears within the type `Vec<Box<(dyn Any + 'static)>>`
+ --> $RUST/alloc/src/vec/mod.rs
+note: required because it appears within the type `HostRefTable`
+ --> $WORKSPACE/crates/otter-gc/src/host_refs.rs
+  |
+  | pub struct HostRefTable {
+  |            ^^^^^^^^^^^^
+note: required because it appears within the type `GcHeap`
+ --> $WORKSPACE/crates/otter-gc/src/heap.rs
+  |
+  | pub struct GcHeap {
+  |            ^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/compile_fail/heap_is_not_send.rs:5:19
+  |
+5 | fn assert_send<T: Send>(_t: T) {}
+  |                   ^^^^ required by this bound in `assert_send`

@@ -1,0 +1,331 @@
+{
+  "baseCommit": "3693b9592",
+  "binarySha256": {
+    "baseline": "415fbf64b7e04df809910da235e328594691f60c9d07a30234959d92ac369b4c",
+    "candidate": "0272b8f6788085eeb74522591309e65786aa700ea860ac6b9b5f6f1e61316005"
+  },
+  "platform": "macOS ARM64",
+  "engines": {
+    "node": "v24.16.0",
+    "bun": "1.4.3"
+  },
+  "profile": {
+    "unchangedWorkloadIsolateSamples": 5266,
+    "optimizingSelfSamples": 4587,
+    "hotA8SelfSamples": 1677,
+    "exactSeparateProfile": {
+      "isolateSamples": 1538,
+      "codeObject": 41,
+      "function": "a8",
+      "leadingMachineRegions": [
+        {
+          "operation": "Int32Add",
+          "bytePc": 11531,
+          "samples": 10,
+          "asmOffset": 9524
+        },
+        {
+          "operation": "Jump to inner loop across a merge",
+          "bytePc": 11465,
+          "samples": 9,
+          "asmOffset": 9460
+        },
+        {
+          "operation": "LoadElement(Int16)",
+          "bytePc": 12399,
+          "samples": 13,
+          "asmOffset": 9732
+        }
+      ]
+    },
+    "baselineFunction": {
+      "codeObjectId": 41,
+      "functionId": 640,
+      "entry": {
+        "kind": "osr",
+        "pc": 1049
+      },
+      "machineBytes": 23392,
+      "phis": 161,
+      "shiftedIntegerOps": 0,
+      "shiftedExamples": []
+    },
+    "candidateFunction": {
+      "codeObjectId": 38,
+      "functionId": 640,
+      "entry": {
+        "kind": "osr",
+        "pc": 1049
+      },
+      "machineBytes": 23256,
+      "phis": 125,
+      "shiftedIntegerOps": 11,
+      "shiftedExamples": [
+        {
+          "bytePc": 2702,
+          "operation": "v272 Int32WithShift { op: Add, shift: Left, amount: 1 }",
+          "startOffset": 4140,
+          "endOffset": 4148
+        },
+        {
+          "bytePc": 2922,
+          "operation": "v289 Int32WithShift { op: Add, shift: Left, amount: 1 }",
+          "startOffset": 4284,
+          "endOffset": 4292
+        },
+        {
+          "bytePc": 3133,
+          "operation": "v302 Int32WithShift { op: Add, shift: Left, amount: 1 }",
+          "startOffset": 4348,
+          "endOffset": 4352
+        },
+        {
+          "bytePc": 9913,
+          "operation": "v636 Int32WithShift { op: Add, shift: Left, amount: 1 }",
+          "startOffset": 6756,
+          "endOffset": 6764
+        }
+      ]
+    }
+  },
+  "zlib": {
+    "fixture": "benchmarks/fixtures/fixed-work/zlib.js",
+    "sha256": "a7061b7ee56180d0a7fe9ea630e60cda43ed0e366113b12678e86257e5435130",
+    "checksum": "zlib-ok:720:72000000:2773014",
+    "sourceMode": "Identical fixture bytes copied as .cjs for all runners.",
+    "initial": {
+      "runs": [
+        {
+          "engine": "previous",
+          "wallMs": 27780.936541967094,
+          "instructions": 58806055436,
+          "rssBytes": 196820992
+        },
+        {
+          "engine": "otter",
+          "wallMs": 19144.901666790247,
+          "instructions": 58702617537,
+          "rssBytes": 199409664
+        },
+        {
+          "engine": "bun",
+          "wallMs": 8905.712999869138,
+          "instructions": 24724014908,
+          "rssBytes": 196476928
+        },
+        {
+          "engine": "node",
+          "wallMs": 9207.67758321017,
+          "instructions": 24809925335,
+          "rssBytes": 88309760
+        },
+        {
+          "engine": "node",
+          "wallMs": 6616.449958179146,
+          "instructions": 24816517499,
+          "rssBytes": 89292800
+        },
+        {
+          "engine": "bun",
+          "wallMs": 5508.992583025247,
+          "instructions": 24688779582,
+          "rssBytes": 188055552
+        },
+        {
+          "engine": "otter",
+          "wallMs": 6475.418499670923,
+          "instructions": 61372081221,
+          "rssBytes": 248332288
+        },
+        {
+          "engine": "previous",
+          "wallMs": 5077.213916927576,
+          "instructions": 58112144600,
+          "rssBytes": 184647680
+        },
+        {
+          "engine": "otter",
+          "wallMs": 4795.340292155743,
+          "instructions": 55651532297,
+          "rssBytes": 181370880
+        },
+        {
+          "engine": "node",
+          "wallMs": 2447.477374691516,
+          "instructions": 24798267287,
+          "rssBytes": 88293376
+        },
+        {
+          "engine": "previous",
+          "wallMs": 5334.791500121355,
+          "instructions": 65546268679,
+          "rssBytes": 292683776
+        },
+        {
+          "engine": "bun",
+          "wallMs": 2383.974500000477,
+          "instructions": 24787875665,
+          "rssBytes": 191545344
+        },
+        {
+          "engine": "bun",
+          "wallMs": 2647.6576668210328,
+          "instructions": 24825091062,
+          "rssBytes": 186990592
+        },
+        {
+          "engine": "previous",
+          "wallMs": 7027.5444579310715,
+          "instructions": 60497527940,
+          "rssBytes": 191856640
+        },
+        {
+          "engine": "node",
+          "wallMs": 2733.56179241091,
+          "instructions": 24788001622,
+          "rssBytes": 89653248
+        },
+        {
+          "engine": "otter",
+          "wallMs": 5305.118292104453,
+          "instructions": 62000701089,
+          "rssBytes": 212533248
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 6181.167979026213,
+          "instructions": 59651791688.0,
+          "rssBytes": 194338816.0
+        },
+        "otter": {
+          "wallMs": 5890.268395887688,
+          "instructions": 60037349379.0,
+          "rssBytes": 205971456.0
+        },
+        "node": {
+          "wallMs": 4675.005875295028,
+          "instructions": 24804096311.0,
+          "rssBytes": 88801280.0
+        },
+        "bun": {
+          "wallMs": 4078.32512492314,
+          "instructions": 24755945286.5,
+          "rssBytes": 189800448.0
+        }
+      }
+    },
+    "holdout": {
+      "runs": [
+        {
+          "engine": "candidate",
+          "wallMs": 3858.1688753329217,
+          "userMs": 3990.0,
+          "instructions": 57044886055,
+          "rssBytes": 186073088
+        },
+        {
+          "engine": "baseline",
+          "wallMs": 4142.667958047241,
+          "userMs": 4630.0,
+          "instructions": 69263670409,
+          "rssBytes": 254705664
+        },
+        {
+          "engine": "baseline",
+          "wallMs": 3788.5763747617602,
+          "userMs": 4000.0,
+          "instructions": 61912867877,
+          "rssBytes": 182059008
+        },
+        {
+          "engine": "candidate",
+          "wallMs": 3919.489874970168,
+          "userMs": 4170.0,
+          "instructions": 59320928714,
+          "rssBytes": 193839104
+        },
+        {
+          "engine": "candidate",
+          "wallMs": 3707.861540839076,
+          "userMs": 4140.0,
+          "instructions": 58421128748,
+          "rssBytes": 222035968
+        },
+        {
+          "engine": "baseline",
+          "wallMs": 4749.11674996838,
+          "userMs": 4860.0,
+          "instructions": 58912799660,
+          "rssBytes": 177618944
+        },
+        {
+          "engine": "baseline",
+          "wallMs": 4982.25670773536,
+          "userMs": 5090.0,
+          "instructions": 64547646703,
+          "rssBytes": 186023936
+        },
+        {
+          "engine": "candidate",
+          "wallMs": 4275.7694171741605,
+          "userMs": 4700.0,
+          "instructions": 68240422854,
+          "rssBytes": 234553344
+        }
+      ],
+      "medians": {
+        "baseline": {
+          "wallMs": 4445.89235400781,
+          "userMs": 4745.0,
+          "instructions": 63230257290.0,
+          "rssBytes": 184041472.0
+        },
+        "candidate": {
+          "wallMs": 3888.829375151545,
+          "userMs": 4155.0,
+          "instructions": 58871028731.0,
+          "rssBytes": 207937536.0
+        }
+      }
+    },
+    "measurementNotes": "Host contention and tier admission varied. Holdout reduced wall time, user CPU and retirement. Peak RSS medians rose and ranges overlapped."
+  },
+  "pdfjs": {
+    "runs": [
+      {
+        "engine": "previous",
+        "msPerRender": 10.46875
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 10.875
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 11.03125
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 10.9375
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 10.8125
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 11.15625
+      }
+    ],
+    "medians": {
+      "previous": 10.8125,
+      "otter": 11.03125
+    }
+  },
+  "checks": [
+    "Exact Zlib checksum in all timed invocations.",
+    "Shifted operands corpus compared among interpreter, Template and tiered execution. Tiered output also matched under moving GC strides 1 and 4. ARM code maps proved actual shifted bitwise and typed-array integer operations.",
+    "x86_64-apple-darwin optimizing JIT tests compile check."
+  ]
+}

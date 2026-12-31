@@ -1,0 +1,34 @@
+otter_cli_startup phase=parse_args elapsed_us=399
+otter_cli_startup phase=build_capabilities elapsed_us=531
+otter_cli_startup phase=vm_gc_heap elapsed_us=44
+otter_cli_startup phase=vm_shape_runtime elapsed_us=112
+otter_cli_startup phase=vm_well_known_symbols elapsed_us=136
+otter_cli_startup phase=vm_error_classes elapsed_us=198
+otter_cli_startup phase=vm_global_this elapsed_us=661
+otter_cli_startup phase=runtime_build elapsed_us=6567
+otter_cli_startup phase=runtime_run_file elapsed_us=2696596
+{"durationMs":2684.5644580000003,"exitCode":0,"stats":{"propertyLoadHits":466327,"propertyLoadMisses":51574,"propertyLoadInstalls":22413,"propertyLoadDisables":2154,"propertyStoreHits":145489,"propertyStoreMisses":91983,"propertyStoreInstalls":2942,"propertyStoreDisables":87,"workUnitsExecuted":43107431,"regexBacktrackSteps":91486,"gcWorkUnits":4206647,"forcedYields":0,"budgetRejections":0,"bytecodeCalls":2524322,"nativeCalls":1113936,"constructCalls":52782,"maxStackDepthObserved":351,"maxTurnAllocatedBytes":330638976,"maxTurnNanos":2664300458,"jitRuntimeCalls":0,"jitGeneratedCalls":2339126,"jitGeneratedCallDeopts":5707,"jitCallerInvalidations":0,"jitToRustCallTransitions":0,"jitGeneratedTemplateEntries":2339126,"jitGeneratedTemplateReturns":2339126,"jitGeneratedTemplateDeopts":0,"jitGeneratedOptimizingEntries":0,"jitGeneratedOptimizingReturns":0,"jitGeneratedOptimizingDeopts":5707,"jitOptimizedEntries":6,"jitOptimizedOsrEntries":6,"jitOptimizedDeopts":5766,"jitCompileAttempts":7671,"jitCodeGenerations":7657,"jitOsrAttempts":13674,"jitRuntimePropertyStubs":577390,"jitRuntimeStubTransitions":1264454,"jitLeafStubTransitions":2020,"jitAllocStubTransitions":0,"jitReentrantStubTransitions":1262434,"jitAllocValueStubOk":582744,"jitAllocValueStubMiss":4780,"jitAllocValueStubOutOfMemory":0,"jitAllocValueStubOther":0,"jitReceiverAllocGuardMisses":10,"jitReceiverAllocSpaceMisses":64,"jitReceiverAllocCanonical":368,"jitReceiverAllocDeopts":0,"jitCollectionMethodIcSlots":1048,"jitCollectionMethodIcEmptySlots":60,"jitCollectionMethodIcCollectionSlots":187,"jitCollectionMethodIcLeafStubSlots":123,"jitCollectionMethodIcAllocStubSlots":187,"gcAllocBytesTotal":331458208,"gcLiveObjects":1373173,"gcLiveBytes":127321344,"gcCycles":3,"gcLastPauseMs":9.008999824523926,"gcFullPauseNsTotal":18442458,"gcMinorCycles":19,"gcMinorPauseNsTotal":49270210,"gcMinorRootSlotsScanned":120438,"gcMinorRootSlotsPeak":29161,"gcMinorSlotUpdates":1852308,"gcMinorDirtyCardsScanned":194157,"gcMinorOldHeadersWalked":0,"gcMinorObjectsRetraced":194157,"gcMinorSlotsScanned":4202359}}
+[gc]     51.529 ms: Scavenge (nursery full) 1.527 ms; old 3.8 (3.7) -> 5.5 (4.8) MB, young 3.4 -> 1.4 MB
+[gc]    114.601 ms: Scavenge (nursery full) 1.770 ms; old 5.8 (9.1) -> 8.2 (10.7) MB, young 3.7 -> 1.4 MB
+[gc]    191.586 ms: Scavenge (nursery full) 1.955 ms; old 8.5 (11.6) -> 14.0 (16.8) MB, young 7.7 -> 0.1 MB
+[gc]    246.236 ms: Scavenge (nursery full) 1.298 ms; old 14.0 (17.1) -> 17.5 (20.4) MB, young 7.8 -> 0.0 MB
+[gc]    349.294 ms: Scavenge (nursery full) 1.172 ms; old 17.5 (20.8) -> 19.5 (22.2) MB, young 8.0 -> 2.3 MB
+[gc]    636.663 ms: Scavenge (nursery full) 1.968 ms; old 19.8 (22.6) -> 27.8 (30.1) MB, young 15.8 -> 0.0 MB
+[gc]    643.717 ms: Concurrent mark start (old generation limit) 1.297 ms; old 27.8 (30.1) -> 27.8 (30.2) MB, young 0.0 -> 0.0 MB
+[gc]    659.239 ms: Mark-sweep (old generation limit) 4.166 ms; old 27.8 (30.2) -> 27.8 (28.0) MB, young 0.5 -> 0.0 MB
+[gc]    947.215 ms: Scavenge (nursery full) 2.002 ms; old 28.0 (28.5) -> 32.8 (35.3) MB, young 16.0 -> 0.0 MB
+[gc]   1125.319 ms: Scavenge (nursery full) 4.071 ms; old 33.8 (36.8) -> 42.2 (45.1) MB, young 16.0 -> 0.3 MB
+[gc]   1336.874 ms: Concurrent mark start (old generation limit) 5.690 ms; old 46.0 (49.0) -> 52.5 (54.9) MB, young 12.5 -> 0.3 MB
+[gc]   1366.617 ms: Mark-sweep (old generation limit) 5.295 ms; old 52.5 (55.2) -> 52.8 (53.1) MB, young 1.5 -> 0.0 MB
+[gc]   1600.939 ms: Scavenge (nursery full) 5.168 ms; old 59.2 (62.3) -> 67.5 (69.9) MB, young 32.0 -> 0.4 MB
+[gc]   1771.369 ms: Scavenge (nursery full) 3.228 ms; old 70.8 (73.9) -> 73.5 (76.6) MB, young 32.0 -> 0.0 MB
+[gc]   1776.293 ms: Concurrent mark start (old generation limit) 1.935 ms; old 73.5 (76.6) -> 73.5 (76.6) MB, young 0.0 -> 0.0 MB
+[gc]   1787.137 ms: Mark-sweep (old generation limit) 9.030 ms; old 73.5 (76.7) -> 73.8 (69.7) MB, young 1.7 -> 0.0 MB
+[gc]   2018.729 ms: Scavenge (nursery full) 6.748 ms; old 73.8 (74.6) -> 76.2 (79.0) MB, young 32.0 -> 0.2 MB
+[gc]   2232.536 ms: Scavenge (nursery full) 5.018 ms; old 83.2 (86.6) -> 90.2 (93.1) MB, young 32.0 -> 0.0 MB
+[gc]   2538.759 ms: Scavenge (nursery full) 4.526 ms; old 94.5 (98.0) -> 99.8 (102.3) MB, young 32.0 -> 0.7 MB
+[gc] Scavenge: 13 pauses, 40.450 ms total; p50 2.002, p99 6.748, max 6.748 ms
+[gc] Mark-sweep: 3 pauses, 18.491 ms total; p50 5.295, p99 9.030, max 9.030 ms
+[gc] Concurrent mark start: 3 pauses, 8.922 ms total; p50 1.935, p99 5.690, max 5.690 ms
+[gc] old generation: 73.8 MB after the last mark-sweep, 99.8 MB at most
+otter_cli_startup phase=done elapsed_us=2697784

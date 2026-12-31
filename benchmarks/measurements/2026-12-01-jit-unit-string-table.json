@@ -1,0 +1,2511 @@
+{
+  "workload": "Unchanged Octane PdfJS with its original teardown checksum",
+  "baselineRevision": "82f9e20df708d81f5611ae9a3774a0c0bb644724",
+  "baselineBinarySha256": "50008861baddfa105ec33227cbcddb08a7cc8edfe4520c658aa2e8e143afc884",
+  "candidateBinarySha256": "96676334e0f6fa65748a304172201c6a951f0db9404502f4b32b58c95d470cc2",
+  "earlierCandidateBinarySha256": "0b6613f1f14754a38cc52b7fa248dfaed27dab2294bdac654c2818e9973816d9",
+  "earlierCandidateDifference": "Final candidate includes the table address in the shared machine routine key and reuses the existing exact-unit proof helper. Both binaries contain the preceding VM splice change; its dedicated interpreter results are reported separately.",
+  "engines": {
+    "node": "v24.16.0",
+    "bun": "1.4.3",
+    "jsc": "system JavaScriptCore",
+    "platform": "macOS 26.5 arm64"
+  },
+  "profile": {
+    "pdfjsSource": "Type1Parser_extractFontProgram, function 1522, code object 110. eexecStr[i] supplies the Latin-1 unit compared with separators and appended as token += c.",
+    "baselineCodeAt": {
+      "bytePc": 626,
+      "operation": "v99 StringCharCodeAt",
+      "samples": 13
+    },
+    "baselineAppend": {
+      "bytePc": 1299,
+      "operation": "v148 PrimitiveAdd",
+      "samples": 20
+    },
+    "focusedEvidence": {
+      "fixture": "crates/otter-difftest/corpus/indexed_unit_append.js",
+      "function": 507,
+      "codeObject": 2,
+      "indexedRead": "v23 StringFromCharCode [22], native range [1112, 1128), unitStringTable literal load at 1120",
+      "ownedAppend": "v36 PrimitiveAdd [13, 23, 59, 22], strb w9 at 0x1070 / 0x10b0 without dereferencing the boxed right operand"
+    }
+  },
+  "checks": {
+    "cliComparisons": 54,
+    "gcVerifiedStrides": [
+      0,
+      1,
+      4
+    ],
+    "nativeOutput": "indexed-unit-append:12720",
+    "crossCheck": "cargo check -p otter-jit --tests --target x86_64-apple-darwin",
+    "focusedTestBinaries": "splice, native frame, string VM and JIT tests"
+  },
+  "series": {
+    "exactShort": {
+      "sha256": "5fae9c0ec01280e7d3fffc388fac63afe191cd8bccb983487bbbe9cb98fd7f8f",
+      "workload": "pdfjs",
+      "attempted": [
+        [
+          {
+            "engine": "previous",
+            "wallMs": 758.7729590013623,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.76811328125,
+            "userMs": 900.0,
+            "sysMs": 40.0,
+            "instructions": 12176096194,
+            "rssBytes": 234848256,
+            "footprintBytes": 217450624
+          },
+          {
+            "engine": "otter",
+            "wallMs": 752.8472091071308,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.567694,
+            "userMs": 910.0,
+            "sysMs": 40.0,
+            "instructions": 12016409728,
+            "rssBytes": 240582656,
+            "footprintBytes": 223053824
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 694.9129160493612,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.796875,
+            "userMs": 980.0,
+            "sysMs": 40.0,
+            "instructions": 11159203161,
+            "rssBytes": 421380096,
+            "footprintBytes": 364922944
+          },
+          {
+            "engine": "node",
+            "wallMs": 827.8394169174135,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.7879140625,
+            "userMs": 1090.0,
+            "sysMs": 50.0,
+            "instructions": 13609860257,
+            "rssBytes": 344784896,
+            "footprintBytes": 330788544
+          },
+          {
+            "engine": "bun",
+            "wallMs": 854.3183337897062,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.31528253125,
+            "userMs": 1150.0,
+            "sysMs": 110.0,
+            "instructions": 12232122791,
+            "rssBytes": 206913536,
+            "footprintBytes": 165955456
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 744.0702500753105,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.464259125,
+            "userMs": 890.0,
+            "sysMs": 40.0,
+            "instructions": 12064964311,
+            "rssBytes": 235454464,
+            "footprintBytes": 217942080
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 687.4927920289338,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.75375,
+            "userMs": 970.0,
+            "sysMs": 40.0,
+            "instructions": 11148686359,
+            "rssBytes": 417546240,
+            "footprintBytes": 366151616
+          },
+          {
+            "engine": "node",
+            "wallMs": 818.5237091965973,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.876908843750002,
+            "userMs": 1090.0,
+            "sysMs": 50.0,
+            "instructions": 13574926323,
+            "rssBytes": 348110848,
+            "footprintBytes": 334196992
+          },
+          {
+            "engine": "bun",
+            "wallMs": 781.5456250682473,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.910067718749998,
+            "userMs": 1140.0,
+            "sysMs": 100.0,
+            "instructions": 12217663288,
+            "rssBytes": 200409088,
+            "footprintBytes": 156223488
+          },
+          {
+            "engine": "previous",
+            "wallMs": 748.9606249146163,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.65369009375,
+            "userMs": 900.0,
+            "sysMs": 40.0,
+            "instructions": 12062892306,
+            "rssBytes": 248545280,
+            "footprintBytes": 231131200
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 692.1700830571353,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.759375,
+            "userMs": 1000.0,
+            "sysMs": 40.0,
+            "instructions": 11319727243,
+            "rssBytes": 425066496,
+            "footprintBytes": 366905536
+          },
+          {
+            "engine": "node",
+            "wallMs": 812.6469999551773,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.706026031249998,
+            "userMs": 1120.0,
+            "sysMs": 50.0,
+            "instructions": 13714339879,
+            "rssBytes": 348405760,
+            "footprintBytes": 334294016
+          },
+          {
+            "engine": "bun",
+            "wallMs": 772.7287500165403,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.9140703125,
+            "userMs": 1130.0,
+            "sysMs": 100.0,
+            "instructions": 12015343590,
+            "rssBytes": 205144064,
+            "footprintBytes": 167020416
+          },
+          {
+            "engine": "previous",
+            "wallMs": 727.8721248731017,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.264115875000002,
+            "userMs": 880.0,
+            "sysMs": 40.0,
+            "instructions": 11661785573,
+            "rssBytes": 238796800,
+            "footprintBytes": 221382720
+          },
+          {
+            "engine": "otter",
+            "wallMs": 718.2800001464784,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.05051953125,
+            "userMs": 860.0,
+            "sysMs": 40.0,
+            "instructions": 11522370078,
+            "rssBytes": 240582656,
+            "footprintBytes": 223103104
+          }
+        ],
+        [
+          {
+            "engine": "node",
+            "wallMs": 817.5128749571741,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.707994781250001,
+            "userMs": 1080.0,
+            "sysMs": 50.0,
+            "instructions": 13407750853,
+            "rssBytes": 341180416,
+            "footprintBytes": 327463424
+          },
+          {
+            "engine": "bun",
+            "wallMs": 787.4291660264134,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.219996093749998,
+            "userMs": 1160.0,
+            "sysMs": 120.0,
+            "instructions": 12354404588,
+            "rssBytes": 209387520,
+            "footprintBytes": 172001216
+          },
+          {
+            "engine": "previous",
+            "wallMs": 755.0092497840524,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.672026062499999,
+            "userMs": 900.0,
+            "sysMs": 40.0,
+            "instructions": 12125597152,
+            "rssBytes": 241500160,
+            "footprintBytes": 224102464
+          },
+          {
+            "engine": "otter",
+            "wallMs": 745.3135419636965,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.50836196875,
+            "userMs": 890.0,
+            "sysMs": 40.0,
+            "instructions": 12047451842,
+            "rssBytes": 230883328,
+            "footprintBytes": 213370944
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 688.2546246051788,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.770625,
+            "userMs": 980.0,
+            "sysMs": 40.0,
+            "instructions": 11158929514,
+            "rssBytes": 422969344,
+            "footprintBytes": 367069184
+          }
+        ]
+      ],
+      "quiet": [
+        [
+          {
+            "engine": "previous",
+            "wallMs": 758.7729590013623,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.76811328125,
+            "userMs": 900.0,
+            "sysMs": 40.0,
+            "instructions": 12176096194,
+            "rssBytes": 234848256,
+            "footprintBytes": 217450624
+          },
+          {
+            "engine": "otter",
+            "wallMs": 752.8472091071308,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.567694,
+            "userMs": 910.0,
+            "sysMs": 40.0,
+            "instructions": 12016409728,
+            "rssBytes": 240582656,
+            "footprintBytes": 223053824
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 694.9129160493612,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.796875,
+            "userMs": 980.0,
+            "sysMs": 40.0,
+            "instructions": 11159203161,
+            "rssBytes": 421380096,
+            "footprintBytes": 364922944
+          },
+          {
+            "engine": "node",
+            "wallMs": 827.8394169174135,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.7879140625,
+            "userMs": 1090.0,
+            "sysMs": 50.0,
+            "instructions": 13609860257,
+            "rssBytes": 344784896,
+            "footprintBytes": 330788544
+          },
+          {
+            "engine": "bun",
+            "wallMs": 854.3183337897062,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.31528253125,
+            "userMs": 1150.0,
+            "sysMs": 110.0,
+            "instructions": 12232122791,
+            "rssBytes": 206913536,
+            "footprintBytes": 165955456
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 744.0702500753105,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.464259125,
+            "userMs": 890.0,
+            "sysMs": 40.0,
+            "instructions": 12064964311,
+            "rssBytes": 235454464,
+            "footprintBytes": 217942080
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 687.4927920289338,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.75375,
+            "userMs": 970.0,
+            "sysMs": 40.0,
+            "instructions": 11148686359,
+            "rssBytes": 417546240,
+            "footprintBytes": 366151616
+          },
+          {
+            "engine": "node",
+            "wallMs": 818.5237091965973,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.876908843750002,
+            "userMs": 1090.0,
+            "sysMs": 50.0,
+            "instructions": 13574926323,
+            "rssBytes": 348110848,
+            "footprintBytes": 334196992
+          },
+          {
+            "engine": "bun",
+            "wallMs": 781.5456250682473,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.910067718749998,
+            "userMs": 1140.0,
+            "sysMs": 100.0,
+            "instructions": 12217663288,
+            "rssBytes": 200409088,
+            "footprintBytes": 156223488
+          },
+          {
+            "engine": "previous",
+            "wallMs": 748.9606249146163,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.65369009375,
+            "userMs": 900.0,
+            "sysMs": 40.0,
+            "instructions": 12062892306,
+            "rssBytes": 248545280,
+            "footprintBytes": 231131200
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 692.1700830571353,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.759375,
+            "userMs": 1000.0,
+            "sysMs": 40.0,
+            "instructions": 11319727243,
+            "rssBytes": 425066496,
+            "footprintBytes": 366905536
+          },
+          {
+            "engine": "node",
+            "wallMs": 812.6469999551773,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.706026031249998,
+            "userMs": 1120.0,
+            "sysMs": 50.0,
+            "instructions": 13714339879,
+            "rssBytes": 348405760,
+            "footprintBytes": 334294016
+          },
+          {
+            "engine": "bun",
+            "wallMs": 772.7287500165403,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.9140703125,
+            "userMs": 1130.0,
+            "sysMs": 100.0,
+            "instructions": 12015343590,
+            "rssBytes": 205144064,
+            "footprintBytes": 167020416
+          },
+          {
+            "engine": "previous",
+            "wallMs": 727.8721248731017,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.264115875000002,
+            "userMs": 880.0,
+            "sysMs": 40.0,
+            "instructions": 11661785573,
+            "rssBytes": 238796800,
+            "footprintBytes": 221382720
+          },
+          {
+            "engine": "otter",
+            "wallMs": 718.2800001464784,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.05051953125,
+            "userMs": 860.0,
+            "sysMs": 40.0,
+            "instructions": 11522370078,
+            "rssBytes": 240582656,
+            "footprintBytes": 223103104
+          }
+        ],
+        [
+          {
+            "engine": "node",
+            "wallMs": 817.5128749571741,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.707994781250001,
+            "userMs": 1080.0,
+            "sysMs": 50.0,
+            "instructions": 13407750853,
+            "rssBytes": 341180416,
+            "footprintBytes": 327463424
+          },
+          {
+            "engine": "bun",
+            "wallMs": 787.4291660264134,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.219996093749998,
+            "userMs": 1160.0,
+            "sysMs": 120.0,
+            "instructions": 12354404588,
+            "rssBytes": 209387520,
+            "footprintBytes": 172001216
+          },
+          {
+            "engine": "previous",
+            "wallMs": 755.0092497840524,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.672026062499999,
+            "userMs": 900.0,
+            "sysMs": 40.0,
+            "instructions": 12125597152,
+            "rssBytes": 241500160,
+            "footprintBytes": 224102464
+          },
+          {
+            "engine": "otter",
+            "wallMs": 745.3135419636965,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.50836196875,
+            "userMs": 890.0,
+            "sysMs": 40.0,
+            "instructions": 12047451842,
+            "rssBytes": 230883328,
+            "footprintBytes": 213370944
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 688.2546246051788,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.770625,
+            "userMs": 980.0,
+            "sysMs": 40.0,
+            "instructions": 11158929514,
+            "rssBytes": 422969344,
+            "footprintBytes": 367069184
+          }
+        ]
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 751.9849373493344,
+          "instructions": 12094244729.0,
+          "rssBytes": 240148480.0,
+          "footprintBytes": 222742592.0,
+          "msPerRender": 9.662858078125
+        },
+        "otter": {
+          "wallMs": 744.6918960195035,
+          "instructions": 12031930785.0,
+          "rssBytes": 238018560.0,
+          "footprintBytes": 220497952.0,
+          "msPerRender": 9.486310546875
+        },
+        "jsc": {
+          "wallMs": 690.2123538311571,
+          "instructions": 11159066337.5,
+          "rssBytes": 422174720.0,
+          "footprintBytes": 366528576.0,
+          "msPerRender": 9.765
+        },
+        "node": {
+          "wallMs": 818.0182920768857,
+          "instructions": 13592393290.0,
+          "rssBytes": 346447872.0,
+          "footprintBytes": 332492768.0,
+          "msPerRender": 10.747954421875
+        },
+        "bun": {
+          "wallMs": 784.4873955473304,
+          "instructions": 12224893039.5,
+          "rssBytes": 206028800.0,
+          "footprintBytes": 166487936.0,
+          "msPerRender": 11.067033203125
+        }
+      },
+      "otterBeatsJscRounds": 0
+    },
+    "exactLong": {
+      "sha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "workload": "pdfjs",
+      "attempted": [
+        [
+          {
+            "engine": "node",
+            "wallMs": 2087.4167908914387,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.624068572916665,
+            "userMs": 2450.0,
+            "sysMs": 100.0,
+            "instructions": 33344687819,
+            "rssBytes": 462143488,
+            "footprintBytes": 458604800
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1756.6679171286523,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.604583333333334,
+            "userMs": 2100.0,
+            "sysMs": 70.0,
+            "instructions": 26013087952,
+            "rssBytes": 508772352,
+            "footprintBytes": 383469824
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1780.8470837771893,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.29760459375,
+            "userMs": 2050.0,
+            "sysMs": 70.0,
+            "instructions": 29093687867,
+            "rssBytes": 408977408,
+            "footprintBytes": 379128320
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1791.9031251221895,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.353543833333333,
+            "userMs": 2060.0,
+            "sysMs": 60.0,
+            "instructions": 29132123873,
+            "rssBytes": 404635648,
+            "footprintBytes": 378423744
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1948.430124670267,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.234859802083333,
+            "userMs": 2430.0,
+            "sysMs": 180.0,
+            "instructions": 27935695123,
+            "rssBytes": 332808192,
+            "footprintBytes": 283527296
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1904.8319170251489,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.17,
+            "userMs": 2240.0,
+            "sysMs": 100.0,
+            "instructions": 26154339012,
+            "rssBytes": 524779520,
+            "footprintBytes": 404703616
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1763.2617079652846,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.94762065625,
+            "userMs": 2009.9999999999998,
+            "sysMs": 80.0,
+            "instructions": 27523252713,
+            "rssBytes": 411697152,
+            "footprintBytes": 381962752
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1808.803291991353,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.49192925,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29238325793,
+            "rssBytes": 409862144,
+            "footprintBytes": 379587136
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1931.4035829156637,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.296525166666667,
+            "userMs": 2420.0,
+            "sysMs": 180.0,
+            "instructions": 27680850608,
+            "rssBytes": 336330752,
+            "footprintBytes": 274565248
+          },
+          {
+            "engine": "node",
+            "wallMs": 2084.1727908700705,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.661868927083333,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 32990734669,
+            "rssBytes": 464519168,
+            "footprintBytes": 460391424
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1706.91499998793,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.843123697916669,
+            "userMs": 1960.0,
+            "sysMs": 60.0,
+            "instructions": 27550626408,
+            "rssBytes": 409075712,
+            "footprintBytes": 378079744
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1734.403292182833,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.983978729166667,
+            "userMs": 1990.0,
+            "sysMs": 70.0,
+            "instructions": 27885473128,
+            "rssBytes": 405651456,
+            "footprintBytes": 383683008
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1932.1278748102486,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.34994053125,
+            "userMs": 2430.0,
+            "sysMs": 180.0,
+            "instructions": 27975091737,
+            "rssBytes": 347291648,
+            "footprintBytes": 288786560
+          },
+          {
+            "engine": "node",
+            "wallMs": 2082.8156252391636,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.598479166666666,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33176371280,
+            "rssBytes": 483115008,
+            "footprintBytes": 479612288
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1794.9527921155095,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.632291666666667,
+            "userMs": 2180.0,
+            "sysMs": 70.0,
+            "instructions": 26766148013,
+            "rssBytes": 512147456,
+            "footprintBytes": 391465216
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1901.2952498160303,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.369747822916667,
+            "userMs": 2110.0,
+            "sysMs": 70.0,
+            "instructions": 29252180002,
+            "rssBytes": 416186368,
+            "footprintBytes": 394922432
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1937.8252504393458,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.379584208333332,
+            "userMs": 2420.0,
+            "sysMs": 210.0,
+            "instructions": 27939226157,
+            "rssBytes": 346980352,
+            "footprintBytes": 293177472
+          },
+          {
+            "engine": "node",
+            "wallMs": 2081.7523328587413,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.58412196875,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33167826245,
+            "rssBytes": 472907776,
+            "footprintBytes": 469894848
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1778.684665914625,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.577916666666667,
+            "userMs": 2170.0,
+            "sysMs": 70.0,
+            "instructions": 26676044979,
+            "rssBytes": 509935616,
+            "footprintBytes": 392136960
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1726.2594159692526,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.888678385416664,
+            "userMs": 2009.9999999999998,
+            "sysMs": 70.0,
+            "instructions": 27694545793,
+            "rssBytes": 431570944,
+            "footprintBytes": 410765824
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 1939.7554583847523,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.39347353125,
+            "userMs": 2420.0,
+            "sysMs": 190.0,
+            "instructions": 27807046462,
+            "rssBytes": 344915968,
+            "footprintBytes": 290998464
+          },
+          {
+            "engine": "node",
+            "wallMs": 2084.7782911732793,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.581575520833335,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33223885636,
+            "rssBytes": 480804864,
+            "footprintBytes": 477940352
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1762.5852082856,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.583333333333334,
+            "userMs": 2100.0,
+            "sysMs": 70.0,
+            "instructions": 26091033412,
+            "rssBytes": 507543552,
+            "footprintBytes": 384436544
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1800.4269576631486,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.38061632291667,
+            "userMs": 2060.0,
+            "sysMs": 70.0,
+            "instructions": 29102988711,
+            "rssBytes": 441139200,
+            "footprintBytes": 421464640
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1802.421625237912,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.415902343750002,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29173970951,
+            "rssBytes": 406437888,
+            "footprintBytes": 381766144
+          }
+        ]
+      ],
+      "quiet": [
+        [
+          {
+            "engine": "node",
+            "wallMs": 2087.4167908914387,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.624068572916665,
+            "userMs": 2450.0,
+            "sysMs": 100.0,
+            "instructions": 33344687819,
+            "rssBytes": 462143488,
+            "footprintBytes": 458604800
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1756.6679171286523,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.604583333333334,
+            "userMs": 2100.0,
+            "sysMs": 70.0,
+            "instructions": 26013087952,
+            "rssBytes": 508772352,
+            "footprintBytes": 383469824
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1780.8470837771893,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.29760459375,
+            "userMs": 2050.0,
+            "sysMs": 70.0,
+            "instructions": 29093687867,
+            "rssBytes": 408977408,
+            "footprintBytes": 379128320
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1791.9031251221895,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.353543833333333,
+            "userMs": 2060.0,
+            "sysMs": 60.0,
+            "instructions": 29132123873,
+            "rssBytes": 404635648,
+            "footprintBytes": 378423744
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1948.430124670267,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.234859802083333,
+            "userMs": 2430.0,
+            "sysMs": 180.0,
+            "instructions": 27935695123,
+            "rssBytes": 332808192,
+            "footprintBytes": 283527296
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1904.8319170251489,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.17,
+            "userMs": 2240.0,
+            "sysMs": 100.0,
+            "instructions": 26154339012,
+            "rssBytes": 524779520,
+            "footprintBytes": 404703616
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1763.2617079652846,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.94762065625,
+            "userMs": 2009.9999999999998,
+            "sysMs": 80.0,
+            "instructions": 27523252713,
+            "rssBytes": 411697152,
+            "footprintBytes": 381962752
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1808.803291991353,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.49192925,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29238325793,
+            "rssBytes": 409862144,
+            "footprintBytes": 379587136
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1931.4035829156637,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.296525166666667,
+            "userMs": 2420.0,
+            "sysMs": 180.0,
+            "instructions": 27680850608,
+            "rssBytes": 336330752,
+            "footprintBytes": 274565248
+          },
+          {
+            "engine": "node",
+            "wallMs": 2084.1727908700705,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.661868927083333,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 32990734669,
+            "rssBytes": 464519168,
+            "footprintBytes": 460391424
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1706.91499998793,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.843123697916669,
+            "userMs": 1960.0,
+            "sysMs": 60.0,
+            "instructions": 27550626408,
+            "rssBytes": 409075712,
+            "footprintBytes": 378079744
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1734.403292182833,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.983978729166667,
+            "userMs": 1990.0,
+            "sysMs": 70.0,
+            "instructions": 27885473128,
+            "rssBytes": 405651456,
+            "footprintBytes": 383683008
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1932.1278748102486,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.34994053125,
+            "userMs": 2430.0,
+            "sysMs": 180.0,
+            "instructions": 27975091737,
+            "rssBytes": 347291648,
+            "footprintBytes": 288786560
+          },
+          {
+            "engine": "node",
+            "wallMs": 2082.8156252391636,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.598479166666666,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33176371280,
+            "rssBytes": 483115008,
+            "footprintBytes": 479612288
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1794.9527921155095,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.632291666666667,
+            "userMs": 2180.0,
+            "sysMs": 70.0,
+            "instructions": 26766148013,
+            "rssBytes": 512147456,
+            "footprintBytes": 391465216
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1901.2952498160303,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.369747822916667,
+            "userMs": 2110.0,
+            "sysMs": 70.0,
+            "instructions": 29252180002,
+            "rssBytes": 416186368,
+            "footprintBytes": 394922432
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1937.8252504393458,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.379584208333332,
+            "userMs": 2420.0,
+            "sysMs": 210.0,
+            "instructions": 27939226157,
+            "rssBytes": 346980352,
+            "footprintBytes": 293177472
+          },
+          {
+            "engine": "node",
+            "wallMs": 2081.7523328587413,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.58412196875,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33167826245,
+            "rssBytes": 472907776,
+            "footprintBytes": 469894848
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1778.684665914625,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.577916666666667,
+            "userMs": 2170.0,
+            "sysMs": 70.0,
+            "instructions": 26676044979,
+            "rssBytes": 509935616,
+            "footprintBytes": 392136960
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1726.2594159692526,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.888678385416664,
+            "userMs": 2009.9999999999998,
+            "sysMs": 70.0,
+            "instructions": 27694545793,
+            "rssBytes": 431570944,
+            "footprintBytes": 410765824
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 1939.7554583847523,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.39347353125,
+            "userMs": 2420.0,
+            "sysMs": 190.0,
+            "instructions": 27807046462,
+            "rssBytes": 344915968,
+            "footprintBytes": 290998464
+          },
+          {
+            "engine": "node",
+            "wallMs": 2084.7782911732793,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.581575520833335,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33223885636,
+            "rssBytes": 480804864,
+            "footprintBytes": 477940352
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1762.5852082856,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.583333333333334,
+            "userMs": 2100.0,
+            "sysMs": 70.0,
+            "instructions": 26091033412,
+            "rssBytes": 507543552,
+            "footprintBytes": 384436544
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1800.4269576631486,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.38061632291667,
+            "userMs": 2060.0,
+            "sysMs": 70.0,
+            "instructions": 29102988711,
+            "rssBytes": 441139200,
+            "footprintBytes": 421464640
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1802.421625237912,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.415902343750002,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29173970951,
+            "rssBytes": 406437888,
+            "footprintBytes": 381766144
+          }
+        ]
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 1802.421625237912,
+          "instructions": 29173970951,
+          "rssBytes": 406437888,
+          "footprintBytes": 381766144,
+          "msPerRender": 9.369747822916667
+        },
+        "otter": {
+          "wallMs": 1763.2617079652846,
+          "instructions": 27694545793,
+          "rssBytes": 411697152,
+          "footprintBytes": 381962752,
+          "msPerRender": 8.94762065625
+        },
+        "jsc": {
+          "wallMs": 1778.684665914625,
+          "instructions": 26154339012,
+          "rssBytes": 509935616,
+          "footprintBytes": 391465216,
+          "msPerRender": 9.604583333333334
+        },
+        "node": {
+          "wallMs": 2084.1727908700705,
+          "instructions": 33176371280,
+          "rssBytes": 472907776,
+          "footprintBytes": 469894848,
+          "msPerRender": 10.598479166666666
+        },
+        "bun": {
+          "wallMs": 1937.8252504393458,
+          "instructions": 27935695123,
+          "rssBytes": 344915968,
+          "footprintBytes": 288786560,
+          "msPerRender": 10.34994053125
+        }
+      },
+      "otterBeatsJscRounds": 3
+    },
+    "earlierLong": {
+      "sha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "workload": "pdfjs",
+      "attempted": [
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1789.8703748360276,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.728125,
+            "userMs": 2180.0,
+            "sysMs": 60.0,
+            "instructions": 26728776415,
+            "rssBytes": 509739008,
+            "footprintBytes": 397117760
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1717.357125133276,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.858055552083334,
+            "userMs": 1970.0,
+            "sysMs": 60.0,
+            "instructions": 27532975458,
+            "rssBytes": 399654912,
+            "footprintBytes": 375327168
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1728.545666206628,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.976761718750002,
+            "userMs": 1970.0,
+            "sysMs": 70.0,
+            "instructions": 27696662639,
+            "rssBytes": 407076864,
+            "footprintBytes": 386124288
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1933.920375071466,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.265436197916666,
+            "userMs": 2420.0,
+            "sysMs": 200.0,
+            "instructions": 27884020673,
+            "rssBytes": 338264064,
+            "footprintBytes": 273975424
+          },
+          {
+            "engine": "node",
+            "wallMs": 2072.7320830337703,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.558737854166667,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33141496608,
+            "rssBytes": 473055232,
+            "footprintBytes": 470387712
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1788.4883331134915,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.30582205208333,
+            "userMs": 2050.0,
+            "sysMs": 70.0,
+            "instructions": 28985315712,
+            "rssBytes": 411074560,
+            "footprintBytes": 388352512
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1795.1577920466661,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.329516927083333,
+            "userMs": 2060.0,
+            "sysMs": 70.0,
+            "instructions": 29139780143,
+            "rssBytes": 429408256,
+            "footprintBytes": 397986304
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1923.4159160405397,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.307334197916665,
+            "userMs": 2380.0,
+            "sysMs": 140.0,
+            "instructions": 27566705233,
+            "rssBytes": 346030080,
+            "footprintBytes": 285231296
+          },
+          {
+            "engine": "node",
+            "wallMs": 2081.2384579330683,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.606488718749999,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33110620024,
+            "rssBytes": 475365376,
+            "footprintBytes": 472730752
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1792.1239999122918,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.698750000000002,
+            "userMs": 2180.0,
+            "sysMs": 70.0,
+            "instructions": 26802843173,
+            "rssBytes": 522289152,
+            "footprintBytes": 400558528
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1790.452249813825,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.306427083333334,
+            "userMs": 2060.0,
+            "sysMs": 70.0,
+            "instructions": 29141575941,
+            "rssBytes": 417529856,
+            "footprintBytes": 393857408
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2006.7219589836895,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.03247265625,
+            "userMs": 2460.0,
+            "sysMs": 170.0,
+            "instructions": 27762013221,
+            "rssBytes": 358137856,
+            "footprintBytes": 314018048
+          },
+          {
+            "engine": "node",
+            "wallMs": 2154.92287511006,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.873481770833331,
+            "userMs": 2500.0,
+            "sysMs": 120.0,
+            "instructions": 33159489833,
+            "rssBytes": 465108992,
+            "footprintBytes": 462260608
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1797.4340827204287,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.936875000000002,
+            "userMs": 2180.0,
+            "sysMs": 70.0,
+            "instructions": 26221169085,
+            "rssBytes": 519585792,
+            "footprintBytes": 402639168
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1868.021999951452,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.562065104166667,
+            "userMs": 2150.0,
+            "sysMs": 80.0,
+            "instructions": 29083060274,
+            "rssBytes": 425934848,
+            "footprintBytes": 402655808
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 2004.0983338840306,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.744496093750001,
+            "userMs": 2500.0,
+            "sysMs": 190.0,
+            "instructions": 27909450396,
+            "rssBytes": 328876032,
+            "footprintBytes": 268929088
+          },
+          {
+            "engine": "node",
+            "wallMs": 2102.143249940127,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.638198354166667,
+            "userMs": 2440.0,
+            "sysMs": 100.0,
+            "instructions": 32955773361,
+            "rssBytes": 459669504,
+            "footprintBytes": 456673472
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1762.5680840574205,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.643333333333333,
+            "userMs": 2110.0,
+            "sysMs": 70.0,
+            "instructions": 26106484162,
+            "rssBytes": 518782976,
+            "footprintBytes": 396593472
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1715.251499786973,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.857037760416665,
+            "userMs": 1970.0,
+            "sysMs": 60.0,
+            "instructions": 27633719621,
+            "rssBytes": 411615232,
+            "footprintBytes": 379832896
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1813.6365418322384,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.485576822916668,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29068967230,
+            "rssBytes": 428916736,
+            "footprintBytes": 402786880
+          }
+        ]
+      ],
+      "quiet": [
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1789.8703748360276,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.728125,
+            "userMs": 2180.0,
+            "sysMs": 60.0,
+            "instructions": 26728776415,
+            "rssBytes": 509739008,
+            "footprintBytes": 397117760
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1717.357125133276,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.858055552083334,
+            "userMs": 1970.0,
+            "sysMs": 60.0,
+            "instructions": 27532975458,
+            "rssBytes": 399654912,
+            "footprintBytes": 375327168
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1728.545666206628,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.976761718750002,
+            "userMs": 1970.0,
+            "sysMs": 70.0,
+            "instructions": 27696662639,
+            "rssBytes": 407076864,
+            "footprintBytes": 386124288
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1933.920375071466,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.265436197916666,
+            "userMs": 2420.0,
+            "sysMs": 200.0,
+            "instructions": 27884020673,
+            "rssBytes": 338264064,
+            "footprintBytes": 273975424
+          },
+          {
+            "engine": "node",
+            "wallMs": 2072.7320830337703,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.558737854166667,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33141496608,
+            "rssBytes": 473055232,
+            "footprintBytes": 470387712
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1788.4883331134915,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.30582205208333,
+            "userMs": 2050.0,
+            "sysMs": 70.0,
+            "instructions": 28985315712,
+            "rssBytes": 411074560,
+            "footprintBytes": 388352512
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1795.1577920466661,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.329516927083333,
+            "userMs": 2060.0,
+            "sysMs": 70.0,
+            "instructions": 29139780143,
+            "rssBytes": 429408256,
+            "footprintBytes": 397986304
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1923.4159160405397,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.307334197916665,
+            "userMs": 2380.0,
+            "sysMs": 140.0,
+            "instructions": 27566705233,
+            "rssBytes": 346030080,
+            "footprintBytes": 285231296
+          },
+          {
+            "engine": "node",
+            "wallMs": 2081.2384579330683,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.606488718749999,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33110620024,
+            "rssBytes": 475365376,
+            "footprintBytes": 472730752
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1792.1239999122918,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.698750000000002,
+            "userMs": 2180.0,
+            "sysMs": 70.0,
+            "instructions": 26802843173,
+            "rssBytes": 522289152,
+            "footprintBytes": 400558528
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1790.452249813825,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.306427083333334,
+            "userMs": 2060.0,
+            "sysMs": 70.0,
+            "instructions": 29141575941,
+            "rssBytes": 417529856,
+            "footprintBytes": 393857408
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2006.7219589836895,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.03247265625,
+            "userMs": 2460.0,
+            "sysMs": 170.0,
+            "instructions": 27762013221,
+            "rssBytes": 358137856,
+            "footprintBytes": 314018048
+          },
+          {
+            "engine": "node",
+            "wallMs": 2154.92287511006,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.873481770833331,
+            "userMs": 2500.0,
+            "sysMs": 120.0,
+            "instructions": 33159489833,
+            "rssBytes": 465108992,
+            "footprintBytes": 462260608
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1797.4340827204287,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.936875000000002,
+            "userMs": 2180.0,
+            "sysMs": 70.0,
+            "instructions": 26221169085,
+            "rssBytes": 519585792,
+            "footprintBytes": 402639168
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1868.021999951452,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.562065104166667,
+            "userMs": 2150.0,
+            "sysMs": 80.0,
+            "instructions": 29083060274,
+            "rssBytes": 425934848,
+            "footprintBytes": 402655808
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 2004.0983338840306,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.744496093750001,
+            "userMs": 2500.0,
+            "sysMs": 190.0,
+            "instructions": 27909450396,
+            "rssBytes": 328876032,
+            "footprintBytes": 268929088
+          },
+          {
+            "engine": "node",
+            "wallMs": 2102.143249940127,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.638198354166667,
+            "userMs": 2440.0,
+            "sysMs": 100.0,
+            "instructions": 32955773361,
+            "rssBytes": 459669504,
+            "footprintBytes": 456673472
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1762.5680840574205,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.643333333333333,
+            "userMs": 2110.0,
+            "sysMs": 70.0,
+            "instructions": 26106484162,
+            "rssBytes": 518782976,
+            "footprintBytes": 396593472
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1715.251499786973,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.857037760416665,
+            "userMs": 1970.0,
+            "sysMs": 60.0,
+            "instructions": 27633719621,
+            "rssBytes": 411615232,
+            "footprintBytes": 379832896
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1813.6365418322384,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.485576822916668,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29068967230,
+            "rssBytes": 428916736,
+            "footprintBytes": 402786880
+          }
+        ]
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 1792.8050209302455,
+          "instructions": 29104373686.5,
+          "rssBytes": 423223296.0,
+          "footprintBytes": 395921856.0,
+          "msPerRender": 9.317972005208333
+        },
+        "otter": {
+          "wallMs": 1752.9227291233838,
+          "instructions": 28309517666.5,
+          "rssBytes": 411344896.0,
+          "footprintBytes": 384092704.0,
+          "msPerRender": 9.081938802083332
+        },
+        "jsc": {
+          "wallMs": 1790.9971873741597,
+          "instructions": 26474972750.0,
+          "rssBytes": 519184384.0,
+          "footprintBytes": 398838144.0,
+          "msPerRender": 9.713437500000001
+        },
+        "node": {
+          "wallMs": 2091.6908539365977,
+          "instructions": 33126058316.0,
+          "rssBytes": 469082112.0,
+          "footprintBytes": 466324160.0,
+          "msPerRender": 10.622343536458333
+        },
+        "bun": {
+          "wallMs": 1969.0093544777483,
+          "instructions": 27823016947.0,
+          "rssBytes": 342147072.0,
+          "footprintBytes": 279603360.0,
+          "msPerRender": 10.525915145833334
+        }
+      },
+      "otterBeatsJscRounds": 3
+    },
+    "independentLong": {
+      "sha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "workload": "pdfjs",
+      "attempted": [
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1745.0619996525347,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.077928385416666,
+            "userMs": 2000.0,
+            "sysMs": 70.0,
+            "instructions": 27916660020,
+            "rssBytes": 413925376,
+            "footprintBytes": 387418688
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1731.957749929279,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.932240447916667,
+            "userMs": 1980.0,
+            "sysMs": 70.0,
+            "instructions": 27593991474,
+            "rssBytes": 412696576,
+            "footprintBytes": 377981504
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1778.3766253851354,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.583333333333334,
+            "userMs": 2170.0,
+            "sysMs": 70.0,
+            "instructions": 26733053728,
+            "rssBytes": 523157504,
+            "footprintBytes": 399067520
+          },
+          {
+            "engine": "node",
+            "wallMs": 2092.9778330028057,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.574770833333334,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33183419888,
+            "rssBytes": 471367680,
+            "footprintBytes": 468240192
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1940.8872090280056,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.3044066875,
+            "userMs": 2420.0,
+            "sysMs": 160.0,
+            "instructions": 27782453105,
+            "rssBytes": 326549504,
+            "footprintBytes": 261261504
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1730.7612081058323,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.95050825,
+            "userMs": 1970.0,
+            "sysMs": 70.0,
+            "instructions": 27585491722,
+            "rssBytes": 428883968,
+            "footprintBytes": 402328064
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1758.413374889642,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.600208333333335,
+            "userMs": 2100.0,
+            "sysMs": 70.0,
+            "instructions": 26018875886,
+            "rssBytes": 503365632,
+            "footprintBytes": 389777728
+          },
+          {
+            "engine": "node",
+            "wallMs": 2109.812832903117,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.759185760416669,
+            "userMs": 2440.0,
+            "sysMs": 100.0,
+            "instructions": 33183275445,
+            "rssBytes": 477167616,
+            "footprintBytes": 474417920
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1933.0725828185678,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.296286885416666,
+            "userMs": 2400.0,
+            "sysMs": 170.0,
+            "instructions": 27794329195,
+            "rssBytes": 343588864,
+            "footprintBytes": 292604032
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1801.1610410176218,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.396691843749998,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29153803765,
+            "rssBytes": 436224000,
+            "footprintBytes": 416221696
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1802.042624913156,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.679583333333333,
+            "userMs": 2180.0,
+            "sysMs": 70.0,
+            "instructions": 26740286796,
+            "rssBytes": 507133952,
+            "footprintBytes": 382601536
+          },
+          {
+            "engine": "node",
+            "wallMs": 2091.8136658146977,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.614294270833334,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33239471807,
+            "rssBytes": 474480640,
+            "footprintBytes": 471780736
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1924.8744579963386,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.285572916666666,
+            "userMs": 2390.0,
+            "sysMs": 160.0,
+            "instructions": 27678611305,
+            "rssBytes": 345292800,
+            "footprintBytes": 286542016
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1800.9599167853594,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.30640234375,
+            "userMs": 2060.0,
+            "sysMs": 70.0,
+            "instructions": 29170031855,
+            "rssBytes": 429735936,
+            "footprintBytes": 404818368
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1802.350124809891,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.410185333333333,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29029133697,
+            "rssBytes": 440827904,
+            "footprintBytes": 419727872
+          }
+        ],
+        [
+          {
+            "engine": "node",
+            "wallMs": 2098.0387087911367,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.579350687500002,
+            "userMs": 2470.0,
+            "sysMs": 100.0,
+            "instructions": 33360546349,
+            "rssBytes": 468795392,
+            "footprintBytes": 465815360
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1945.8957090973854,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.426759979166667,
+            "userMs": 2400.0,
+            "sysMs": 150.0,
+            "instructions": 27719456206,
+            "rssBytes": 349995008,
+            "footprintBytes": 275957888
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1745.981083251536,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.043526479166669,
+            "userMs": 1990.0,
+            "sysMs": 70.0,
+            "instructions": 27733180467,
+            "rssBytes": 419545088,
+            "footprintBytes": 382781952
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1838.6834170669317,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.336906687499999,
+            "userMs": 2100.0,
+            "sysMs": 70.0,
+            "instructions": 29176772272,
+            "rssBytes": 419364864,
+            "footprintBytes": 397429248
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1751.9799997098744,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.554375,
+            "userMs": 2120.0,
+            "sysMs": 60.0,
+            "instructions": 26150167321,
+            "rssBytes": 511737856,
+            "footprintBytes": 393005376
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 1932.0647921413183,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.195940104166667,
+            "userMs": 2400.0,
+            "sysMs": 170.0,
+            "instructions": 27669798115,
+            "rssBytes": 330612736,
+            "footprintBytes": 274090112
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1745.4534159041941,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.021375864583334,
+            "userMs": 2020.0,
+            "sysMs": 70.0,
+            "instructions": 27943071477,
+            "rssBytes": 415055872,
+            "footprintBytes": 383633920
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1710.3666672483087,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.839994791666665,
+            "userMs": 1960.0,
+            "sysMs": 60.0,
+            "instructions": 27572364640,
+            "rssBytes": 407633920,
+            "footprintBytes": 372083136
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1768.3660830371082,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.595,
+            "userMs": 2120.0,
+            "sysMs": 70.0,
+            "instructions": 26050517690,
+            "rssBytes": 523747328,
+            "footprintBytes": 408340800
+          },
+          {
+            "engine": "node",
+            "wallMs": 2084.603332914412,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.531971791666665,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33149201796,
+            "rssBytes": 471957504,
+            "footprintBytes": 469060672
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1749.521833844483,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.0806484375,
+            "userMs": 2000.0,
+            "sysMs": 70.0,
+            "instructions": 27906754169,
+            "rssBytes": 415924224,
+            "footprintBytes": 385092160
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1715.8952499739826,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.867116750000001,
+            "userMs": 1950.0,
+            "sysMs": 70.0,
+            "instructions": 27477065088,
+            "rssBytes": 428130304,
+            "footprintBytes": 396823040
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1783.8311670348048,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.619166666666667,
+            "userMs": 2170.0,
+            "sysMs": 70.0,
+            "instructions": 26792961119,
+            "rssBytes": 522158080,
+            "footprintBytes": 394889536
+          },
+          {
+            "engine": "node",
+            "wallMs": 2108.385166618973,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.627278218749998,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33183705228,
+            "rssBytes": 470335488,
+            "footprintBytes": 466684736
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1934.3722090125084,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.250686624999998,
+            "userMs": 2420.0,
+            "sysMs": 170.0,
+            "instructions": 27803208462,
+            "rssBytes": 334774272,
+            "footprintBytes": 277432448
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1734.6889162436128,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.981758677083333,
+            "userMs": 1990.0,
+            "sysMs": 70.0,
+            "instructions": 27820271181,
+            "rssBytes": 405225472,
+            "footprintBytes": 378538432
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1727.309875190258,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.86940278125,
+            "userMs": 1990.0,
+            "sysMs": 70.0,
+            "instructions": 27841807450,
+            "rssBytes": 433471488,
+            "footprintBytes": 415828480
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1759.1805420815945,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.539791666666668,
+            "userMs": 2130.0,
+            "sysMs": 60.0,
+            "instructions": 26058587178,
+            "rssBytes": 522895360,
+            "footprintBytes": 404343168
+          },
+          {
+            "engine": "node",
+            "wallMs": 2085.2067498490214,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.528826395833333,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33149431413,
+            "rssBytes": 468566016,
+            "footprintBytes": 465618944
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1943.8298330642283,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.382799479166666,
+            "userMs": 2440.0,
+            "sysMs": 200.0,
+            "instructions": 28038533409,
+            "rssBytes": 346062848,
+            "footprintBytes": 289589440
+          }
+        ]
+      ],
+      "quiet": [
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1745.0619996525347,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.077928385416666,
+            "userMs": 2000.0,
+            "sysMs": 70.0,
+            "instructions": 27916660020,
+            "rssBytes": 413925376,
+            "footprintBytes": 387418688
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1731.957749929279,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.932240447916667,
+            "userMs": 1980.0,
+            "sysMs": 70.0,
+            "instructions": 27593991474,
+            "rssBytes": 412696576,
+            "footprintBytes": 377981504
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1778.3766253851354,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.583333333333334,
+            "userMs": 2170.0,
+            "sysMs": 70.0,
+            "instructions": 26733053728,
+            "rssBytes": 523157504,
+            "footprintBytes": 399067520
+          },
+          {
+            "engine": "node",
+            "wallMs": 2092.9778330028057,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.574770833333334,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33183419888,
+            "rssBytes": 471367680,
+            "footprintBytes": 468240192
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1940.8872090280056,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.3044066875,
+            "userMs": 2420.0,
+            "sysMs": 160.0,
+            "instructions": 27782453105,
+            "rssBytes": 326549504,
+            "footprintBytes": 261261504
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1730.7612081058323,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.95050825,
+            "userMs": 1970.0,
+            "sysMs": 70.0,
+            "instructions": 27585491722,
+            "rssBytes": 428883968,
+            "footprintBytes": 402328064
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1758.413374889642,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.600208333333335,
+            "userMs": 2100.0,
+            "sysMs": 70.0,
+            "instructions": 26018875886,
+            "rssBytes": 503365632,
+            "footprintBytes": 389777728
+          },
+          {
+            "engine": "node",
+            "wallMs": 2109.812832903117,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.759185760416669,
+            "userMs": 2440.0,
+            "sysMs": 100.0,
+            "instructions": 33183275445,
+            "rssBytes": 477167616,
+            "footprintBytes": 474417920
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1933.0725828185678,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.296286885416666,
+            "userMs": 2400.0,
+            "sysMs": 170.0,
+            "instructions": 27794329195,
+            "rssBytes": 343588864,
+            "footprintBytes": 292604032
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1801.1610410176218,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.396691843749998,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29153803765,
+            "rssBytes": 436224000,
+            "footprintBytes": 416221696
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1802.042624913156,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.679583333333333,
+            "userMs": 2180.0,
+            "sysMs": 70.0,
+            "instructions": 26740286796,
+            "rssBytes": 507133952,
+            "footprintBytes": 382601536
+          },
+          {
+            "engine": "node",
+            "wallMs": 2091.8136658146977,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.614294270833334,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33239471807,
+            "rssBytes": 474480640,
+            "footprintBytes": 471780736
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1924.8744579963386,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.285572916666666,
+            "userMs": 2390.0,
+            "sysMs": 160.0,
+            "instructions": 27678611305,
+            "rssBytes": 345292800,
+            "footprintBytes": 286542016
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1800.9599167853594,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.30640234375,
+            "userMs": 2060.0,
+            "sysMs": 70.0,
+            "instructions": 29170031855,
+            "rssBytes": 429735936,
+            "footprintBytes": 404818368
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1802.350124809891,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.410185333333333,
+            "userMs": 2070.0,
+            "sysMs": 70.0,
+            "instructions": 29029133697,
+            "rssBytes": 440827904,
+            "footprintBytes": 419727872
+          }
+        ],
+        [
+          {
+            "engine": "node",
+            "wallMs": 2098.0387087911367,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.579350687500002,
+            "userMs": 2470.0,
+            "sysMs": 100.0,
+            "instructions": 33360546349,
+            "rssBytes": 468795392,
+            "footprintBytes": 465815360
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1945.8957090973854,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.426759979166667,
+            "userMs": 2400.0,
+            "sysMs": 150.0,
+            "instructions": 27719456206,
+            "rssBytes": 349995008,
+            "footprintBytes": 275957888
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1745.981083251536,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.043526479166669,
+            "userMs": 1990.0,
+            "sysMs": 70.0,
+            "instructions": 27733180467,
+            "rssBytes": 419545088,
+            "footprintBytes": 382781952
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1838.6834170669317,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.336906687499999,
+            "userMs": 2100.0,
+            "sysMs": 70.0,
+            "instructions": 29176772272,
+            "rssBytes": 419364864,
+            "footprintBytes": 397429248
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1751.9799997098744,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.554375,
+            "userMs": 2120.0,
+            "sysMs": 60.0,
+            "instructions": 26150167321,
+            "rssBytes": 511737856,
+            "footprintBytes": 393005376
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 1932.0647921413183,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.195940104166667,
+            "userMs": 2400.0,
+            "sysMs": 170.0,
+            "instructions": 27669798115,
+            "rssBytes": 330612736,
+            "footprintBytes": 274090112
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1745.4534159041941,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.021375864583334,
+            "userMs": 2020.0,
+            "sysMs": 70.0,
+            "instructions": 27943071477,
+            "rssBytes": 415055872,
+            "footprintBytes": 383633920
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1710.3666672483087,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.839994791666665,
+            "userMs": 1960.0,
+            "sysMs": 60.0,
+            "instructions": 27572364640,
+            "rssBytes": 407633920,
+            "footprintBytes": 372083136
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1768.3660830371082,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.595,
+            "userMs": 2120.0,
+            "sysMs": 70.0,
+            "instructions": 26050517690,
+            "rssBytes": 523747328,
+            "footprintBytes": 408340800
+          },
+          {
+            "engine": "node",
+            "wallMs": 2084.603332914412,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.531971791666665,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33149201796,
+            "rssBytes": 471957504,
+            "footprintBytes": 469060672
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1749.521833844483,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.0806484375,
+            "userMs": 2000.0,
+            "sysMs": 70.0,
+            "instructions": 27906754169,
+            "rssBytes": 415924224,
+            "footprintBytes": 385092160
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1715.8952499739826,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.867116750000001,
+            "userMs": 1950.0,
+            "sysMs": 70.0,
+            "instructions": 27477065088,
+            "rssBytes": 428130304,
+            "footprintBytes": 396823040
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1783.8311670348048,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.619166666666667,
+            "userMs": 2170.0,
+            "sysMs": 70.0,
+            "instructions": 26792961119,
+            "rssBytes": 522158080,
+            "footprintBytes": 394889536
+          },
+          {
+            "engine": "node",
+            "wallMs": 2108.385166618973,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.627278218749998,
+            "userMs": 2430.0,
+            "sysMs": 100.0,
+            "instructions": 33183705228,
+            "rssBytes": 470335488,
+            "footprintBytes": 466684736
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1934.3722090125084,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.250686624999998,
+            "userMs": 2420.0,
+            "sysMs": 170.0,
+            "instructions": 27803208462,
+            "rssBytes": 334774272,
+            "footprintBytes": 277432448
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 1734.6889162436128,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.981758677083333,
+            "userMs": 1990.0,
+            "sysMs": 70.0,
+            "instructions": 27820271181,
+            "rssBytes": 405225472,
+            "footprintBytes": 378538432
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1727.309875190258,
+            "ambientCpuPercent": 0,
+            "msPerRender": 8.86940278125,
+            "userMs": 1990.0,
+            "sysMs": 70.0,
+            "instructions": 27841807450,
+            "rssBytes": 433471488,
+            "footprintBytes": 415828480
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1759.1805420815945,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.539791666666668,
+            "userMs": 2130.0,
+            "sysMs": 60.0,
+            "instructions": 26058587178,
+            "rssBytes": 522895360,
+            "footprintBytes": 404343168
+          },
+          {
+            "engine": "node",
+            "wallMs": 2085.2067498490214,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.528826395833333,
+            "userMs": 2420.0,
+            "sysMs": 100.0,
+            "instructions": 33149431413,
+            "rssBytes": 468566016,
+            "footprintBytes": 465618944
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1943.8298330642283,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.382799479166666,
+            "userMs": 2440.0,
+            "sysMs": 200.0,
+            "instructions": 28038533409,
+            "rssBytes": 346062848,
+            "footprintBytes": 289589440
+          }
+        ]
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 1745.981083251536,
+          "instructions": 27916660020,
+          "rssBytes": 415924224,
+          "footprintBytes": 385092160,
+          "msPerRender": 9.077928385416666
+        },
+        "otter": {
+          "wallMs": 1730.7612081058323,
+          "instructions": 27593991474,
+          "rssBytes": 428130304,
+          "footprintBytes": 397429248,
+          "msPerRender": 8.932240447916667
+        },
+        "jsc": {
+          "wallMs": 1768.3660830371082,
+          "instructions": 26150167321,
+          "rssBytes": 522158080,
+          "footprintBytes": 394889536,
+          "msPerRender": 9.595
+        },
+        "node": {
+          "wallMs": 2092.9778330028057,
+          "instructions": 33183419888,
+          "rssBytes": 471367680,
+          "footprintBytes": 468240192,
+          "msPerRender": 10.579350687500002
+        },
+        "bun": {
+          "wallMs": 1934.3722090125084,
+          "instructions": 27782453105,
+          "rssBytes": 343588864,
+          "footprintBytes": 277432448,
+          "msPerRender": 10.296286885416666
+        }
+      },
+      "otterBeatsJscRounds": 5
+    }
+  }
+}

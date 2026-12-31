@@ -1,0 +1,21 @@
+error[E0308]: mismatched types
+ --> tests/compile_fail/raw_write_barrier_rejected.rs:8:32
+  |
+8 |     heap.write_barrier(parent, child);
+  |          -------------         ^^^^^ expected `Gc<_>`, found `RawGc`
+  |          |
+  |          arguments to this method are incorrect
+  |
+  = note: expected struct `Gc<_>`
+             found struct `otter_gc::compressed::RawGc`
+note: method defined here
+ --> $WORKSPACE/crates/otter-gc/src/heap/mutation.rs
+  |
+  |     pub fn write_barrier<T: ?Sized, U: ?Sized>(&mut self, parent: Gc<T>, child: Gc<U>) {
+  |            ^^^^^^^^^^^^^
+
+error[E0599]: no method named `header_type_tag` found for struct `otter_gc::compressed::RawGc` in the current scope
+ --> tests/compile_fail/raw_write_barrier_rejected.rs:9:19
+  |
+9 |     let _ = child.header_type_tag();
+  |                   ^^^^^^^^^^^^^^^ method not found in `otter_gc::compressed::RawGc`

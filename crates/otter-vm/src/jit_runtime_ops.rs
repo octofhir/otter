@@ -1,0 +1,319 @@
+//! Typed runtime operations used by baseline JIT slow paths.
+//!
+//! # Contents
+//! - [`UnaryCoercionOp`] / [`otter_bytecode::ToPrimitiveHint`] — fully decoded coercion
+//!   intent with no constant-pool metadata in the semantic kernel.
+//! - Fixed-operand operations whose full ECMAScript semantics still belong to
+//!   the VM: arithmetic, coercion, captured-binding checks, constant
+//!   materialization, descriptor writes, and loose equality.
+//!
+//! # Invariants
+//! - Every operand is decoded by the compiler and passed explicitly. These
+//!   functions never receive a byte PC or decode a `CodeBlockInstruction`.
+//! - Arithmetic and unary-coercion semantics consume typed values through a
+//!   representation-neutral [`ActiveFrameMut`]; no ActivationStack identity or raw
+//!   register pointer enters those paths.
+//! - Published active-frame slots remain the canonical moving-GC roots across
+//!   allocating or throwing operations.
+//! - The compiled frame's instruction PC is preserved; advancing dispatch is
+//!   the interpreter caller's responsibility, not the JIT ABI's.
+//!
+//! # See also
+//! - `crate::property_dispatch` for typed property and element slow paths.
+//! - `otter-jit::template` for the machine-code stubs calling these operations.
+
+use crate::native_abi::CommittedValueError;
+use crate::{
+    ActiveFrameMut, ExecutionContext, Interpreter, Value, VmError,
+    arithmetic_dispatch::NumericRuntimeOp,
+};
+
+use otter_bytecode::ToPrimitiveHint;
+
+/// Fully decoded coercive unary operation requested by native code.
+///
+/// The same typed hint reaches both synchronous and staged coercions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryCoercionOp {
+    /// ECMAScript `ToPrimitive` with a resolved semantic hint.
+    ToPrimitive {
+        /// Already-resolved `preferredType` semantic hint.
+        hint: ToPrimitiveHint,
+    },
+    /// ECMAScript `ToNumeric` (`ToPrimitive(number)` plus numeric conversion).
+    ToNumeric,
+}
+
+impl Interpreter {
+    /// Complete one decoded numeric request against the published active frame.
+    ///
+    /// Semantics return a value before the destination is committed. Native
+    /// progress is intentionally unchanged: generated code, not this runtime
+    /// operation, owns the compiled instruction PC.
+    pub fn jit_runtime_numeric_op(
+        &mut self,
+        stack: &mut crate::ActivationStack,
+        context: &ExecutionContext,
+        frame: &mut ActiveFrameMut<'_>,
+        dst: u16,
+        lhs: u16,
+        operation: NumericRuntimeOp,
+    ) -> Result<(), CommittedValueError> {
+        self.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
+        let lhs = frame.read(lhs).map_err(CommittedValueError::Fatal)?;
+        let result = match operation {
+            NumericRuntimeOp::Binary { operator, rhs } => {
+                let rhs = frame.read(rhs).map_err(CommittedValueError::Fatal)?;
+                record_completed_arith(context, frame, lhs, rhs);
+                let site = if operator == crate::BinaryOperator::Add {
+                    context
+                        .exec_function(frame.function_id())
+                        .and_then(|function| function.allocation_site_at(frame.pc() as usize))
+                } else {
+                    None
+                };
+                self.binary_operator_value(stack, context, operator, lhs, rhs, site)?
+            }
+            NumericRuntimeOp::Unary(unary) => {
+                record_completed_arith(context, frame, lhs, unary.feedback_rhs(lhs));
+                self.unary_numeric_value(stack, context, lhs, unary)?
+            }
+        };
+        frame.write(dst, result).map_err(CommittedValueError::Fatal)
+    }
+
+    /// Complete a coercive unary operation against the canonical activation.
+    ///
+    /// The source is rooted in the handle arena before any user conversion
+    /// hook can re-enter JavaScript. The destination is committed only after
+    /// the complete abstract operation succeeds; compiled PC ownership stays
+    /// with generated code. `ToPrimitive` arrives with a resolved semantic
+    /// hint; constant-pool lookup is confined to the native ABI adapter.
+    pub fn jit_runtime_coerce_unary(
+        &mut self,
+        stack: &mut crate::ActivationStack,
+        context: &ExecutionContext,
+        frame: &mut ActiveFrameMut<'_>,
+        dst: u16,
+        src: u16,
+        operation: UnaryCoercionOp,
+    ) -> Result<(), CommittedValueError> {
+        self.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
+        let input = frame.read(src).map_err(CommittedValueError::Fatal)?;
+        let result = self.coerce_unary_value(stack, context, input, operation)?;
+        frame.write(dst, result).map_err(CommittedValueError::Fatal)
+    }
+
+    /// Evaluate one typed coercive unary operation independently of frame
+    /// storage. The returned value is ready for an immediate destination
+    /// commit and no source/destination register aliasing assumptions leak in.
+    pub(crate) fn coerce_unary_value(
+        &mut self,
+        stack: &mut crate::ActivationStack,
+        context: &ExecutionContext,
+        input: Value,
+        operation: UnaryCoercionOp,
+    ) -> Result<Value, CommittedValueError> {
+        match operation {
+            UnaryCoercionOp::ToNumeric => {
+                crate::coerce::to_numeric_or_throw(self, stack, context, &input)
+            }
+            UnaryCoercionOp::ToPrimitive { hint } => {
+                self.evaluate_to_primitive(stack, context, &input, hint)
+            }
+        }
+    }
+
+    /// Define one object-literal data property from decoded registers.
+    pub fn jit_runtime_define_data_property(
+        &mut self,
+        stack: &mut crate::ActivationStack,
+        context: &ExecutionContext,
+        frame: &mut ActiveFrameMut<'_>,
+        object: u16,
+        key: u16,
+        value: u16,
+    ) -> Result<(), CommittedValueError> {
+        self.run_define_data_property_active(stack, context, frame, object, key, value)
+    }
+
+    /// `CreateContext dst, parent, scope` over the published activation.
+    ///
+    /// # Errors
+    /// Propagates allocation failure and `InvalidOperand` for an operand the
+    /// verifier would reject.
+    pub fn jit_runtime_create_context(
+        &mut self,
+        context: &ExecutionContext,
+        frame: &mut ActiveFrameMut<'_>,
+        dst: u16,
+        parent: u16,
+        scope_index: u32,
+    ) -> Result<(), VmError> {
+        let resolved = self.entry_owner(Some(context), frame.function_id())?;
+        self.frame_create_context(&resolved, frame, dst, parent, scope_index)
+    }
+
+    /// `CopyContext dst, src` over the published activation.
+    ///
+    /// # Errors
+    /// Propagates allocation failure and `InvalidOperand`.
+    pub fn jit_runtime_copy_context(
+        &mut self,
+        frame: &mut ActiveFrameMut<'_>,
+        dst: u16,
+        src: u16,
+    ) -> Result<(), VmError> {
+        self.frame_copy_context(frame, dst, src)
+    }
+
+    /// Apply a descriptor object through `OrdinaryDefineOwnProperty`.
+    pub fn jit_runtime_define_own_property(
+        &mut self,
+        stack: &mut crate::ActivationStack,
+        context: &ExecutionContext,
+        frame: &mut ActiveFrameMut<'_>,
+        target: u16,
+        key: u16,
+        descriptor: u16,
+    ) -> Result<(), CommittedValueError> {
+        self.run_define_own_property_active(stack, context, frame, target, key, descriptor)
+    }
+}
+
+/// Record the operands of a compiled arithmetic site completed here. Baseline
+/// code reaches these completions with the representations its fast paths do
+/// not handle, so the site's feedback stays complete without the fast paths
+/// recording `int32`.
+fn record_completed_arith(
+    context: &ExecutionContext,
+    frame: &ActiveFrameMut<'_>,
+    lhs: crate::Value,
+    rhs: crate::Value,
+) {
+    if let Some(recorder) = context
+        .exec_function(frame.function_id())
+        .and_then(|function| function.feedback_recorder_at(frame.pc() as usize))
+    {
+        recorder.record_arith(lhs, rhs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_abi::{Frame, NativeFrameFlags, NativeFrameKind, VmFrameHeader};
+
+    fn empty_context() -> ExecutionContext {
+        ExecutionContext::from_module(
+            crate::test_support::minimal_bytecode_module("jit-numeric-native-frame-test.js"),
+            crate::source_registry::SourceRegistry::default(),
+        )
+        .expect("valid bytecode fixture")
+    }
+
+    #[test]
+    fn primitive_coercion_preserves_primitive_values() {
+        let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
+        let mut stack = crate::ActivationStack::new();
+        let primitive = interp
+            .coerce_unary_value(
+                &mut stack,
+                &empty_context(),
+                crate::Value::boolean(true),
+                UnaryCoercionOp::ToPrimitive {
+                    hint: ToPrimitiveHint::Default,
+                },
+            )
+            .expect("primitive identity coercion");
+        assert_eq!(primitive, crate::Value::boolean(true));
+    }
+
+    #[test]
+    fn arithmetic_and_coercion_ops_commit_to_native_window_without_advancing_pc() {
+        let mut registers = [
+            crate::Value::number_i32(9),
+            crate::Value::number_i32(4),
+            crate::Value::undefined(),
+            crate::Value::undefined(),
+            crate::Value::undefined(),
+            crate::Value::boolean(true),
+            crate::Value::undefined(),
+        ];
+        let header = VmFrameHeader {
+            function_id: 7,
+            pc: 19,
+            register_count: registers.len() as u16,
+            kind: NativeFrameKind::Baseline,
+            flags: NativeFrameFlags::empty(),
+        };
+        let mut native = Frame::new(
+            header,
+            registers.as_mut_ptr() as u64,
+            crate::Value::undefined(),
+            crate::Value::undefined(),
+        );
+        {
+            // SAFETY: `native` and its initialized register array remain live
+            // and unmoved for the active view's scoped lifetime.
+            let mut frame =
+                unsafe { ActiveFrameMut::from_ptr(&mut native) }.expect("valid native activation");
+            let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
+            let mut stack = crate::ActivationStack::new();
+            let context = empty_context();
+
+            interp
+                .jit_runtime_numeric_op(
+                    &mut stack,
+                    &context,
+                    &mut frame,
+                    2,
+                    0,
+                    NumericRuntimeOp::Binary {
+                        operator: crate::BinaryOperator::Sub,
+                        rhs: 1,
+                    },
+                )
+                .expect("native numeric runtime op");
+            interp
+                .jit_runtime_numeric_op(
+                    &mut stack,
+                    &context,
+                    &mut frame,
+                    3,
+                    0,
+                    NumericRuntimeOp::Binary {
+                        operator: crate::BinaryOperator::Add,
+                        rhs: 1,
+                    },
+                )
+                .expect("native add runtime op");
+            interp
+                .jit_runtime_numeric_op(
+                    &mut stack,
+                    &context,
+                    &mut frame,
+                    4,
+                    1,
+                    NumericRuntimeOp::Unary(crate::UnaryNumeric::Neg),
+                )
+                .expect("native negate runtime op");
+            interp
+                .jit_runtime_coerce_unary(
+                    &mut stack,
+                    &context,
+                    &mut frame,
+                    6,
+                    5,
+                    UnaryCoercionOp::ToNumeric,
+                )
+                .expect("native ToNumeric runtime op");
+        }
+
+        assert_eq!(registers[2].as_f64(), Some(5.0));
+        assert_eq!(registers[3].as_f64(), Some(13.0));
+        assert_eq!(registers[4].as_f64(), Some(-4.0));
+        assert_eq!(registers[6].as_f64(), Some(1.0));
+        assert_eq!(native.header.pc, 19);
+    }
+}

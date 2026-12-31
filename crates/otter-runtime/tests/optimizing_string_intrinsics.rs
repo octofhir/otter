@@ -1,0 +1,260 @@
+//! Regression coverage for optimizing primitive-string method calls.
+//!
+//! # Contents
+//! - `charCodeAt(Int32)` and `indexOf(String)` completion.
+//! - Latin-1 / UTF-16 inline and sequential bodies.
+//! - Canonical fallbacks for ropes, slices, coercion, long search, and method
+//!   replacement after tier-up.
+//! - Address-stable literal cells surviving cache growth and moving GC.
+//!
+//! # Invariants
+//! - Optimizing results match the interpreter oracle exactly.
+//! - Speculative checks run before effects and a miss remains reusable.
+//! - Literal relocations name traced cells, never moving string handles.
+
+#[cfg(target_arch = "aarch64")]
+use otter_runtime::{JitSelection, Runtime, SourceInput};
+
+#[path = "optimizing_string_intrinsics/literal_frontier.rs"]
+mod literal_frontier;
+
+#[path = "optimizing_string_intrinsics/matrix_admission.rs"]
+mod matrix_admission;
+
+const STRING_WARMUP: &str = r#"
+function codeAt(text, index) {
+  return text.charCodeAt(index | 0);
+}
+
+function find(text, needle) {
+  return text.indexOf(needle);
+}
+
+function findLiteral(text) {
+  return text.indexOf("p");
+}
+
+for (let warm = 0; warm < 4010; warm++) {
+  codeAt("alpha", warm & 3);
+  find("alpha", "p");
+  findLiteral("alpha");
+}
+
+"#;
+
+const STRING_MATRIX: &str = r#"
+const sequentialLatin1 = "abcdefghijklmnopqrstuvwxyz0123456789";
+const sequentialWide = "αβγδεζηθικλμνξοπρστυφχψω";
+function join(left, right) { return left + right; }
+const rope = join(sequentialLatin1, sequentialLatin1);
+const sliced = sequentialLatin1.slice(3, 30);
+let coercions = 0;
+const coerciveNeedle = {
+  toString() {
+    coercions += 1;
+    return "z";
+  }
+};
+
+const beforeReplacement = [
+  codeAt("abc", 1),
+  codeAt("aΩb", 1),
+  codeAt(sequentialLatin1, 25),
+  codeAt(sequentialWide, 12),
+  Number.isNaN(codeAt("abc", -1)),
+  Number.isNaN(codeAt("abc", 99)),
+  codeAt(rope, 40),
+  codeAt(sliced, 3),
+  find("abc", "b"),
+  find("aΩb", "Ω"),
+  find(sequentialLatin1, "z"),
+  find(sequentialWide, "ν"),
+  find("abc", "Ω"),
+  find("aΩb", "b"),
+  find(rope, "z"),
+  find(sliced, "g"),
+  find(sequentialLatin1, "xyz"),
+  find("a".repeat(300) + "z", "z"),
+  find("abc", coerciveNeedle),
+  coercions
+];
+
+const originalCodeAt = String.prototype.charCodeAt;
+String.prototype.charCodeAt = function(index) { return 700 + index; };
+const replacedCodeAt = codeAt("abc", 2);
+String.prototype.charCodeAt = originalCodeAt;
+
+const originalIndexOf = String.prototype.indexOf;
+String.prototype.indexOf = function() { return 901; };
+const replacedIndexOf = find("abc", "b");
+String.prototype.indexOf = originalIndexOf;
+
+JSON.stringify([
+  beforeReplacement,
+  replacedCodeAt,
+  replacedIndexOf,
+  codeAt("abc", 0),
+  find("abc", "b"),
+  findLiteral("alpha")
+]);
+"#;
+
+#[test]
+fn optimizing_string_intrinsics_match_oracle_and_preserve_fallbacks() {
+    let oracle = matrix_admission::run_oracle(STRING_WARMUP, STRING_MATRIX);
+    let compiled = matrix_admission::run_native(STRING_WARMUP, STRING_MATRIX);
+    assert_eq!(compiled, oracle);
+    assert_eq!(
+        oracle,
+        r#"[[98,937,122,957,true,true,101,103,1,1,25,12,-1,2,25,3,23,300,-1,1],702,901,97,1,2]"#
+    );
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn optimized_literal_cell_survives_cache_rehash_and_full_gc() {
+    let mut runtime = Runtime::builder()
+        .jit_compile_threads(0)
+        .jit_selection(JitSelection::ProductionTiered)
+        .build()
+        .expect("literal-cell runtime");
+    let before = runtime
+        .run_script(
+            SourceInput::from_javascript(
+                r#"
+                const literalWords = ["engine", "runtime"];
+                function literalCellLoop(limit) {
+                  let checksum = 0;
+                  for (let index = 0; index < limit; index++) {
+                    checksum += literalWords[index & 1].indexOf("e");
+                  }
+                  return checksum;
+                }
+                for (let warm = 0; warm < 4010; warm++) literalCellLoop(16);
+                literalCellLoop(1024);
+                "#,
+            ),
+            "literal-cell-warm.js",
+        )
+        .expect("warm literal loop")
+        .completion_string()
+        .to_owned();
+    assert!(
+        runtime.execution_stats().jit_optimized_entries > 0,
+        "literal loop must enter optimized code before cache growth"
+    );
+
+    runtime
+        .run_script(
+            SourceInput::from_javascript(
+                r#"
+                for (let index = 0; index < 300; index++) {
+                  eval("'literal-cell-churn-" + index + "'");
+                }
+                "#,
+            ),
+            "literal-cell-churn.js",
+        )
+        .expect("grow literal cache");
+    runtime.force_gc().expect("full literal-cell GC");
+    let after = runtime
+        .run_script(
+            SourceInput::from_javascript("literalCellLoop(1024)"),
+            "literal-cell-after-gc.js",
+        )
+        .expect("reuse optimized literal loop")
+        .completion_string()
+        .to_owned();
+    assert_eq!(after, before);
+    assert_eq!(after, "3072");
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn nested_target_eager_literal_prewarm_survives_snapshot_gc_and_executes() {
+    use otter_runtime::{JitArtifactFileName, JitDebugRequest};
+
+    let mut runtime = Runtime::builder()
+        .jit_compile_threads(0)
+        .jit_selection(JitSelection::ProductionTiered)
+        .jit_debug(JitDebugRequest::artifacts())
+        .build()
+        .expect("nested literal runtime");
+    let setup = runtime
+        .run_script(
+            SourceInput::from_javascript(
+                r#"
+                function nestedLiteralTarget(cold) {
+                  if (cold) return "nested-eager-literal";
+                  return 7;
+                }
+                function nestedLiteralCaller(cold, limit) {
+                  const result = nestedLiteralTarget(cold);
+                  let checksum = 0;
+                  for (let index = 0; index < limit; index++) checksum += index;
+                  return result;
+                }
+                function directLiteralTarget() {
+                  return "direct-target-literal";
+                }
+
+                // The first caller reaches OSR after one target observation.
+                // Its snapshot therefore exists while eager direct-target
+                // preparation canonicalizes the target's cold literal. Under
+                // OTTER_GC_STRESS this allocation forces the moving-GC order
+                // guarded by the VM regression.
+                const first = nestedLiteralCaller(false, 64);
+                for (let warm = 0; warm < 4010; warm++) {
+                  nestedLiteralCaller(false, 1);
+                  directLiteralTarget();
+                }
+                JSON.stringify([
+                  first,
+                  nestedLiteralCaller(false, 1),
+                  directLiteralTarget()
+                ]);
+                "#,
+            ),
+            "nested-eager-literal-setup.js",
+        )
+        .expect("compile caller and nested literal target");
+    assert_eq!(
+        setup.completion_string(),
+        r#"[7,7,"direct-target-literal"]"#
+    );
+    assert!(
+        runtime.execution_stats().jit_optimized_entries > 0,
+        "fixture must execute optimized code"
+    );
+
+    let relocations = setup
+        .jit_artifacts()
+        .expect("literal artifacts")
+        .bundles()
+        .iter()
+        .filter_map(|bundle| bundle.file(JitArtifactFileName::Relocations))
+        .map(|file| std::str::from_utf8(file.contents()).expect("relocations are UTF-8"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        relocations.contains("literalCell"),
+        "nested literal must use a symbolic traced-cell relocation: {relocations}"
+    );
+    drop(setup);
+
+    runtime
+        .force_gc()
+        .expect("move every live literal after compilation");
+    let cold = runtime
+        .run_script(
+            SourceInput::from_javascript(
+                "JSON.stringify([nestedLiteralCaller(true, 1), directLiteralTarget()])",
+            ),
+            "nested-eager-literal-after-gc.js",
+        )
+        .expect("execute cold literal through retained generated code");
+    assert_eq!(
+        cold.completion_string(),
+        r#"["nested-eager-literal","direct-target-literal"]"#
+    );
+}

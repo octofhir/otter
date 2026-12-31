@@ -1,0 +1,2711 @@
+{
+  "platform": "macOS 26.5 (25F71), Apple arm64",
+  "beforeRevision": "14046b70bfb39fa338b81f3a5aabca253ad03e04",
+  "beforeBinarySha256": "ae497ce6003099acaf900e70e00e63be7d5a33bf2cc1c655008b20baa5dd7a4a",
+  "candidateBinarySha256": "cd6e52d39fd871645c0d2cf83f9d87efbaccd8454cef6625cf39b1bb73dcaaa7",
+  "build": "cargo build --locked --offline --release -p otter-cli --bin otter",
+  "engineChanges": [
+    "A named property IC retains its first handler inline and charges additional entries to its source budget. The resident slot shrank from 216 to 128 bytes on arm64.",
+    "Compile overlays, code indices and cold Graph metadata use compact representations. Dominance, redundancy, loop motion and arithmetic use analysis reuse dense indices.",
+    "Proved computed string writes to ordinary dictionaries overwrite or append within existing capacity without an allocating Set frame.",
+    "The radix-ten Latin-1 parser rejects impossible leading units directly. The global dictionary reader folds the proved field offset into its indexed load.",
+    "Dense array mutation uses overlap-safe SIMD copies with one loop branch per sixteen words."
+  ],
+  "runtimes": {
+    "otter": "release, normal tier policy",
+    "jsc": "macOS 26.5 system JavaScriptCore shell",
+    "node26": {
+      "node": "v26.14.0",
+      "v8": "14.6.202.34-node.58",
+      "arch": "arm64"
+    },
+    "bun": "1.4.3"
+  },
+  "method": {
+    "order": "Fresh processes in rotated order. The holdout uses the opposite order.",
+    "discard": "A round counts when observed external Java and compiler CPU stays below 75%.",
+    "timing": "wallMs is process wall time, including startup and output validation. firstMs and msPerRender are timed in JavaScript.",
+    "memory": "footprintBytes is Darwin time -l peak memory footprint. rssBytes is maximum RSS."
+  },
+  "inputs": {
+    "octane/base.js": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+    "octane/pdfjs.js": "ced89e66a178a4b63a69ea33fc6f47d405bf9bd379817be25f060a4b2dcce351",
+    "octane/typescript.js": "fbc5ec16d9c60b1bdcca7e7b9f66fba2fe46c0e04da64088203052e47922ff21",
+    "octane/typescript-input.js": "e23d2fe7b3df9dc069c720ab3fb112006c235d0eb416556ecde7c3a2766a0396",
+    "octane/typescript-compiler.js": "9e99fe0ddfe48a2462eca622ade1e1ddd13bf49f8e461a6c53463bbbc1d5363a",
+    "benchmarks/fixtures/fixed-work/navier-stokes.js": "cc079f5aff2d665b7b2da6cd58c86b5f4b14181581053f024c748d0279da25cb",
+    "benchmarks/fixtures/fixed-work/zlib.js": "a7061b7ee56180d0a7fe9ea630e60cda43ed0e366113b12678e86257e5435130",
+    "benchmarks/fixtures/fixed-work/regexp.js": "ea6a9c7680ffd560e9dcc3008cde7f6435729dab426c1397a4da0bfb07f6d0f1"
+  },
+  "drivers": {
+    "pdfjs": "setupPdfJS();\nfor (let i = 0; i < 64; ++i) runPdfJS();\nconst start = performance.now();\nfor (let i = 0; i < 96; ++i) runPdfJS();\nconst elapsed = performance.now() - start;\nif (canvas_logs.length !== 160) throw Error(\"missing render\");\ntearDownPdfJS();\nconsole.log(elapsed / 96);\n",
+    "pdfjsFirst": "const setupStarted = performance.now();\nsetupPdfJS();\nconst renderStarted = performance.now();\nrunPdfJS();\nconst rendered = performance.now();\nif (canvas_logs.length !== 1) throw Error(\"missing first render\");\ntearDownPdfJS();\nconsole.log(JSON.stringify([renderStarted - setupStarted, rendered - renderStarted]));\n",
+    "typescript": "setupTypescript();\nfor (let i = 0; i < 8; i++) runTypescript();\nconsole.log('typescript', parseErrors.length, outfile.cumulative_checksum);\ntearDownTypescript();\n",
+    "nodeAndBunPrelude": "const fs = require(\"node:fs\");\nconst vm = require(\"node:vm\");\nfor (const file of process.argv.slice(2)) {\n  vm.runInThisContext(fs.readFileSync(file, \"utf8\"), {filename: file});\n}\n"
+  },
+  "comparisons": {
+    "final-long": {
+      "workload": "PdfJS, 64 warmup renders and 96 measured renders with validation of all 160",
+      "fixtureSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietRounds": 5,
+      "attemptedRounds": 7,
+      "medians": {
+        "otter": {
+          "wallMs": 1874.0340839140117,
+          "instructions": 27760721532,
+          "rssBytes": 417939456,
+          "footprintBytes": 389941824,
+          "msPerRender": 9.792069010416668
+        },
+        "jsc": {
+          "wallMs": 1931.263708975166,
+          "instructions": 26699575475,
+          "rssBytes": 512409600,
+          "footprintBytes": 405522880,
+          "msPerRender": 10.291666666666668
+        },
+        "node26": {
+          "wallMs": 2106.7026667296886,
+          "instructions": 34086298902,
+          "rssBytes": 370524160,
+          "footprintBytes": 350633792,
+          "msPerRender": 10.81717578125
+        },
+        "bun": {
+          "wallMs": 2103.7214579991996,
+          "instructions": 27871026790,
+          "rssBytes": 344997888,
+          "footprintBytes": 282069184,
+          "msPerRender": 11.149849395833334
+        }
+      },
+      "paired": {
+        "jsc": {
+          "candidateWins": 5,
+          "medianWallDeltaPercent": -3.24005208960082
+        },
+        "node26": {
+          "candidateWins": 5,
+          "medianWallDeltaPercent": -11.04420602347539
+        },
+        "bun": {
+          "candidateWins": 5,
+          "medianWallDeltaPercent": -10.252872105303524
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "bun",
+            "wallMs": 2171.4970828033984,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.172819447916666,
+            "instructions": 27871026790,
+            "rssBytes": 345456640,
+            "footprintBytes": 281348160
+          },
+          {
+            "engine": "node26",
+            "wallMs": 2104.7641672194004,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.753413635416665,
+            "instructions": 34131973743,
+            "rssBytes": 385761280,
+            "footprintBytes": 367203200
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1946.1254579946399,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.462291666666667,
+            "instructions": 26234163442,
+            "rssBytes": 513556480,
+            "footprintBytes": 407013632
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1782.844124827534,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.235862854166669,
+            "instructions": 26554681992,
+            "rssBytes": 420986880,
+            "footprintBytes": 389417408
+          }
+        ],
+        [
+          {
+            "engine": "node26",
+            "wallMs": 2126.5201661735773,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.054493489583335,
+            "instructions": 33911098415,
+            "rssBytes": 358842368,
+            "footprintBytes": 337406336
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1917.2994592227042,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.276250000000001,
+            "instructions": 26763703734,
+            "rssBytes": 512409600,
+            "footprintBytes": 395381056
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1855.1779580302536,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.736289062500001,
+            "instructions": 27760721532,
+            "rssBytes": 411107328,
+            "footprintBytes": 389941824
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2150.3465003333986,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.942685322916665,
+            "instructions": 27814874151,
+            "rssBytes": 342933504,
+            "footprintBytes": 282069184
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1900.6265844218433,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.319375,
+            "instructions": 26101865710,
+            "rssBytes": 510410752,
+            "footprintBytes": 417171776
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1895.8623339422047,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.792069010416668,
+            "instructions": 28058879260,
+            "rssBytes": 417939456,
+            "footprintBytes": 391154112
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2085.4472909122705,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.149849395833334,
+            "instructions": 27892562284,
+            "rssBytes": 348438528,
+            "footprintBytes": 295471232
+          },
+          {
+            "engine": "node26",
+            "wallMs": 2087.9545831121504,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.806997395833333,
+            "instructions": 33887023024,
+            "rssBytes": 363167744,
+            "footprintBytes": 342998144
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1874.0340839140117,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.899850260416667,
+            "instructions": 26528771023,
+            "rssBytes": 418250752,
+            "footprintBytes": 386583040
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2088.127083145082,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.06893403125,
+            "instructions": 27814450006,
+            "rssBytes": 344997888,
+            "footprintBytes": 289540224
+          },
+          {
+            "engine": "node26",
+            "wallMs": 2106.7026667296886,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.81717578125,
+            "instructions": 34086298902,
+            "rssBytes": 370524160,
+            "footprintBytes": 350633792
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1976.699040737003,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.291666666666668,
+            "instructions": 26750653032,
+            "rssBytes": 526467072,
+            "footprintBytes": 405522880
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 2103.7214579991996,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.163217020833335,
+            "instructions": 27883727159,
+            "rssBytes": 332775424,
+            "footprintBytes": 273221760
+          },
+          {
+            "engine": "node26",
+            "wallMs": 2111.4666666835546,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.930866322916666,
+            "instructions": 34278529093,
+            "rssBytes": 383385600,
+            "footprintBytes": 364679488
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1931.263708975166,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.276250000000001,
+            "instructions": 26699575475,
+            "rssBytes": 506920960,
+            "footprintBytes": 390056320
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1892.593250144273,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.089512583333331,
+            "instructions": 27890925011,
+            "rssBytes": 409747456,
+            "footprintBytes": 391809600
+          }
+        ]
+      ]
+    },
+    "final-long-holdout": {
+      "workload": "PdfJS repeat with opposite order and identical bytes",
+      "fixtureSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietRounds": 6,
+      "attemptedRounds": 7,
+      "medians": {
+        "otter": {
+          "wallMs": 1853.9268334861845,
+          "instructions": 27688603016.5,
+          "rssBytes": 404504576.0,
+          "footprintBytes": 379570624.0,
+          "msPerRender": 9.636960067708333
+        },
+        "jsc": {
+          "wallMs": 1921.146770939231,
+          "instructions": 26632076972.5,
+          "rssBytes": 520101888.0,
+          "footprintBytes": 406808960.0,
+          "msPerRender": 10.303229166666668
+        },
+        "node26": {
+          "wallMs": 2137.819250114262,
+          "instructions": 34368282202.0,
+          "rssBytes": 369156096.0,
+          "footprintBytes": 349790528.0,
+          "msPerRender": 11.00744075
+        },
+        "bun": {
+          "wallMs": 2084.9882499314845,
+          "instructions": 27898218542.0,
+          "rssBytes": 358154240.0,
+          "footprintBytes": 300296384.0,
+          "msPerRender": 11.134856984375002
+        }
+      },
+      "paired": {
+        "jsc": {
+          "candidateWins": 6,
+          "medianWallDeltaPercent": -3.794766878056432
+        },
+        "node26": {
+          "candidateWins": 6,
+          "medianWallDeltaPercent": -13.526385825917458
+        },
+        "bun": {
+          "candidateWins": 6,
+          "medianWallDeltaPercent": -11.082140004853773
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1855.522584170103,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.725014760416666,
+            "instructions": 27852404375,
+            "rssBytes": 416923648,
+            "footprintBytes": 393693568
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1912.1889579109848,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.265208333333335,
+            "instructions": 26182268992,
+            "rssBytes": 519143424,
+            "footprintBytes": 404900288
+          },
+          {
+            "engine": "node26",
+            "wallMs": 2146.0835421457887,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.813733072916667,
+            "instructions": 33971902206,
+            "rssBytes": 364052480,
+            "footprintBytes": 343767808
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2084.86649999395,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.114092447916667,
+            "instructions": 28019110674,
+            "rssBytes": 366460928,
+            "footprintBytes": 300484800
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1957.7081250026822,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.567291666666668,
+            "instructions": 26729689203,
+            "rssBytes": 506396672,
+            "footprintBytes": 386746752
+          },
+          {
+            "engine": "node26",
+            "wallMs": 2133.8774170726538,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.962855031250001,
+            "instructions": 34476866387,
+            "rssBytes": 376766464,
+            "footprintBytes": 357698560
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2080.7372080162168,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.984597218749999,
+            "instructions": 28167569439,
+            "rssBytes": 336904192,
+            "footprintBytes": 283314304
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1890.6152923591435,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.631872395833332,
+            "instructions": 27828518590,
+            "rssBytes": 399245312,
+            "footprintBytes": 377588160
+          }
+        ],
+        [
+          {
+            "engine": "node26",
+            "wallMs": 2149.0668752230704,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.967219177083335,
+            "instructions": 34387307626,
+            "rssBytes": 370966528,
+            "footprintBytes": 351551616
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2095.3293750062585,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.157391927083333,
+            "instructions": 27738962571,
+            "rssBytes": 355401728,
+            "footprintBytes": 300107968
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1809.533417224884,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.519121958333335,
+            "instructions": 26334821256,
+            "rssBytes": 401702912,
+            "footprintBytes": 375556544
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1888.1251667626202,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.199791666666668,
+            "instructions": 26195505394,
+            "rssBytes": 521060352,
+            "footprintBytes": 419219840
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 2071.846791077405,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.056157552083334,
+            "instructions": 27650359165,
+            "rssBytes": 335413248,
+            "footprintBytes": 269830272
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1876.4639170840383,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.889317708333335,
+            "instructions": 27657143904,
+            "rssBytes": 417054720,
+            "footprintBytes": 392890880
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1909.4284577295184,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.230208333333335,
+            "instructions": 26684203684,
+            "rssBytes": 510984192,
+            "footprintBytes": 399395136
+          },
+          {
+            "engine": "node26",
+            "wallMs": 2132.044041994959,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.0997191875,
+            "instructions": 34522088868,
+            "rssBytes": 367345664,
+            "footprintBytes": 348029440
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1800.9664588607848,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.135426645833334,
+            "instructions": 26442860671,
+            "rssBytes": 405864448,
+            "footprintBytes": 381553088
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1930.104583967477,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.34125,
+            "instructions": 26739305339,
+            "rssBytes": 525320192,
+            "footprintBytes": 408717632
+          },
+          {
+            "engine": "node26",
+            "wallMs": 2130.0852089188993,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.047662322916667,
+            "instructions": 34016538673,
+            "rssBytes": 367165440,
+            "footprintBytes": 346995840
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2093.4733329340816,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.155621520833336,
+            "instructions": 27958580107,
+            "rssBytes": 367329280,
+            "footprintBytes": 312658112
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1935.0538747385144,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.343750000000002,
+            "instructions": 26579950261,
+            "rssBytes": 528580608,
+            "footprintBytes": 412535424
+          },
+          {
+            "engine": "node26",
+            "wallMs": 2141.7610831558704,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.075801645833335,
+            "instructions": 34349256778,
+            "rssBytes": 378470400,
+            "footprintBytes": 359369600
+          },
+          {
+            "engine": "bun",
+            "wallMs": 2085.109999869019,
+            "ambientCpuPercent": 0,
+            "msPerRender": 11.196306854166666,
+            "instructions": 27837856977,
+            "rssBytes": 360906752,
+            "footprintBytes": 310593792
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1852.3310828022659,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.642047739583335,
+            "instructions": 27720062129,
+            "rssBytes": 403144704,
+            "footprintBytes": 376998400
+          }
+        ]
+      ]
+    },
+    "final-first": {
+      "workload": "PdfJS, first distinct process render with checksum",
+      "fixtureSha256": "23d583220eae0a03cab94e98139e254c2020f64d049218ebe1ad6379f025253e",
+      "quietRounds": 5,
+      "attemptedRounds": 5,
+      "medians": {
+        "otter": {
+          "wallMs": 129.67137480154634,
+          "instructions": 1861159669,
+          "rssBytes": 104235008,
+          "footprintBytes": 86722240,
+          "setupMs": 7.953333000000001,
+          "firstMs": 67.57333399999999
+        },
+        "jsc": {
+          "wallMs": 80.81274991855025,
+          "instructions": 1152810271,
+          "rssBytes": 78299136,
+          "footprintBytes": 75925056,
+          "setupMs": 5.82,
+          "firstMs": 34.64
+        },
+        "node26": {
+          "wallMs": 119.68329129740596,
+          "instructions": 1772065243,
+          "rssBytes": 100515840,
+          "footprintBytes": 55048448,
+          "setupMs": 6.603833000000002,
+          "firstMs": 37.538958
+        },
+        "bun": {
+          "wallMs": 83.59024999663234,
+          "instructions": 1117931044,
+          "rssBytes": 73728000,
+          "footprintBytes": 53085888,
+          "setupMs": 6.478583999999998,
+          "firstMs": 33.391084
+        }
+      },
+      "paired": {
+        "jsc": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 60.45905495387773
+        },
+        "node26": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 6.624602905592836
+        },
+        "bun": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 53.739473277380576
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "bun",
+            "wallMs": 90.66350013017654,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.308541999999996,
+            "firstMs": 35.121833,
+            "instructions": 1105694001,
+            "rssBytes": 73728000,
+            "footprintBytes": 53085888
+          },
+          {
+            "engine": "node26",
+            "wallMs": 124.04416687786579,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.444958999999997,
+            "firstMs": 37.538958,
+            "instructions": 1810400087,
+            "rssBytes": 101154816,
+            "footprintBytes": 55490432
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 80.38725005462766,
+            "ambientCpuPercent": 0,
+            "setupMs": 5.82,
+            "firstMs": 33.18,
+            "instructions": 1155190526,
+            "rssBytes": 78495744,
+            "footprintBytes": 76105216
+          },
+          {
+            "engine": "otter",
+            "wallMs": 131.53429236263037,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.953333000000001,
+            "firstMs": 67.86025,
+            "instructions": 1852007727,
+            "rssBytes": 103661568,
+            "footprintBytes": 86132416
+          }
+        ],
+        [
+          {
+            "engine": "node26",
+            "wallMs": 119.68329129740596,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.617250000000002,
+            "firstMs": 38.380417,
+            "instructions": 1713887136,
+            "rssBytes": 100515840,
+            "footprintBytes": 55048448
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 80.78012522310019,
+            "ambientCpuPercent": 0,
+            "setupMs": 5.720000000000001,
+            "firstMs": 35.2,
+            "instructions": 1143000682,
+            "rssBytes": 77365248,
+            "footprintBytes": 74991168
+          },
+          {
+            "engine": "otter",
+            "wallMs": 127.61183409020305,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.112750000000005,
+            "firstMs": 67.57333399999999,
+            "instructions": 1876557509,
+            "rssBytes": 103645184,
+            "footprintBytes": 86116032
+          },
+          {
+            "engine": "bun",
+            "wallMs": 83.00524996593595,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.314916999999998,
+            "firstMs": 32.2775,
+            "instructions": 1117931044,
+            "rssBytes": 73678848,
+            "footprintBytes": 53003968
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 82.19729224219918,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.140000000000001,
+            "firstMs": 35.32,
+            "instructions": 1154138166,
+            "rssBytes": 79495168,
+            "footprintBytes": 77104640
+          },
+          {
+            "engine": "otter",
+            "wallMs": 128.96537501364946,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.10170800000001,
+            "firstMs": 66.283292,
+            "instructions": 1861159669,
+            "rssBytes": 104235008,
+            "footprintBytes": 86722240
+          },
+          {
+            "engine": "bun",
+            "wallMs": 86.80104184895754,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.684957999999995,
+            "firstMs": 31.806167000000002,
+            "instructions": 1129499101,
+            "rssBytes": 73465856,
+            "footprintBytes": 52840064
+          },
+          {
+            "engine": "node26",
+            "wallMs": 121.2476659566164,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.292042000000002,
+            "firstMs": 38.274292,
+            "instructions": 1780194902,
+            "rssBytes": 100286464,
+            "footprintBytes": 54720320
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 134.0423747897148,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.85133299999999,
+            "firstMs": 67.101709,
+            "instructions": 1861520388,
+            "rssBytes": 104906752,
+            "footprintBytes": 87344832
+          },
+          {
+            "engine": "bun",
+            "wallMs": 83.362374920398,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.478583999999998,
+            "firstMs": 34.217583000000005,
+            "instructions": 1115770086,
+            "rssBytes": 74760192,
+            "footprintBytes": 54052480
+          },
+          {
+            "engine": "node26",
+            "wallMs": 110.28804071247578,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.499167,
+            "firstMs": 35.51862500000001,
+            "instructions": 1772065243,
+            "rssBytes": 101613568,
+            "footprintBytes": 56031360
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 81.50595799088478,
+            "ambientCpuPercent": 0,
+            "setupMs": 5.800000000000001,
+            "firstMs": 33.980000000000004,
+            "instructions": 1148053414,
+            "rssBytes": 78299136,
+            "footprintBytes": 75925056
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 83.59024999663234,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.557708000000002,
+            "firstMs": 33.391084,
+            "instructions": 1119271313,
+            "rssBytes": 75071488,
+            "footprintBytes": 54462144
+          },
+          {
+            "engine": "node26",
+            "wallMs": 116.58199969679117,
+            "ambientCpuPercent": 0,
+            "setupMs": 6.603833000000002,
+            "firstMs": 35.63095799999999,
+            "instructions": 1691882057,
+            "rssBytes": 99680256,
+            "footprintBytes": 54196352
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 80.81274991855025,
+            "ambientCpuPercent": 0,
+            "setupMs": 6,
+            "firstMs": 34.64,
+            "instructions": 1152810271,
+            "rssBytes": 77889536,
+            "footprintBytes": 75499008
+          },
+          {
+            "engine": "otter",
+            "wallMs": 129.67137480154634,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.916583000000003,
+            "firstMs": 67.91091699999998,
+            "instructions": 1851290007,
+            "rssBytes": 104906752,
+            "footprintBytes": 87377600
+          }
+        ]
+      ]
+    },
+    "final-typescript": {
+      "workload": "TypeScript, eight runs with 192 reported diagnostics and a checked cumulative checksum",
+      "fixtureSha256": "5f7c8789994ad60b8e046374e3c7c0708cf8ca72877f22f01dcbbf1537cf60a0",
+      "quietRounds": 2,
+      "attemptedRounds": 8,
+      "medians": {
+        "otter": {
+          "wallMs": 1925.6790420040488,
+          "instructions": 24766261200.0,
+          "rssBytes": 355213312.0,
+          "footprintBytes": 335759680.0
+        },
+        "jsc": {
+          "wallMs": 1162.0046249590814,
+          "instructions": 22008656083.0,
+          "rssBytes": 550879232.0,
+          "footprintBytes": 535046432.0
+        },
+        "node26": {
+          "wallMs": 1305.0086665898561,
+          "instructions": 20538089522.0,
+          "rssBytes": 381886464.0,
+          "footprintBytes": 362727200.0
+        },
+        "bun": {
+          "wallMs": 1163.9294582419097,
+          "instructions": 22074663538.0,
+          "rssBytes": 395337728.0,
+          "footprintBytes": 333621696.0
+        }
+      },
+      "paired": {
+        "jsc": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 65.77865800746028
+        },
+        "node26": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 47.79716193210049
+        },
+        "bun": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 65.48401139842403
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "bun",
+            "wallMs": 1182.4424169026315,
+            "ambientCpuPercent": 0,
+            "instructions": 22387741025,
+            "rssBytes": 413155328,
+            "footprintBytes": 346851840
+          },
+          {
+            "engine": "node26",
+            "wallMs": 1358.271208126098,
+            "ambientCpuPercent": 0,
+            "instructions": 20644972231,
+            "rssBytes": 373538816,
+            "footprintBytes": 353385536
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1141.1391249857843,
+            "ambientCpuPercent": 0,
+            "instructions": 22088391387,
+            "rssBytes": 555565056,
+            "footprintBytes": 539822336
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1928.770249709487,
+            "ambientCpuPercent": 0,
+            "instructions": 24636284772,
+            "rssBytes": 368443392,
+            "footprintBytes": 349243712
+          }
+        ],
+        [
+          {
+            "engine": "node26",
+            "wallMs": 1251.7461250536144,
+            "ambientCpuPercent": 0,
+            "instructions": 20431206813,
+            "rssBytes": 390234112,
+            "footprintBytes": 372068864
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1182.8701249323785,
+            "ambientCpuPercent": 0,
+            "instructions": 21928920779,
+            "rssBytes": 546193408,
+            "footprintBytes": 530270528
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1922.5878342986107,
+            "ambientCpuPercent": 0,
+            "instructions": 24896237628,
+            "rssBytes": 341983232,
+            "footprintBytes": 322275648
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1145.416499581188,
+            "ambientCpuPercent": 0,
+            "instructions": 21761586051,
+            "rssBytes": 377520128,
+            "footprintBytes": 320391552
+          }
+        ]
+      ]
+    },
+    "final-navier": {
+      "workload": "Navier-Stokes, deterministic fixed work",
+      "fixtureSha256": "cc079f5aff2d665b7b2da6cd58c86b5f4b14181581053f024c748d0279da25cb",
+      "quietRounds": 4,
+      "attemptedRounds": 4,
+      "medians": {
+        "otter": {
+          "wallMs": 763.3719379082322,
+          "instructions": 4760567444.5,
+          "rssBytes": 34816000.0,
+          "footprintBytes": 18490816.0
+        },
+        "jsc": {
+          "wallMs": 712.0942494366318,
+          "instructions": 6022269726.5,
+          "rssBytes": 18448384.0,
+          "footprintBytes": 15828288.0
+        },
+        "bun": {
+          "wallMs": 859.272500500083,
+          "instructions": 5857539857.0,
+          "rssBytes": 25878528.0,
+          "footprintBytes": 11200032.0
+        },
+        "node26": {
+          "wallMs": 749.8135208152235,
+          "instructions": 8162516929.0,
+          "rssBytes": 68575232.0,
+          "footprintBytes": 23790528.0
+        }
+      },
+      "paired": {
+        "jsc": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 7.185318188027578
+        },
+        "bun": {
+          "candidateWins": 3,
+          "medianWallDeltaPercent": -11.414455638157484
+        },
+        "node26": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 1.7849721719073064
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "node26",
+            "wallMs": 750.8605415932834,
+            "ambientCpuPercent": 0,
+            "userMs": 750.0,
+            "sysMs": 10.0,
+            "instructions": 8188428455,
+            "rssBytes": 68616192,
+            "footprintBytes": 23847936
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 712.9185828380287,
+            "ambientCpuPercent": 0,
+            "userMs": 730.0,
+            "sysMs": 0.0,
+            "instructions": 6022210608,
+            "rssBytes": 18432000,
+            "footprintBytes": 15811904
+          },
+          {
+            "engine": "otter",
+            "wallMs": 766.8808749876916,
+            "ambientCpuPercent": 0,
+            "userMs": 750.0,
+            "sysMs": 0.0,
+            "instructions": 4765568764,
+            "rssBytes": 34897920,
+            "footprintBytes": 18597376
+          },
+          {
+            "engine": "bun",
+            "wallMs": 723.6612089909613,
+            "ambientCpuPercent": 0,
+            "userMs": 730.0,
+            "sysMs": 0.0,
+            "instructions": 5979564284,
+            "rssBytes": 26984448,
+            "footprintBytes": 12207616
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 719.7002079337835,
+            "ambientCpuPercent": 0,
+            "userMs": 740.0,
+            "sysMs": 0.0,
+            "instructions": 6025437729,
+            "rssBytes": 19447808,
+            "footprintBytes": 16860480
+          },
+          {
+            "engine": "otter",
+            "wallMs": 763.8750839978456,
+            "ambientCpuPercent": 0,
+            "userMs": 750.0,
+            "sysMs": 0.0,
+            "instructions": 4759293505,
+            "rssBytes": 34717696,
+            "footprintBytes": 18417216
+          },
+          {
+            "engine": "bun",
+            "wallMs": 873.2153330929577,
+            "ambientCpuPercent": 0,
+            "userMs": 870.0,
+            "sysMs": 0.0,
+            "instructions": 5857368112,
+            "rssBytes": 25886720,
+            "footprintBytes": 11208192
+          },
+          {
+            "engine": "node26",
+            "wallMs": 738.9323748648167,
+            "ambientCpuPercent": 0,
+            "userMs": 750.0,
+            "sysMs": 10.0,
+            "instructions": 8167731269,
+            "rssBytes": 68550656,
+            "footprintBytes": 23782400
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 759.483375120908,
+            "ambientCpuPercent": 0,
+            "userMs": 750.0,
+            "sysMs": 0.0,
+            "instructions": 4755071309,
+            "rssBytes": 34783232,
+            "footprintBytes": 18466240
+          },
+          {
+            "engine": "bun",
+            "wallMs": 862.2664171271026,
+            "ambientCpuPercent": 0,
+            "userMs": 860.0,
+            "sysMs": 0.0,
+            "instructions": 5855760389,
+            "rssBytes": 25853952,
+            "footprintBytes": 11191872
+          },
+          {
+            "engine": "node26",
+            "wallMs": 748.7665000371635,
+            "ambientCpuPercent": 0,
+            "userMs": 750.0,
+            "sysMs": 0.0,
+            "instructions": 8157302589,
+            "rssBytes": 68501504,
+            "footprintBytes": 23733248
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 709.0277909301221,
+            "ambientCpuPercent": 0,
+            "userMs": 730.0,
+            "sysMs": 0.0,
+            "instructions": 6019715032,
+            "rssBytes": 18464768,
+            "footprintBytes": 15844672
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 856.2785838730633,
+            "ambientCpuPercent": 0,
+            "userMs": 860.0,
+            "sysMs": 0.0,
+            "instructions": 5857711602,
+            "rssBytes": 25870336,
+            "footprintBytes": 11175360
+          },
+          {
+            "engine": "node26",
+            "wallMs": 752.0665000192821,
+            "ambientCpuPercent": 0,
+            "userMs": 770.0,
+            "sysMs": 10.0,
+            "instructions": 8145653069,
+            "rssBytes": 68599808,
+            "footprintBytes": 23798656
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 711.2699160352349,
+            "ambientCpuPercent": 0,
+            "userMs": 730.0,
+            "sysMs": 0.0,
+            "instructions": 6022328845,
+            "rssBytes": 18399232,
+            "footprintBytes": 15779136
+          },
+          {
+            "engine": "otter",
+            "wallMs": 762.8687918186188,
+            "ambientCpuPercent": 0,
+            "userMs": 750.0,
+            "sysMs": 0.0,
+            "instructions": 4761841384,
+            "rssBytes": 34848768,
+            "footprintBytes": 18515392
+          }
+        ]
+      ]
+    },
+    "final-zlib": {
+      "workload": "Zlib, 720 compressed blocks and checked digest",
+      "fixtureSha256": "a7061b7ee56180d0a7fe9ea630e60cda43ed0e366113b12678e86257e5435130",
+      "quietRounds": 2,
+      "attemptedRounds": 5,
+      "medians": {
+        "otter": {
+          "wallMs": 1625.223021255806,
+          "instructions": 21111498414.5,
+          "rssBytes": 123731968.0,
+          "footprintBytes": 100583104.0
+        },
+        "jsc": {
+          "wallMs": 1849.101583706215,
+          "instructions": 25540286824.5,
+          "rssBytes": 235823104.0,
+          "footprintBytes": 229721920.0
+        },
+        "bun": {
+          "wallMs": 1831.7845622077584,
+          "instructions": 24777988330.0,
+          "rssBytes": 191700992.0,
+          "footprintBytes": 167888896.0
+        },
+        "node26": {
+          "wallMs": 1695.6906043924391,
+          "instructions": 24344229912.5,
+          "rssBytes": 95354880.0,
+          "footprintBytes": 47650880.0
+        }
+      },
+      "paired": {
+        "jsc": {
+          "candidateWins": 2,
+          "medianWallDeltaPercent": -12.10736565912165
+        },
+        "bun": {
+          "candidateWins": 2,
+          "medianWallDeltaPercent": -11.272855484490503
+        },
+        "node26": {
+          "candidateWins": 2,
+          "medianWallDeltaPercent": -4.149481914818126
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "node26",
+            "wallMs": 1709.6001249738038,
+            "ambientCpuPercent": 0,
+            "userMs": 1670.0,
+            "sysMs": 10.0,
+            "instructions": 24344811137,
+            "rssBytes": 95338496,
+            "footprintBytes": 47634496
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 1850.919125135988,
+            "ambientCpuPercent": 0,
+            "userMs": 2200.0,
+            "sysMs": 40.0,
+            "instructions": 25546986033,
+            "rssBytes": 236273664,
+            "footprintBytes": 232752960
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1625.7295841351151,
+            "ambientCpuPercent": 0,
+            "userMs": 1590.0,
+            "sysMs": 10.0,
+            "instructions": 21115233481,
+            "rssBytes": 123731968,
+            "footprintBytes": 100583104
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1843.8445832580328,
+            "ambientCpuPercent": 0,
+            "userMs": 2130.0,
+            "sysMs": 30.0,
+            "instructions": 24791929313,
+            "rssBytes": 190676992,
+            "footprintBytes": 166299648
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 1847.284042276442,
+            "ambientCpuPercent": 0,
+            "userMs": 2190.0,
+            "sysMs": 40.0,
+            "instructions": 25533587616,
+            "rssBytes": 235372544,
+            "footprintBytes": 226690880
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1624.716458376497,
+            "ambientCpuPercent": 0,
+            "userMs": 1590.0,
+            "sysMs": 10.0,
+            "instructions": 21107763348,
+            "rssBytes": 123731968,
+            "footprintBytes": 100583104
+          },
+          {
+            "engine": "bun",
+            "wallMs": 1819.724541157484,
+            "ambientCpuPercent": 0,
+            "userMs": 2110.0,
+            "sysMs": 30.0,
+            "instructions": 24764047347,
+            "rssBytes": 192724992,
+            "footprintBytes": 169478144
+          },
+          {
+            "engine": "node26",
+            "wallMs": 1681.7810838110745,
+            "ambientCpuPercent": 0,
+            "userMs": 1660.0,
+            "sysMs": 10.0,
+            "instructions": 24343648688,
+            "rssBytes": 95371264,
+            "footprintBytes": 47667264
+          }
+        ]
+      ]
+    },
+    "final-regexp": {
+      "workload": "RegExp, deterministic fixed work and block checksums",
+      "fixtureSha256": "ea6a9c7680ffd560e9dcc3008cde7f6435729dab426c1397a4da0bfb07f6d0f1",
+      "quietRounds": 5,
+      "attemptedRounds": 5,
+      "medians": {
+        "otter": {
+          "wallMs": 494.3222077563405,
+          "instructions": 7870915834,
+          "rssBytes": 102170624,
+          "footprintBytes": 85264128
+        },
+        "jsc": {
+          "wallMs": 380.0208340398967,
+          "instructions": 6394630089,
+          "rssBytes": 349732864,
+          "footprintBytes": 345425792
+        },
+        "bun": {
+          "wallMs": 389.8792499676347,
+          "instructions": 5742526585,
+          "rssBytes": 63111168,
+          "footprintBytes": 43779712
+        },
+        "node26": {
+          "wallMs": 440.656749997288,
+          "instructions": 7018338254,
+          "rssBytes": 87310336,
+          "footprintBytes": 42461952
+        }
+      },
+      "paired": {
+        "jsc": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 29.69624976118943
+        },
+        "bun": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 27.899863606465214
+        },
+        "node26": {
+          "candidateWins": 0,
+          "medianWallDeltaPercent": 12.675682174478808
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "otter",
+            "wallMs": 680.2856670692563,
+            "ambientCpuPercent": 32.2,
+            "userMs": 670.0,
+            "sysMs": 40.0,
+            "instructions": 8097751292,
+            "rssBytes": 102055936,
+            "footprintBytes": 85116736
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 384.5541668124497,
+            "ambientCpuPercent": 0,
+            "userMs": 450.0,
+            "sysMs": 30.0,
+            "instructions": 6397747280,
+            "rssBytes": 349831168,
+            "footprintBytes": 345425792
+          },
+          {
+            "engine": "node26",
+            "wallMs": 589.8805828765035,
+            "ambientCpuPercent": 0,
+            "userMs": 490.0,
+            "sysMs": 50.0,
+            "instructions": 7273614097,
+            "rssBytes": 87949312,
+            "footprintBytes": 42855360
+          },
+          {
+            "engine": "bun",
+            "wallMs": 448.75791668891907,
+            "ambientCpuPercent": 0,
+            "userMs": 450.0,
+            "sysMs": 40.0,
+            "instructions": 5962614287,
+            "rssBytes": 62324736,
+            "footprintBytes": 43779712
+          }
+        ],
+        [
+          {
+            "engine": "jsc",
+            "wallMs": 380.0208340398967,
+            "ambientCpuPercent": 0,
+            "userMs": 450.0,
+            "sysMs": 30.0,
+            "instructions": 6387183300,
+            "rssBytes": 349503488,
+            "footprintBytes": 345196480
+          },
+          {
+            "engine": "node26",
+            "wallMs": 438.7010419741273,
+            "ambientCpuPercent": 0,
+            "userMs": 470.0,
+            "sysMs": 10.0,
+            "instructions": 7014024788,
+            "rssBytes": 87179264,
+            "footprintBytes": 42363776
+          },
+          {
+            "engine": "bun",
+            "wallMs": 402.06254133954644,
+            "ambientCpuPercent": 0,
+            "userMs": 450.0,
+            "sysMs": 30.0,
+            "instructions": 5747153321,
+            "rssBytes": 66617344,
+            "footprintBytes": 46859904
+          },
+          {
+            "engine": "otter",
+            "wallMs": 502.04608403146267,
+            "ambientCpuPercent": 0,
+            "userMs": 560.0,
+            "sysMs": 10.0,
+            "instructions": 7918530006,
+            "rssBytes": 111673344,
+            "footprintBytes": 94783360
+          }
+        ],
+        [
+          {
+            "engine": "node26",
+            "wallMs": 438.71241621673107,
+            "ambientCpuPercent": 0,
+            "userMs": 470.0,
+            "sysMs": 10.0,
+            "instructions": 7018338254,
+            "rssBytes": 87310336,
+            "footprintBytes": 42462016
+          },
+          {
+            "engine": "bun",
+            "wallMs": 386.49158319458365,
+            "ambientCpuPercent": 0,
+            "userMs": 440.0,
+            "sysMs": 30.0,
+            "instructions": 5742526585,
+            "rssBytes": 63111168,
+            "footprintBytes": 43910848
+          },
+          {
+            "engine": "otter",
+            "wallMs": 494.3222077563405,
+            "ambientCpuPercent": 0,
+            "userMs": 550.0,
+            "sysMs": 10.0,
+            "instructions": 7870915834,
+            "rssBytes": 102531072,
+            "footprintBytes": 85608192
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 422.6702079176903,
+            "ambientCpuPercent": 0,
+            "userMs": 510.0,
+            "sysMs": 40.0,
+            "instructions": 6394630089,
+            "rssBytes": 349732864,
+            "footprintBytes": 345212864
+          }
+        ],
+        [
+          {
+            "engine": "bun",
+            "wallMs": 389.8792499676347,
+            "ambientCpuPercent": 0,
+            "userMs": 440.0,
+            "sysMs": 20.0,
+            "instructions": 5741636198,
+            "rssBytes": 63406080,
+            "footprintBytes": 43288256
+          },
+          {
+            "engine": "otter",
+            "wallMs": 492.56787495687604,
+            "ambientCpuPercent": 0,
+            "userMs": 550.0,
+            "sysMs": 10.0,
+            "instructions": 7844651315,
+            "rssBytes": 102170624,
+            "footprintBytes": 85264128
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 379.7857500612736,
+            "ambientCpuPercent": 0,
+            "userMs": 450.0,
+            "sysMs": 30.0,
+            "instructions": 6391764474,
+            "rssBytes": 349569024,
+            "footprintBytes": 345425856
+          },
+          {
+            "engine": "node26",
+            "wallMs": 448.1899170204997,
+            "ambientCpuPercent": 0,
+            "userMs": 470.0,
+            "sysMs": 10.0,
+            "instructions": 7020201319,
+            "rssBytes": 87326720,
+            "footprintBytes": 42461952
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 491.18516594171524,
+            "ambientCpuPercent": 0,
+            "userMs": 540.0,
+            "sysMs": 10.0,
+            "instructions": 7844698102,
+            "rssBytes": 101629952,
+            "footprintBytes": 84952896
+          },
+          {
+            "engine": "jsc",
+            "wallMs": 378.93245834857225,
+            "ambientCpuPercent": 0,
+            "userMs": 450.0,
+            "sysMs": 30.0,
+            "instructions": 6395688667,
+            "rssBytes": 349831168,
+            "footprintBytes": 345507776
+          },
+          {
+            "engine": "node26",
+            "wallMs": 440.656749997288,
+            "ambientCpuPercent": 0,
+            "userMs": 460.0,
+            "sysMs": 10.0,
+            "instructions": 7012841925,
+            "rssBytes": 87179264,
+            "footprintBytes": 42314432
+          },
+          {
+            "engine": "bun",
+            "wallMs": 382.1958336047828,
+            "ambientCpuPercent": 0,
+            "userMs": 440.0,
+            "sysMs": 30.0,
+            "instructions": 5742503258,
+            "rssBytes": 61997056,
+            "footprintBytes": 43222656
+          }
+        ]
+      ]
+    },
+    "start-long": {
+      "workload": "Before vs candidate on the long PdfJS workload",
+      "fixtureSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietRounds": 2,
+      "attemptedRounds": 2,
+      "medians": {
+        "previous": {
+          "wallMs": 1978.426688350737,
+          "instructions": 28430655184.5,
+          "rssBytes": 418013184.0,
+          "footprintBytes": 391694848.0,
+          "msPerRender": 10.3050115
+        },
+        "otter": {
+          "wallMs": 1780.5624795146286,
+          "instructions": 26983529359.5,
+          "rssBytes": 415883264.0,
+          "footprintBytes": 384387616.0,
+          "msPerRender": 9.291716359375
+        }
+      },
+      "paired": {
+        "previous": {
+          "candidateWins": 2,
+          "medianWallDeltaPercent": -9.844899568533705
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "previous",
+            "wallMs": 2079.010084271431,
+            "ambientCpuPercent": 16.1,
+            "msPerRender": 10.817629770833335,
+            "instructions": 28520720337,
+            "rssBytes": 408813568,
+            "footprintBytes": 384207360
+          },
+          {
+            "engine": "otter",
+            "wallMs": 1810.4630000889301,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.464478729166666,
+            "instructions": 27575282892,
+            "rssBytes": 422002688,
+            "footprintBytes": 386746880
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1750.6619589403272,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.118953989583334,
+            "instructions": 26391775827,
+            "rssBytes": 409763840,
+            "footprintBytes": 382028352
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1877.8432924300432,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.792393229166667,
+            "instructions": 28340590032,
+            "rssBytes": 427212800,
+            "footprintBytes": 399182336
+          }
+        ]
+      ]
+    },
+    "start-first": {
+      "workload": "Before vs candidate on the first PdfJS render",
+      "fixtureSha256": "23d583220eae0a03cab94e98139e254c2020f64d049218ebe1ad6379f025253e",
+      "quietRounds": 5,
+      "attemptedRounds": 5,
+      "medians": {
+        "previous": {
+          "wallMs": 125.94529101625085,
+          "instructions": 1873504155,
+          "rssBytes": 105676800,
+          "footprintBytes": 88246016,
+          "setupMs": 7.845291000000003,
+          "firstMs": 66.561375
+        },
+        "otter": {
+          "wallMs": 125.79441675916314,
+          "instructions": 1847605939,
+          "rssBytes": 104923136,
+          "footprintBytes": 87426816,
+          "setupMs": 7.9274580000000014,
+          "firstMs": 65.698667
+        }
+      },
+      "paired": {
+        "previous": {
+          "candidateWins": 2,
+          "medianWallDeltaPercent": 0.06352213609503998
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "otter",
+            "wallMs": 124.23495762050152,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.7757079999999945,
+            "firstMs": 65.698667,
+            "instructions": 1831318129,
+            "rssBytes": 103333888,
+            "footprintBytes": 85788352
+          },
+          {
+            "engine": "previous",
+            "wallMs": 122.61254107579589,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.772625000000005,
+            "firstMs": 64.62462499999998,
+            "instructions": 1870057711,
+            "rssBytes": 105676800,
+            "footprintBytes": 88246016
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 132.95462494716048,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.939959000000009,
+            "firstMs": 69.88425,
+            "instructions": 1936581218,
+            "rssBytes": 107216896,
+            "footprintBytes": 89786112
+          },
+          {
+            "engine": "otter",
+            "wallMs": 128.18245869129896,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.726332999999997,
+            "firstMs": 65.300459,
+            "instructions": 1843543518,
+            "rssBytes": 104923136,
+            "footprintBytes": 87426816
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 125.79441675916314,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.105082999999993,
+            "firstMs": 66.277917,
+            "instructions": 1855799319,
+            "rssBytes": 105103360,
+            "footprintBytes": 87574208
+          },
+          {
+            "engine": "previous",
+            "wallMs": 130.76775008812547,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.845291000000003,
+            "firstMs": 66.638542,
+            "instructions": 1869205969,
+            "rssBytes": 105398272,
+            "footprintBytes": 87967424
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 125.94529101625085,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.647458,
+            "firstMs": 66.561375,
+            "instructions": 1873669749,
+            "rssBytes": 104857600,
+            "footprintBytes": 87410432
+          },
+          {
+            "engine": "otter",
+            "wallMs": 127.35341722145677,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.9552499999999995,
+            "firstMs": 65.94387499999999,
+            "instructions": 1872209564,
+            "rssBytes": 103792640,
+            "footprintBytes": 86247104
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 125.6266669370234,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.9274580000000014,
+            "firstMs": 65.431,
+            "instructions": 1847605939,
+            "rssBytes": 105447424,
+            "footprintBytes": 87918272
+          },
+          {
+            "engine": "previous",
+            "wallMs": 125.5469168536365,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.211208,
+            "firstMs": 66.049667,
+            "instructions": 1873504155,
+            "rssBytes": 106053632,
+            "footprintBytes": 88639232
+          }
+        ]
+      ]
+    }
+  },
+  "discardedComparisonRounds": {},
+  "profiles": [
+    {
+      "source": "Type1Font_flattenCharstring",
+      "functionId": 966,
+      "operation": "charstring.splice(i, 1, 28, command >> 8, command & 0xff)",
+      "graphNode": "v194 ArraySpliceDiscard",
+      "bytePc": 613,
+      "generated": "Overlapping suffix moves run backward in paired SIMD loads and stores. Private slice copies run forward."
+    },
+    {
+      "source": "Type1Parser_extractFontProgram",
+      "functionId": 1522,
+      "operation": "parseInt(token, 10)",
+      "graphNode": "v135 ParseDecimalInt",
+      "bytePc": 1263,
+      "isolateLeafSamples": 39,
+      "generated": "The first Latin-1 unit now rejects an impossible decimal prefix before length and sign handling.",
+      "firstRenderObservations": {
+        "calls": 9313,
+        "noDecimalPrefix": 8615
+      }
+    },
+    {
+      "source": "StringHashTable.prototype.add",
+      "functionId": 572,
+      "operation": "this.table[key] = data",
+      "graphNode": "v18 StoreKeyedCached",
+      "bytePc": 103,
+      "generated": "An ordinary dictionary commits a proved write or reserved append before the allocating Set boundary."
+    }
+  ],
+  "exactCandidateProfile": [
+    {
+      "bundle": "jit-0218-optimizing-f966-c210",
+      "region": {
+        "kind": "instruction",
+        "startOffset": 10288,
+        "endOffset": 10692,
+        "block": 57,
+        "functionId": 966,
+        "logicalPc": 53,
+        "bytePc": 613,
+        "operationIndex": 194,
+        "operation": "v194 BuiltinMethod(ArraySpliceDiscard { argc: 5, inline_delete: Some(1) })"
+      },
+      "isolateLeafSamples": 43,
+      "normalizedCodeSha256": "9b09761914318e5bc898d5409f7035c216d75ce75b1583124b5e0a6d61c275d0",
+      "copyLoop": [
+        "+0x00002910: adff023f  ldp q31, q0, [x17, #-0x20]!",
+        "+0x00002914: ad00823f  stp q31, q0, [x17, #0x10]",
+        "+0x00002918: adff023f  ldp q31, q0, [x17, #-0x20]!",
+        "+0x0000291c: ad00823f  stp q31, q0, [x17, #0x10]",
+        "+0x00002920: adff023f  ldp q31, q0, [x17, #-0x20]!",
+        "+0x00002924: ad00823f  stp q31, q0, [x17, #0x10]",
+        "+0x00002928: adff023f  ldp q31, q0, [x17, #-0x20]!",
+        "+0x0000292c: ad00823f  stp q31, q0, [x17, #0x10]",
+        "+0x00002930: 71004210  subs w16, w16, #0x10",
+        "+0x00002934: 54fffee2  b.cs L00002910"
+      ]
+    },
+    {
+      "bundle": "jit-0156-optimizing-f1522-c135",
+      "region": {
+        "kind": "instruction",
+        "startOffset": 7124,
+        "endOffset": 7368,
+        "block": 10,
+        "functionId": 1522,
+        "logicalPc": 102,
+        "bytePc": 1263,
+        "operationIndex": 150,
+        "operation": "v150 ParseDecimalInt"
+      },
+      "isolateLeafSamples": 4,
+      "normalizedCodeSha256": "e03edd191fe3537e351283f5077137026083d2435d0a2f3d5de0d141e0b31812"
+    }
+  ],
+  "targetedVerification": {
+    "differential": [
+      {
+        "fixture": "native_decimal_int",
+        "stride": 0,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "1962712876 1\n"
+      },
+      {
+        "fixture": "native_decimal_int",
+        "stride": 0,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "1962712876 1\n"
+      },
+      {
+        "fixture": "native_decimal_int",
+        "stride": 0,
+        "tier": [],
+        "stdout": "1962712876 1\n"
+      },
+      {
+        "fixture": "native_decimal_int",
+        "stride": 1,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "1962712876 1\n"
+      },
+      {
+        "fixture": "native_decimal_int",
+        "stride": 1,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "1962712876 1\n"
+      },
+      {
+        "fixture": "native_decimal_int",
+        "stride": 1,
+        "tier": [],
+        "stdout": "1962712876 1\n"
+      },
+      {
+        "fixture": "native_decimal_int",
+        "stride": 4,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "1962712876 1\n"
+      },
+      {
+        "fixture": "native_decimal_int",
+        "stride": 4,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "1962712876 1\n"
+      },
+      {
+        "fixture": "native_decimal_int",
+        "stride": 4,
+        "tier": [],
+        "stdout": "1962712876 1\n"
+      },
+      {
+        "fixture": "numeric_splice_native",
+        "stride": 0,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "113279200 2 1\n"
+      },
+      {
+        "fixture": "numeric_splice_native",
+        "stride": 0,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "113279200 2 1\n"
+      },
+      {
+        "fixture": "numeric_splice_native",
+        "stride": 0,
+        "tier": [],
+        "stdout": "113279200 2 1\n"
+      },
+      {
+        "fixture": "numeric_splice_native",
+        "stride": 1,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "113279200 2 1\n"
+      },
+      {
+        "fixture": "numeric_splice_native",
+        "stride": 1,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "113279200 2 1\n"
+      },
+      {
+        "fixture": "numeric_splice_native",
+        "stride": 1,
+        "tier": [],
+        "stdout": "113279200 2 1\n"
+      },
+      {
+        "fixture": "numeric_splice_native",
+        "stride": 4,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "113279200 2 1\n"
+      },
+      {
+        "fixture": "numeric_splice_native",
+        "stride": 4,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "113279200 2 1\n"
+      },
+      {
+        "fixture": "numeric_splice_native",
+        "stride": 4,
+        "tier": [],
+        "stdout": "113279200 2 1\n"
+      },
+      {
+        "fixture": "private_array_slice",
+        "stride": 0,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "15282 1 45\n"
+      },
+      {
+        "fixture": "private_array_slice",
+        "stride": 0,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "15282 1 45\n"
+      },
+      {
+        "fixture": "private_array_slice",
+        "stride": 0,
+        "tier": [],
+        "stdout": "15282 1 45\n"
+      },
+      {
+        "fixture": "private_array_slice",
+        "stride": 1,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "15282 1 45\n"
+      },
+      {
+        "fixture": "private_array_slice",
+        "stride": 1,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "15282 1 45\n"
+      },
+      {
+        "fixture": "private_array_slice",
+        "stride": 1,
+        "tier": [],
+        "stdout": "15282 1 45\n"
+      },
+      {
+        "fixture": "private_array_slice",
+        "stride": 4,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "15282 1 45\n"
+      },
+      {
+        "fixture": "private_array_slice",
+        "stride": 4,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "15282 1 45\n"
+      },
+      {
+        "fixture": "private_array_slice",
+        "stride": 4,
+        "tier": [],
+        "stdout": "15282 1 45\n"
+      },
+      {
+        "fixture": "loop_invariant_checks",
+        "stride": 0,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "40757\n"
+      },
+      {
+        "fixture": "loop_invariant_checks",
+        "stride": 0,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "40757\n"
+      },
+      {
+        "fixture": "loop_invariant_checks",
+        "stride": 0,
+        "tier": [],
+        "stdout": "40757\n"
+      },
+      {
+        "fixture": "loop_invariant_checks",
+        "stride": 1,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "40757\n"
+      },
+      {
+        "fixture": "loop_invariant_checks",
+        "stride": 1,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "40757\n"
+      },
+      {
+        "fixture": "loop_invariant_checks",
+        "stride": 1,
+        "tier": [],
+        "stdout": "40757\n"
+      },
+      {
+        "fixture": "loop_invariant_checks",
+        "stride": 4,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "40757\n"
+      },
+      {
+        "fixture": "loop_invariant_checks",
+        "stride": 4,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "40757\n"
+      },
+      {
+        "fixture": "loop_invariant_checks",
+        "stride": 4,
+        "tier": [],
+        "stdout": "40757\n"
+      },
+      {
+        "fixture": "dictionary_computed_set",
+        "stride": 0,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "151 47 154 152\n"
+      },
+      {
+        "fixture": "dictionary_computed_set",
+        "stride": 0,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "151 47 154 152\n"
+      },
+      {
+        "fixture": "dictionary_computed_set",
+        "stride": 0,
+        "tier": [],
+        "stdout": "151 47 154 152\n"
+      },
+      {
+        "fixture": "dictionary_computed_set",
+        "stride": 1,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "151 47 154 152\n"
+      },
+      {
+        "fixture": "dictionary_computed_set",
+        "stride": 1,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "151 47 154 152\n"
+      },
+      {
+        "fixture": "dictionary_computed_set",
+        "stride": 1,
+        "tier": [],
+        "stdout": "151 47 154 152\n"
+      },
+      {
+        "fixture": "dictionary_computed_set",
+        "stride": 4,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "151 47 154 152\n"
+      },
+      {
+        "fixture": "dictionary_computed_set",
+        "stride": 4,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "151 47 154 152\n"
+      },
+      {
+        "fixture": "dictionary_computed_set",
+        "stride": 4,
+        "tier": [],
+        "stdout": "151 47 154 152\n"
+      },
+      {
+        "fixture": "private_string_reset",
+        "stride": 0,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "resettable strings:2989680:960:320\n"
+      },
+      {
+        "fixture": "private_string_reset",
+        "stride": 0,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "resettable strings:2989680:960:320\n"
+      },
+      {
+        "fixture": "private_string_reset",
+        "stride": 0,
+        "tier": [],
+        "stdout": "resettable strings:2989680:960:320\n"
+      },
+      {
+        "fixture": "private_string_reset",
+        "stride": 1,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "resettable strings:2989680:960:320\n"
+      },
+      {
+        "fixture": "private_string_reset",
+        "stride": 1,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "resettable strings:2989680:960:320\n"
+      },
+      {
+        "fixture": "private_string_reset",
+        "stride": 1,
+        "tier": [],
+        "stdout": "resettable strings:2989680:960:320\n"
+      },
+      {
+        "fixture": "private_string_reset",
+        "stride": 4,
+        "tier": [
+          "--interpreter"
+        ],
+        "stdout": "resettable strings:2989680:960:320\n"
+      },
+      {
+        "fixture": "private_string_reset",
+        "stride": 4,
+        "tier": [
+          "--jitless"
+        ],
+        "stdout": "resettable strings:2989680:960:320\n"
+      },
+      {
+        "fixture": "private_string_reset",
+        "stride": 4,
+        "tier": [],
+        "stdout": "resettable strings:2989680:960:320\n"
+      }
+    ],
+    "aarch64Jit": [
+      "test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 334 filtered out; finished in 0.02s"
+    ],
+    "aarch64Runtime": [
+      "test result: FAILED. 34 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.72s"
+    ],
+    "x86_64Compile": [
+      "Finished `release` profile [optimized + debuginfo] target(s) in 12.30s"
+    ],
+    "aarch64RuntimeFailures": [
+      "jit_empty_allocations::array_expando::native_array_fields_keep_additional_source_and_receiver",
+      "jit_empty_allocations::array_expando::native_array_fields_keep_default_source_and_receiver",
+      "jit_empty_allocations::graph_empty_literals_survive_real_osr_and_moving_gc",
+      "jit_empty_allocations::graph_nonempty_literals_keep_their_additional_source_realm",
+      "jit_empty_allocations::graph_nonempty_literals_survive_real_osr_and_moving_gc"
+    ],
+    "beforeRevisionAllocationRuntimeTests": {
+      "outcome": [
+        "test result: FAILED. 7 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s"
+      ],
+      "failures": [
+        "jit_empty_allocations::array_expando::native_array_fields_keep_additional_source_and_receiver",
+        "jit_empty_allocations::array_expando::native_array_fields_keep_default_source_and_receiver",
+        "jit_empty_allocations::graph_empty_literals_survive_real_osr_and_moving_gc",
+        "jit_empty_allocations::graph_nonempty_literals_keep_their_additional_source_realm",
+        "jit_empty_allocations::graph_nonempty_literals_survive_real_osr_and_moving_gc"
+      ]
+    },
+    "allocationCompletions": {
+      "empty-additional": [
+        [
+          32768,
+          32768
+        ],
+        32768,
+        8192
+      ],
+      "empty-default": [
+        [
+          32768,
+          32768
+        ],
+        32768,
+        8192
+      ],
+      "nonempty-additional": [
+        [
+          32768,
+          32768,
+          32768,
+          32768
+        ],
+        32768,
+        8192
+      ],
+      "nonempty-default": [
+        [
+          32768,
+          32768,
+          32768,
+          32768
+        ],
+        32768,
+        8192
+      ]
+    },
+    "parseDecimalLatin1": {
+      "inputs": 9216,
+      "oracle": "Node v26.14.0",
+      "result": "9216 -1402716602 15 8792",
+      "matchedBy": [
+        "interpreter",
+        "Template",
+        "Graph"
+      ],
+      "release": "a25dae0874e97b386063b46d6486c401daf69dd5a591d6196a0925dd1be229e2"
+    }
+  },
+  "lastPackage": {
+    "first": {
+      "workload": "Final package versus preceding release",
+      "fixtureSha256": "23d583220eae0a03cab94e98139e254c2020f64d049218ebe1ad6379f025253e",
+      "quietRounds": 6,
+      "attemptedRounds": 6,
+      "medians": {
+        "previous": {
+          "wallMs": 126.90622895024717,
+          "instructions": 1842187733.5,
+          "rssBytes": 104136704.0,
+          "footprintBytes": 86501120.0,
+          "setupMs": 8.291542,
+          "firstMs": 66.4422715
+        },
+        "otter": {
+          "wallMs": 129.89285471849144,
+          "instructions": 1856854119.5,
+          "rssBytes": 103940096.0,
+          "footprintBytes": 86427360.0,
+          "setupMs": 7.904145999999997,
+          "firstMs": 68.22975
+        }
+      },
+      "paired": {
+        "previous": {
+          "candidateWins": 1,
+          "medianWallDeltaPercent": 1.6928704109700266
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "previous",
+            "wallMs": 124.56512497738004,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.167290999999999,
+            "firstMs": 66.672334,
+            "instructions": 1824848484,
+            "rssBytes": 103890944,
+            "footprintBytes": 86230720
+          },
+          {
+            "engine": "otter",
+            "wallMs": 128.7671672180295,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.905249999999995,
+            "firstMs": 67.890375,
+            "instructions": 1820552957,
+            "rssBytes": 103907328,
+            "footprintBytes": 86394624
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 131.18104217574,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.769207999999999,
+            "firstMs": 68.569125,
+            "instructions": 1860519171,
+            "rssBytes": 104103936,
+            "footprintBytes": 86574848
+          },
+          {
+            "engine": "previous",
+            "wallMs": 125.19170809537172,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.534499999999994,
+            "firstMs": 64.57866700000001,
+            "instructions": 1823697510,
+            "rssBytes": 104120320,
+            "footprintBytes": 86509312
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 143.06462462991476,
+            "ambientCpuPercent": 0,
+            "setupMs": 9.651499999999999,
+            "firstMs": 78.418833,
+            "instructions": 1900318199,
+            "rssBytes": 104824832,
+            "footprintBytes": 87148288
+          },
+          {
+            "engine": "otter",
+            "wallMs": 143.58995901420712,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.294791000000004,
+            "firstMs": 76.647292,
+            "instructions": 1865688574,
+            "rssBytes": 104497152,
+            "footprintBytes": 86984448
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 131.01854221895337,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.903041999999999,
+            "firstMs": 68.6145,
+            "instructions": 1853189068,
+            "rssBytes": 103137280,
+            "footprintBytes": 85624576
+          },
+          {
+            "engine": "previous",
+            "wallMs": 127.99458298832178,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.768749999999997,
+            "firstMs": 66.21220900000002,
+            "instructions": 1859526983,
+            "rssBytes": 104153088,
+            "footprintBytes": 86492928
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 128.68129089474678,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.409584000000002,
+            "firstMs": 68.668208,
+            "instructions": 1869251098,
+            "rssBytes": 105299968,
+            "footprintBytes": 87623360
+          },
+          {
+            "engine": "otter",
+            "wallMs": 126.62887526676059,
+            "ambientCpuPercent": 0,
+            "setupMs": 7.680416999999991,
+            "firstMs": 66.601333,
+            "instructions": 1865886880,
+            "rssBytes": 103858176,
+            "footprintBytes": 86329024
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 127.10520904511213,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.109790999999994,
+            "firstMs": 65.4005,
+            "instructions": 1844166551,
+            "rssBytes": 103972864,
+            "footprintBytes": 86460096
+          },
+          {
+            "engine": "previous",
+            "wallMs": 125.81787491217256,
+            "ambientCpuPercent": 0,
+            "setupMs": 8.173499999999997,
+            "firstMs": 66.13816700000001,
+            "instructions": 1822741440,
+            "rssBytes": 103710720,
+            "footprintBytes": 86083328
+          }
+        ]
+      ]
+    },
+    "short": {
+      "workload": "Final package versus preceding release",
+      "fixtureSha256": "5fae9c0ec01280e7d3fffc388fac63afe191cd8bccb983487bbbe9cb98fd7f8f",
+      "quietRounds": 7,
+      "attemptedRounds": 10,
+      "medians": {
+        "previous": {
+          "wallMs": 755.1703751087189,
+          "instructions": 10904043885,
+          "rssBytes": 227573760,
+          "footprintBytes": 210012160,
+          "msPerRender": 9.713130218750003
+        },
+        "otter": {
+          "wallMs": 761.2057919614017,
+          "instructions": 11292550032,
+          "rssBytes": 229244928,
+          "footprintBytes": 211781760,
+          "msPerRender": 10.029658843749997
+        }
+      },
+      "paired": {
+        "previous": {
+          "candidateWins": 3,
+          "medianWallDeltaPercent": 0.23569844833331022
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "previous",
+            "wallMs": 755.1703751087189,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.90986328125,
+            "instructions": 11348331477,
+            "rssBytes": 227573760,
+            "footprintBytes": 210012160
+          },
+          {
+            "engine": "otter",
+            "wallMs": 762.1275410056114,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.498799468749999,
+            "instructions": 10786481146,
+            "rssBytes": 231669760,
+            "footprintBytes": 214190080
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 733.3364160731435,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.409931,
+            "instructions": 10839961071,
+            "rssBytes": 222593024,
+            "footprintBytes": 205146304
+          },
+          {
+            "engine": "previous",
+            "wallMs": 746.7628330923617,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.508848937499998,
+            "instructions": 10904043885,
+            "rssBytes": 233914368,
+            "footprintBytes": 216369280
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 762.1342078782618,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.947617187499999,
+            "instructions": 11365054995,
+            "rssBytes": 224493568,
+            "footprintBytes": 206932032
+          },
+          {
+            "engine": "otter",
+            "wallMs": 761.2057919614017,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.029658843749997,
+            "instructions": 11342364346,
+            "rssBytes": 229244928,
+            "footprintBytes": 211781760
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 763.237124774605,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.105710937500001,
+            "instructions": 11354054738,
+            "rssBytes": 227852288,
+            "footprintBytes": 210389056
+          },
+          {
+            "engine": "previous",
+            "wallMs": 761.4424168132246,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.099449218750001,
+            "instructions": 11365506428,
+            "rssBytes": 230948864,
+            "footprintBytes": 213436608
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 770.6242501735687,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.713130218750003,
+            "instructions": 10865673115,
+            "rssBytes": 228016128,
+            "footprintBytes": 210454592
+          },
+          {
+            "engine": "otter",
+            "wallMs": 754.0367082692683,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.805059875000001,
+            "instructions": 11326426178,
+            "rssBytes": 217923584,
+            "footprintBytes": 200443968
+          }
+        ],
+        [
+          {
+            "engine": "otter",
+            "wallMs": 741.3020841777325,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.5763893125,
+            "instructions": 10949123512,
+            "rssBytes": 229441536,
+            "footprintBytes": 211994816
+          },
+          {
+            "engine": "previous",
+            "wallMs": 731.4941249787807,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.4682018125,
+            "instructions": 10794036974,
+            "rssBytes": 226263040,
+            "footprintBytes": 208685056
+          }
+        ],
+        [
+          {
+            "engine": "previous",
+            "wallMs": 754.9820421263576,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.653164062500002,
+            "instructions": 10880249178,
+            "rssBytes": 226918400,
+            "footprintBytes": 209356864
+          },
+          {
+            "engine": "otter",
+            "wallMs": 765.0041249580681,
+            "ambientCpuPercent": 0,
+            "msPerRender": 10.189678375000002,
+            "instructions": 11292550032,
+            "rssBytes": 231784448,
+            "footprintBytes": 214304832
+          }
+        ]
+      ]
+    },
+    "long": {
+      "workload": "Final package versus preceding release",
+      "fixtureSha256": "f0ce5988382e15ffe7fd2905dfa42f2c4dc612fda6108e922ea5c4be5669b1e2",
+      "quietRounds": 1,
+      "attemptedRounds": 5,
+      "medians": {
+        "previous": {
+          "wallMs": 1793.2072496041656,
+          "instructions": 26497703717,
+          "rssBytes": 411926528,
+          "footprintBytes": 388434368,
+          "msPerRender": 9.47149175
+        },
+        "otter": {
+          "wallMs": 1787.8804579377174,
+          "instructions": 26589658290,
+          "rssBytes": 418054144,
+          "footprintBytes": 398182912,
+          "msPerRender": 9.3206788125
+        }
+      },
+      "paired": {
+        "previous": {
+          "candidateWins": 1,
+          "medianWallDeltaPercent": -0.297053877493747
+        }
+      },
+      "runs": [
+        [
+          {
+            "engine": "otter",
+            "wallMs": 1787.8804579377174,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.3206788125,
+            "instructions": 26589658290,
+            "rssBytes": 418054144,
+            "footprintBytes": 398182912
+          },
+          {
+            "engine": "previous",
+            "wallMs": 1793.2072496041656,
+            "ambientCpuPercent": 0,
+            "msPerRender": 9.47149175,
+            "instructions": 26497703717,
+            "rssBytes": 411926528,
+            "footprintBytes": 388434368
+          }
+        ]
+      ]
+    }
+  }
+}

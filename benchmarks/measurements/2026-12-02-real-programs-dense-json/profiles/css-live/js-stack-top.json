@@ -1,0 +1,245 @@
+{
+  "total": 4914,
+  "top": [
+    {
+      "samples": 1294,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1049092
+    },
+    {
+      "samples": 488,
+      "functionName": "Declaration2",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 31451
+    },
+    {
+      "samples": 384,
+      "functionName": "fromOffset",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 57832
+    },
+    {
+      "samples": 340,
+      "functionName": "fromOffset",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 57832
+    },
+    {
+      "samples": 326,
+      "functionName": "fromOffset",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 57832
+    },
+    {
+      "samples": 245,
+      "functionName": "Declaration2",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 31229
+    },
+    {
+      "samples": 238,
+      "functionName": "other",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 97971
+    },
+    {
+      "samples": 198,
+      "functionName": "Declaration2",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 31478
+    },
+    {
+      "samples": 168,
+      "functionName": "nextToken",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 80709
+    },
+    {
+      "samples": 141,
+      "functionName": "Declaration2",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 31490
+    },
+    {
+      "samples": 126,
+      "functionName": "fromOffset",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 57832
+    },
+    {
+      "samples": 123,
+      "functionName": "fromOffset",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 57832
+    },
+    {
+      "samples": 115,
+      "functionName": "parse",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 99765
+    },
+    {
+      "samples": 109,
+      "functionName": "Declaration2",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 31267
+    },
+    {
+      "samples": 75,
+      "functionName": "body",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 9766
+    },
+    {
+      "samples": 69,
+      "functionName": "each",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 33369
+    },
+    {
+      "samples": 66,
+      "functionName": "each",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 33369
+    },
+    {
+      "samples": 64,
+      "functionName": "getLineToIndex",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 53363
+    },
+    {
+      "samples": 58,
+      "functionName": "body",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 9766
+    },
+    {
+      "samples": 51,
+      "functionName": "raw",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 100812
+    },
+    {
+      "samples": 36,
+      "functionName": "getLineToIndex",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 53363
+    },
+    {
+      "samples": 36,
+      "functionName": "body",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 9766
+    },
+    {
+      "samples": 33,
+      "functionName": "body",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 9766
+    },
+    {
+      "samples": 22,
+      "functionName": "each",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 33369
+    },
+    {
+      "samples": 19,
+      "functionName": "raw",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 100812
+    },
+    {
+      "samples": 9,
+      "functionName": "fromOffset",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 57832
+    },
+    {
+      "samples": 8,
+      "functionName": "spacesAndCommentsFromEnd",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 102139
+    },
+    {
+      "samples": 7,
+      "functionName": "fromOffset",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 57839
+    },
+    {
+      "samples": 6,
+      "functionName": "nextToken",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 80709
+    },
+    {
+      "samples": 4,
+      "functionName": "fromOffset",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/css-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 57839
+    }
+  ]
+}

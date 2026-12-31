@@ -1,0 +1,130 @@
+//! Real promotion refusal before forwarding, with a legal smaller prefix.
+//!
+//! # Contents
+//! - An isolated small cage exhausted by actual managed large cells.
+//! - A group refill requiring an actual minor collection/promotion reserve.
+//! - Unchanged live roots/headers and a subsequent legal canonical allocation.
+//!
+//! # Invariants
+//! This integration binary owns its process-global cage. It uses only real
+//! allocations and the collector's public engine plumbing, with no fake GC,
+//! failure injection or replay hook. The group probe never creates a cell.
+//!
+//! # See also
+//! - `heap::GcHeap::ensure_machine_allocation_with_roots` owns group admission.
+//! - `scavenger` admits all promotion pages before its first forwarding write.
+
+use otter_gc::page::{CELL_SIZE, LARGE_OBJECT_THRESHOLD, PAGE_PAYLOAD_SIZE};
+use otter_gc::{GcHeap, HandleScope, OutOfMemory, SafeTraceable, init_cage_with_size};
+
+struct Cell {
+    word: u64,
+}
+impl SafeTraceable for Cell {
+    const TYPE_TAG: u8 = 0xec;
+    fn trace_slots_safe(&mut self, _: &mut otter_gc::BodyTracer<'_>) {}
+}
+
+#[test]
+fn failed_group_promotion_preserves_roots_and_a_smaller_canonical_source_prefix() {
+    init_cage_with_size(16 * 1024 * 1024).expect("this isolated binary owns the small cage");
+    let mut heap = GcHeap::new().expect("real semispaces");
+    heap.set_gc_stress(0, false);
+    let roots = otter_gc::HandleScope::new(heap.handle_stack());
+    let survivor = roots.alloc(&mut heap, Cell { word: 0x51a7 }).unwrap();
+    heap.collect_minor_with_roots(&mut |_| {}).unwrap();
+    let aged = survivor.borrow(&heap).offset();
+    // Semispace pages are acquired on demand. Back the whole active
+    // nursery before filling the rest of the cage with large allocations,
+    // so the refusal happens at promotion preflight, not during setup.
+    let cell_bytes = otter_gc::header::HEADER_SIZE + std::mem::size_of::<Cell>();
+    heap.with_always_allocate(|heap| {
+        // One half-page cell followed by a word leaves a short nonempty tail on
+        // every existing from-space page. The next half-page cannot use that tail.
+        for _ in 0..otter_gc::space::DEFAULT_NEW_SPACE_PAGES {
+            heap.alloc_trailing_with_roots(
+                Cell { word: 0x33 },
+                LARGE_OBJECT_THRESHOLD - cell_bytes,
+                &mut |_| {},
+            )
+            .unwrap();
+            heap.alloc(Cell { word: 0x44 }).unwrap();
+        }
+    });
+    // Each actual large allocation occupies a cage page. Retain the cells in
+    // the old large space, outside the nursery's capacity; no collection
+    // occurs on cage OOM.
+    let pressure_scope = HandleScope::new(heap.handle_stack());
+    let mut large = Vec::new();
+    heap.with_always_allocate(|heap| {
+        loop {
+            match pressure_scope.alloc_trailing(heap, Cell { word: 0xdead }, 200 * 1024) {
+                Ok(value) => large.push(value),
+                Err(OutOfMemory::CageExhausted) => break,
+                Err(error) => panic!("unexpected real cage pressure: {error:?}"),
+            }
+        }
+    });
+    assert!(!large.is_empty());
+    heap.alloc(Cell { word: 0x55 })
+        .expect("prime the real short LAB tail");
+    let window = heap.machine_allocation_window();
+    // SAFETY: one stable heap-owned initialized machine allocation window.
+    let prior = unsafe { *window.lab };
+    assert!(prior.remaining() >= cell_bytes);
+    assert!(prior.remaining() < PAGE_PAYLOAD_SIZE);
+    let tracked = heap.tracked_bytes();
+    let before = heap.gc_stats().clone();
+    assert!(
+        !heap.oom_flag().load(std::sync::atomic::Ordering::Relaxed),
+        "real cage pressure did not latch a heap-cap/source OOM before ensure"
+    );
+    heap.start_gc_pause_capture(4).unwrap();
+    let error = heap
+        .ensure_machine_allocation_with_roots(PAGE_PAYLOAD_SIZE, &mut |_| {})
+        .unwrap_err();
+    assert_eq!(error, OutOfMemory::CageExhausted);
+    let capture = heap.take_gc_pause_capture().unwrap();
+    assert_eq!(capture.records.len(), 1);
+    assert_eq!(capture.records[0].kind, otter_gc::GcPauseKind::Minor);
+    assert_eq!(
+        capture.records[0].trigger,
+        otter_gc::GcPauseTrigger::NurseryCapacity
+    );
+    assert_eq!(
+        capture.records[0].outcome,
+        otter_gc::GcPauseOutcome::CollectionFailed
+    );
+    assert_eq!(capture.dropped_records, 0);
+    assert!(!capture.incomplete);
+    assert_eq!(
+        survivor.borrow(&heap).offset(),
+        aged,
+        "actual promotion refusal precedes root rewriting"
+    );
+    assert_eq!(survivor.read(&heap, |body| body.word), 0x51a7);
+    assert!(!survivor.borrow(&heap).is_forwarded());
+    assert_eq!(heap.tracked_bytes(), tracked);
+    assert_eq!(heap.gc_stats().alloc_bytes_total, before.alloc_bytes_total);
+    assert_eq!(heap.gc_stats().minor_gc_cycles, before.minor_gc_cycles);
+    assert!(
+        !heap.oom_flag().load(std::sync::atomic::Ordering::Relaxed),
+        "group-sized failure cannot latch a source OOM"
+    );
+    let first = pressure_scope
+        .alloc(&mut heap, Cell { word: 0xcafe })
+        .expect("legal first source allocation in preserved tail");
+    assert_eq!(first.read(&heap, |body| body.word), 0xcafe);
+    assert_eq!(
+        first.borrow(&heap).offset() as usize,
+        prior.top as u32 as usize
+    );
+    assert_eq!(
+        heap.gc_stats().alloc_bytes_total,
+        before.alloc_bytes_total + cell_bytes as u64
+    );
+    assert_eq!(heap.gc_stats().minor_gc_cycles, before.minor_gc_cycles);
+    assert_eq!(survivor.read(&heap, |body| body.word), 0x51a7);
+    assert_eq!(large[0].read(&heap, |body| body.word), 0xdead);
+    assert!(cell_bytes.is_multiple_of(CELL_SIZE));
+}

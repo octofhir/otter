@@ -1,0 +1,62 @@
+# Dependencies
+node_modules/
+# Hand-written fixture packages are test data, not installed deps —
+# CI checkouts must carry them for the development-loop CLI test.
+!tests/fixtures/pkg/development-loop/node_modules/
+
+target
+# Otter cache
+.otter/
+
+# Build output
+dist/
+# Vendored Node `deps/` sources keep node's own layout, `dist/` included.
+!crates/otter-node/src/nodelib/internal/deps/**/dist/
+docs/book/book/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test262 output
+tests/test262-results/
+
+# Local/generated benchmark artifacts (harness + scripts are tracked)
+/otter-jit-artifacts/
+/otter-jit-events.json
+__pycache__/
+benchmarks/results/
+benchmarks/.suite-cache/
+benchmarks/.profile-tmp/
+test262_results/
+scratch/
+*.cpuprofile
+*.heapsnapshot
+*.trace.json
+*.folded
+timeout-dump*.txt
+.claude/scheduled_tasks.lock
+
+# Internal architecture plans
+/JIT_REFACTOR_PLAN.md
+
+# Fetched Node.js test suite (scripts/fetch-node-tests.sh) and generated reports
+tests/node-compat/node/
+tests/node-compat/reports/
+
+# Local benchmark suite checkouts (older scripts used these root paths)
+/v8-v7/
+/octane/
+
+scratchpad

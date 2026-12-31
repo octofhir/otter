@@ -1,0 +1,580 @@
+{
+  "baseCommit": "35ba8d2aee1fcbce2c942fb74fb71b7a27ecef22",
+  "platform": "macOS arm64",
+  "build": "cargo build --locked --offline --release -p otter-cli --bin otter",
+  "workload": {
+    "name": "Octane TypeScript compiler, 8 parse/typecheck/emit runs per process",
+    "sources": {
+      "octane/base.js": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "octane/typescript.js": "fbc5ec16d9c60b1bdcca7e7b9f66fba2fe46c0e04da64088203052e47922ff21",
+      "octane/typescript-input.js": "e23d2fe7b3df9dc069c720ab3fb112006c235d0eb416556ecde7c3a2766a0396",
+      "octane/typescript-compiler.js": "9e99fe0ddfe48a2462eca622ade1e1ddd13bf49f8e461a6c53463bbbc1d5363a",
+      "/tmp/otter-next-typescript/fixed.js": "5f7c8789994ad60b8e046374e3c7c0708cf8ca72877f22f01dcbbf1537cf60a0"
+    },
+    "completion": "typescript 192 0"
+  },
+  "originalComparison": {
+    "otter": {
+      "wallMs": 1987.514375243336,
+      "instructions": 27606426121,
+      "rssBytes": 380583936
+    },
+    "node": {
+      "wallMs": 1185.5872920714319,
+      "instructions": 21086283789,
+      "rssBytes": 456081408
+    },
+    "bun": {
+      "wallMs": 1001.8566250801086,
+      "instructions": 22345712844,
+      "rssBytes": 398295040
+    }
+  },
+  "iterations": [
+    {
+      "name": "store-row-locators",
+      "pairedComparison": {
+        "runs": [
+          {
+            "engine": "baseline",
+            "wallMs": 2152.2927498444915,
+            "instructions": 27712488857,
+            "rssBytes": 379338752
+          },
+          {
+            "engine": "candidate",
+            "wallMs": 2082.353916950524,
+            "instructions": 27490282286,
+            "rssBytes": 391086080
+          },
+          {
+            "engine": "candidate",
+            "wallMs": 2045.2109589241445,
+            "instructions": 27436265244,
+            "rssBytes": 387629056
+          },
+          {
+            "engine": "baseline",
+            "wallMs": 2074.8722082935274,
+            "instructions": 27630730396,
+            "rssBytes": 425574400
+          },
+          {
+            "engine": "baseline",
+            "wallMs": 2091.090666130185,
+            "instructions": 27531969447,
+            "rssBytes": 385417216
+          },
+          {
+            "engine": "candidate",
+            "wallMs": 2053.4094157628715,
+            "instructions": 27438865599,
+            "rssBytes": 380928000
+          },
+          {
+            "engine": "candidate",
+            "wallMs": 2070.3885830007493,
+            "instructions": 27672068440,
+            "rssBytes": 367706112
+          },
+          {
+            "engine": "baseline",
+            "wallMs": 2089.5675411447883,
+            "instructions": 27613188794,
+            "rssBytes": 412499968
+          }
+        ],
+        "sha256": {
+          "baseline": "14a4d62a68d46b81e0c4fa164a90a0fb824d119d9b2ee06f6f5d8134c49f6758",
+          "candidate": "6bf4397bd11673a455efc0a3a7302d11ece1e9d11b4887fcfa6a4ae860332967"
+        },
+        "medians": {
+          "baseline": {
+            "wallMs": 2090.3291036374867,
+            "instructions": 27621959595.0,
+            "rssBytes": 398958592.0
+          },
+          "candidate": {
+            "wallMs": 2061.8989993818104,
+            "instructions": 27464573942.5,
+            "rssBytes": 384278528.0
+          }
+        }
+      },
+      "baselineProfile": {
+        "sample": "/tmp/otter-next-typescript/profile/next.sample",
+        "codeObjectId": 1238,
+        "javascript": "Parser.prototype.parseTerm and its inlined constructors",
+        "ir": "v614 StorePropertyCached, ASTSpan first store, byte PC 15",
+        "machineRoutine": "store / probeStore",
+        "sampledOffsets": [
+          "0x1944",
+          "0x1990",
+          "0x19ac"
+        ],
+        "disassembly": "/tmp/otter-typescript-r1/store.asm"
+      },
+      "resultingProfile": {
+        "sample": "/tmp/otter-typescript-r1/profile/next.sample",
+        "artifactDirectory": "/tmp/otter-typescript-r1/profile/art-next",
+        "machineRoutine": "store / probeStore",
+        "sampledOffsets": [
+          "0x1984",
+          "0x1990",
+          "0x1a50"
+        ],
+        "disassembly": "/tmp/otter-typescript-r1/new-pcs/store.asm",
+        "remainingCachedStoresInParseTerm": 17
+      },
+      "validation": {
+        "interpreterJit": [
+          "megamorphic_add_stores",
+          "megamorphic_named_access",
+          "megamorphic_property_load",
+          "named_property_shape_selection",
+          "prototype_method_reassignment",
+          "prototype_validity_cells"
+        ],
+        "movingGcStrides": [
+          1,
+          2
+        ],
+        "movingGcCases": [
+          "megamorphic_add_stores",
+          "megamorphic_named_access (160 outer iterations)"
+        ],
+        "arm64NativePropertyUnitTests": 4,
+        "x86TestCompile": "passed"
+      }
+    },
+    {
+      "name": "shared-store-proofs",
+      "baseline": "store-row-locators",
+      "pairedComparison": {
+        "runs": [
+          {
+            "engine": "baseline",
+            "wallMs": 2123.6074580810964,
+            "instructions": 27632768127,
+            "rssBytes": 376635392
+          },
+          {
+            "engine": "candidate",
+            "wallMs": 2055.966292042285,
+            "instructions": 27456040494,
+            "rssBytes": 408190976
+          },
+          {
+            "engine": "candidate",
+            "wallMs": 2061.6182922385633,
+            "instructions": 27461426267,
+            "rssBytes": 387727360
+          },
+          {
+            "engine": "baseline",
+            "wallMs": 2062.4175001867115,
+            "instructions": 27570336792,
+            "rssBytes": 411631616
+          },
+          {
+            "engine": "baseline",
+            "wallMs": 2084.4250842928886,
+            "instructions": 27487349665,
+            "rssBytes": 380682240
+          },
+          {
+            "engine": "candidate",
+            "wallMs": 2077.0302079617977,
+            "instructions": 27352955538,
+            "rssBytes": 411664384
+          },
+          {
+            "engine": "candidate",
+            "wallMs": 2074.082165956497,
+            "instructions": 27296942192,
+            "rssBytes": 418430976
+          },
+          {
+            "engine": "baseline",
+            "wallMs": 2078.071041032672,
+            "instructions": 27286485807,
+            "rssBytes": 400506880
+          }
+        ],
+        "sha256": {
+          "baseline": "6bf4397bd11673a455efc0a3a7302d11ece1e9d11b4887fcfa6a4ae860332967",
+          "candidate": "6fad678f4248ec9864a75ef51275cf236cd20cde6f1057c3536ae7a24ccb412e"
+        },
+        "medians": {
+          "baseline": {
+            "wallMs": 2081.2480626627803,
+            "instructions": 27528843228.5,
+            "rssBytes": 390594560.0
+          },
+          "candidate": {
+            "wallMs": 2067.8502290975302,
+            "instructions": 27404498016.0,
+            "rssBytes": 409927680.0
+          }
+        }
+      },
+      "resultingProfile": {
+        "sample": "/tmp/otter-typescript-r2/profile/next.sample",
+        "artifactDirectory": "/tmp/otter-typescript-r2/profile/art-next",
+        "javascript": "Parser.prototype.parseTerm and its inlined AST constructors",
+        "functionId": 1225,
+        "codeObjectIds": {
+          "baseline": 1187,
+          "candidate": 1190
+        },
+        "irCounts": {
+          "StorePropertyCached": {
+            "baseline": 17,
+            "candidate": 13
+          },
+          "StoreNamedProperty": {
+            "baseline": 11,
+            "candidate": 15
+          }
+        },
+        "directTransitionSource": {
+          "functionId": 606,
+          "bytePcs": [
+            231,
+            257,
+            283,
+            309
+          ]
+        },
+        "firstTransitionMachineRegion": {
+          "bytePc": 231,
+          "baseline": {
+            "start": "0xa44",
+            "end": "0xb0c",
+            "bytes": 200,
+            "call": "blr probeStore"
+          },
+          "candidate": {
+            "start": "0xa44",
+            "end": "0xa54",
+            "bytes": 16
+          }
+        },
+        "remainingHotOperations": [
+          {
+            "javascript": "Parser.prototype.parseStatementList",
+            "functionId": 1235,
+            "ir": "v210 CallJs",
+            "bytePc": 143,
+            "targetFunctionId": 1233
+          },
+          {
+            "javascript": "Scanner.prototype.scanIdentifier",
+            "codeObjectId": 182,
+            "work": "atom lookup and keyed property access"
+          }
+        ]
+      },
+      "validation": {
+        "interpreterJit": [
+          "megamorphic_add_stores",
+          "megamorphic_named_access",
+          "megamorphic_property_load",
+          "named_property_shape_selection",
+          "prototype_method_reassignment",
+          "prototype_validity_cells",
+          "ast_ctor (6 x 360)"
+        ],
+        "movingGcStrides": [
+          1,
+          2
+        ],
+        "movingGcCases": [
+          "megamorphic_add_stores",
+          "megamorphic_named_access (160 outer iterations)",
+          "ast_ctor (6 x 360)"
+        ],
+        "astCtorCompletion": 412560,
+        "gcVerify": true,
+        "x86TestCompile": "passed"
+      }
+    }
+  ],
+  "engines": {
+    "node": "24.16.0",
+    "bun": "1.4.3"
+  },
+  "crossRuntimeControls": {
+    "previous": "35ba8d2aee1fcbce2c942fb74fb71b7a27ecef22",
+    "otter": "shared-store-proofs",
+    "roundOrders": [
+      [
+        "previous",
+        "otter",
+        "bun",
+        "node"
+      ],
+      [
+        "node",
+        "bun",
+        "otter",
+        "previous"
+      ],
+      [
+        "otter",
+        "node",
+        "previous",
+        "bun"
+      ]
+    ],
+    "typescript": {
+      "unit": "wall ms per process",
+      "compiles": 8,
+      "runs": {
+        "previous": [
+          2497.718000318855,
+          2071.855000220239,
+          2098.7048340030015
+        ],
+        "otter": [
+          2099.6793331578374,
+          2027.6909582316875,
+          2071.9081251882017
+        ],
+        "node": [
+          1367.705041076988,
+          1231.5440415404737,
+          1257.8858751803637
+        ],
+        "bun": [
+          1184.6627499908209,
+          1050.8502079173923,
+          1087.2620004229248
+        ]
+      },
+      "medians": {
+        "previous": 2098.7048340030015,
+        "otter": 2071.9081251882017,
+        "node": 1257.8858751803637,
+        "bun": 1087.2620004229248
+      }
+    },
+    "pdfjs": {
+      "unit": "ms per render",
+      "warmups": 24,
+      "renders": 32,
+      "runs": {
+        "previous": [
+          10.28125,
+          10.8125,
+          10.53125
+        ],
+        "otter": [
+          10.84375,
+          10.71875,
+          10.6875
+        ],
+        "node": [
+          11.375,
+          11.15625,
+          11.0625
+        ],
+        "bun": [
+          11.59375,
+          11.625,
+          11.4375
+        ]
+      },
+      "medians": {
+        "previous": 10.53125,
+        "otter": 10.71875,
+        "node": 11.15625,
+        "bun": 11.59375
+      }
+    },
+    "splay": {
+      "unit": "wall ms per process",
+      "script": "benchmarks/fixtures/fixed-work/splay.js",
+      "runs": {
+        "previous": [
+          312.50650016590953,
+          324.73804196342826,
+          330.872833263129
+        ],
+        "otter": [
+          332.6051668263972,
+          330.06520802155137,
+          330.1159171387553
+        ],
+        "node": [
+          329.91983322426677,
+          324.29924979805946,
+          326.1272911913693
+        ],
+        "bun": [
+          216.87445929273963,
+          214.68116622418165,
+          204.70095798373222
+        ]
+      },
+      "medians": {
+        "previous": 324.73804196342826,
+        "otter": 330.1159171387553,
+        "node": 326.1272911913693,
+        "bun": 214.68116622418165
+      }
+    }
+  },
+  "pdfjsIndependent": {
+    "warmups": 128,
+    "renders": 64,
+    "rounds": 6,
+    "msPerRender": {
+      "otter": [
+        10.75,
+        10.46875,
+        10.203125,
+        10.125,
+        10.5625,
+        10.578125
+      ],
+      "node": [
+        10.828125,
+        10.9375,
+        10.875,
+        10.921875,
+        10.875,
+        10.9375
+      ],
+      "bun": [
+        10.46875,
+        11.546875,
+        10.703125,
+        10.515625,
+        10.578125,
+        10.53125
+      ]
+    },
+    "medians": {
+      "otter": 10.515625,
+      "node": 10.8984375,
+      "bun": 10.5546875
+    }
+  },
+  "splayProfile": {
+    "sample": "/tmp/otter-typescript-r2/splay-profile/next.sample",
+    "artifactDirectory": "/tmp/otter-typescript-r2/splay-profile/art-next",
+    "profileRepetitions": 18,
+    "javascript": "SplayTree.prototype.splay_",
+    "functionId": 544,
+    "codeObjectId": 28,
+    "nativeSamples": 970,
+    "hotSites": [
+      {
+        "ir": "v35 CheckShapes",
+        "bytePc": 148,
+        "machineOffset": "0x658",
+        "samples": 57
+      },
+      {
+        "ir": "v92 StoreNamedProperty",
+        "bytePc": 610,
+        "machineOffset": "0x105c",
+        "samples": 57
+      },
+      {
+        "ir": "v83 CheckShapes",
+        "bytePc": 540,
+        "machineOffset": "0xef0",
+        "samples": 55
+      },
+      {
+        "ir": "v68 StoreNamedProperty",
+        "bytePc": 407,
+        "machineOffset": "0xd04",
+        "samples": 52
+      },
+      {
+        "ir": "v102 StoreNamedProperty",
+        "bytePc": 722,
+        "machineOffset": "0x12f0",
+        "samples": 51
+      }
+    ]
+  },
+  "splayPairedComparison": {
+    "unit": "wall ms per process",
+    "script": "benchmarks/fixtures/fixed-work/splay.js",
+    "candidateWins": 6,
+    "runs": [
+      {
+        "engine": "previous",
+        "wallMs": 337.33054203912616
+      },
+      {
+        "engine": "otter",
+        "wallMs": 319.5495419204235
+      },
+      {
+        "engine": "otter",
+        "wallMs": 320.6167919561267
+      },
+      {
+        "engine": "previous",
+        "wallMs": 323.809249792248
+      },
+      {
+        "engine": "previous",
+        "wallMs": 330.21150017157197
+      },
+      {
+        "engine": "otter",
+        "wallMs": 337.18670811504126
+      },
+      {
+        "engine": "otter",
+        "wallMs": 339.6773752756417
+      },
+      {
+        "engine": "previous",
+        "wallMs": 343.77187537029386
+      },
+      {
+        "engine": "previous",
+        "wallMs": 325.62766689807177
+      },
+      {
+        "engine": "otter",
+        "wallMs": 328.67570873349905
+      },
+      {
+        "engine": "otter",
+        "wallMs": 334.08250007778406
+      },
+      {
+        "engine": "previous",
+        "wallMs": 348.13104197382927
+      },
+      {
+        "engine": "previous",
+        "wallMs": 333.0339998938143
+      },
+      {
+        "engine": "otter",
+        "wallMs": 320.0747091323137
+      },
+      {
+        "engine": "otter",
+        "wallMs": 321.1825410835445
+      },
+      {
+        "engine": "previous",
+        "wallMs": 328.06970784440637
+      }
+    ],
+    "medians": {
+      "previous": 331.62275003269315,
+      "otter": 324.92912490852177
+    }
+  }
+}

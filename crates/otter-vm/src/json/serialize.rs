@@ -1,0 +1,960 @@
+//! Observable JSON serialization in a live interpreter.
+//!
+//! # Contents
+//! - [`Interpreter::json_stringify_spec`] writes the result at its JavaScript code-unit width.
+//! - `serialize_json_property` — §25.5.2.2 SerializeJSONProperty.
+//! - `serialize_json_object` / `serialize_json_array` — §25.5.2.4/.5.
+//!
+//! # Invariants
+//! - Stringify wrappers use the canonical handle
+//!   scope; their incoming leaves are parked before collecting preparation.
+//! - **Cycle / depth guard.** The active path holds a scoped handle
+//!   for every container currently being serialised.
+//!   Revisiting one raises a `TypeError`; exceeding
+//!   [`MAX_NESTING_DEPTH`] does too, which also bounds host-stack
+//!   recursion.
+//! - **Diagnostic parity.** Cyclic and BigInt failures reuse the
+//!   exact messages the heap-only path emits so existing runtime
+//!   assertions keep matching.
+//!
+//! # See also
+//! - <https://tc39.es/ecma262/#sec-json.stringify>
+
+#![forbid(unsafe_code)]
+
+use crate::ValueWindow;
+use crate::handles::{HandleScope, Local};
+use crate::native_abi::CommittedValueError;
+use smallvec::{SmallVec, smallvec};
+
+use super::MAX_NESTING_DEPTH;
+use super::output::{JsonOutput, TextSink, quote_key};
+use super::serialize_keys::MemberList;
+use crate::number::NumberValue;
+use crate::object;
+use crate::string::JsString;
+use crate::{ActivationStack, ExecutionContext, Interpreter, Value, VmError};
+
+const CYCLIC_MESSAGE: &str = "JSON.stringify cannot serialize cyclic structures.";
+const BIGINT_MESSAGE: &str = "JSON.stringify cannot serialize BigInt values.";
+
+/// §25.5.2.2 step 4 wrapper classification.
+enum WrapperKind {
+    None,
+    Number,
+    String,
+    Boolean(bool),
+    BigInt(crate::bigint::BigIntValue),
+}
+
+/// Mutable serialisation state threaded through the recursion.
+struct JsonState<'s> {
+    scope: &'s HandleScope,
+    /// One reusable property slot per level. Only the prefix below depth
+    /// belongs to active containers and participates in cycle checks.
+    path: SmallVec<[Local<'s>; 8]>,
+    depth: usize,
+    /// `gap` — the indent unit (§25.5.2.1 steps 6–9).
+    gap: Vec<u16>,
+    /// Current cumulative indentation.
+    indent: Vec<u16>,
+    /// `PropertyList` from an array replacer (§25.5.2.1 step 5).
+    property_list: Option<Vec<String>>,
+    replacer_root: Option<Local<'s>>,
+}
+
+impl<'s> JsonState<'s> {
+    fn cursor(&mut self, vm: &mut Interpreter, value: Value) -> Local<'s> {
+        if let Some(&slot) = self.path.get(self.depth) {
+            vm.set_scoped(slot, value);
+            return slot;
+        }
+        let slot = vm.scoped_value(self.scope, value);
+        self.path.push(slot);
+        slot
+    }
+
+    fn contains(&self, vm: &Interpreter, value: Value) -> bool {
+        self.path[..self.depth]
+            .iter()
+            .any(|&slot| vm.escape_scoped(slot) == value)
+    }
+}
+
+/// Resolved enumerable member list for one object container.
+enum KeySource {
+    /// Ordinary fast path: a hidden-class-cached `(name, flat slot)` list
+    /// shared (via `Rc`) across every object of the same shape, plus the
+    /// shape id used to re-validate the holder before each direct slot read.
+    Fast(MemberList, object::ShapeId),
+    /// Observable/replacer path: owned key names read through `[[Get]]`.
+    Slow(Vec<String>),
+}
+
+impl KeySource {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Fast(list, _) => list.len(),
+            Self::Slow(keys) => keys.len(),
+        }
+    }
+
+    #[inline]
+    fn fast_shape(&self) -> Option<object::ShapeId> {
+        match self {
+            Self::Fast(_, sid) => Some(*sid),
+            Self::Slow(_) => None,
+        }
+    }
+
+    /// `(key name, direct slot offset)` for member `i`. The slot offset is
+    /// present only on the fast path (the slow path always re-reads via
+    /// `[[Get]]`).
+    #[inline]
+    fn entry(&self, i: usize) -> (&str, Option<u16>) {
+        match self {
+            Self::Fast(list, _) => (&list[i].name, Some(list[i].slot)),
+            Self::Slow(keys) => (keys[i].as_str(), None),
+        }
+    }
+}
+
+impl Interpreter {
+    /// §25.5.2.1 `JSON.stringify(value, replacer, space)`.
+    ///
+    /// Returns `Value::undefined()` when the root serialises to
+    /// nothing (e.g. a function or `undefined`).
+    pub(crate) fn json_stringify_spec(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        args: ValueWindow<'_>,
+    ) -> Result<Value, CommittedValueError> {
+        let value = args.argument(0);
+        let replacer = args.argument(1);
+        let space = args.argument(2);
+
+        let (wrote, buffer) =
+            self.with_handle_scope(|vm, scope| -> Result<_, CommittedValueError> {
+                let mut state = JsonState {
+                    scope,
+                    path: SmallVec::new(),
+                    depth: 0,
+                    gap: Vec::new(),
+                    indent: Vec::new(),
+                    property_list: None,
+                    replacer_root: None,
+                };
+                let value_root = state.cursor(vm, value);
+                let space_root = vm.scoped_value(scope, space);
+                // §25.5.2.1 steps 4–5 — classify the replacer argument.
+                if replacer.is_object_type() {
+                    if replacer.is_callable() {
+                        state.replacer_root = Some(vm.scoped_value(scope, replacer));
+                    } else if vm
+                        .is_array(&replacer)
+                        .map_err(CommittedValueError::JavaScript)?
+                    {
+                        state.property_list =
+                            Some(vm.json_build_property_list(stack, context, &replacer)?);
+                    }
+                }
+
+                // §25.5.2.1 steps 6–9 — derive `gap` from `space`.
+                state.gap = vm.json_gap(stack, context, &vm.escape_scoped(space_root))?;
+
+                // Only the replacer function can observe the top-level holder as
+                // its receiver. Its own data property already contains the input.
+                let holder_root = if state.replacer_root.is_some() {
+                    let wrapper = vm
+                        .json_make_wrapper(vm.escape_scoped(value_root))
+                        .map_err(CommittedValueError::JavaScript)?;
+                    Some(vm.scoped_value(scope, Value::object(wrapper)))
+                } else {
+                    None
+                };
+                let mut buffer = JsonOutput::with_capacity(vm.json_stringify_capacity_hint);
+                let wrote = vm.serialize_json_property_rooted_into(
+                    stack,
+                    context,
+                    &mut state,
+                    "",
+                    holder_root,
+                    value_root,
+                    &mut buffer,
+                )?;
+                Ok((wrote, buffer))
+            })?;
+
+        if wrote {
+            // Pre-size the next stringify from this one's output length so a
+            // repeated call on similarly-shaped data never re-grows from empty.
+            self.json_stringify_capacity_hint = buffer.len();
+            let s = buffer
+                .finish(self.gc_heap_mut())
+                .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
+            Ok(Value::string(s))
+        } else {
+            Ok(Value::undefined())
+        }
+    }
+
+    /// §25.5.2.2 SerializeJSONProperty(key, holder).
+    /// SerializeJSONProperty, appending the rendered text directly into
+    /// `out` and returning whether anything was written (`false` =
+    /// undefined / function / symbol, i.e. the property is omitted). The
+    /// single shared `out` buffer replaces the previous per-node `String`
+    /// allocation + parent-level `join`, which dominated `JSON.stringify`.
+    fn serialize_json_property_into(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        state: &mut JsonState<'_>,
+        key: &str,
+        holder_root: Local<'_>,
+        out: &mut JsonOutput,
+    ) -> Result<bool, CommittedValueError> {
+        let holder = self.escape_scoped(holder_root);
+        let value = self.get_property(stack, context, holder, key)?;
+        self.serialize_json_known_value_into(stack, context, state, key, holder_root, value, out)
+    }
+
+    /// Serialize a property after a direct slot read or an observable getter.
+    /// The scoped holder is the receiver for a callable replacer.
+    fn serialize_json_known_value_into(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        state: &mut JsonState<'_>,
+        key: &str,
+        holder_root: Local<'_>,
+        value: Value,
+        out: &mut JsonOutput,
+    ) -> Result<bool, CommittedValueError> {
+        if state.replacer_root.is_none()
+            && let Some(rendered) = render_json_primitive(value, self.gc_heap(), out)
+        {
+            return Ok(rendered);
+        }
+        let value_root = state.cursor(self, value);
+        let rendered = self.serialize_json_property_rooted_into(
+            stack,
+            context,
+            state,
+            key,
+            Some(holder_root),
+            value_root,
+            out,
+        );
+        self.set_scoped(value_root, Value::undefined());
+        rendered
+    }
+
+    /// Body of SerializeJSONProperty once `holder` (`holder_root`) and
+    /// the step-1 value (`value_root`) are scoped. Read both handles again
+    /// after each callback that can move them.
+    fn serialize_json_property_rooted_into(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        state: &mut JsonState<'_>,
+        key: &str,
+        holder_root: Option<Local<'_>>,
+        value_root: Local<'_>,
+        out: &mut JsonOutput,
+    ) -> Result<bool, CommittedValueError> {
+        // step 2 — invoke `toJSON` when present and callable.
+        let value = self.escape_scoped(value_root);
+        if state.replacer_root.is_none()
+            && state.property_list.is_none()
+            && state.gap.is_empty()
+            && let Some(obj) = value.as_object()
+            && self.serialize_plain_record(obj, state, out)
+        {
+            return Ok(true);
+        }
+        if value.is_object_type() || value.is_big_int() {
+            let to_json = self.get_property(stack, context, value, "toJSON")?;
+            if to_json.is_callable() {
+                let next = self.with_handle_scope(|vm, scope| {
+                    let to_json_root = vm.scoped_value(scope, to_json);
+                    let key_arg = vm
+                        .json_key_value(key)
+                        .map_err(CommittedValueError::JavaScript)?;
+                    let args: SmallVec<[Value; 8]> = smallvec![key_arg];
+                    let receiver = vm.escape_scoped(value_root);
+                    let to_json = vm.escape_scoped(to_json_root);
+                    vm.run_callable_sync_rooted(stack, Some(context), &to_json, receiver, args)
+                        .map_err(CommittedValueError::completed_call)
+                })?;
+                self.set_scoped(value_root, next);
+            }
+        }
+
+        // step 3 — apply the replacer function.
+        if let Some(replacer_root) = state.replacer_root {
+            let key_arg = self
+                .json_key_value(key)
+                .map_err(CommittedValueError::JavaScript)?;
+            let args: SmallVec<[Value; 8]> = smallvec![key_arg, self.escape_scoped(value_root)];
+            let holder = self.escape_scoped(holder_root.expect("root holder for the replacer"));
+            let replacer = self.escape_scoped(replacer_root);
+            let next = self
+                .run_callable_sync_rooted(stack, Some(context), &replacer, holder, args)
+                .map_err(CommittedValueError::completed_call)?;
+            self.set_scoped(value_root, next);
+        }
+
+        let mut value = self.escape_scoped(value_root);
+
+        // step 4 — unwrap Number / String / Boolean / BigInt wrappers.
+        // [[NumberData]] / [[StringData]] coerce through ToNumber /
+        // ToString so a user `valueOf` / `toString` / `@@toPrimitive`
+        // fires; [[BooleanData]] / [[BigIntData]] take the raw slot.
+        if let Some(obj) = value.as_object() {
+            let kind = {
+                let heap = self.gc_heap();
+                if object::number_data(obj, heap).is_some() {
+                    WrapperKind::Number
+                } else if object::string_data(obj, heap).is_some() {
+                    WrapperKind::String
+                } else if let Some(b) = object::boolean_data(obj, heap) {
+                    WrapperKind::Boolean(b)
+                } else {
+                    object::bigint_data(obj, heap).map_or(WrapperKind::None, WrapperKind::BigInt)
+                }
+            };
+            match kind {
+                WrapperKind::Number => {
+                    value = Value::number(self.coerce_to_number(stack, context, &value)?)
+                }
+                WrapperKind::String => {
+                    value = Value::string(self.json_wrapper_string(stack, context, &value)?);
+                }
+                WrapperKind::Boolean(b) => value = Value::boolean(b),
+                WrapperKind::BigInt(bi) => value = Value::big_int(bi),
+                WrapperKind::None => {}
+            }
+        }
+
+        // §25.5.3 — an object carrying [[IsRawJSON]] serialises to its
+        // own `"rawJSON"` text verbatim (no quoting, no recursion).
+        if let Some(obj) = value.as_object()
+            && object::is_raw_json(obj, self.gc_heap())
+        {
+            let raw = self.get_property(stack, context, value, "rawJSON")?;
+            if let Some(s) = raw.as_string(self.gc_heap()) {
+                out.push_string(s, self.gc_heap());
+                return Ok(true);
+            }
+        }
+
+        // steps 5–12 — render by type.
+        if let Some(rendered) = render_json_primitive(value, self.gc_heap(), out) {
+            return Ok(rendered);
+        }
+        if value.is_big_int() {
+            return Err(CommittedValueError::JavaScript(
+                self.err_type((BIGINT_MESSAGE.to_string()).into()),
+            ));
+        }
+        // step 11 — Object that is not callable.
+        if value.is_object_type() && !value.is_callable() {
+            if self
+                .is_array(&value)
+                .map_err(CommittedValueError::JavaScript)?
+            {
+                self.serialize_json_array_into(stack, context, state, value, out)?;
+            } else {
+                self.serialize_json_object_into(stack, context, state, value, out)?;
+            }
+            return Ok(true);
+        }
+        // undefined / function / symbol → omitted.
+        Ok(false)
+    }
+
+    /// Write an ordinary, hook-free record of scalar values under one layout
+    /// guard. No JS or GC can intervene while its data slots are borrowed.
+    /// An object-valued member leaves the full property algorithm at entry.
+    fn serialize_plain_record(
+        &mut self,
+        obj: object::JsObject,
+        state: &JsonState<'_>,
+        out: &mut JsonOutput,
+    ) -> bool {
+        let Some(members) = self.plain_json_members(obj) else {
+            return false;
+        };
+        let heap = &self.gc_heap;
+        if state.depth >= MAX_NESTING_DEPTH || state.contains(self, Value::object(obj)) {
+            return false;
+        }
+        object::plain_record::with_slots(obj, heap, |read| render_record(&members, read, heap, out))
+    }
+
+    /// Resolve member order and the absence of toJSON on the receiver and its
+    /// live Object prototype. No JavaScript runs while these proofs are reused.
+    fn plain_json_members(&mut self, obj: object::JsObject) -> Option<MemberList> {
+        let heap = &self.gc_heap;
+        let intrinsic = self.realm_intrinsics().object_prototype();
+        let (layout, parent) = object::plain_record::layout(obj, heap, intrinsic)?;
+        let members = self.json_member_cache.get(layout)?;
+        let parent_id = parent.map_or(object::ShapeId::UNASSIGNED, |p| object::shape_id(p, heap));
+        if !self.json_member_cache.hook_free(layout, parent_id) {
+            if object::get_own_descriptor(obj, heap, "toJSON").is_some()
+                || parent.is_some_and(|proto| {
+                    object::prototype_value(proto, heap).is_some()
+                        || object::get_own_descriptor(proto, heap, "toJSON").is_some()
+                })
+            {
+                return None;
+            }
+            self.json_member_cache.note_hook_free(layout, parent_id);
+        }
+        Some(members)
+    }
+
+    /// Emit the initial run of ordinary scalar records under a single dense
+    /// array borrow. The general loop continues at the first observable element.
+    fn serialize_record_prefix(
+        &mut self,
+        state: &JsonState<'_>,
+        array: crate::JsArray,
+        out: &mut JsonOutput,
+    ) -> usize {
+        if state.replacer_root.is_some()
+            || state.property_list.is_some()
+            || !state.gap.is_empty()
+            || state.depth >= MAX_NESTING_DEPTH
+        {
+            return 0;
+        }
+        let Some(first) = crate::array::own_data_element_without_accessors(array, &self.gc_heap, 0)
+            .and_then(|value| value.as_object())
+        else {
+            return 0;
+        };
+        let Some(members) = self.plain_json_members(first) else {
+            return 0;
+        };
+        let heap = &self.gc_heap;
+        let shape = object::keyed_shape(first, heap);
+        crate::array::with_plain_dense_values(array, heap, |values| {
+            let mut count = 0;
+            for value in values {
+                let Some(obj) = value.as_object() else {
+                    break;
+                };
+                if state.contains(self, value) {
+                    break;
+                }
+                let mark = out.len();
+                if count > 0 {
+                    out.push_ascii(b',');
+                }
+                if object::plain_record::with_inline_layout(obj, heap, shape, |slots| {
+                    render_record(
+                        &members,
+                        |slot| {
+                            slots
+                                .get(usize::from(slot))
+                                .copied()
+                                .map(Value::from_abi_bits)
+                        },
+                        heap,
+                        out,
+                    )
+                }) != Some(true)
+                {
+                    out.truncate(mark);
+                    break;
+                }
+                count += 1;
+            }
+            count
+        })
+        .unwrap_or(0)
+    }
+
+    /// §25.5.2.4 SerializeJSONObject(value), appending into `out`.
+    fn serialize_json_object_into(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        state: &mut JsonState<'_>,
+        value: Value,
+        out: &mut JsonOutput,
+    ) -> Result<(), CommittedValueError> {
+        let value_root = self
+            .json_enter(state, value)
+            .map_err(CommittedValueError::JavaScript)?;
+        // Enumeration and property reads can move the container.
+        let stepback = state.indent.clone();
+        let result = (|| {
+            // Each entry is `(key, Some(slot))` for the fast path (read the value
+            // straight from its flat data slot, re-validating the shape per key) or
+            // `(key, None)` for the observable `[[Get]]` path. The fast path applies
+            // only to an ordinary object with a replacer-free key list and no
+            // enumerable accessors; everything else (replacer property list, proxy /
+            // typed array / module namespace / String wrapper, any enumerable
+            // getter) keeps the spec `[[Get]]` per key.
+            // Resolve this container's enumerable member list. The fast object
+            // path caches the (name, slot) list by hidden class so a homogeneous
+            // array clones each key name once per stringify rather than per
+            // element; the slow path keeps the observable `[[Get]]` key order.
+            let keys: KeySource = match &state.property_list {
+                Some(list) => KeySource::Slow(list.clone()),
+                None => {
+                    let v = self.escape_scoped(value_root);
+                    let heap = self.gc_heap();
+                    let fast = v.as_object().filter(|obj| {
+                        v.as_proxy().is_none()
+                            && v.as_typed_array(heap).is_none()
+                            && object::module_namespace_env(*obj, heap).is_none()
+                            && object::string_data(*obj, heap).is_none()
+                    });
+                    let layout = fast.and_then(|obj| {
+                        let sid = object::shape_id(obj, self.gc_heap());
+                        let list = if let Some(list) = self.json_member_cache.get(sid) {
+                            list
+                        } else {
+                            let offsets = object::with_properties(obj, self.gc_heap(), |p| {
+                                p.enumerable_string_data_offsets()
+                            })?;
+                            self.json_member_cache.remember(sid, offsets)
+                        };
+                        Some(KeySource::Fast(list, sid))
+                    });
+                    match layout {
+                        Some(keys) => keys,
+                        None => {
+                            let keys = self.enumerable_own_string_keys(stack, context, v)?;
+                            KeySource::Slow(keys)
+                        }
+                    }
+                }
+            };
+            let fast_shape = keys.fast_shape();
+            let key_count = keys.len();
+
+            state.indent.extend_from_slice(&state.gap);
+
+            out.push_ascii(b'{');
+            let mut any = false;
+            for entry_idx in 0..key_count {
+                let (key, fast_slot) = keys.entry(entry_idx);
+                let holder = self.escape_scoped(value_root);
+                // Tentatively write this member's separator + key prefix, then
+                // its value; if the property is omitted, rewind `out` to undo
+                // the prefix so no stray comma/key survives.
+                let mark = out.len();
+                if any {
+                    out.push_ascii(b',');
+                }
+                if !state.gap.is_empty() {
+                    out.push_ascii(b'\n');
+                    out.push_units(&state.indent);
+                }
+                if let KeySource::Fast(list, _) = &keys {
+                    out.append(&list[entry_idx].prefix);
+                } else {
+                    quote_key(key, out);
+                    out.push_ascii(b':');
+                }
+                if !state.gap.is_empty() {
+                    out.push_ascii(b' ');
+                }
+                // Fast path: read the value directly from its data slot, but only
+                // while the holder's live shape still matches the one enumerated
+                // above (a nested `toJSON` could have mutated the holder). On any
+                // mismatch fall back to the observable `[[Get]]`, so behaviour is
+                // identical to the spec path.
+                let fast_value = match fast_slot {
+                    Some(slot) => holder
+                        .as_object()
+                        .filter(|o| Some(object::shape_id(*o, self.gc_heap())) == fast_shape)
+                        .map(|o| object::data_value_at(o, self.gc_heap(), slot)),
+                    None => None,
+                };
+                let rendered = match fast_value {
+                    Some(value) => self.serialize_json_known_value_into(
+                        stack, context, state, key, value_root, value, out,
+                    )?,
+                    None => self.serialize_json_property_into(
+                        stack, context, state, key, value_root, out,
+                    )?,
+                };
+                if rendered {
+                    any = true;
+                } else {
+                    out.truncate(mark);
+                }
+            }
+            if any && !state.gap.is_empty() {
+                out.push_ascii(b'\n');
+                out.push_units(&stepback);
+            }
+            out.push_ascii(b'}');
+            Ok(())
+        })();
+
+        state.indent = stepback;
+        state.depth -= 1;
+        result
+    }
+
+    /// §25.5.2.5 SerializeJSONArray(value), appending into `out`.
+    fn serialize_json_array_into(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        state: &mut JsonState<'_>,
+        value: Value,
+        out: &mut JsonOutput,
+    ) -> Result<(), CommittedValueError> {
+        let value_root = self
+            .json_enter(state, value)
+            .map_err(CommittedValueError::JavaScript)?;
+        // Park the container so per-index recursion (which allocates
+        // index-key strings and may scavenge) can't strand a stale copy.
+        let stepback = state.indent.clone();
+        let result = (|| {
+            let len = {
+                let v = self.escape_scoped(value_root);
+                self.json_length(stack, context, &v)?
+            };
+            state.indent.extend_from_slice(&state.gap);
+
+            out.push_ascii(b'[');
+            let prefix = self
+                .escape_scoped(value_root)
+                .as_array()
+                .map_or(0, |array| self.serialize_record_prefix(state, array, out));
+            for index in prefix..len {
+                if index > 0 {
+                    out.push_ascii(b',');
+                }
+                if !state.gap.is_empty() {
+                    out.push_ascii(b'\n');
+                    out.push_units(&state.indent);
+                }
+                let mut index_buf = itoa::Buffer::new();
+                let key = index_buf.format(index);
+                let holder = self.escape_scoped(value_root);
+                // Fast path: read the element straight from the dense vector,
+                // skipping the per-index `Get(holder, ToString(index))` string-keyed
+                // property lookup. `own_data_element_without_accessors` returns the
+                // own element only when the array has no indexed accessors and the
+                // slot is a present (non-hole) value — so the read is identical to
+                // `[[Get]]` and the prototype chain is never consulted. A hole,
+                // accessor, sparse miss, or active array-form replacer falls back to
+                // the observable path (which handles hole -> inherited / `null`).
+                let fast_value = if state.property_list.is_none() {
+                    holder.as_array().and_then(|arr| {
+                        crate::array::own_data_element_without_accessors(arr, self.gc_heap(), index)
+                    })
+                } else {
+                    None
+                };
+                let rendered = match fast_value {
+                    Some(value) => self.serialize_json_known_value_into(
+                        stack, context, state, key, value_root, value, out,
+                    )?,
+                    // §25.5.2.5 — an omitted element serialises as `null`.
+                    None => self.serialize_json_property_into(
+                        stack, context, state, key, value_root, out,
+                    )?,
+                };
+                if !rendered {
+                    out.push_str("null");
+                }
+            }
+            if len > 0 && !state.gap.is_empty() {
+                out.push_ascii(b'\n');
+                out.push_units(&stepback);
+            }
+            out.push_ascii(b']');
+            Ok(())
+        })();
+
+        state.indent = stepback;
+        state.depth -= 1;
+        result
+    }
+
+    /// Keep the current container in the same traced slot used to read its
+    /// children. A getter or nested replacer may move any ancestor.
+    fn json_enter<'s>(
+        &mut self,
+        state: &mut JsonState<'s>,
+        value: Value,
+    ) -> Result<Local<'s>, VmError> {
+        if state.depth >= MAX_NESTING_DEPTH {
+            return Err(self
+                .err_type((format!("JSON nesting exceeded {MAX_NESTING_DEPTH} levels.")).into()));
+        }
+        if state.contains(self, value) {
+            return Err(self.err_type((CYCLIC_MESSAGE.to_string()).into()));
+        }
+        let root = state.path[state.depth];
+        state.depth += 1;
+        Ok(root)
+    }
+
+    /// §7.3.18 LengthOfArrayLike(value) for the array branch.
+    pub(super) fn json_length(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        value: &Value,
+    ) -> Result<usize, CommittedValueError> {
+        if let Some(arr) = value.as_array() {
+            return Ok(crate::array::len(arr, self.gc_heap()));
+        }
+        let len_val = self.get_property(stack, context, *value, "length")?;
+        crate::coerce::to_length_or_throw(self, stack, context, &len_val)
+    }
+
+    /// Build the deduplicated `PropertyList` from an array replacer
+    /// (§25.5.2.1 step 5.b.iii). Each item contributes a key when it
+    /// is a String / Number (or their wrapper objects).
+    fn json_build_property_list(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        replacer: &Value,
+    ) -> Result<Vec<String>, CommittedValueError> {
+        self.with_handle_scope(|vm, scope| {
+            let replacer_root = vm.scoped_value(scope, *replacer);
+            let len = vm.json_length(stack, context, &vm.escape_scoped(replacer_root))?;
+            let mut list: Vec<String> = Vec::new();
+            for index in 0..len {
+                let key = index.to_string();
+                let item =
+                    vm.get_property(stack, context, vm.escape_scoped(replacer_root), &key)?;
+                if let Some(entry) = vm.json_property_list_entry(stack, context, &item)?
+                    && !list.contains(&entry)
+                {
+                    list.push(entry);
+                }
+            }
+            Ok(list)
+        })
+    }
+
+    /// Coerce one array-replacer item to its key string per §25.5.2.1
+    /// step 5.b.iii, or `None` when the item is neither a String /
+    /// Number nor a wrapper of one. String values pass through
+    /// verbatim; Number values and String / Number wrappers run
+    /// `ToString` (so a wrapper `toString` is observable).
+    fn json_property_list_entry(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        item: &Value,
+    ) -> Result<Option<String>, CommittedValueError> {
+        if let Some(s) = item.as_string(self.gc_heap()) {
+            return Ok(Some(s.to_key_spelling(self.gc_heap())));
+        }
+        if let Some(n) = item.as_number() {
+            return Ok(Some(render_number_key(n)));
+        }
+        if let Some(obj) = item.as_object() {
+            let is_wrapper = {
+                let heap = self.gc_heap();
+                object::number_data(obj, heap).is_some() || object::string_data(obj, heap).is_some()
+            };
+            if is_wrapper {
+                let text = self.json_wrapper_string(stack, context, item)?;
+                return Ok(Some(text.to_key_spelling(self.gc_heap())));
+            }
+        }
+        Ok(None)
+    }
+
+    /// ToString for a wrapper whose primitive conversion can supply arbitrary WTF-16.
+    fn json_wrapper_string(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        value: &Value,
+    ) -> Result<JsString, CommittedValueError> {
+        let primitive = self.evaluate_to_primitive(
+            stack,
+            context,
+            value,
+            crate::abstract_ops::ToPrimitiveHint::String,
+        )?;
+        if let Some(string) = primitive.as_string(self.gc_heap()) {
+            return Ok(string);
+        }
+        let text = self.coerce_to_string(stack, context, &primitive)?;
+        JsString::from_str(&text, self.gc_heap_mut())
+            .map_err(|error| CommittedValueError::JavaScript(error.into()))
+    }
+
+    /// §25.5.2.1 steps 5–9 — translate `space` into the `gap` string.
+    /// A Number / String wrapper coerces through ToNumber / ToString
+    /// so a user `valueOf` / `toString` is observable.
+    fn json_gap(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        space: &Value,
+    ) -> Result<Vec<u16>, CommittedValueError> {
+        let space = if let Some(obj) = space.as_object() {
+            let heap = self.gc_heap();
+            if object::number_data(obj, heap).is_some() {
+                Value::number(self.coerce_to_number(stack, context, space)?)
+            } else if object::string_data(obj, heap).is_some() {
+                let text = self.json_wrapper_string(stack, context, space)?;
+                return Ok(text.code_units(self.gc_heap()).take(10).collect());
+            } else {
+                *space
+            }
+        } else {
+            *space
+        };
+
+        if let Some(n) = space.as_number() {
+            let f = n.as_f64();
+            let count = if f.is_nan() || f <= 0.0 {
+                0
+            } else {
+                (f.trunc() as usize).min(10)
+            };
+            return Ok(vec![u16::from(b' '); count]);
+        }
+        if let Some(s) = space.as_string(self.gc_heap()) {
+            return Ok(s.code_units(self.gc_heap()).take(10).collect());
+        }
+        Ok(Vec::new())
+    }
+
+    /// Allocate the `{ "": value }` wrapper holder (§25.5.2.1 steps
+    /// 9–10): a plain extensible object whose `[[Prototype]]` is the
+    /// realm `%Object.prototype%`, carrying `""` as an own data
+    /// property installed via CreateDataProperty (no `[[Set]]`).
+    pub(super) fn json_make_wrapper(&mut self, value: Value) -> Result<object::JsObject, VmError> {
+        self.with_handle_scope(|this, scope| {
+            // Park the incoming leaf before prototype/root/object preparation.
+            // The canonical define owner roots all pending descriptor storage;
+            // both handles are refreshed by the existing runtime root visitor.
+            let leaf = this.scoped_value(scope, value);
+            let receiver = this.scoped_object(scope)?;
+            this.scoped_define_data(
+                scope,
+                receiver,
+                "",
+                leaf,
+                object::PropertyFlags::new(true, true, true),
+            )?;
+            this.escape_scoped(receiver)
+                .as_object()
+                .ok_or(VmError::TypeMismatch)
+        })
+    }
+
+    /// Build the `key` argument passed to `toJSON` / the replacer.
+    fn json_key_value(&mut self, key: &str) -> Result<Value, VmError> {
+        let s = JsString::from_key_spelling(key, self.gc_heap_mut())?;
+        Ok(Value::string(s))
+    }
+}
+
+/// Render only scalar members. The first object-valued member restores the
+/// original output position before the full algorithm can observe it.
+fn render_record(
+    members: &MemberList,
+    read: impl Fn(u16) -> Option<Value>,
+    heap: &otter_gc::GcHeap,
+    out: &mut JsonOutput,
+) -> bool {
+    let mark = out.len();
+    out.push_ascii(b'{');
+    let complete = (|| {
+        let mut emitted = false;
+        for member in members.iter() {
+            let Some(value) = read(member.slot) else {
+                return false;
+            };
+            let start = out.len();
+            if emitted {
+                out.push_ascii(b',');
+            }
+            out.append(&member.prefix);
+            match render_json_primitive(value, heap, out) {
+                Some(true) => emitted = true,
+                Some(false) => out.truncate(start),
+                None => return false,
+            }
+        }
+        true
+    })();
+    if complete {
+        out.push_ascii(b'}');
+    } else {
+        out.truncate(mark);
+    }
+    complete
+}
+
+/// Values whose JSON representation is independent of user code and holder.
+fn render_json_primitive(
+    value: Value,
+    heap: &otter_gc::GcHeap,
+    out: &mut JsonOutput,
+) -> Option<bool> {
+    if value.is_null() {
+        out.push_str("null");
+        return Some(true);
+    }
+    if let Some(b) = value.as_boolean() {
+        out.push_str(if b { "true" } else { "false" });
+        return Some(true);
+    }
+    if let Some(s) = value.as_string(heap) {
+        out.quoted(s, heap);
+        return Some(true);
+    }
+    if let Some(n) = value.as_number() {
+        render_number_into(n, out);
+        return Some(true);
+    }
+    if value.is_undefined() || value.is_symbol() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// ToString(Number) with the §25.5.2.2 non-finite → `null` rule,
+/// written straight into `out` so a number member never allocates an
+/// intermediate `String` (number rendering is a per-element hot path).
+fn render_number_into(n: NumberValue, out: &mut JsonOutput) {
+    if let NumberValue::Smi(integer) = n {
+        out.latin1(itoa::Buffer::new().format(integer).as_bytes());
+        return;
+    }
+    let f = n.as_f64();
+    if !f.is_finite() {
+        out.push_str("null");
+        return;
+    }
+    if f == 0.0 {
+        out.push_ascii(b'0');
+        return;
+    }
+    let mut buf = [0u8; crate::number::ecma::ECMA_BUF_LEN];
+    let len = crate::number::ecma::f64_to_ecma_string_buf(f, &mut buf);
+    // `f64_to_ecma_string_buf` emits ASCII by construction.
+    out.latin1(&buf[..len]);
+}
+
+/// ToString(Number) for a PropertyList key (no `null` substitution —
+/// `Infinity`/`NaN` simply ToString as themselves there).
+fn render_number_key(n: NumberValue) -> String {
+    n.to_display_string()
+}

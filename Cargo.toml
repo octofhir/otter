@@ -1,0 +1,220 @@
+[workspace]
+resolver = "3"
+members = [
+    "examples/extension-template",
+    "crates/otter-bytecode",
+    "crates/otter-syntax",
+    "crates/otter-compiler",
+    "crates/otter-gc",
+    "crates/otter-regex",
+    "crates/otter-resource",
+    "crates/otter-http-client",
+    "crates/otter-xml",
+    "crates/otter-macros",
+    "crates/otter-vm",
+    "crates/otter-vm-codegen",
+    "crates/otter-jit",
+    "crates/otter-benchmark",
+    "crates/otter-difftest",
+    "crates/otter-runtime",
+    "crates/otter-pm-manifest",
+    "crates/otter-pm-lockfile",
+    "crates/otter-pm-phantom",
+    "crates/otter-pm",
+    "crates/otter-test262",
+    "crates/otter-cli",
+    "crates/otter-modules",
+    "crates/otter-node",
+    "crates/otter-node-compat",
+    "crates/otter-web",
+]
+exclude = [
+    "crates-legacy/*",
+]
+
+[workspace.package]
+edition = "2024"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+rustc-hash      = "2.1"
+oxc_allocator   = "0.158"
+oxc_span        = "0.158"
+oxc_syntax      = "0.158"
+oxc_ast         = "0.158"
+oxc_parser      = "0.158"
+oxc_ast_visit   = "0.158"
+oxc_diagnostics = "0.158"
+oxc_str         = "0.158"
+oxc_resolver    = "11.23"
+
+# Errors and serialization.
+anyhow      = "1"
+chrono      = { version = "0.4", default-features = false, features = ["now", "serde", "std"] }
+libc        = "0.2"
+nix         = { version = "0.31.3", features = ["dir", "fs", "process", "resource", "signal", "socket", "time", "uio", "user"] }
+# The credential family this engine reports on is withheld by `nix` on Apple
+# targets; `rustix` answers for it there with the same syscalls behind a safe
+# surface.
+rustix      = { version = "1.1", features = ["process"] }
+thiserror   = "2"
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+serde_yaml  = "0.9"
+json5       = "0.4"
+jsonc-parser = { version = "0.26", features = ["serde"] }
+toml        = "0.9"
+semver      = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+base64      = "0.22"
+getrandom   = "0.3"
+sha1        = "0.10"
+sha2        = "0.10"
+http        = "1"
+crc32fast   = "1.5.0"
+flate2      = "1.1.9"
+# The pure-Rust zlib, at its C-shaped API: `node:zlib` is a stream whose
+# window bits, memory level, strategy and live parameter changes all have
+# to be driven exactly the way zlib drives them.
+# Brotli and Zstd are the other two codecs `node:zlib` streams; both are
+# driven the same way as deflate — feed input, take output, flush.
+brotli      = { version = "8.0.4", default-features = false, features = ["std"] }
+zstd-safe   = { version = "7.2.4", features = ["std"] }
+libz-rs-sys = { version = "0.6.7", default-features = false, features = ["std", "rust-allocator"] }
+tar         = "0.4.45"
+reflink-copy = "0.1.30"
+
+# CLI / diagnostics / tracing.
+clap                = { version = "4", features = ["derive"] }
+tokio               = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "io-util", "process", "net"] }
+
+# Collections / utilities.
+smallvec    = "1"
+mimalloc    = { version = "0.1.52", default-features = false }
+blake3      = "1"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+dirs        = "6"
+dotenvy     = "0.15"
+# FSEvents is opened at run time by `otter_node::fs_events`; the linked
+# backend would load CoreServices on every launch. On macOS the crate builds
+# only with one backend, so it carries the kqueue one, which links nothing.
+notify      = { version = "8", default-features = false, features = ["macos_kqueue"] }
+indexmap    = "2"
+hashbrown   = { version = "0.17", default-features = false }
+globset     = "0.4"
+sysinfo     = "0.39"
+yaxpeax-arch = { version = "0.3.2", default-features = false, features = ["std"] }
+yaxpeax-arm  = { version = "0.4.0", default-features = false, features = ["fmt", "std"] }
+yaxpeax-x86  = { version = "2.2.0", default-features = false, features = ["fmt", "std"] }
+proc-macro2 = "1"
+quote       = "1"
+syn         = { version = "2", features = ["full", "parsing", "printing"] }
+
+# Arbitrary-precision integers for `Value::BigInt`.
+num-bigint  = "0.4"
+num-traits  = "0.2"
+
+temporal = { version = "1.0.0", default-features = false, features = ["compiled_data"] }
+
+icu_collator = { version = "2.1", features = ["compiled_data"] }
+icu_normalizer = { version = "2.1", features = ["compiled_data"] }
+icu_decimal  = { version = "2.1", features = ["compiled_data"] }
+icu_datetime = { version = "2.1", features = ["compiled_data"] }
+icu_time     = { version = "2.1", features = ["compiled_data"] }
+icu_plurals  = { version = "2.1", features = ["compiled_data", "unstable"] }
+icu_locale   = { version = "2.1", features = ["compiled_data"] }
+icu_list     = { version = "2.2", features = ["compiled_data"] }
+icu_experimental = { version = "0.7", features = ["compiled_data"] }
+icu_provider = "2.4"
+fixed_decimal = { version = "0.7", features = ["ryu"] }
+writeable     = "0.6"
+unicode-segmentation = "1.12"
+
+# Benchmarks.
+criterion   = { version = "0.8", features = ["html_reports"] }
+
+# Workspace-internal crates.
+otter-bytecode  = { path = "crates/otter-bytecode" }
+otter-syntax    = { path = "crates/otter-syntax" }
+otter-compiler  = { path = "crates/otter-compiler" }
+otter-gc        = { path = "crates/otter-gc" }
+otter-jit       = { path = "crates/otter-jit" }
+otter-regex     = { path = "crates/otter-regex", default-features = false, features = ["unicode"] }
+otter-resource  = { path = "crates/otter-resource" }
+otter-http-client = { path = "crates/otter-http-client" }
+otter-xml       = { path = "crates/otter-xml" }
+otter-macros    = { path = "crates/otter-macros" }
+otter-vm        = { path = "crates/otter-vm" }
+otter-runtime   = { path = "crates/otter-runtime" }
+otter-modules   = { path = "crates/otter-modules" }
+otter-node      = { path = "crates/otter-node" }
+otter-pm-manifest = { path = "crates/otter-pm-manifest" }
+otter-pm-lockfile = { path = "crates/otter-pm-lockfile" }
+otter-pm-phantom = { path = "crates/otter-pm-phantom" }
+otter-pm       = { path = "crates/otter-pm" }
+otter-web       = { path = "crates/otter-web" }
+
+[workspace.lints.rust]
+unsafe_code         = "forbid"
+missing_docs        = "deny"
+
+[workspace.lints.clippy]
+all                 = { level = "deny", priority = -1 }
+# Design-style lints that flag working code as a stylistic
+# preference rather than a real defect. Boxing every `Err`
+# would touch ~36 call sites for a pure-cosmetic gain; the
+# argument-count and type-complexity caps are similarly
+# subjective. Allow them workspace-wide so `clippy --all -D
+# warnings` stays a useful gate for genuine issues.
+result_large_err    = "allow"
+too_many_arguments  = "allow"
+type_complexity     = "allow"
+# The engine is single-threaded by design (one isolate per thread,
+# NaN-boxed non-Send `Value`). `Arc` is used purely for cheap shared
+# refcounting within that thread; the Send+Sync bound the lint wants
+# is neither achievable nor needed here.
+arc_with_non_send_sync = "allow"
+
+# Optimized release profile for the new foundation engine.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = false
+panic = "unwind"
+opt-level = 3
+debug = 1
+
+# Opt-in for size-sensitive hosts. Keep unwinding and the release tier policy.
+[profile.compact]
+inherits = "release"
+opt-level = "s"
+debug = 0
+strip = "symbols"
+
+# Profiling build: release codegen with full debug info. Request frame pointers
+# explicitly when they are needed:
+# `RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling -p otter-cli`
+# (binary at target/profiling/otter).
+[profile.profiling]
+inherits = "release"
+debug = 2
+strip = false
+split-debuginfo = "packed"
+
+# Fast release for development iteration.
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+
+# Optimized execution with collector and VM invariant checks enabled.
+[profile.checked]
+inherits = "release"
+debug-assertions = true
+
+# Dev profile keeps debug info for flamegraph / lldb work.
+[profile.dev]
+debug = true
+strip = false

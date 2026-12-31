@@ -1,0 +1,109 @@
+{
+  "total": 315,
+  "top": [
+    {
+      "samples": 129,
+      "functionName": "refreshFlightIndex",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/json-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1268813
+    },
+    {
+      "samples": 103,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/json-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1269790
+    },
+    {
+      "samples": 69,
+      "functionName": "<arrow>",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/json-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1269226
+    },
+    {
+      "samples": 4,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/json-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1269822
+    },
+    {
+      "samples": 2,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/json-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1269840
+    },
+    {
+      "samples": 1,
+      "functionName": "installWebGlobals",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 3297
+    },
+    {
+      "samples": 1,
+      "functionName": "now",
+      "scriptId": "0",
+      "url": "<bootstrap:web>",
+      "lineNumber": 0,
+      "columnNumber": 13232
+    },
+    {
+      "samples": 1,
+      "functionName": "refreshFlightIndex",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/json-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1269017
+    },
+    {
+      "samples": 1,
+      "functionName": "<arrow>",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/json-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1269313
+    },
+    {
+      "samples": 1,
+      "functionName": "refreshFlightIndex",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/json-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1268902
+    },
+    {
+      "samples": 1,
+      "functionName": "refreshFlightIndex",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-generated/json-live.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1268975
+    },
+    {
+      "samples": 1,
+      "functionName": "__otterPrimordialMethod",
+      "scriptId": "0",
+      "url": "internal/bootstrap/realm",
+      "lineNumber": 0,
+      "columnNumber": 80991
+    },
+    {
+      "samples": 1,
+      "functionName": "<anonymous>",
+      "scriptId": "0",
+      "url": "internal/console/constructor",
+      "lineNumber": 0,
+      "columnNumber": 17206
+    }
+  ]
+}

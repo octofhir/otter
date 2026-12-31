@@ -1,0 +1,13 @@
+error: lifetime may not live long enough
+ --> tests/compile_fail/branded_payload_escape_rejected.rs:8:52
+  |
+8 |         let _borrowed = root.read(&session, |body| body);
+  |                                              ----- ^^^^ returning this value requires that `'1` must outlive `'2`
+  |                                              |   |
+  |                                              |   return type of closure is &'2 OpaqueLeaf
+  |                                              has type `&'1 OpaqueLeaf`
+  |
+help: dereference the return value
+  |
+8 |         let _borrowed = root.read(&session, |body| *body);
+  |                                                    +

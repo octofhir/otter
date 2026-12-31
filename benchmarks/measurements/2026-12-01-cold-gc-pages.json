@@ -1,0 +1,1120 @@
+{
+  "baselineRevision": "3961941561f47e7e418aa156ff1eef9560659692",
+  "baselineBinarySha256": "900c82ab4f823094fe8e46a125350165b79f957be8fcbddfbf6b55c20e715f10",
+  "candidateBinarySha256": "261ac7f69f0ee3ba7629b53b77168b3e6b0d9b345ec2aaee60d749d468b8eab3",
+  "platform": "macOS 26.5 arm64",
+  "engines": {
+    "node": "v24.16.0",
+    "bun": "1.4.3"
+  },
+  "mechanisms": [
+    "Create one pair of nursery pages at startup. Capacity is separate from pages already in use.",
+    "Preflight promotion atomically reserves cage slots. A slot only receives its page header when allocation consumes it.",
+    "A collection triggered by full nursery capacity earns growth credit for survival above one eighth of its input bytes. Low survival subtracts from the credit."
+  ],
+  "workloads": {
+    "benchmarks/fixtures/fixed-work/regexp.js": "ea6a9c7680ffd560e9dcc3008cde7f6435729dab426c1397a4da0bfb07f6d0f1",
+    "benchmarks/fixtures/fixed-work/splay.js": "32f14b6a59842e1717c6e93f1e8b17e1f3967953dc0311a4f9b471500bd963e8"
+  },
+  "memoryDiagnostic": {
+    "note": "Separate wrapper around the unchanged RegExp fixture. Collect during the diagnostic only. heapTotal measures page capacity currently owned by the isolate. Peak RSS and physical footprint come from the separate process benchmark.",
+    "medians": {
+      "previous": {
+        "before": {
+          "rss": 22478848.0,
+          "heapTotal": 9437184.0,
+          "heapUsed": 985096.0
+        },
+        "after": {
+          "rss": 138485760.0,
+          "heapTotal": 59506688.0,
+          "heapUsed": 48459912.0
+        },
+        "collected": {
+          "rss": 93618176.0,
+          "heapTotal": 45613056.0,
+          "heapUsed": 3751864.0
+        }
+      },
+      "otter": {
+        "before": {
+          "rss": 21921792.0,
+          "heapTotal": 1572864.0,
+          "heapUsed": 985096.0
+        },
+        "after": {
+          "rss": 125050880.0,
+          "heapTotal": 47316992.0,
+          "heapUsed": 39696200.0
+        },
+        "collected": {
+          "rss": 93298688.0,
+          "heapTotal": 30539776.0,
+          "heapUsed": 3751864.0
+        }
+      }
+    }
+  },
+  "regressions": {
+    "targetedRustTestsPassed": 8,
+    "matchingJsRuns": 21,
+    "verifiedGcStressStrides": [
+      1,
+      4
+    ],
+    "modes": [
+      "production",
+      "Template",
+      "interpreter"
+    ],
+    "fullConcurrentTaggedSlots": [
+      "unstressed",
+      "stride 1",
+      "stride 4"
+    ],
+    "fullStrideOneRetry": {
+      "explicitGcExposed": false,
+      "result": "49.904 ok:concurrent-tagged-slots -4604054",
+      "earlierExplicitGcRunSecondsBeforeTimeout": 130
+    }
+  },
+  "interleaved": {
+    "regexp": {
+      "runs": [
+        {
+          "engine": "previous",
+          "wallMs": 1680.071166716516,
+          "userMs": 1580.0,
+          "instructions": 12765813730,
+          "rssBytes": 140247040,
+          "footprintBytes": 123029504
+        },
+        {
+          "engine": "otter",
+          "wallMs": 2844.478208106011,
+          "userMs": 1550.0,
+          "instructions": 12459686139,
+          "rssBytes": 130777088,
+          "footprintBytes": 112887680
+        },
+        {
+          "engine": "bun",
+          "wallMs": 915.7194173894823,
+          "userMs": 820.0,
+          "instructions": 5893667690,
+          "rssBytes": 65044480,
+          "footprintBytes": 44893824
+        },
+        {
+          "engine": "node",
+          "wallMs": 821.1528337560594,
+          "userMs": 770.0,
+          "instructions": 7318413663,
+          "rssBytes": 80117760,
+          "footprintBytes": 42362752
+        },
+        {
+          "engine": "node",
+          "wallMs": 941.1795837804675,
+          "userMs": 850.0,
+          "instructions": 7356877900,
+          "rssBytes": 79986688,
+          "footprintBytes": 42510016
+        },
+        {
+          "engine": "bun",
+          "wallMs": 784.0623748488724,
+          "userMs": 770.0,
+          "instructions": 5754818827,
+          "rssBytes": 60325888,
+          "footprintBytes": 39847552
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1598.6047498881817,
+          "userMs": 1520.0,
+          "instructions": 12664509325,
+          "rssBytes": 124452864,
+          "footprintBytes": 107693888
+        },
+        {
+          "engine": "previous",
+          "wallMs": 1698.4912501648068,
+          "userMs": 1500.0,
+          "instructions": 12716303127,
+          "rssBytes": 145227776,
+          "footprintBytes": 126519232
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1619.6317081339657,
+          "userMs": 1490.0,
+          "instructions": 12632882569,
+          "rssBytes": 130613248,
+          "footprintBytes": 112576384
+        },
+        {
+          "engine": "node",
+          "wallMs": 1007.6606669463217,
+          "userMs": 870.0,
+          "instructions": 7309905249,
+          "rssBytes": 80265216,
+          "footprintBytes": 42477312
+        },
+        {
+          "engine": "previous",
+          "wallMs": 1576.5717080794275,
+          "userMs": 1510.0,
+          "instructions": 12740090218,
+          "rssBytes": 150585344,
+          "footprintBytes": 132286464
+        },
+        {
+          "engine": "bun",
+          "wallMs": 710.9124166890979,
+          "userMs": 800.0,
+          "instructions": 5760568683,
+          "rssBytes": 61997056,
+          "footprintBytes": 42518080
+        },
+        {
+          "engine": "bun",
+          "wallMs": 812.5301669351757,
+          "userMs": 790.0,
+          "instructions": 5747198993,
+          "rssBytes": 61980672,
+          "footprintBytes": 40814208
+        },
+        {
+          "engine": "previous",
+          "wallMs": 1617.9225002415478,
+          "userMs": 1470.0,
+          "instructions": 12611611049,
+          "rssBytes": 142376960,
+          "footprintBytes": 121014208
+        },
+        {
+          "engine": "node",
+          "wallMs": 1102.6016250252724,
+          "userMs": 830.0,
+          "instructions": 7342090421,
+          "rssBytes": 79642624,
+          "footprintBytes": 41756032
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1416.8382501229644,
+          "userMs": 1430.0,
+          "instructions": 12354270993,
+          "rssBytes": 125173760,
+          "footprintBytes": 106153920
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 1648.996833479032,
+          "userMs": 1505.0,
+          "instructions": 12728196672.5,
+          "rssBytes": 143802368.0,
+          "footprintBytes": 124774368.0
+        },
+        "otter": {
+          "wallMs": 1609.1182290110737,
+          "userMs": 1505.0,
+          "instructions": 12546284354.0,
+          "rssBytes": 127893504.0,
+          "footprintBytes": 110135136.0
+        },
+        "node": {
+          "wallMs": 974.4201253633946,
+          "userMs": 840.0,
+          "instructions": 7330252042.0,
+          "rssBytes": 80052224.0,
+          "footprintBytes": 42420032.0
+        },
+        "bun": {
+          "wallMs": 798.296270892024,
+          "userMs": 795.0,
+          "instructions": 5757693755.0,
+          "rssBytes": 61988864.0,
+          "footprintBytes": 41666144.0
+        }
+      }
+    },
+    "splay": {
+      "runs": [
+        {
+          "engine": "previous",
+          "wallMs": 743.987665977329,
+          "userMs": 830.0,
+          "instructions": 4477985393,
+          "rssBytes": 335069184,
+          "footprintBytes": 318605568
+        },
+        {
+          "engine": "otter",
+          "wallMs": 737.5381249003112,
+          "userMs": 830.0,
+          "instructions": 4431467120,
+          "rssBytes": 315359232,
+          "footprintBytes": 299043072
+        },
+        {
+          "engine": "bun",
+          "wallMs": 462.81149983406067,
+          "userMs": 690.0,
+          "instructions": 4106501543,
+          "rssBytes": 237043712,
+          "footprintBytes": 219727808
+        },
+        {
+          "engine": "node",
+          "wallMs": 871.6841246932745,
+          "userMs": 840.0,
+          "instructions": 4430342627,
+          "rssBytes": 418873344,
+          "footprintBytes": 415164736
+        },
+        {
+          "engine": "node",
+          "wallMs": 710.7090828940272,
+          "userMs": 920.0,
+          "instructions": 5117127991,
+          "rssBytes": 421412864,
+          "footprintBytes": 418806080
+        },
+        {
+          "engine": "bun",
+          "wallMs": 403.9301248267293,
+          "userMs": 710.0,
+          "instructions": 4047616325,
+          "rssBytes": 228212736,
+          "footprintBytes": 210929536
+        },
+        {
+          "engine": "otter",
+          "wallMs": 640.106082893908,
+          "userMs": 860.0,
+          "instructions": 4618626976,
+          "rssBytes": 418136064,
+          "footprintBytes": 402459072
+        },
+        {
+          "engine": "previous",
+          "wallMs": 573.6454580910504,
+          "userMs": 840.0,
+          "instructions": 4360975905,
+          "rssBytes": 344899584,
+          "footprintBytes": 328517888
+        },
+        {
+          "engine": "otter",
+          "wallMs": 537.6496249809861,
+          "userMs": 790.0,
+          "instructions": 4238329788,
+          "rssBytes": 346046464,
+          "footprintBytes": 329484608
+        },
+        {
+          "engine": "node",
+          "wallMs": 708.9188750833273,
+          "userMs": 800.0,
+          "instructions": 4493047557,
+          "rssBytes": 428294144,
+          "footprintBytes": 426115008
+        },
+        {
+          "engine": "previous",
+          "wallMs": 717.7221248857677,
+          "userMs": 820.0,
+          "instructions": 4186376429,
+          "rssBytes": 376619008,
+          "footprintBytes": 360319360
+        },
+        {
+          "engine": "bun",
+          "wallMs": 456.964666955173,
+          "userMs": 630.0,
+          "instructions": 3758934765,
+          "rssBytes": 299778048,
+          "footprintBytes": 283854912
+        },
+        {
+          "engine": "bun",
+          "wallMs": 658.9692919515073,
+          "userMs": 680.0,
+          "instructions": 4094635069,
+          "rssBytes": 249577472,
+          "footprintBytes": 233015296
+        },
+        {
+          "engine": "previous",
+          "wallMs": 763.7817081995308,
+          "userMs": 800.0,
+          "instructions": 4331796489,
+          "rssBytes": 335839232,
+          "footprintBytes": 319473984
+        },
+        {
+          "engine": "node",
+          "wallMs": 971.6180828399956,
+          "userMs": 990.0,
+          "instructions": 5123712775,
+          "rssBytes": 395673600,
+          "footprintBytes": 390978048
+        },
+        {
+          "engine": "otter",
+          "wallMs": 953.0335837043822,
+          "userMs": 910.0,
+          "instructions": 4646634599,
+          "rssBytes": 299565056,
+          "footprintBytes": 283265280
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 730.8548954315484,
+          "userMs": 825.0,
+          "instructions": 4346386197.0,
+          "rssBytes": 340369408.0,
+          "footprintBytes": 323995936.0
+        },
+        "otter": {
+          "wallMs": 688.8221038971096,
+          "userMs": 845.0,
+          "instructions": 4525047048.0,
+          "rssBytes": 330702848.0,
+          "footprintBytes": 314263840.0
+        },
+        "node": {
+          "wallMs": 791.1966037936509,
+          "userMs": 880.0,
+          "instructions": 4805087774.0,
+          "rssBytes": 420143104.0,
+          "footprintBytes": 416985408.0
+        },
+        "bun": {
+          "wallMs": 459.88808339461684,
+          "userMs": 685.0,
+          "instructions": 4071125697.0,
+          "rssBytes": 243310592.0,
+          "footprintBytes": 226371552.0
+        }
+      }
+    }
+  },
+  "reversed": {
+    "regexp": {
+      "runs": [
+        {
+          "engine": "otter",
+          "wallMs": 800.0007080845535,
+          "userMs": 880.0,
+          "instructions": 12647087051,
+          "rssBytes": 127107072,
+          "footprintBytes": 110315392
+        },
+        {
+          "engine": "node",
+          "wallMs": 450.3807909786701,
+          "userMs": 480.0,
+          "instructions": 7300360364,
+          "rssBytes": 79462400,
+          "footprintBytes": 41625216
+        },
+        {
+          "engine": "previous",
+          "wallMs": 799.1840410977602,
+          "userMs": 880.0,
+          "instructions": 12628791907,
+          "rssBytes": 145539072,
+          "footprintBytes": 128747456
+        },
+        {
+          "engine": "bun",
+          "wallMs": 386.5857496857643,
+          "userMs": 430.0,
+          "instructions": 5743813046,
+          "rssBytes": 63143936,
+          "footprintBytes": 44123776
+        },
+        {
+          "engine": "bun",
+          "wallMs": 385.1224579848349,
+          "userMs": 440.0,
+          "instructions": 5751189505,
+          "rssBytes": 62930944,
+          "footprintBytes": 43501184
+        },
+        {
+          "engine": "previous",
+          "wallMs": 803.7115000188351,
+          "userMs": 900.0,
+          "instructions": 12682212165,
+          "rssBytes": 141623296,
+          "footprintBytes": 124831680
+        },
+        {
+          "engine": "node",
+          "wallMs": 444.44312527775764,
+          "userMs": 480.0,
+          "instructions": 7301881514,
+          "rssBytes": 79544320,
+          "footprintBytes": 41756416
+        },
+        {
+          "engine": "otter",
+          "wallMs": 800.1946252770722,
+          "userMs": 890.0,
+          "instructions": 12630419051,
+          "rssBytes": 137543680,
+          "footprintBytes": 120719232
+        },
+        {
+          "engine": "previous",
+          "wallMs": 808.5833331570029,
+          "userMs": 900.0,
+          "instructions": 12681431349,
+          "rssBytes": 141131776,
+          "footprintBytes": 124307392
+        },
+        {
+          "engine": "otter",
+          "wallMs": 801.5999160706997,
+          "userMs": 880.0,
+          "instructions": 12655267700,
+          "rssBytes": 139165696,
+          "footprintBytes": 122390400
+        },
+        {
+          "engine": "bun",
+          "wallMs": 391.3517496548593,
+          "userMs": 430.0,
+          "instructions": 5733575210,
+          "rssBytes": 61734912,
+          "footprintBytes": 43091584
+        },
+        {
+          "engine": "node",
+          "wallMs": 446.66479201987386,
+          "userMs": 480.0,
+          "instructions": 7297200467,
+          "rssBytes": 79364096,
+          "footprintBytes": 41510656
+        },
+        {
+          "engine": "node",
+          "wallMs": 445.45174995437264,
+          "userMs": 480.0,
+          "instructions": 7297620330,
+          "rssBytes": 79609856,
+          "footprintBytes": 41739712
+        },
+        {
+          "engine": "bun",
+          "wallMs": 391.4739587344229,
+          "userMs": 440.0,
+          "instructions": 5732279618,
+          "rssBytes": 61243392,
+          "footprintBytes": 40814208
+        },
+        {
+          "engine": "otter",
+          "wallMs": 799.9389576725662,
+          "userMs": 890.0,
+          "instructions": 12698136209,
+          "rssBytes": 126631936,
+          "footprintBytes": 109840192
+        },
+        {
+          "engine": "previous",
+          "wallMs": 798.6762076616287,
+          "userMs": 890.0,
+          "instructions": 12639131481,
+          "rssBytes": 139575296,
+          "footprintBytes": 122783680
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 801.4477705582976,
+          "userMs": 895.0,
+          "instructions": 12660281415.0,
+          "rssBytes": 141377536.0,
+          "footprintBytes": 124569536.0
+        },
+        "otter": {
+          "wallMs": 800.0976666808128,
+          "userMs": 885.0,
+          "instructions": 12651177375.5,
+          "rssBytes": 132325376.0,
+          "footprintBytes": 115517312.0
+        },
+        "node": {
+          "wallMs": 446.05827098712325,
+          "userMs": 480.0,
+          "instructions": 7298990347.0,
+          "rssBytes": 79503360.0,
+          "footprintBytes": 41682464.0
+        },
+        "bun": {
+          "wallMs": 388.9687496703118,
+          "userMs": 435.0,
+          "instructions": 5738694128.0,
+          "rssBytes": 62332928.0,
+          "footprintBytes": 43296384.0
+        }
+      }
+    },
+    "splay": {
+      "runs": [
+        {
+          "engine": "otter",
+          "wallMs": 436.9820421561599,
+          "userMs": 570.0,
+          "instructions": 4026522750,
+          "rssBytes": 397606912,
+          "footprintBytes": 381356416
+        },
+        {
+          "engine": "node",
+          "wallMs": 628.8589159958065,
+          "userMs": 720.0,
+          "instructions": 5121829817,
+          "rssBytes": 445399040,
+          "footprintBytes": 445013056
+        },
+        {
+          "engine": "previous",
+          "wallMs": 548.8454168662429,
+          "userMs": 760.0,
+          "instructions": 4272933228,
+          "rssBytes": 406454272,
+          "footprintBytes": 390138240
+        },
+        {
+          "engine": "bun",
+          "wallMs": 415.63820792362094,
+          "userMs": 650.0,
+          "instructions": 4059953846,
+          "rssBytes": 279674880,
+          "footprintBytes": 263047232
+        },
+        {
+          "engine": "bun",
+          "wallMs": 394.9448331259191,
+          "userMs": 680.0,
+          "instructions": 4202270592,
+          "rssBytes": 269500416,
+          "footprintBytes": 253052864
+        },
+        {
+          "engine": "previous",
+          "wallMs": 547.5008748471737,
+          "userMs": 760.0,
+          "instructions": 4454029237,
+          "rssBytes": 375422976,
+          "footprintBytes": 359074176
+        },
+        {
+          "engine": "node",
+          "wallMs": 573.7469578161836,
+          "userMs": 770.0,
+          "instructions": 4374722187,
+          "rssBytes": 400392192,
+          "footprintBytes": 396157248
+        },
+        {
+          "engine": "otter",
+          "wallMs": 538.3261665701866,
+          "userMs": 780.0,
+          "instructions": 4461879954,
+          "rssBytes": 342884352,
+          "footprintBytes": 326650176
+        },
+        {
+          "engine": "previous",
+          "wallMs": 498.52599995210767,
+          "userMs": 720.0,
+          "instructions": 4099753215,
+          "rssBytes": 339689472,
+          "footprintBytes": 323340672
+        },
+        {
+          "engine": "otter",
+          "wallMs": 486.16729117929935,
+          "userMs": 830.0,
+          "instructions": 4526872534,
+          "rssBytes": 304103424,
+          "footprintBytes": 287738048
+        },
+        {
+          "engine": "bun",
+          "wallMs": 344.2763751372695,
+          "userMs": 620.0,
+          "instructions": 4008355114,
+          "rssBytes": 233668608,
+          "footprintBytes": 218122176
+        },
+        {
+          "engine": "node",
+          "wallMs": 478.7787087261677,
+          "userMs": 730.0,
+          "instructions": 4517765685,
+          "rssBytes": 416006144,
+          "footprintBytes": 413037760
+        },
+        {
+          "engine": "node",
+          "wallMs": 506.93575013428926,
+          "userMs": 740.0,
+          "instructions": 4459648888,
+          "rssBytes": 412745728,
+          "footprintBytes": 409645760
+        },
+        {
+          "engine": "bun",
+          "wallMs": 395.17837530002,
+          "userMs": 690.0,
+          "instructions": 4053006241,
+          "rssBytes": 236470272,
+          "footprintBytes": 220022720
+        },
+        {
+          "engine": "otter",
+          "wallMs": 487.3149171471596,
+          "userMs": 770.0,
+          "instructions": 4296743120,
+          "rssBytes": 299040768,
+          "footprintBytes": 282413184
+        },
+        {
+          "engine": "previous",
+          "wallMs": 403.0816247686744,
+          "userMs": 680.0,
+          "instructions": 4332869757,
+          "rssBytes": 280379392,
+          "footprintBytes": 263948544
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 523.0134373996407,
+          "userMs": 740.0,
+          "instructions": 4302901492.5,
+          "rssBytes": 357556224.0,
+          "footprintBytes": 341207424.0
+        },
+        "otter": {
+          "wallMs": 486.74110416322947,
+          "userMs": 775.0,
+          "instructions": 4379311537.0,
+          "rssBytes": 323493888.0,
+          "footprintBytes": 307194112.0
+        },
+        "node": {
+          "wallMs": 540.3413539752364,
+          "userMs": 735.0,
+          "instructions": 4488707286.5,
+          "rssBytes": 414375936.0,
+          "footprintBytes": 411341760.0
+        },
+        "bun": {
+          "wallMs": 395.06160421296954,
+          "userMs": 665.0,
+          "instructions": 4056480043.5,
+          "rssBytes": 252985344.0,
+          "footprintBytes": 236537792.0
+        }
+      }
+    }
+  },
+  "pdfjs": {
+    "note": "Unchanged PdfJS input and 24 warm / 32 measured render harness. The first run occurred under heavy machine load. Time is ms per render.",
+    "interleaved": {
+      "runs": [
+        {
+          "engine": "previous",
+          "msPerRender": 21.90625
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 28.75
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 22.0
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 21.5625
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 23.53125
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 26.5625
+        }
+      ],
+      "medians": {
+        "previous": 21.90625,
+        "otter": 26.5625
+      }
+    },
+    "reversed": {
+      "runs": [
+        {
+          "engine": "previous",
+          "msPerRender": 10.03125,
+          "userMs": 970.0,
+          "instructions": 12487553740,
+          "rssBytes": 300613632,
+          "footprintBytes": 283330816
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.84375,
+          "userMs": 1020.0,
+          "instructions": 12992207728,
+          "rssBytes": 211468288,
+          "footprintBytes": 194136128
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.4375,
+          "userMs": 990.0,
+          "instructions": 12685260934,
+          "rssBytes": 235388928,
+          "footprintBytes": 218056768
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.1875,
+          "userMs": 970.0,
+          "instructions": 12506742029,
+          "rssBytes": 297402368,
+          "footprintBytes": 280103104
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.53125,
+          "userMs": 1000.0,
+          "instructions": 12847142994,
+          "rssBytes": 300892160,
+          "footprintBytes": 283625728
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 11.0625,
+          "userMs": 1010.0,
+          "instructions": 12911670307,
+          "rssBytes": 221986816,
+          "footprintBytes": 204671040
+        }
+      ],
+      "medians": {
+        "previous": {
+          "msPerRender": 10.1875,
+          "userMs": 970.0,
+          "instructions": 12506742029,
+          "rssBytes": 300613632,
+          "footprintBytes": 283330816
+        },
+        "otter": {
+          "msPerRender": 10.84375,
+          "userMs": 1010.0,
+          "instructions": 12911670307,
+          "rssBytes": 221986816,
+          "footprintBytes": 204671040
+        }
+      }
+    },
+    "peerComparisonUnderLoad": {
+      "runs": [
+        {
+          "engine": "otter",
+          "msPerRender": 31.59375,
+          "userMs": 1960.0,
+          "instructions": 12678266909,
+          "peakRssBytes": 232308736
+        },
+        {
+          "engine": "node",
+          "msPerRender": 22.625,
+          "userMs": 1820.0,
+          "instructions": 13695294951,
+          "peakRssBytes": 331120640
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 29.96875,
+          "userMs": 1800.0,
+          "instructions": 13114426820,
+          "peakRssBytes": 304201728
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 29.46875,
+          "userMs": 1900.0,
+          "instructions": 12260973092,
+          "peakRssBytes": 204029952
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 29.28125,
+          "userMs": 2000.0,
+          "instructions": 12244325321,
+          "peakRssBytes": 197263360
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 28.6875,
+          "userMs": 1870.0,
+          "instructions": 12583480989,
+          "peakRssBytes": 306200576
+        },
+        {
+          "engine": "node",
+          "msPerRender": 30.15625,
+          "userMs": 1820.0,
+          "instructions": 13482781822,
+          "peakRssBytes": 344113152
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 24.84375,
+          "userMs": 1790.0,
+          "instructions": 12876300271,
+          "peakRssBytes": 243924992
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 22.4375,
+          "userMs": 1730.0,
+          "instructions": 12693096382,
+          "peakRssBytes": 302383104
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 25.9375,
+          "userMs": 1780.0,
+          "instructions": 12571586030,
+          "peakRssBytes": 265404416
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 26.46875,
+          "userMs": 1870.0,
+          "instructions": 11887340389,
+          "peakRssBytes": 195690496
+        },
+        {
+          "engine": "node",
+          "msPerRender": 20.625,
+          "userMs": 1760.0,
+          "instructions": 13345318538,
+          "peakRssBytes": 338919424
+        },
+        {
+          "engine": "node",
+          "msPerRender": 18.96875,
+          "userMs": 1760.0,
+          "instructions": 13722041673,
+          "peakRssBytes": 338247680
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 23.75,
+          "userMs": 1900.0,
+          "instructions": 11964934005,
+          "peakRssBytes": 205422592
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 20.4375,
+          "userMs": 1810.0,
+          "instructions": 12969121948,
+          "peakRssBytes": 242532352
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 23.09375,
+          "userMs": 1690.0,
+          "instructions": 12646232577,
+          "peakRssBytes": 302972928
+        }
+      ],
+      "medians": {
+        "previous": {
+          "msPerRender": 25.890625,
+          "userMs": 1765.0,
+          "instructions": 12669664479.5,
+          "peakRssBytes": 303587328.0
+        },
+        "otter": {
+          "msPerRender": 25.390625,
+          "userMs": 1800.0,
+          "instructions": 12777283590.0,
+          "peakRssBytes": 243228672.0
+        },
+        "node": {
+          "msPerRender": 21.625,
+          "userMs": 1790.0,
+          "instructions": 13589038386.5,
+          "peakRssBytes": 338583552.0
+        },
+        "bun": {
+          "msPerRender": 27.875,
+          "userMs": 1900.0,
+          "instructions": 12104629663.0,
+          "peakRssBytes": 200646656.0
+        }
+      }
+    },
+    "peerComparison": {
+      "runs": [
+        {
+          "engine": "previous",
+          "msPerRender": 9.90625,
+          "userMs": 960.0,
+          "instructions": 12535606760,
+          "peakRssBytes": 299499520
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.40625,
+          "userMs": 980.0,
+          "instructions": 12647580481,
+          "peakRssBytes": 233340928
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.46875,
+          "userMs": 1200.0,
+          "instructions": 12192508357,
+          "peakRssBytes": 216514560
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.375,
+          "userMs": 1130.0,
+          "instructions": 13518265524,
+          "peakRssBytes": 338067456
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.25,
+          "userMs": 1140.0,
+          "instructions": 13584066075,
+          "peakRssBytes": 350732288
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.53125,
+          "userMs": 1230.0,
+          "instructions": 12301652504,
+          "peakRssBytes": 212074496
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.3125,
+          "userMs": 970.0,
+          "instructions": 12616062489,
+          "peakRssBytes": 215842816
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.34375,
+          "userMs": 980.0,
+          "instructions": 12806483823,
+          "peakRssBytes": 301285376
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.28125,
+          "userMs": 970.0,
+          "instructions": 12564584625,
+          "peakRssBytes": 226934784
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.21875,
+          "userMs": 1130.0,
+          "instructions": 13622441272,
+          "peakRssBytes": 349454336
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.21875,
+          "userMs": 970.0,
+          "instructions": 12733221996,
+          "peakRssBytes": 299909120
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.53125,
+          "userMs": 1220.0,
+          "instructions": 12339440430,
+          "peakRssBytes": 195657728
+        },
+        {
+          "engine": "bun",
+          "msPerRender": 11.71875,
+          "userMs": 1190.0,
+          "instructions": 12067187501,
+          "peakRssBytes": 213483520
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 10.21875,
+          "userMs": 980.0,
+          "instructions": 12773848871,
+          "peakRssBytes": 308690944
+        },
+        {
+          "engine": "node",
+          "msPerRender": 11.09375,
+          "userMs": 1120.0,
+          "instructions": 13548461387,
+          "peakRssBytes": 346963968
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 10.375,
+          "userMs": 1000.0,
+          "instructions": 12773276653,
+          "peakRssBytes": 204980224
+        }
+      ],
+      "medians": {
+        "previous": {
+          "msPerRender": 10.21875,
+          "userMs": 975.0,
+          "instructions": 12753535433.5,
+          "peakRssBytes": 300597248.0
+        },
+        "otter": {
+          "msPerRender": 10.34375,
+          "userMs": 975.0,
+          "instructions": 12631821485.0,
+          "peakRssBytes": 221388800.0
+        },
+        "node": {
+          "msPerRender": 11.234375,
+          "userMs": 1130.0,
+          "instructions": 13566263731.0,
+          "peakRssBytes": 348209152.0
+        },
+        "bun": {
+          "msPerRender": 11.53125,
+          "userMs": 1210.0,
+          "instructions": 12247080430.5,
+          "peakRssBytes": 212779008.0
+        }
+      }
+    }
+  }
+}

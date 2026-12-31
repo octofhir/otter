@@ -1,0 +1,198 @@
+{
+  "binarySha256": "d38e58c7b842ae96b9ca8cfd61137fe1d3ee03f9d161d2d839bd3cedbba9f99f",
+  "quickDifftest": {
+    "programs": 294,
+    "differences": 0,
+    "log": "done: 0 differing of 294"
+  },
+  "targetedGcStress": {
+    "runs": 153,
+    "strides": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16
+    ],
+    "modes": [
+      "interpreter",
+      "template",
+      "tiered"
+    ],
+    "reference": "Node 26.14.0"
+  },
+  "releaseUnitTests": {
+    "otter-compiler": {
+      "passed": 146,
+      "failed": 0
+    },
+    "otter-jit": {
+      "passed": 382,
+      "failed": 0
+    }
+  },
+  "existingCopyDataPropertiesProtoMismatch": {
+    "script": "const source = JSON.parse('{\"__proto__\":{\"inherited\":1}}');\nconst result = {...source};\nconsole.log(Object.hasOwn(result, \"__proto__\"), Object.getPrototypeOf(result) === Object.prototype);\n",
+    "node26": "true true",
+    "previousOtter": "false false",
+    "candidateOtter": "false false"
+  },
+  "test262": {
+    "for-in": {
+      "filter": "language/statements/for-in/",
+      "statuses": {
+        "before": {
+          "runnerSha256": "80a9e585fac22d9eb1747f84d78ace8d1b25caa76ce3de43094eb748a74c0c0f",
+          "test262Commit": "be13516fb6441b950ba8a3df97eb34062c186972",
+          "engineCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+          "sha256": "804487c639b159d0dfc9c6b09e597286e39ab38ec4d3554784e7f0371e7344e8",
+          "totals": {
+            "total": 126,
+            "passed": 126,
+            "failed": 0,
+            "skipped": 0,
+            "crashed": 0,
+            "timed_out": 0,
+            "oom": 0
+          }
+        },
+        "after": {
+          "runnerSha256": "06ea13859214f7e9207438251b9912bda7eca7cc002372904d6ac67fee4dba4b",
+          "test262Commit": "be13516fb6441b950ba8a3df97eb34062c186972",
+          "engineCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+          "sha256": "20f9f4ebd424b98280be0d50cc60108c107437e4009af929c08a3dca5c6638d0",
+          "totals": {
+            "total": 126,
+            "passed": 126,
+            "failed": 0,
+            "skipped": 0,
+            "crashed": 0,
+            "timed_out": 0,
+            "oom": 0
+          }
+        }
+      },
+      "outcomeChanges": 0
+    },
+    "object": {
+      "filter": "language/expressions/object/",
+      "statuses": {
+        "before": {
+          "runnerSha256": "80a9e585fac22d9eb1747f84d78ace8d1b25caa76ce3de43094eb748a74c0c0f",
+          "test262Commit": "be13516fb6441b950ba8a3df97eb34062c186972",
+          "engineCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+          "sha256": "1994e991b07e76ad7d25cc0877cb1622592aeff0e2286ce11fb514b3102da279",
+          "totals": {
+            "total": 1170,
+            "passed": 1170,
+            "failed": 0,
+            "skipped": 0,
+            "crashed": 0,
+            "timed_out": 0,
+            "oom": 0
+          }
+        },
+        "after": {
+          "runnerSha256": "06ea13859214f7e9207438251b9912bda7eca7cc002372904d6ac67fee4dba4b",
+          "test262Commit": "be13516fb6441b950ba8a3df97eb34062c186972",
+          "engineCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+          "sha256": "7ee9d4aaf989d1affce6bbf3098e25e775d08b6d632f720827946157d154e240",
+          "totals": {
+            "total": 1170,
+            "passed": 1170,
+            "failed": 0,
+            "skipped": 0,
+            "crashed": 0,
+            "timed_out": 0,
+            "oom": 0
+          }
+        }
+      },
+      "outcomeChanges": 0
+    },
+    "less-than": {
+      "filter": "language/expressions/less-than/",
+      "statuses": {
+        "before": {
+          "runnerSha256": "80a9e585fac22d9eb1747f84d78ace8d1b25caa76ce3de43094eb748a74c0c0f",
+          "test262Commit": "be13516fb6441b950ba8a3df97eb34062c186972",
+          "engineCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+          "sha256": "4f8b845913bde54f8b494574222c9bfe572a6828d8868550e3fa8f29e1a52ea7",
+          "totals": {
+            "total": 45,
+            "passed": 45,
+            "failed": 0,
+            "skipped": 0,
+            "crashed": 0,
+            "timed_out": 0,
+            "oom": 0
+          }
+        },
+        "after": {
+          "runnerSha256": "06ea13859214f7e9207438251b9912bda7eca7cc002372904d6ac67fee4dba4b",
+          "test262Commit": "be13516fb6441b950ba8a3df97eb34062c186972",
+          "engineCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+          "sha256": "0a939eb4890e0a32f0e8ea3a7be838543e13aadd98ab2dd56bc089adc4d2fd8b",
+          "totals": {
+            "total": 45,
+            "passed": 45,
+            "failed": 0,
+            "skipped": 0,
+            "crashed": 0,
+            "timed_out": 0,
+            "oom": 0
+          }
+        }
+      },
+      "outcomeChanges": 0
+    },
+    "greater-equal": {
+      "filter": "language/expressions/greater-than-or-equal/",
+      "statuses": {
+        "before": {
+          "runnerSha256": "80a9e585fac22d9eb1747f84d78ace8d1b25caa76ce3de43094eb748a74c0c0f",
+          "test262Commit": "be13516fb6441b950ba8a3df97eb34062c186972",
+          "engineCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+          "sha256": "0087d6cdbd504a60ef72726a0073a81c14a89ce22c1e45b3bfac82380af7c3c9",
+          "totals": {
+            "total": 43,
+            "passed": 43,
+            "failed": 0,
+            "skipped": 0,
+            "crashed": 0,
+            "timed_out": 0,
+            "oom": 0
+          }
+        },
+        "after": {
+          "runnerSha256": "06ea13859214f7e9207438251b9912bda7eca7cc002372904d6ac67fee4dba4b",
+          "test262Commit": "be13516fb6441b950ba8a3df97eb34062c186972",
+          "engineCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+          "sha256": "ee67f696115b281751573da99e3fbcf2d01535707aa371a84b18b5f0aa34f13b",
+          "totals": {
+            "total": 43,
+            "passed": 43,
+            "failed": 0,
+            "skipped": 0,
+            "crashed": 0,
+            "timed_out": 0,
+            "oom": 0
+          }
+        }
+      },
+      "outcomeChanges": 0
+    }
+  }
+}

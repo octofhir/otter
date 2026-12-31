@@ -1,0 +1,577 @@
+{
+  "baseCommit": "475bc5b0d",
+  "baselineBinarySha256": "a994ec2c4431f3804e696b3a23760e5ff54ea9f3fc865698b90e1433df42d6cc",
+  "candidateBinarySha256": "8c2b5307d524e016424a1b5ace05423a411961d0b386801c45f194e57a01e5a9",
+  "platform": "macOS arm64",
+  "node": "v24.16.0",
+  "bun": "1.4.3",
+  "workload": {
+    "path": "benchmarks/fixtures/fixed-work/earley-boyer.js",
+    "sha256": "401dfa05435e2ea7be4716ead24e93627485b363592ec92f860cc6248153b5e3",
+    "launcher": "The fixture bytes were passed as .cjs in fresh processes."
+  },
+  "profile": {
+    "source": "sc_isPair uses instanceof sc_Pair",
+    "sample": "macOS sample joined to Graph code-map regions and machine code",
+    "optimizedRewriteSamples": 753,
+    "hotInstanceofRegions": [
+      {
+        "bytePc": 28,
+        "samples": 40
+      },
+      {
+        "bytePc": 390,
+        "samples": 27
+      },
+      {
+        "bytePc": 67,
+        "samples": 25
+      },
+      {
+        "bytePc": 28,
+        "samples": 23
+      }
+    ],
+    "baseline": {
+      "codeObjectId": 160,
+      "codeBytes": 26664,
+      "instanceofRegions": [
+        {
+          "functionId": 871,
+          "bytePc": 67,
+          "bytes": 480
+        },
+        {
+          "functionId": 871,
+          "bytePc": 67,
+          "bytes": 588
+        },
+        {
+          "functionId": 873,
+          "bytePc": 28,
+          "bytes": 556
+        },
+        {
+          "functionId": 873,
+          "bytePc": 390,
+          "bytes": 560
+        },
+        {
+          "functionId": 873,
+          "bytePc": 28,
+          "bytes": 652
+        },
+        {
+          "functionId": 873,
+          "bytePc": 390,
+          "bytes": 656
+        }
+      ]
+    },
+    "candidate": {
+      "codeObjectId": 164,
+      "codeBytes": 25472,
+      "instanceofRegions": [
+        {
+          "functionId": 871,
+          "bytePc": 67,
+          "bytes": 72
+        },
+        {
+          "functionId": 871,
+          "bytePc": 67,
+          "bytes": 72
+        },
+        {
+          "functionId": 873,
+          "bytePc": 28,
+          "bytes": 72
+        },
+        {
+          "functionId": 873,
+          "bytePc": 390,
+          "bytes": 76
+        },
+        {
+          "functionId": 873,
+          "bytePc": 28,
+          "bytes": 72
+        },
+        {
+          "functionId": 873,
+          "bytePc": 390,
+          "bytes": 76
+        }
+      ]
+    }
+  },
+  "firstSeries": {
+    "note": "Host contention affected wall time and the PdfJS control.",
+    "earleyBoyer": {
+      "runs": [
+        {
+          "engine": "previous",
+          "wallMs": 2059.442499652505,
+          "instructions": 25945571289,
+          "rssBytes": 126992384
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1944.744875188917,
+          "instructions": 24698441140,
+          "rssBytes": 126926848
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1616.698666010052,
+          "instructions": 19039353611,
+          "rssBytes": 88064000
+        },
+        {
+          "engine": "node",
+          "wallMs": 1491.912417113781,
+          "instructions": 18711824932,
+          "rssBytes": 197033984
+        },
+        {
+          "engine": "node",
+          "wallMs": 1503.452125005424,
+          "instructions": 18748776071,
+          "rssBytes": 198475776
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1677.7268750593066,
+          "instructions": 17782682921,
+          "rssBytes": 86212608
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1818.5975421220064,
+          "instructions": 24799553670,
+          "rssBytes": 128204800
+        },
+        {
+          "engine": "previous",
+          "wallMs": 2000.65862480551,
+          "instructions": 25943090375,
+          "rssBytes": 127647744
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1885.2294576354325,
+          "instructions": 24672929380,
+          "rssBytes": 125599744
+        },
+        {
+          "engine": "node",
+          "wallMs": 1450.1604586839676,
+          "instructions": 18715231211,
+          "rssBytes": 197541888
+        },
+        {
+          "engine": "previous",
+          "wallMs": 1832.8763339668512,
+          "instructions": 25870615521,
+          "rssBytes": 123305984
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1200.286999810487,
+          "instructions": 17740695399,
+          "rssBytes": 85344256
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1264.430208131671,
+          "instructions": 19190416791,
+          "rssBytes": 85508096
+        },
+        {
+          "engine": "previous",
+          "wallMs": 2069.4280839525163,
+          "instructions": 25895689347,
+          "rssBytes": 127746048
+        },
+        {
+          "engine": "node",
+          "wallMs": 1455.637666862458,
+          "instructions": 18667350962,
+          "rssBytes": 196935680
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1852.0997907035053,
+          "instructions": 24645191116,
+          "rssBytes": 125173760
+        },
+        {
+          "engine": "previous",
+          "wallMs": 1922.9197087697685,
+          "instructions": 25880352034,
+          "rssBytes": 126713856
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1414.7799578495324,
+          "instructions": 24630583308,
+          "rssBytes": 125960192
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1203.2222501002252,
+          "instructions": 19299989648,
+          "rssBytes": 84279296
+        },
+        {
+          "engine": "node",
+          "wallMs": 1095.786124933511,
+          "instructions": 18643773277,
+          "rssBytes": 197378048
+        },
+        {
+          "engine": "node",
+          "wallMs": 1097.3582081496716,
+          "instructions": 18691387826,
+          "rssBytes": 196935680
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1203.3863752149045,
+          "instructions": 17785589022,
+          "rssBytes": 84852736
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1417.6392499357462,
+          "instructions": 24630232303,
+          "rssBytes": 126631936
+        },
+        {
+          "engine": "previous",
+          "wallMs": 1478.6932496353984,
+          "instructions": 25821719671,
+          "rssBytes": 126812160
+        },
+        {
+          "engine": "otter",
+          "wallMs": 5060.469166841358,
+          "instructions": 24604150626,
+          "rssBytes": 124223488
+        },
+        {
+          "engine": "node",
+          "wallMs": 10014.688125345856,
+          "instructions": 18479326853,
+          "rssBytes": 198262784
+        },
+        {
+          "engine": "previous",
+          "wallMs": 15241.685250308365,
+          "instructions": 25805989796,
+          "rssBytes": 128647168
+        },
+        {
+          "engine": "bun",
+          "wallMs": 8273.831500206143,
+          "instructions": 19268942409,
+          "rssBytes": 84443136
+        },
+        {
+          "engine": "bun",
+          "wallMs": 10858.59362501651,
+          "instructions": 19066418994,
+          "rssBytes": 87654400
+        },
+        {
+          "engine": "previous",
+          "wallMs": 11309.217208065093,
+          "instructions": 26128371402,
+          "rssBytes": 127631360
+        },
+        {
+          "engine": "node",
+          "wallMs": 5897.751791868359,
+          "instructions": 18798728775,
+          "rssBytes": 196722688
+        },
+        {
+          "engine": "otter",
+          "wallMs": 7004.429291933775,
+          "instructions": 24774907741,
+          "rssBytes": 129286144
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 2030.0505622290075,
+          "instructions": 25888020690.5,
+          "rssBytes": 127311872.0
+        },
+        "otter": {
+          "wallMs": 1868.6646241694689,
+          "instructions": 24659060248.0,
+          "rssBytes": 126296064.0
+        },
+        "bun": {
+          "wallMs": 1440.5644370708615,
+          "instructions": 19052886302.5,
+          "rssBytes": 85426176.0
+        },
+        "node": {
+          "wallMs": 1473.7750419881195,
+          "instructions": 18701606379.0,
+          "rssBytes": 197206016.0
+        }
+      }
+    },
+    "pdfjs": {
+      "runs": [
+        {
+          "engine": "previous",
+          "msPerRender": 73.4375
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 44.25
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 48.25
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 37.1875
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 36.65625
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 17.625
+        }
+      ],
+      "medians": {
+        "previous": 37.1875,
+        "otter": 44.25
+      }
+    }
+  },
+  "repeat": {
+    "earleyBoyer": {
+      "runs": [
+        {
+          "engine": "previous",
+          "wallMs": 2000.4924577660859,
+          "instructions": 25885630057,
+          "rssBytes": 126828544
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1410.3376250714064,
+          "instructions": 24616432295,
+          "rssBytes": 128450560
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1266.1147499457002,
+          "instructions": 19553905313,
+          "rssBytes": 84656128
+        },
+        {
+          "engine": "node",
+          "wallMs": 1115.077415946871,
+          "instructions": 18681199845,
+          "rssBytes": 198262784
+        },
+        {
+          "engine": "node",
+          "wallMs": 1112.9058748483658,
+          "instructions": 18670733701,
+          "rssBytes": 197902336
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1202.7626670897007,
+          "instructions": 19358310145,
+          "rssBytes": 85508096
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1415.3077499940991,
+          "instructions": 24651174714,
+          "rssBytes": 129482752
+        },
+        {
+          "engine": "previous",
+          "wallMs": 1473.6647922545671,
+          "instructions": 25826813501,
+          "rssBytes": 128319488
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1431.3910831697285,
+          "instructions": 24601282676,
+          "rssBytes": 126468096
+        },
+        {
+          "engine": "node",
+          "wallMs": 1103.3052504062653,
+          "instructions": 18691756984,
+          "rssBytes": 197476352
+        },
+        {
+          "engine": "previous",
+          "wallMs": 1476.296582724899,
+          "instructions": 25852232797,
+          "rssBytes": 130662400
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1196.3640423491597,
+          "instructions": 19315570924,
+          "rssBytes": 84639744
+        },
+        {
+          "engine": "bun",
+          "wallMs": 1183.9421251788735,
+          "instructions": 19092923350,
+          "rssBytes": 84344832
+        },
+        {
+          "engine": "previous",
+          "wallMs": 1472.4728330038488,
+          "instructions": 25835010478,
+          "rssBytes": 127008768
+        },
+        {
+          "engine": "node",
+          "wallMs": 1108.7597920559347,
+          "instructions": 18655108913,
+          "rssBytes": 196640768
+        },
+        {
+          "engine": "otter",
+          "wallMs": 1420.5817077308893,
+          "instructions": 24615702338,
+          "rssBytes": 124813312
+        }
+      ],
+      "medians": {
+        "previous": {
+          "wallMs": 1474.980687489733,
+          "instructions": 25843621637.5,
+          "rssBytes": 127664128.0
+        },
+        "otter": {
+          "wallMs": 1417.9447288624942,
+          "instructions": 24616067316.5,
+          "rssBytes": 127459328.0
+        },
+        "bun": {
+          "wallMs": 1199.5633547194302,
+          "instructions": 19336940534.5,
+          "rssBytes": 84647936.0
+        },
+        "node": {
+          "wallMs": 1110.8328334521502,
+          "instructions": 18675966773.0,
+          "rssBytes": 197689344.0
+        }
+      }
+    },
+    "pdfjs": {
+      "runs": [
+        {
+          "engine": "previous",
+          "msPerRender": 16.6875
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 12.625
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 17.375
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 17.1875
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 18.96875
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 14.21875
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 14.40625
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 17.375
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 19.0
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 13.84375
+        },
+        {
+          "engine": "otter",
+          "msPerRender": 14.84375
+        },
+        {
+          "engine": "previous",
+          "msPerRender": 13.625
+        }
+      ],
+      "medians": {
+        "previous": 17.28125,
+        "otter": 14.3125
+      }
+    }
+  },
+  "verification": [
+    "The direct-shape and Array instanceof fixtures matched the interpreter in Template and tiered modes.",
+    "Both fixtures matched the interpreter at moving-GC stress strides 1, 2, and 4.",
+    "The installed optimized site referenced its own weak cell and the shared machine routine.",
+    "Focused VM weak-cache unit passed on ARM64. The x86-64 JIT and its test sources were checked by cross-compilation."
+  ],
+  "priorBarrierExperiment": {
+    "status": "discarded",
+    "note": "The stable Richards repeat lost wall time despite a lower retired-instruction count.",
+    "richards": {
+      "previous": {
+        "wallMs": 660.7979994732887,
+        "instructions": 10454122168.5,
+        "rssBytes": 48365568.0
+      },
+      "otter": {
+        "wallMs": 708.3427920006216,
+        "instructions": 10009883117.5,
+        "rssBytes": 47849472.0
+      },
+      "bun": {
+        "wallMs": 559.7725419793278,
+        "instructions": 10506037436.5,
+        "rssBytes": 38305792.0
+      },
+      "node": {
+        "wallMs": 665.665646083653,
+        "instructions": 11551886403.5,
+        "rssBytes": 55828480.0
+      }
+    },
+    "pdfjs": {
+      "previous": 10.71875,
+      "otter": 10.6875
+    }
+  }
+}

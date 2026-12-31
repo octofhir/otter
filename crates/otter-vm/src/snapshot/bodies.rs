@@ -1,0 +1,247 @@
+//! Index heap bodies requiring VM work after page relocation.
+//!
+//! # Contents
+//! - Capture groups offsets by type so each restore visits only affected bodies.
+//! - Restore fills the heap's installed shape and constructor indexes in place.
+//!
+//! # Invariants
+//! - Dictionary partners remain in the page graph but have no ordinary shape id.
+//!   Only ordinary roots and transitions need interner entries.
+//! - Offsets are image coordinates, never roots. Restore follows relocation of
+//!   GC edges and keyed sidecars and checks the tag before using each handle.
+//! - The heap is unpublished. No managed allocation or collection runs until
+//!   native entry relocation and layout rebuilding finish.
+//!
+//! # See also
+//! - [`super`] owns capture and the startup image codec.
+
+#![forbid(unsafe_code)]
+
+use crate::array::ArrayBody;
+use crate::constructor_layout::{ConstructorFamilies, ConstructorLayoutBody};
+use crate::heap_read::CurrentMutation as _;
+use crate::heap_read::CurrentPayload as _;
+use crate::native_function::NativeFunctionBody;
+use crate::object::{ShapeBody, ShapeId, shape_interner::ShapeInterner};
+use otter_gc::{GcHeap, ImageError, ImageOffset, Relocation, SafeTraceable};
+
+// Also the startup image list order. In-process restores skip the entire
+// native list because their executable addresses have not moved.
+const TAGS: [u8; 4] = [
+    ShapeBody::TYPE_TAG,
+    ConstructorLayoutBody::TYPE_TAG,
+    ArrayBody::TYPE_TAG,
+    NativeFunctionBody::TYPE_TAG,
+];
+
+fn index_of(body: otter_gc::LivePayload<'_>) -> Option<usize> {
+    if body
+        .downcast::<ShapeBody>()
+        .is_some_and(ShapeBody::is_dictionary)
+    {
+        return None;
+    }
+    TAGS.iter().position(|&tag| tag == body.type_tag())
+}
+
+/// Immutable edges in parent order. Only scalar identities cross isolates.
+/// The buffer can outlive its image, so it retains its own lease.
+pub(crate) struct ShapeChildren {
+    pub(crate) edges: Vec<(ShapeId, ShapeId)>,
+    _lease: otter_resource::ResourceLease,
+}
+
+impl ShapeChildren {
+    pub(super) fn allocate(
+        count: usize,
+        account: &otter_resource::ResourceAccount,
+    ) -> Result<Self, otter_resource::ResourceError> {
+        let lease = account.reserve_exact(
+            otter_resource::ResourceClass::ExternalBytes,
+            (count * size_of::<(ShapeId, ShapeId)>()) as u64,
+        )?;
+        Ok(Self {
+            edges: Vec::with_capacity(count),
+            _lease: lease,
+        })
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        size_of_val(self.edges.as_slice()) as u64
+    }
+
+    pub(crate) fn children(&self, parent: ShapeId) -> impl Iterator<Item = ShapeId> + '_ {
+        let start = self
+            .edges
+            .partition_point(|(id, _)| id.raw() < parent.raw());
+        self.edges[start..]
+            .iter()
+            .take_while(move |(id, _)| *id == parent)
+            .map(|&(_, child)| child)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Counts {
+    counts: [usize; TAGS.len()],
+    pub(super) transitions: usize,
+}
+
+impl Counts {
+    pub(super) fn count(&mut self, body: otter_gc::LivePayload<'_>) {
+        if let Some(i) = index_of(body) {
+            self.counts[i] += 1;
+            if body
+                .downcast::<ShapeBody>()
+                .is_some_and(|shape| !shape.is_root())
+            {
+                self.transitions += 1;
+            }
+        }
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        (self.counts.iter().sum::<usize>() * size_of::<ImageOffset>()) as u64
+    }
+
+    pub(super) fn allocate(self) -> BodyIndex {
+        BodyIndex {
+            offsets: self.counts.map(Vec::with_capacity),
+        }
+    }
+}
+
+#[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) struct BodyIndex {
+    pub(super) offsets: [Vec<ImageOffset>; TAGS.len()],
+}
+
+impl BodyIndex {
+    pub(super) fn record(
+        &mut self,
+        body: otter_gc::LivePayload<'_>,
+        heap: &GcHeap,
+        children: &mut ShapeChildren,
+    ) {
+        if let Some(i) = index_of(body) {
+            self.offsets[i].push(ImageOffset::from(body.raw()));
+            if let Some(shape) = body.downcast::<ShapeBody>()
+                && !shape.is_root()
+            {
+                let parent = heap.read_payload(shape.parent(), ShapeBody::id);
+                children.edges.push((parent, shape.id()));
+            }
+        }
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.offsets
+            .iter()
+            .map(|list| size_of_val(list.as_slice()) as u64)
+            .sum()
+    }
+
+    fn offsets<T: SafeTraceable>(&self) -> &[ImageOffset] {
+        &self.offsets[TAGS
+            .iter()
+            .position(|&tag| tag == T::TYPE_TAG)
+            .expect("indexed body type")]
+    }
+
+    pub(crate) fn finish_restored_heap(
+        &self,
+        heap: &mut GcHeap,
+        relocation: &Relocation,
+        slide: isize,
+        children: &std::sync::Arc<ShapeChildren>,
+        families: &ConstructorFamilies,
+    ) -> Result<(), ImageError> {
+        for &raw in self.offsets::<ArrayBody>() {
+            let array = relocation.handle::<ArrayBody>(heap, raw)?;
+            heap.read_payload(array, |body| body.refresh_dense_own_guard(heap));
+        }
+        if slide != 0 {
+            for &raw in self.offsets::<NativeFunctionBody>() {
+                let native = relocation.handle::<NativeFunctionBody>(heap, raw)?;
+                heap.edit_current(native, slide, |body, slide| {
+                    body.slide_restored_entry(slide)
+                });
+            }
+        }
+        let mut shapes = Vec::with_capacity(self.offsets::<ShapeBody>().len());
+        for &raw in self.offsets::<ShapeBody>() {
+            shapes.push(relocation.handle(heap, raw)?);
+        }
+        ShapeInterner::rebuild_restored(heap, shapes, children);
+        let mut layouts = Vec::with_capacity(self.offsets::<ConstructorLayoutBody>().len());
+        for &raw in self.offsets::<ConstructorLayoutBody>() {
+            layouts.push(relocation.handle(heap, raw)?);
+        }
+        families.restore(heap, layouts);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_matches_live_image_bodies_before_and_after_relocation() {
+        let mut source = crate::Interpreter::new().unwrap();
+        let heap = source.gc_heap_mut();
+        heap.set_gc_stress(0, false);
+        let tables = heap.ephemeron_table_count();
+        let refs = heap.weak_ref_count();
+        let map = crate::collections::alloc_weak_map(heap).unwrap();
+        crate::weak_refs::alloc_weak_ref_for_mark_sweep_fixture(heap, &crate::Value::weak_map(map))
+            .unwrap();
+
+        let snapshot = source.capture_isolate_snapshot().unwrap();
+        let mut restored = crate::Interpreter::from_isolate_snapshot(
+            &snapshot,
+            &otter_resource::ResourceAccount::default(),
+        )
+        .unwrap();
+        let recaptured = restored.capture_isolate_snapshot().unwrap();
+        assert!(std::ptr::eq(
+            source.gc_heap().trace_table(),
+            restored.gc_heap().trace_table()
+        ));
+        for (vm, image) in [(&source, &snapshot), (&restored, &recaptured)] {
+            // The GC rebuilds these lists during relocation. They have no
+            // VM side index, and must be published exactly once per body.
+            assert_eq!(vm.gc_heap().ephemeron_table_count(), tables + 2);
+            assert_eq!(vm.gc_heap().weak_ref_count(), refs + 1);
+            let index = &image.data.bodies;
+            assert!(!index.offsets::<ShapeBody>().is_empty());
+            assert!(!index.offsets::<NativeFunctionBody>().is_empty());
+            let mut dictionaries = 0;
+            let mut transitions = 0;
+            for (&tag, offsets) in TAGS.iter().zip(&index.offsets) {
+                let mut expected = Vec::new();
+                vm.gc_heap().for_each_live_body(|_, body| {
+                    if body.type_tag() != tag {
+                        return;
+                    }
+                    if let Some(shape) = body.downcast::<ShapeBody>() {
+                        if shape.is_dictionary() {
+                            dictionaries += 1;
+                            return;
+                        }
+                        transitions += usize::from(!shape.is_root());
+                    }
+                    expected.push(ImageOffset::from(body.raw()));
+                });
+                assert_eq!(*offsets, expected);
+            }
+            assert!(dictionaries > 0 && transitions > 0);
+            assert_eq!(image.data.children.edges.len(), transitions);
+        }
+        assert_ne!(
+            snapshot.data.bodies.offsets::<ShapeBody>(),
+            recaptured.data.bodies.offsets::<ShapeBody>()
+        );
+    }
+}

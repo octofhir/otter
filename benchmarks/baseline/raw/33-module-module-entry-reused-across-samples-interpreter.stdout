@@ -1,0 +1,282 @@
+{
+  "benchmark": {
+    "suite": "engine",
+    "name": "module-phases-module-entry.mjs",
+    "parameters": {
+      "entry": "benchmarks/fixtures/engine/module-entry.mjs"
+    }
+  },
+  "provenance": {
+    "capturedAtUnixMs": 1784410284364,
+    "commit": "be4aae99351fe695a941951b24bb74d5d1823da9",
+    "dirty": false,
+    "platform": {
+      "os": "macos",
+      "arch": "aarch64",
+      "kernel": "Darwin 25.5.0",
+      "cpu": "aarch64"
+    },
+    "rustToolchain": "rustc 1.96.0 (ac68faa20 2026-05-25)\nbinary: rustc\ncommit-hash: ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96\ncommit-date: 2026-05-25\nhost: aarch64-apple-darwin\nrelease: 1.96.0\nLLVM version: 22.1.2",
+    "buildProfile": "release"
+  },
+  "configuration": {
+    "surface": "runtime",
+    "jitPolicy": "interpreter",
+    "gcPolicy": "normal",
+    "gcStressStride": null,
+    "runtimeReuse": "reused-across-samples",
+    "cacheState": "not-applicable"
+  },
+  "sampling": {
+    "warmupCount": 5,
+    "sampleCount": 20,
+    "iterationsPerSample": 1,
+    "timeoutMs": null
+  },
+  "metrics": [
+    {
+      "name": "wall-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "primary",
+      "samples": [
+        129417,
+        131000,
+        123292,
+        133625,
+        120000,
+        122625,
+        118958,
+        117417,
+        117625,
+        119166,
+        116042,
+        124541,
+        118917,
+        119625,
+        115291,
+        115417,
+        117250,
+        134166,
+        119458,
+        138250
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 119541.5
+      }
+    },
+    {
+      "name": "execution-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        8709,
+        8250,
+        7875,
+        14959,
+        7792,
+        7584,
+        9500,
+        7958,
+        8875,
+        7541,
+        7625,
+        16417,
+        7417,
+        9334,
+        7459,
+        7583,
+        9083,
+        7709,
+        7375,
+        7541
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 7833.5
+      }
+    },
+    {
+      "name": "parse-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        1958,
+        1875,
+        1709,
+        1667,
+        1584,
+        1625,
+        1584,
+        1625,
+        1541,
+        1499,
+        1542,
+        1501,
+        1458,
+        1459,
+        1499,
+        1500,
+        1459,
+        1375,
+        1666,
+        1499
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 1541.5
+      }
+    },
+    {
+      "name": "compile-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        13709,
+        14042,
+        13916,
+        17542,
+        11792,
+        13084,
+        11292,
+        11251,
+        11208,
+        12249,
+        11167,
+        10959,
+        12041,
+        11125,
+        10999,
+        10916,
+        10999,
+        11000,
+        11541,
+        11125
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 11271.5
+      }
+    },
+    {
+      "name": "resolve-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        61333,
+        65250,
+        59417,
+        59000,
+        58708,
+        58667,
+        58208,
+        58167,
+        58000,
+        57959,
+        57834,
+        58125,
+        57959,
+        58042,
+        57874,
+        57875,
+        58041,
+        57667,
+        60125,
+        79500
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 58146
+      }
+    },
+    {
+      "name": "load-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        25750,
+        26417,
+        25458,
+        24625,
+        24208,
+        24167,
+        24458,
+        24291,
+        24250,
+        24250,
+        24292,
+        24042,
+        24167,
+        24417,
+        24001,
+        24084,
+        24083,
+        23958,
+        25001,
+        24750
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 24270.5
+      }
+    },
+    {
+      "name": "link-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        13375,
+        10416,
+        10500,
+        11584,
+        11583,
+        11500,
+        9667,
+        9959,
+        9791,
+        11458,
+        9666,
+        9542,
+        11958,
+        11209,
+        9542,
+        9417,
+        9625,
+        28417,
+        9624,
+        9791
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 10187.5
+      }
+    }
+  ],
+  "outcome": {
+    "status": "validated",
+    "validationMarker": "module assertions passed",
+    "processExitCode": null,
+    "failure": null
+  },
+  "command": [
+    "target/release/otter-engine-benchmark",
+    "module",
+    "--entry",
+    "benchmarks/fixtures/engine/module-entry.mjs",
+    "--runtime-reuse",
+    "reused-across-samples",
+    "--jit-tier",
+    "interpreter",
+    "--samples",
+    "20",
+    "--warmup",
+    "5"
+  ]
+}

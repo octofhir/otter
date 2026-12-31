@@ -1,0 +1,116 @@
+{
+  "benchmark": {
+    "suite": "engine",
+    "name": "kernel-boxed-double-property",
+    "parameters": {
+      "expected": "4000000",
+      "function": "engineKernel",
+      "source": "benchmarks/scripts/boxed-double-property.js"
+    }
+  },
+  "provenance": {
+    "capturedAtUnixMs": 1784410249801,
+    "commit": "be4aae99351fe695a941951b24bb74d5d1823da9",
+    "dirty": false,
+    "platform": {
+      "os": "macos",
+      "arch": "aarch64",
+      "kernel": "Darwin 25.5.0",
+      "cpu": "aarch64"
+    },
+    "rustToolchain": "rustc 1.96.0 (ac68faa20 2026-05-25)\nbinary: rustc\ncommit-hash: ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96\ncommit-date: 2026-05-25\nhost: aarch64-apple-darwin\nrelease: 1.96.0\nLLVM version: 22.1.2",
+    "buildProfile": "release"
+  },
+  "configuration": {
+    "surface": "vm",
+    "jitPolicy": "interpreter",
+    "gcPolicy": "normal",
+    "gcStressStride": null,
+    "runtimeReuse": "not-applicable",
+    "cacheState": "not-applicable"
+  },
+  "sampling": {
+    "warmupCount": 5,
+    "sampleCount": 15,
+    "iterationsPerSample": 1,
+    "timeoutMs": null
+  },
+  "metrics": [
+    {
+      "name": "wall-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "primary",
+      "samples": [
+        505804958,
+        516293042,
+        520926375,
+        511669000,
+        509267750,
+        522457542,
+        508021958,
+        511626333,
+        518623542,
+        509248750,
+        511188708,
+        596199791,
+        509639375,
+        511365291,
+        509772584
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 511365291
+      }
+    },
+    {
+      "name": "execution-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        505804958,
+        516293042,
+        520926375,
+        511669000,
+        509267750,
+        522457542,
+        508021958,
+        511626333,
+        518623542,
+        509248750,
+        511188708,
+        596199791,
+        509639375,
+        511365291,
+        509772584
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 511365291
+      }
+    }
+  ],
+  "outcome": {
+    "status": "validated",
+    "validationMarker": "return=4000000;bits=0x414e848000000000;function=engineKernel",
+    "processExitCode": null,
+    "failure": null
+  },
+  "command": [
+    "target/release/otter-engine-benchmark",
+    "kernel",
+    "--source",
+    "benchmarks/scripts/boxed-double-property.js",
+    "--function",
+    "engineKernel",
+    "--expected",
+    "4000000",
+    "--jit-tier",
+    "interpreter",
+    "--samples",
+    "15",
+    "--warmup",
+    "5"
+  ]
+}

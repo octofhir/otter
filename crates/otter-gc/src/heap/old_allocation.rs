@@ -1,0 +1,238 @@
+//! Explicit old-space and variable-body allocation.
+//!
+//! # Contents
+//! - Rooted old placement and initialized trailing storage.
+//! - Noncollecting and diagnostic allocation with exact cap accounting.
+//!
+//! # Invariants
+//! - Pending bodies are rooted before collecting cap admission.
+//! - Every published old body has its young and marking edges barriered.
+//!
+//! # See also
+//! - [`super::accounting`].
+
+use super::initialize::{CellLayout, Direct};
+use super::{GcHeap, PendingRoots};
+use crate::compressed::Gc;
+use crate::oom::OutOfMemory;
+use crate::trace::SafeTraceable;
+use std::sync::atomic::Ordering;
+
+impl GcHeap {
+    /// Allocate a `T` directly in old-space, bypassing
+    /// young-gen entirely.
+    ///
+    /// Explicit non-moving placement for long-lived bodies and backing stores.
+    /// Non-moving placement does not keep a body alive: callers still root
+    /// handles across collecting operations, and pending payloads are traced
+    /// before any cap-triggered collection.
+    ///
+    /// # Errors
+    ///
+    /// - [`OutOfMemory::HeapCapExceeded`] — cap was exceeded
+    ///   and emergency full GC could not reclaim enough.
+    /// - [`OutOfMemory::CageExhausted`] — cage cannot satisfy
+    ///   a fresh page request.
+    #[inline]
+    pub fn alloc_old<T: SafeTraceable>(&mut self, value: T) -> Result<Gc<T>, OutOfMemory> {
+        let mut empty = |_visitor: &mut crate::BodyTracer<'_>| {};
+        self.alloc_old_with_roots_inner(value, true, 0, &mut empty, super::inline_words::NoInit)
+    }
+
+    /// Allocate a `T` directly in old-space while keeping caller-supplied
+    /// roots and the pending payload live across any cap-triggered full GC.
+    ///
+    /// This mirrors [`Self::alloc_with_roots`] for non-moving old-space
+    /// allocations used by VM handles that are copied into Rust locals.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::alloc_old`].
+    #[inline]
+    pub fn alloc_old_with_roots<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        external_visit: &mut PendingRoots<'_>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.alloc_old_trailing_with_roots(value, 0, external_visit)
+    }
+
+    /// [`Self::alloc_old_with_roots`] for a body followed by `extra_bytes`
+    /// of zeroed trailing storage.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::alloc_old`].
+    #[inline]
+    pub fn alloc_old_trailing_with_roots<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        external_visit: &mut PendingRoots<'_>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.alloc_old_with_roots_inner(
+            value,
+            true,
+            extra_bytes,
+            external_visit,
+            super::inline_words::NoInit,
+        )
+    }
+
+    /// Allocate a `T` followed by `extra_bytes` of zeroed trailing storage
+    /// directly in old space without running any collection, then let
+    /// `initialize` fill it in its final cell. The read view borrows published
+    /// sources only for the duration of initialization.
+    ///
+    /// For mutations that must not move the caller's unrooted handles. The
+    /// cell is booked against the cap without being refused by it; the next
+    /// collecting allocation enforces the cap and the old-generation limit.
+    ///
+    /// # Errors
+    ///
+    /// [`OutOfMemory::CageExhausted`] if no in-cage page can satisfy the
+    /// allocation.
+    pub fn alloc_old_trailing_no_collect<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        initialize: impl FnOnce(&mut T, super::InitRead<'_>),
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.place_old_no_collect(value, extra_bytes, initialize)
+    }
+
+    #[inline]
+    pub(super) fn place_old_no_collect<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        initialize: impl super::Initialize<T>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        let mut empty = |_visitor: &mut crate::BodyTracer<'_>| {};
+        let out =
+            self.alloc_old_with_roots_inner(value, false, extra_bytes, &mut empty, initialize)?;
+        if self.max_heap_bytes != 0 {
+            let aligned = Self::cell_bytes::<T>(extra_bytes);
+            self.tracked_bytes = self.tracked_bytes.saturating_add(aligned as u64);
+        }
+        Ok(out)
+    }
+
+    /// Allocate a diagnostic object directly in old-space without
+    /// refusing on [`OutOfMemory::HeapCapExceeded`].
+    ///
+    /// This is a narrow escape hatch for error objects that make a
+    /// just-triggered heap cap catchable by script code. Cage
+    /// exhaustion still fails normally, and the allocation is
+    /// reflected back into [`Self::tracked_bytes`] so subsequent
+    /// mutator allocations continue to observe the exceeded cap.
+    ///
+    /// # Errors
+    ///
+    /// [`OutOfMemory::CageExhausted`] if no in-cage page can satisfy
+    /// the allocation.
+    #[inline]
+    pub fn alloc_old_diagnostic<T: SafeTraceable>(
+        &mut self,
+        value: T,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.install_diagnostic(value, 0, |_: &mut T, _: super::InitRead<'_>| {})
+    }
+
+    #[inline]
+    pub(super) fn install_diagnostic<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        initialize: impl super::Initialize<T>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        let out =
+            self.alloc_old_with_roots_inner(value, false, extra_bytes, &mut |_| {}, initialize)?;
+        if self.max_heap_bytes != 0 {
+            self.drain_shared_external_releases();
+            let aligned = Self::cell_bytes::<T>(extra_bytes);
+            // This allocator bypassed charged admission, not LAB ownership.
+            // Book only its completed physical cell: replacing the ledger with
+            // live page bytes would omit the still-charged unused LAB tail and
+            // let effective tracking refund that tail a second time.
+            self.tracked_bytes = self.tracked_bytes.saturating_add(aligned as u64);
+            self.oom_flag.store(true, Ordering::Relaxed);
+        }
+        Ok(out)
+    }
+
+    #[inline]
+    pub(super) fn alloc_old_with_roots_inner<T: SafeTraceable>(
+        &mut self,
+        mut value: T,
+        enforce_cap: bool,
+        extra_bytes: usize,
+        external_visit: &mut PendingRoots<'_>,
+        initialize: impl super::Initialize<T>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        if !self.trace_table.registered_as::<T>() {
+            self.register_traceable::<T>();
+        }
+        let layout = CellLayout::<T>::new(extra_bytes)?;
+        if enforce_cap && self.max_heap_bytes != 0 {
+            self.account_or_collect_with_roots(layout.bytes() as u64, &mut |visitor| {
+                external_visit(visitor);
+                value.trace_pending_slots_safe(visitor);
+            })?;
+        }
+        self.install_direct(Direct::Old, layout, value, 0, external_visit, initialize)
+    }
+
+    /// Allocate a body followed by `extra_bytes` of zeroed trailing
+    /// storage, in old space.
+    ///
+    /// This is how a body carries a variable-length array without owning
+    /// memory outside the heap: the elements live in the same cell, so
+    /// the object is self-contained and a page image can carry it. `T`
+    /// stores the element count; its trace impl reads the trailing array
+    /// through that count.
+    ///
+    /// Old space, not the nursery, because a backing store lives as long
+    /// as the object that owns it and a semispace copy of it would be
+    /// pure overhead.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::alloc_old_with_roots`].
+    pub fn alloc_variable_with_roots<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        external_visit: &mut PendingRoots<'_>,
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.alloc_old_with_roots_inner(
+            value,
+            true,
+            extra_bytes,
+            external_visit,
+            super::inline_words::NoInit,
+        )
+    }
+
+    /// Allocate a variable old-space body and initialize its trailing storage
+    /// before the cell is published to the collector.
+    ///
+    /// `initialize` runs after the fixed body and zeroed tail reach their final
+    /// address, but before the allocator scans the new cell for old-to-young
+    /// and incremental-marking edges. Values destined for the tail do not exist
+    /// in the stack-resident pending body; callers must yield their buffer from
+    /// `external_visit` so a pre-allocation collection can rewrite it.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::alloc_variable_with_roots`].
+    pub fn alloc_variable_with_roots_initialized<T: SafeTraceable>(
+        &mut self,
+        value: T,
+        extra_bytes: usize,
+        external_visit: &mut PendingRoots<'_>,
+        initialize: impl FnOnce(&mut T, super::InitRead<'_>),
+    ) -> Result<Gc<T>, OutOfMemory> {
+        self.alloc_old_with_roots_inner(value, true, extra_bytes, external_visit, initialize)
+    }
+}

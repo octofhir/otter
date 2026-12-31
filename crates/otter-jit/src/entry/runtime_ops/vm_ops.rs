@@ -1,0 +1,298 @@
+//! Property, element, binding, and collection VM slow paths.
+//!
+//! # Contents
+//! - Named-property IC misses and committed cold handlers.
+//! - Effect-once boxed-span method-call completion.
+//! - Element/global/object runtime operations.
+//!
+//! # Invariants
+//! Register-index operands address the published JIT window. Computed element
+//! and named-property entries instead receive fixed boxed-value operands and
+//! return a committed value/exception pair. Method calls copy their complete receiver/argument
+//! packet before reentry. Named operations derive their immutable property
+//! name from the packed function and logical PC. The published
+//! activation supplies execution ownership, not property lookup. A miss
+//! updates the corresponding slot, which already-published code reads on its next
+//! execution. Inline frame recipes belong to the code-owned
+//! safepoint record selected by the current precise root publication. They
+//! publish descendants only on cold reentry and normalize exceptions before those frames are removed.
+//! Allocating or throwing operations keep precise
+//! roots live. Committed
+//! JavaScript throws travel in the pair payload; only structural failures use
+//! the shared error slot.
+//!
+//! # See also
+//! - `otter_vm::jit_runtime_ops` — safe VM-side implementations.
+
+use super::super::JitCtx;
+use super::{committed_value_result, committed_vm_result, park_jit_error};
+use otter_vm::{
+    Value,
+    jit::PropertySite,
+    native_abi::{CommittedValueError, NativeResultPair, NativeResultStatus},
+};
+
+/// Resolve the name from the retained source code and commit the read once.
+/// The published frame owns roots and exception routing across getter calls.
+pub(crate) extern "C" fn jit_load_property_stub(
+    ctx: *mut JitCtx,
+    receiver: Value,
+    site: PropertySite,
+) -> NativeResultPair {
+    // SAFETY: generated reentry keeps the exclusive context live.
+    let ctx = unsafe { &mut *ctx };
+    let (function_id, pc) = site.coordinates();
+    let result = ctx
+        .runtime_call()
+        .map_err(CommittedValueError::Fatal)
+        .and_then(|mut call| call.load_property_value(function_id, pc, receiver));
+    committed_value_result(ctx, result)
+}
+
+/// Complete the exact published `StoreProperty` from boxed receiver/value
+/// operands: the store IC miss.
+///
+/// A successful return means the full store committed once; a setter/proxy
+/// exception is returned as a pure exception value without replay.
+pub(crate) extern "C" fn jit_store_property_stub(
+    ctx: *mut JitCtx,
+    receiver: Value,
+    value: Value,
+    site: PropertySite,
+) -> NativeResultPair {
+    // SAFETY: as `jit_load_property_stub`.
+    let ctx = unsafe { &mut *ctx };
+    let result = (|| {
+        let (function_id, pc) = site.coordinates();
+        let mut call = ctx.runtime_call().map_err(CommittedValueError::Fatal)?;
+        call.store_property_value(function_id, pc, receiver, value)
+            .map(|()| Value::undefined())
+    })();
+    committed_value_result(ctx, result)
+}
+
+/// Resolve the callable of the published `CallMethodValue` from its boxed receiver.
+///
+/// The generated caller enters the call trampoline with the returned method;
+/// resolution may run getters but never calls the method.
+pub(crate) extern "C" fn jit_resolve_method_stub(
+    ctx: *mut JitCtx,
+    receiver: Value,
+) -> NativeResultPair {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let result = ctx
+        .runtime_call()
+        .map_err(CommittedValueError::Fatal)
+        .and_then(|mut runtime| runtime.resolve_method(receiver));
+    committed_value_result(ctx, result)
+}
+
+/// Stage a dense spread array's elements as the pending request's actuals.
+pub(crate) extern "C" fn jit_stage_spread_stub(ctx: *mut JitCtx, array: Value) -> NativeResultPair {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let result = ctx
+        .stage_spread_arguments(array)
+        .map(|()| Value::undefined());
+    committed_vm_result(ctx, result)
+}
+
+/// Stage a §15.10.3 tail call from `[callee, arguments…]`: the generated
+/// activation then retires its record and returns `Continue`, and its
+/// caller enters the request in its place.
+pub(crate) extern "C" fn jit_stage_tail_call_stub(
+    ctx: *mut JitCtx,
+    packet: *const Value,
+    count: u32,
+) -> NativeResultPair {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let result = if count == 0
+        || packet.is_null()
+        || !(packet as usize).is_multiple_of(std::mem::align_of::<Value>())
+    {
+        Err(otter_vm::VmError::InvalidOperand)
+    } else {
+        // SAFETY: generated code passes `count` initialized, aligned words,
+        // copied before the request is staged.
+        let values = unsafe { std::slice::from_raw_parts(packet, count as usize) };
+        let values = smallvec::SmallVec::<[Value; 8]>::from_slice(values);
+        ctx.stage_tail_call_request(values[0], values[1..].iter().copied())
+    }
+    .map(|()| Value::undefined());
+    committed_vm_result(ctx, result)
+}
+
+/// Complete computed `[[Get]]` from fixed boxed-value operands.
+///
+/// The active native frame supplies the exact function/PC feedback identity
+/// and precise roots. Success returns the loaded value. Failure returns either
+/// a pure JavaScript exception or a structural Fatal; this entry never requests
+/// replay or deopt.
+pub(crate) extern "C" fn jit_load_element_stub(
+    ctx: *mut JitCtx,
+    receiver: Value,
+    key: Value,
+) -> NativeResultPair {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let result = ctx
+        .runtime_call()
+        .map_err(CommittedValueError::Fatal)
+        .and_then(|mut runtime| runtime.load_element_value(receiver, key));
+    committed_value_result(ctx, result)
+}
+
+/// Runtime stub: build the activation's `arguments` object for
+/// `CollectArguments` from compiled code. A stack-owned frame reads the actual
+/// arguments its generated caller published; a materialized activation reads
+/// its cold record. Allocating; never re-enters JavaScript.
+pub(crate) extern "C" fn jit_collect_arguments_stub(ctx: *mut JitCtx, dst: u64) -> u64 {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let result = ctx
+        .runtime_call()
+        .and_then(|mut runtime| runtime.collect_arguments(dst as u16));
+    match result {
+        Ok(()) => NativeResultStatus::Success as u64,
+        Err(err) => {
+            park_jit_error(ctx, err);
+            NativeResultStatus::Throw as u64
+        }
+    }
+}
+
+/// Runtime stub: record the callable a baseline call site called while its
+/// feedback was empty. `pc` indexes the physical caller's body.
+/// Neither allocates nor runs JavaScript; it always succeeds.
+pub(crate) extern "C" fn jit_record_call_target_stub(
+    ctx: *mut JitCtx,
+    pc: u32,
+    callee: Value,
+    receiver: Value,
+) -> u64 {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    if let Ok(runtime) = ctx.runtime_call() {
+        runtime.record_baseline_call_target(pc, callee, receiver);
+    }
+    NativeResultStatus::Success as u64
+}
+
+/// Materialize a regex literal (`Op::LoadRegExp`) into the frame's
+/// destination register. Allocating; a bad pattern reports `Throw`.
+pub(crate) extern "C" fn jit_load_regexp_stub(ctx: *mut JitCtx, dst: u64, idx: u64) -> u64 {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let mut runtime = match ctx.runtime_call() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            park_jit_error(ctx, err);
+            return NativeResultStatus::Throw as u64;
+        }
+    };
+    let result = runtime.load_regexp(dst as u16, idx as u32);
+    match result {
+        Ok(()) => NativeResultStatus::Success as u64,
+        Err(err) => {
+            park_jit_error(ctx, err);
+            NativeResultStatus::Throw as u64
+        }
+    }
+}
+
+/// Complete computed `[[Set]]` from fixed boxed-value operands.
+///
+/// Success returns `undefined`. Failure returns either a pure JavaScript
+/// exception or a structural Fatal; the committed operation is never replayed
+/// or converted into a deopt miss.
+pub(crate) extern "C" fn jit_store_element_stub(
+    ctx: *mut JitCtx,
+    receiver: Value,
+    key: Value,
+    value: Value,
+) -> NativeResultPair {
+    // SAFETY: the live `JitCtx` reentry contract.
+    let ctx = unsafe { &mut *ctx };
+    let result = ctx
+        .runtime_call()
+        .map_err(CommittedValueError::Fatal)
+        .and_then(|mut runtime| {
+            runtime
+                .store_element_value(receiver, key, value)
+                .map(|()| Value::undefined())
+        });
+    committed_value_result(ctx, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otter_vm::{
+        VmError,
+        native_abi::{
+            Frame, NativeFrameKind, NativeResultDomain, NativeResultStatus, VmFrameHeader, VmThread,
+        },
+    };
+
+    #[test]
+    fn named_property_entries_use_fixed_committed_pair_abi() {
+        let _load_abi: extern "C" fn(*mut JitCtx, Value, PropertySite) -> NativeResultPair =
+            jit_load_property_stub;
+        let _store_abi: extern "C" fn(*mut JitCtx, Value, Value, PropertySite) -> NativeResultPair =
+            jit_store_property_stub;
+
+        let mut registers = [Value::undefined()];
+        let mut frame = Frame::new(
+            VmFrameHeader {
+                function_id: 0,
+                pc: 0,
+                register_count: 1,
+                kind: NativeFrameKind::Optimizing,
+                flags: Default::default(),
+            },
+            registers.as_mut_ptr() as u64,
+            Value::function(0),
+            Value::undefined(),
+        );
+
+        let mut thread = VmThread::empty();
+        let mut error = None;
+        let mut ctx = JitCtx {
+            thread: std::ptr::addr_of_mut!(thread),
+            native_frame: std::ptr::addr_of_mut!(frame),
+            error: std::ptr::addr_of_mut!(error),
+            generated_depth_limit: u64::MAX,
+            global_this_offset: std::ptr::null(),
+            native_stack_limit: 0,
+            generated_feedback_clean: 1,
+            completion_destination: u32::MAX,
+            completion_generation: 0,
+            pending_call: otter_vm::native_abi::CallRequest::EMPTY,
+            completion: otter_vm::native_abi::NativeResultPair::success(otter_vm::Value::UNDEFINED),
+            alloc_window: otter_vm::jit::JitMachineAllocationWindow::disabled(),
+            runtime_stats: std::ptr::null_mut(),
+        };
+        unsafe { (*ctx.thread).frame_cell = std::ptr::addr_of_mut!(ctx.native_frame) as u64 };
+        let loaded = jit_load_property_stub(&mut ctx, Value::undefined(), PropertySite::new(0, 0));
+        assert_eq!(
+            loaded.validate(NativeResultDomain::Committed),
+            Some(NativeResultStatus::Fatal)
+        );
+        assert!(matches!(error, Some(VmError::InvalidOperand)));
+
+        error = None;
+        let stored = jit_store_property_stub(
+            &mut ctx,
+            Value::undefined(),
+            Value::number_i32(33),
+            PropertySite::new(u32::MAX, u32::MAX),
+        );
+        assert_eq!(
+            stored.validate(NativeResultDomain::Committed),
+            Some(NativeResultStatus::Fatal)
+        );
+        assert!(matches!(error, Some(VmError::InvalidOperand)));
+    }
+}

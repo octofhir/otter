@@ -1,0 +1,160 @@
+//! Scope-arena builders backing the marshalling layer.
+//!
+//! [`crate::Interpreter`] additions that mint the JS values
+//! [`super::IntoJs`] implementations need — binary buffers, typed-array
+//! views, settled promises — plus the iterable drain that
+//! [`super::Sequence`] extraction rides. Each builder follows the
+//! handle-scope rooting contract. The heap traces the arena, caller-local
+//! inputs survive allocation through explicit roots, and every result is
+//! parked in the caller's scope before return.
+//!
+//! # Contents
+//! - [`Interpreter::scoped_array_buffer_from_bytes`]
+//! - [`Interpreter::scoped_typed_array_from_bytes`]
+//! - [`Interpreter::scoped_promise_fulfilled`] /
+//!   [`Interpreter::scoped_promise_rejected`]
+//! - [`Interpreter::scoped_iterate_to_handles`]
+//!
+//! # Invariants
+//! - `ArrayBuffer` and typed-array bodies allocate in old space
+//!   (non-moving), so a buffer handle passed by value into the view
+//!   allocation cannot be invalidated by that allocation.
+//! - The iterable drain parks every produced element in the scope
+//!   before any further allocation; the raw `Vec<Value>` the iterator
+//!   walk returns is never held across one.
+//!
+//! # See also
+//! - [`crate::handles`] — the sibling scoped creation methods.
+//! - [`crate::binary::typed_array`] — view representation + kinds.
+
+#![forbid(unsafe_code)]
+
+use crate::binary::typed_array::{JsTypedArray, TypedArrayKind};
+use crate::handles::{HandleScope, Local};
+use crate::promise::JsPromiseHandle;
+use crate::{ExecutionContext, Interpreter, Value, VmError};
+
+impl Interpreter {
+    /// Allocate a fixed-length `ArrayBuffer` owning `bytes` and park it
+    /// in the current scope. The backing store is accounted as external
+    /// memory; the scope's direct root provider keeps prior handles live
+    /// through the reservation.
+    pub(crate) fn scoped_array_buffer_from_bytes<'s>(
+        &mut self,
+        scope: &'s HandleScope,
+        bytes: Vec<u8>,
+    ) -> Result<Local<'s>, VmError> {
+        let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
+        let buffer = crate::binary::JsArrayBuffer::from_bytes_with_roots(
+            bytes,
+            &mut self.gc_heap,
+            &mut external_visit,
+        )?;
+        Ok(self.scoped_value(scope, Value::array_buffer(buffer)))
+    }
+
+    /// Allocate a typed array of `kind` viewing a fresh `ArrayBuffer`
+    /// that owns `bytes`, and park it in the current scope. `bytes`
+    /// must be an exact multiple of the element width.
+    pub(crate) fn scoped_typed_array_from_bytes<'s>(
+        &mut self,
+        scope: &'s HandleScope,
+        kind: TypedArrayKind,
+        bytes: Vec<u8>,
+    ) -> Result<Local<'s>, VmError> {
+        let width = kind.bytes_per_element();
+        if !bytes.len().is_multiple_of(width) {
+            return Err(self.err_type(
+                format!(
+                    "byte length {} is not a multiple of {} element width {}",
+                    bytes.len(),
+                    kind.name(),
+                    width
+                )
+                .into(),
+            ));
+        }
+        let length = bytes.len() / width;
+        let mut external_visit = |_visitor: &mut otter_gc::BodyTracer<'_>| {};
+        let buffer = crate::binary::JsArrayBuffer::from_bytes_with_roots(
+            bytes,
+            &mut self.gc_heap,
+            &mut external_visit,
+        )?;
+        // The buffer body lives in old space, so the view allocation cannot
+        // move `buffer`.
+        let view = JsTypedArray::new(&mut self.gc_heap, buffer, kind, 0, length)?;
+        Ok(self.scoped_value(scope, Value::typed_array(view)))
+    }
+
+    /// Allocate a pre-fulfilled promise whose value is the handle
+    /// `value`, and park it in the current scope.
+    pub(crate) fn scoped_promise_fulfilled<'s>(
+        &mut self,
+        scope: &'s HandleScope,
+        value: Local<'_>,
+    ) -> Result<Local<'s>, VmError> {
+        let value = self.escape_scoped(value);
+        let promise = JsPromiseHandle::fulfilled(&mut self.gc_heap, value)?;
+        Ok(self.scoped_value(scope, Value::promise(promise)))
+    }
+
+    /// Allocate a pre-rejected promise whose reason is the handle
+    /// `reason`, and park it in the current scope.
+    pub(crate) fn scoped_promise_rejected<'s>(
+        &mut self,
+        scope: &'s HandleScope,
+        reason: Local<'_>,
+        context: Option<&ExecutionContext>,
+    ) -> Result<Local<'s>, VmError> {
+        let reason = self.escape_scoped(reason);
+        let promise = self.new_rejected_promise(context, reason)?;
+        Ok(self.scoped_value(scope, Value::promise(promise)))
+    }
+
+    /// Drain an iterable to completion (§7.4.13 IteratorToList) and
+    /// park every produced element in the current scope.
+    ///
+    /// With an execution context, honor custom iterators and getters.
+    /// Without one only plain dense arrays can be consumed synchronously.
+    pub(crate) fn scoped_iterate_to_handles<'s>(
+        &mut self,
+        stack: &mut crate::ActivationStack,
+        scope: &'s HandleScope,
+        context: Option<&ExecutionContext>,
+        iterable: Local<'_>,
+    ) -> Result<Vec<Local<'s>>, crate::CommittedValueError> {
+        let value = self.escape_scoped(iterable);
+        let Some(context) = context else {
+            let Some(array) = value.as_array() else {
+                return Err(crate::CommittedValueError::JavaScript(
+                    self.err_type(
+                        "cannot iterate a non-array iterable without an execution context"
+                            .to_string()
+                            .into(),
+                    ),
+                ));
+            };
+            let arena = &mut self.handle_arena;
+            return crate::array::with_plain_dense_values(array, &self.gc_heap, |entries| {
+                entries.map(|item| arena.park(scope, item)).collect()
+            })
+            .ok_or_else(|| {
+                crate::CommittedValueError::JavaScript(
+                    self.err_type(
+                        "array iteration requires an execution context for observable reads"
+                            .to_string()
+                            .into(),
+                    ),
+                )
+            });
+        };
+        let elements = self.iterator_to_list_sync(context, stack, &value)?;
+        // Park immediately: nothing allocates between the walk's return
+        // and these pushes, so the raw values are still current.
+        Ok(elements
+            .into_iter()
+            .map(|element| self.scoped_value(scope, element))
+            .collect())
+    }
+}

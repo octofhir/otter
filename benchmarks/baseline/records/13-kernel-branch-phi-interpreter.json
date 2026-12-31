@@ -1,0 +1,126 @@
+{
+  "benchmark": {
+    "suite": "engine",
+    "name": "kernel-branch-phi",
+    "parameters": {
+      "expected": "-6000000",
+      "function": "engineKernel",
+      "source": "benchmarks/scripts/branch-phi.js"
+    }
+  },
+  "provenance": {
+    "capturedAtUnixMs": 1784410237451,
+    "commit": "be4aae99351fe695a941951b24bb74d5d1823da9",
+    "dirty": false,
+    "platform": {
+      "os": "macos",
+      "arch": "aarch64",
+      "kernel": "Darwin 25.5.0",
+      "cpu": "aarch64"
+    },
+    "rustToolchain": "rustc 1.96.0 (ac68faa20 2026-05-25)\nbinary: rustc\ncommit-hash: ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96\ncommit-date: 2026-05-25\nhost: aarch64-apple-darwin\nrelease: 1.96.0\nLLVM version: 22.1.2",
+    "buildProfile": "release"
+  },
+  "configuration": {
+    "surface": "vm",
+    "jitPolicy": "interpreter",
+    "gcPolicy": "normal",
+    "gcStressStride": null,
+    "runtimeReuse": "not-applicable",
+    "cacheState": "not-applicable"
+  },
+  "sampling": {
+    "warmupCount": 5,
+    "sampleCount": 20,
+    "iterationsPerSample": 1,
+    "timeoutMs": null
+  },
+  "metrics": [
+    {
+      "name": "wall-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "primary",
+      "samples": [
+        624850083,
+        617514084,
+        936181666,
+        662784834,
+        620574166,
+        613703792,
+        615653042,
+        619009417,
+        636302875,
+        617507375,
+        618009209,
+        619472458,
+        622058750,
+        631528708,
+        619414167,
+        616630292,
+        628517250,
+        620988917,
+        642694458,
+        660391250
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 620781541.5
+      }
+    },
+    {
+      "name": "execution-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        624850083,
+        617514084,
+        936181666,
+        662784834,
+        620574166,
+        613703792,
+        615653042,
+        619009417,
+        636302875,
+        617507375,
+        618009209,
+        619472458,
+        622058750,
+        631528708,
+        619414167,
+        616630292,
+        628517250,
+        620988917,
+        642694458,
+        660391250
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 620781541.5
+      }
+    }
+  ],
+  "outcome": {
+    "status": "validated",
+    "validationMarker": "return=-6000000;bits=0xc156e36000000000;function=engineKernel",
+    "processExitCode": null,
+    "failure": null
+  },
+  "command": [
+    "target/release/otter-engine-benchmark",
+    "kernel",
+    "--source",
+    "benchmarks/scripts/branch-phi.js",
+    "--function",
+    "engineKernel",
+    "--expected",
+    "-6000000",
+    "--jit-tier",
+    "interpreter",
+    "--samples",
+    "20",
+    "--warmup",
+    "5"
+  ]
+}

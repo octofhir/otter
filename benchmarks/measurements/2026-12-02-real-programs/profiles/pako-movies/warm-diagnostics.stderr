@@ -1,0 +1,277 @@
+otter_cli_startup phase=parse_args elapsed_us=438
+otter_cli_startup phase=build_capabilities elapsed_us=620
+otter_cli_startup phase=vm_gc_heap elapsed_us=52
+otter_cli_startup phase=vm_shape_runtime elapsed_us=126
+otter_cli_startup phase=vm_well_known_symbols elapsed_us=152
+otter_cli_startup phase=vm_error_classes elapsed_us=216
+otter_cli_startup phase=vm_global_this elapsed_us=832
+otter_cli_startup phase=runtime_build elapsed_us=5395
+otter_cli_startup phase=runtime_run_file elapsed_us=2113032
+{"durationMs":2107.091,"exitCode":0,"stats":{"propertyLoadHits":1284320,"propertyLoadMisses":1525,"propertyLoadInstalls":1115,"propertyLoadDisables":4,"propertyStoreHits":298410,"propertyStoreMisses":486,"propertyStoreInstalls":482,"propertyStoreDisables":0,"workUnitsExecuted":374046126,"regexBacktrackSteps":0,"gcWorkUnits":138385,"forcedYields":0,"budgetRejections":0,"bytecodeCalls":8112,"nativeCalls":3809027,"constructCalls":2626,"maxStackDepthObserved":14,"maxTurnAllocatedBytes":1969671080,"maxTurnNanos":2104664542,"jitRuntimeCalls":0,"jitGeneratedCalls":5542,"jitGeneratedCallDeopts":13,"jitCallerInvalidations":0,"jitToRustCallTransitions":0,"jitGeneratedTemplateEntries":5542,"jitGeneratedTemplateReturns":5542,"jitGeneratedTemplateDeopts":0,"jitGeneratedOptimizingEntries":0,"jitGeneratedOptimizingReturns":0,"jitGeneratedOptimizingDeopts":13,"jitOptimizedEntries":28,"jitOptimizedOsrEntries":28,"jitOptimizedDeopts":30,"jitCompileAttempts":125,"jitCodeGenerations":124,"jitOsrAttempts":77,"jitRuntimePropertyStubs":84544,"jitRuntimeStubTransitions":164429,"jitLeafStubTransitions":79649,"jitAllocStubTransitions":0,"jitReentrantStubTransitions":84780,"jitAllocValueStubOk":157836,"jitAllocValueStubMiss":0,"jitAllocValueStubOutOfMemory":0,"jitAllocValueStubOther":0,"jitReceiverAllocGuardMisses":0,"jitReceiverAllocSpaceMisses":0,"jitReceiverAllocCanonical":181,"jitReceiverAllocDeopts":0,"jitCollectionMethodIcSlots":34,"jitCollectionMethodIcEmptySlots":15,"jitCollectionMethodIcCollectionSlots":3,"jitCollectionMethodIcLeafStubSlots":1,"jitCollectionMethodIcAllocStubSlots":3,"gcAllocBytesTotal":1970490416,"gcLiveObjects":25900,"gcLiveBytes":34873736,"gcCycles":7,"gcLastPauseMs":0.649416983127594,"gcFullPauseNsTotal":4252334,"gcMinorCycles":262,"gcMinorPauseNsTotal":21576127,"gcMinorRootSlotsScanned":172448,"gcMinorRootSlotsPeak":1038,"gcMinorSlotUpdates":179279,"gcMinorDirtyCardsScanned":1335,"gcMinorOldHeadersWalked":0,"gcMinorObjectsRetraced":1335,"gcMinorSlotsScanned":114449}}
+[gc]    131.495 ms: Scavenge (nursery full) 0.078 ms; old 1.0 (0.9) -> 1.5 (3.9) MB, young 3.6 -> 0.0 MB
+[gc]    149.111 ms: Scavenge (nursery full) 0.080 ms; old 1.5 (3.9) -> 2.0 (4.5) MB, young 4.0 -> 0.1 MB
+[gc]    152.498 ms: Scavenge (nursery full) 0.093 ms; old 2.0 (4.5) -> 2.2 (5.2) MB, young 4.0 -> 0.1 MB
+[gc]    155.239 ms: Scavenge (nursery full) 0.074 ms; old 2.2 (5.2) -> 2.5 (5.6) MB, young 3.6 -> 0.1 MB
+[gc]    157.317 ms: Scavenge (nursery full) 0.031 ms; old 2.5 (5.6) -> 2.8 (6.0) MB, young 3.8 -> 0.1 MB
+[gc]    159.567 ms: Scavenge (nursery full) 0.076 ms; old 2.8 (6.0) -> 3.2 (6.2) MB, young 3.9 -> 0.1 MB
+[gc]    161.679 ms: Scavenge (nursery full) 0.055 ms; old 3.2 (6.2) -> 3.5 (6.3) MB, young 4.0 -> 0.1 MB
+[gc]    163.033 ms: Scavenge (nursery full) 0.069 ms; old 3.5 (6.3) -> 3.8 (6.9) MB, young 4.0 -> 0.1 MB
+[gc]    165.212 ms: Scavenge (nursery full) 0.065 ms; old 3.8 (6.9) -> 4.0 (7.5) MB, young 4.0 -> 0.1 MB
+[gc]    167.594 ms: Scavenge (nursery full) 0.107 ms; old 4.0 (7.5) -> 4.2 (8.1) MB, young 4.0 -> 0.1 MB
+[gc]    169.651 ms: Scavenge (nursery full) 0.054 ms; old 4.2 (8.1) -> 4.8 (8.7) MB, young 4.0 -> 0.1 MB
+[gc]    172.414 ms: Scavenge (nursery full) 0.080 ms; old 4.8 (8.7) -> 5.2 (9.4) MB, young 4.0 -> 0.1 MB
+[gc]    174.479 ms: Scavenge (nursery full) 0.102 ms; old 5.2 (9.4) -> 5.5 (10.0) MB, young 4.0 -> 0.1 MB
+[gc]    176.625 ms: Scavenge (nursery full) 0.091 ms; old 5.5 (10.0) -> 5.8 (10.6) MB, young 4.0 -> 0.1 MB
+[gc]    180.941 ms: Scavenge (nursery full) 0.089 ms; old 5.8 (10.6) -> 6.0 (11.2) MB, young 8.0 -> 0.1 MB
+[gc]    185.011 ms: Scavenge (nursery full) 0.191 ms; old 6.0 (11.2) -> 6.5 (11.9) MB, young 8.0 -> 0.1 MB
+[gc]    189.361 ms: Scavenge (nursery full) 0.095 ms; old 6.5 (11.9) -> 6.8 (12.6) MB, young 8.0 -> 0.1 MB
+[gc]    193.162 ms: Scavenge (nursery full) 0.129 ms; old 6.8 (12.6) -> 7.0 (12.8) MB, young 7.5 -> 0.0 MB
+[gc]    266.427 ms: Scavenge (nursery full) 0.073 ms; old 7.0 (12.8) -> 7.5 (15.9) MB, young 7.7 -> 0.1 MB
+[gc]    270.507 ms: Scavenge (nursery full) 0.068 ms; old 7.5 (15.9) -> 8.0 (16.3) MB, young 7.9 -> 0.1 MB
+[gc]    274.470 ms: Scavenge (nursery full) 0.081 ms; old 8.0 (16.3) -> 8.0 (16.5) MB, young 7.9 -> 0.2 MB
+[gc]    277.830 ms: Scavenge (nursery full) 0.091 ms; old 8.0 (16.5) -> 8.2 (17.1) MB, young 8.0 -> 0.1 MB
+[gc]    282.067 ms: Scavenge (nursery full) 0.109 ms; old 8.2 (17.1) -> 8.8 (17.8) MB, young 8.0 -> 0.1 MB
+[gc]    286.141 ms: Scavenge (nursery full) 0.135 ms; old 8.8 (17.8) -> 9.2 (18.5) MB, young 8.0 -> 0.1 MB
+[gc]    290.124 ms: Scavenge (nursery full) 0.089 ms; old 9.2 (18.5) -> 9.5 (19.2) MB, young 8.0 -> 0.1 MB
+[gc]    294.195 ms: Scavenge (nursery full) 0.091 ms; old 9.5 (19.2) -> 9.8 (19.9) MB, young 8.0 -> 0.1 MB
+[gc]    298.298 ms: Scavenge (nursery full) 0.157 ms; old 9.8 (19.9) -> 10.5 (20.6) MB, young 8.0 -> 0.1 MB
+[gc]    302.408 ms: Scavenge (nursery full) 0.087 ms; old 10.5 (20.6) -> 10.8 (21.2) MB, young 8.0 -> 0.1 MB
+[gc]    306.528 ms: Scavenge (nursery full) 0.066 ms; old 10.8 (21.2) -> 11.0 (21.9) MB, young 8.0 -> 0.1 MB
+[gc]    360.948 ms: Scavenge (nursery full) 0.274 ms; old 11.0 (21.9) -> 11.8 (25.3) MB, young 8.0 -> 0.0 MB
+[gc]    365.365 ms: Scavenge (nursery full) 0.066 ms; old 11.8 (25.3) -> 12.0 (25.9) MB, young 8.0 -> 0.1 MB
+[gc]    369.460 ms: Scavenge (nursery full) 0.068 ms; old 12.0 (25.9) -> 12.5 (26.7) MB, young 8.0 -> 0.1 MB
+[gc]    373.387 ms: Scavenge (nursery full) 0.069 ms; old 12.5 (26.7) -> 12.8 (27.2) MB, young 7.7 -> 0.1 MB
+[gc]    377.663 ms: Scavenge (nursery full) 0.109 ms; old 12.8 (27.2) -> 13.5 (27.6) MB, young 7.9 -> 0.1 MB
+[gc]    382.370 ms: Scavenge (nursery full) 0.111 ms; old 13.5 (27.6) -> 13.5 (27.7) MB, young 7.8 -> 0.2 MB
+[gc]    385.750 ms: Scavenge (nursery full) 0.067 ms; old 13.5 (27.7) -> 13.8 (28.3) MB, young 8.0 -> 0.2 MB
+[gc]    389.683 ms: Scavenge (nursery full) 0.068 ms; old 13.8 (28.3) -> 14.2 (29.0) MB, young 8.0 -> 0.1 MB
+[gc]    393.700 ms: Scavenge (nursery full) 0.092 ms; old 14.2 (29.0) -> 14.5 (29.7) MB, young 8.0 -> 0.1 MB
+[gc]    393.842 ms: Concurrent mark start (old generation limit) 0.112 ms; old 14.5 (29.7) -> 14.8 (29.8) MB, young 0.1 -> 0.0 MB
+[gc]    394.142 ms: Mark-sweep (old generation limit) 0.763 ms; old 14.8 (29.8) -> 6.0 (5.1) MB, young 0.2 -> 0.0 MB
+[gc]    399.013 ms: Scavenge (nursery full) 0.044 ms; old 4.5 (5.1) -> 4.8 (5.7) MB, young 8.0 -> 0.1 MB
+[gc]    402.875 ms: Scavenge (nursery full) 0.050 ms; old 4.8 (5.7) -> 5.0 (6.4) MB, young 8.0 -> 0.1 MB
+[gc]    405.788 ms: Scavenge (nursery full) 0.074 ms; old 5.0 (6.4) -> 5.0 (6.6) MB, young 6.1 -> 0.0 MB
+[gc]    460.257 ms: Scavenge (nursery full) 0.077 ms; old 5.0 (6.6) -> 5.5 (9.7) MB, young 7.7 -> 0.1 MB
+[gc]    464.565 ms: Scavenge (nursery full) 0.102 ms; old 5.5 (9.7) -> 5.8 (10.1) MB, young 7.9 -> 0.1 MB
+[gc]    468.562 ms: Scavenge (nursery full) 0.078 ms; old 5.8 (10.1) -> 5.8 (10.2) MB, young 7.9 -> 0.2 MB
+[gc]    471.767 ms: Scavenge (nursery full) 0.050 ms; old 5.8 (10.2) -> 6.0 (10.9) MB, young 8.0 -> 0.1 MB
+[gc]    475.717 ms: Scavenge (nursery full) 0.075 ms; old 6.0 (10.9) -> 6.2 (11.5) MB, young 8.0 -> 0.1 MB
+[gc]    479.701 ms: Scavenge (nursery full) 0.070 ms; old 6.2 (11.5) -> 6.5 (12.2) MB, young 8.0 -> 0.1 MB
+[gc]    483.793 ms: Scavenge (nursery full) 0.145 ms; old 6.5 (12.2) -> 6.8 (12.9) MB, young 8.0 -> 0.1 MB
+[gc]    487.883 ms: Scavenge (nursery full) 0.075 ms; old 6.8 (12.9) -> 7.0 (13.6) MB, young 8.0 -> 0.1 MB
+[gc]    491.850 ms: Scavenge (nursery full) 0.105 ms; old 7.0 (13.6) -> 7.2 (14.3) MB, young 8.0 -> 0.1 MB
+[gc]    495.970 ms: Scavenge (nursery full) 0.085 ms; old 7.2 (14.3) -> 7.5 (15.0) MB, young 8.0 -> 0.1 MB
+[gc]    500.135 ms: Scavenge (nursery full) 0.110 ms; old 7.5 (15.0) -> 7.8 (15.7) MB, young 8.0 -> 0.1 MB
+[gc]    552.460 ms: Scavenge (nursery full) 0.127 ms; old 7.8 (15.7) -> 8.5 (19.1) MB, young 8.0 -> 0.0 MB
+[gc]    556.425 ms: Scavenge (nursery full) 0.065 ms; old 8.5 (19.1) -> 9.0 (19.7) MB, young 8.0 -> 0.1 MB
+[gc]    560.420 ms: Scavenge (nursery full) 0.128 ms; old 9.0 (19.7) -> 9.2 (20.4) MB, young 8.0 -> 0.1 MB
+[gc]    564.414 ms: Scavenge (nursery full) 0.078 ms; old 9.2 (20.4) -> 9.5 (21.0) MB, young 7.7 -> 0.1 MB
+[gc]    568.345 ms: Scavenge (nursery full) 0.061 ms; old 9.5 (21.0) -> 10.0 (21.3) MB, young 7.9 -> 0.1 MB
+[gc]    572.283 ms: Scavenge (nursery full) 0.080 ms; old 10.0 (21.3) -> 10.2 (21.5) MB, young 7.8 -> 0.2 MB
+[gc]    575.506 ms: Scavenge (nursery full) 0.085 ms; old 10.2 (21.5) -> 10.5 (22.1) MB, young 8.0 -> 0.2 MB
+[gc]    579.642 ms: Scavenge (nursery full) 0.089 ms; old 10.5 (22.1) -> 10.8 (22.8) MB, young 8.0 -> 0.1 MB
+[gc]    583.692 ms: Scavenge (nursery full) 0.065 ms; old 10.8 (22.8) -> 11.2 (23.5) MB, young 8.0 -> 0.1 MB
+[gc]    587.600 ms: Scavenge (nursery full) 0.081 ms; old 11.2 (23.5) -> 11.8 (24.2) MB, young 8.0 -> 0.1 MB
+[gc]    591.540 ms: Scavenge (nursery full) 0.086 ms; old 11.8 (24.2) -> 12.0 (24.9) MB, young 8.0 -> 0.1 MB
+[gc]    594.813 ms: Scavenge (nursery full) 0.076 ms; old 12.0 (24.9) -> 12.2 (25.1) MB, young 6.8 -> 0.0 MB
+[gc]    647.751 ms: Scavenge (nursery full) 0.087 ms; old 12.2 (25.1) -> 12.8 (28.1) MB, young 7.7 -> 0.1 MB
+[gc]    651.733 ms: Scavenge (nursery full) 0.069 ms; old 12.8 (28.1) -> 13.2 (28.5) MB, young 7.9 -> 0.1 MB
+[gc]    655.631 ms: Scavenge (nursery full) 0.064 ms; old 13.2 (28.5) -> 13.2 (28.7) MB, young 7.9 -> 0.2 MB
+[gc]    658.864 ms: Scavenge (nursery full) 0.102 ms; old 13.2 (28.7) -> 13.8 (29.3) MB, young 8.0 -> 0.1 MB
+[gc]    662.804 ms: Scavenge (nursery full) 0.069 ms; old 13.8 (29.3) -> 14.0 (30.0) MB, young 8.0 -> 0.1 MB
+[gc]    666.753 ms: Scavenge (nursery full) 0.096 ms; old 14.0 (30.0) -> 14.5 (30.7) MB, young 8.0 -> 0.1 MB
+[gc]    670.755 ms: Scavenge (nursery full) 0.067 ms; old 14.5 (30.7) -> 14.8 (31.4) MB, young 8.0 -> 0.1 MB
+[gc]    674.787 ms: Scavenge (nursery full) 0.085 ms; old 14.8 (31.4) -> 15.2 (32.1) MB, young 8.0 -> 0.1 MB
+[gc]    674.929 ms: Concurrent mark start (old generation limit) 0.102 ms; old 15.2 (32.1) -> 15.5 (32.2) MB, young 0.1 -> 0.0 MB
+[gc]    675.228 ms: Mark-sweep (old generation limit) 0.703 ms; old 15.5 (32.2) -> 7.5 (5.1) MB, young 0.2 -> 0.0 MB
+[gc]    680.178 ms: Scavenge (nursery full) 0.143 ms; old 4.8 (5.1) -> 5.0 (5.6) MB, young 8.0 -> 0.1 MB
+[gc]    684.350 ms: Scavenge (nursery full) 0.102 ms; old 5.0 (5.6) -> 5.2 (6.3) MB, young 8.0 -> 0.1 MB
+[gc]    688.451 ms: Scavenge (nursery full) 0.063 ms; old 5.2 (6.3) -> 5.5 (7.0) MB, young 8.0 -> 0.1 MB
+[gc]    740.322 ms: Scavenge (nursery full) 0.122 ms; old 5.5 (7.0) -> 6.0 (10.4) MB, young 8.0 -> 0.0 MB
+[gc]    744.332 ms: Scavenge (nursery full) 0.086 ms; old 6.0 (10.4) -> 6.2 (11.0) MB, young 8.0 -> 0.1 MB
+[gc]    748.223 ms: Scavenge (nursery full) 0.068 ms; old 6.2 (11.0) -> 6.5 (11.7) MB, young 8.0 -> 0.1 MB
+[gc]    752.089 ms: Scavenge (nursery full) 0.048 ms; old 6.5 (11.7) -> 6.8 (12.5) MB, young 8.0 -> 0.1 MB
+[gc]    755.932 ms: Scavenge (nursery full) 0.101 ms; old 6.8 (12.5) -> 7.0 (13.1) MB, young 8.0 -> 0.1 MB
+[gc]    759.914 ms: Scavenge (nursery full) 0.084 ms; old 7.0 (13.1) -> 7.2 (13.8) MB, young 8.0 -> 0.1 MB
+[gc]    764.006 ms: Scavenge (nursery full) 0.103 ms; old 7.2 (13.8) -> 7.5 (14.4) MB, young 7.7 -> 0.1 MB
+[gc]    767.987 ms: Scavenge (nursery full) 0.111 ms; old 7.5 (14.4) -> 7.8 (14.7) MB, young 7.9 -> 0.1 MB
+[gc]    771.940 ms: Scavenge (nursery full) 0.052 ms; old 7.8 (14.7) -> 7.8 (14.9) MB, young 7.8 -> 0.2 MB
+[gc]    775.117 ms: Scavenge (nursery full) 0.087 ms; old 7.8 (14.9) -> 8.0 (15.5) MB, young 8.0 -> 0.1 MB
+[gc]    779.041 ms: Scavenge (nursery full) 0.087 ms; old 8.0 (15.5) -> 8.2 (16.2) MB, young 8.0 -> 0.1 MB
+[gc]    781.952 ms: Scavenge (nursery full) 0.076 ms; old 8.2 (16.2) -> 8.2 (16.4) MB, young 6.0 -> 0.0 MB
+[gc]    834.806 ms: Scavenge (nursery full) 0.092 ms; old 8.2 (16.4) -> 8.8 (19.5) MB, young 7.7 -> 0.1 MB
+[gc]    838.778 ms: Scavenge (nursery full) 0.054 ms; old 8.8 (19.5) -> 9.0 (19.9) MB, young 7.9 -> 0.1 MB
+[gc]    842.748 ms: Scavenge (nursery full) 0.088 ms; old 9.0 (19.9) -> 9.2 (20.0) MB, young 7.9 -> 0.2 MB
+[gc]    845.953 ms: Scavenge (nursery full) 0.083 ms; old 9.2 (20.0) -> 9.5 (20.7) MB, young 8.0 -> 0.1 MB
+[gc]    849.843 ms: Scavenge (nursery full) 0.093 ms; old 9.5 (20.7) -> 10.0 (21.3) MB, young 8.0 -> 0.1 MB
+[gc]    853.734 ms: Scavenge (nursery full) 0.048 ms; old 10.0 (21.3) -> 10.2 (22.0) MB, young 8.0 -> 0.1 MB
+[gc]    857.541 ms: Scavenge (nursery full) 0.047 ms; old 10.2 (22.0) -> 10.8 (22.7) MB, young 8.0 -> 0.1 MB
+[gc]    861.526 ms: Scavenge (nursery full) 0.152 ms; old 10.8 (22.7) -> 11.0 (23.4) MB, young 8.0 -> 0.1 MB
+[gc]    865.661 ms: Scavenge (nursery full) 0.089 ms; old 11.0 (23.4) -> 11.5 (24.1) MB, young 8.0 -> 0.1 MB
+[gc]    869.555 ms: Scavenge (nursery full) 0.055 ms; old 11.5 (24.1) -> 12.0 (24.8) MB, young 8.0 -> 0.1 MB
+[gc]    873.418 ms: Scavenge (nursery full) 0.117 ms; old 12.0 (24.8) -> 12.2 (25.5) MB, young 8.0 -> 0.1 MB
+[gc]    926.290 ms: Scavenge (nursery full) 0.115 ms; old 12.2 (25.5) -> 13.0 (28.9) MB, young 8.0 -> 0.0 MB
+[gc]    930.495 ms: Scavenge (nursery full) 0.087 ms; old 13.0 (28.9) -> 13.5 (29.5) MB, young 8.0 -> 0.1 MB
+[gc]    934.512 ms: Scavenge (nursery full) 0.082 ms; old 13.5 (29.5) -> 13.8 (30.2) MB, young 8.0 -> 0.1 MB
+[gc]    938.500 ms: Scavenge (nursery full) 0.067 ms; old 13.8 (30.2) -> 14.2 (30.7) MB, young 7.7 -> 0.1 MB
+[gc]    942.535 ms: Scavenge (nursery full) 0.088 ms; old 14.2 (30.7) -> 14.5 (31.1) MB, young 7.9 -> 0.1 MB
+[gc]    946.755 ms: Scavenge (nursery full) 0.123 ms; old 14.5 (31.1) -> 14.8 (31.3) MB, young 7.8 -> 0.2 MB
+[gc]    950.041 ms: Scavenge (nursery full) 0.049 ms; old 14.8 (31.3) -> 15.0 (31.9) MB, young 8.0 -> 0.2 MB
+[gc]    950.129 ms: Concurrent mark start (old generation limit) 0.095 ms; old 15.0 (31.9) -> 15.0 (32.0) MB, young 0.2 -> 0.0 MB
+[gc]    950.985 ms: Mark-sweep (old generation limit) 0.497 ms; old 15.0 (32.0) -> 7.0 (4.9) MB, young 0.0 -> 0.1 MB
+[gc]    954.743 ms: Scavenge (nursery full) 0.055 ms; old 4.5 (4.9) -> 4.8 (5.4) MB, young 8.0 -> 0.1 MB
+[gc]    958.652 ms: Scavenge (nursery full) 0.091 ms; old 4.8 (5.4) -> 5.0 (6.1) MB, young 8.0 -> 0.1 MB
+[gc]    962.773 ms: Scavenge (nursery full) 0.068 ms; old 5.0 (6.1) -> 5.2 (6.8) MB, young 8.0 -> 0.1 MB
+[gc]    966.675 ms: Scavenge (nursery full) 0.047 ms; old 5.2 (6.8) -> 5.5 (7.5) MB, young 8.0 -> 0.1 MB
+[gc]    969.759 ms: Scavenge (nursery full) 0.056 ms; old 5.5 (7.5) -> 5.5 (7.7) MB, young 6.5 -> 0.0 MB
+[gc]   1021.945 ms: Scavenge (nursery full) 0.128 ms; old 5.5 (7.7) -> 6.0 (10.8) MB, young 7.7 -> 0.1 MB
+[gc]   1026.015 ms: Scavenge (nursery full) 0.096 ms; old 6.0 (10.8) -> 6.2 (11.1) MB, young 7.9 -> 0.1 MB
+[gc]   1030.227 ms: Scavenge (nursery full) 0.099 ms; old 6.2 (11.1) -> 6.2 (11.3) MB, young 7.9 -> 0.2 MB
+[gc]   1033.533 ms: Scavenge (nursery full) 0.048 ms; old 6.2 (11.3) -> 6.5 (12.0) MB, young 8.0 -> 0.1 MB
+[gc]   1037.406 ms: Scavenge (nursery full) 0.074 ms; old 6.5 (12.0) -> 6.8 (12.6) MB, young 8.0 -> 0.1 MB
+[gc]   1041.340 ms: Scavenge (nursery full) 0.083 ms; old 6.8 (12.6) -> 7.0 (13.3) MB, young 8.0 -> 0.1 MB
+[gc]   1045.309 ms: Scavenge (nursery full) 0.086 ms; old 7.0 (13.3) -> 7.2 (14.0) MB, young 8.0 -> 0.1 MB
+[gc]   1049.306 ms: Scavenge (nursery full) 0.057 ms; old 7.2 (14.0) -> 7.5 (14.7) MB, young 8.0 -> 0.1 MB
+[gc]   1053.233 ms: Scavenge (nursery full) 0.061 ms; old 7.5 (14.7) -> 7.8 (15.4) MB, young 8.0 -> 0.1 MB
+[gc]   1057.134 ms: Scavenge (nursery full) 0.073 ms; old 7.8 (15.4) -> 8.0 (16.1) MB, young 8.0 -> 0.1 MB
+[gc]   1061.153 ms: Scavenge (nursery full) 0.109 ms; old 8.0 (16.1) -> 8.2 (16.8) MB, young 8.0 -> 0.1 MB
+[gc]   1113.909 ms: Scavenge (nursery full) 0.134 ms; old 8.2 (16.8) -> 9.0 (20.2) MB, young 8.0 -> 0.0 MB
+[gc]   1117.943 ms: Scavenge (nursery full) 0.068 ms; old 9.0 (20.2) -> 9.2 (20.8) MB, young 8.0 -> 0.1 MB
+[gc]   1121.901 ms: Scavenge (nursery full) 0.066 ms; old 9.2 (20.8) -> 9.8 (21.5) MB, young 8.0 -> 0.1 MB
+[gc]   1125.885 ms: Scavenge (nursery full) 0.074 ms; old 9.8 (21.5) -> 10.2 (22.0) MB, young 7.7 -> 0.1 MB
+[gc]   1130.037 ms: Scavenge (nursery full) 0.076 ms; old 10.2 (22.0) -> 10.5 (22.4) MB, young 7.9 -> 0.1 MB
+[gc]   1134.065 ms: Scavenge (nursery full) 0.044 ms; old 10.5 (22.4) -> 10.8 (22.6) MB, young 7.8 -> 0.2 MB
+[gc]   1137.232 ms: Scavenge (nursery full) 0.036 ms; old 10.8 (22.6) -> 11.0 (23.2) MB, young 8.0 -> 0.2 MB
+[gc]   1141.100 ms: Scavenge (nursery full) 0.099 ms; old 11.0 (23.2) -> 11.5 (23.9) MB, young 8.0 -> 0.1 MB
+[gc]   1145.114 ms: Scavenge (nursery full) 0.135 ms; old 11.5 (23.9) -> 11.8 (24.6) MB, young 8.0 -> 0.1 MB
+[gc]   1149.099 ms: Scavenge (nursery full) 0.061 ms; old 11.8 (24.6) -> 12.2 (25.3) MB, young 8.0 -> 0.1 MB
+[gc]   1152.996 ms: Scavenge (nursery full) 0.051 ms; old 12.2 (25.3) -> 12.5 (26.0) MB, young 8.0 -> 0.1 MB
+[gc]   1156.207 ms: Scavenge (nursery full) 0.066 ms; old 12.5 (26.0) -> 12.8 (26.2) MB, young 6.8 -> 0.0 MB
+[gc]   1209.236 ms: Scavenge (nursery full) 0.107 ms; old 12.8 (26.2) -> 13.2 (29.2) MB, young 7.7 -> 0.1 MB
+[gc]   1213.478 ms: Scavenge (nursery full) 0.109 ms; old 13.2 (29.2) -> 13.8 (29.6) MB, young 7.9 -> 0.1 MB
+[gc]   1217.732 ms: Scavenge (nursery full) 0.108 ms; old 13.8 (29.6) -> 14.0 (29.8) MB, young 7.9 -> 0.2 MB
+[gc]   1221.092 ms: Scavenge (nursery full) 0.082 ms; old 14.0 (29.8) -> 14.2 (30.4) MB, young 8.0 -> 0.1 MB
+[gc]   1225.077 ms: Scavenge (nursery full) 0.098 ms; old 14.2 (30.4) -> 14.8 (31.1) MB, young 8.0 -> 0.1 MB
+[gc]   1229.259 ms: Scavenge (nursery full) 0.098 ms; old 14.8 (31.1) -> 15.0 (31.8) MB, young 8.0 -> 0.1 MB
+[gc]   1229.396 ms: Concurrent mark start (old generation limit) 0.092 ms; old 15.0 (31.8) -> 15.0 (31.9) MB, young 0.1 -> 0.1 MB
+[gc]   1229.675 ms: Mark-sweep (old generation limit) 0.615 ms; old 15.0 (31.9) -> 7.0 (4.8) MB, young 0.2 -> 0.0 MB
+[gc]   1234.617 ms: Scavenge (nursery full) 0.104 ms; old 5.0 (4.8) -> 5.2 (5.4) MB, young 8.0 -> 0.1 MB
+[gc]   1238.641 ms: Scavenge (nursery full) 0.065 ms; old 5.2 (5.4) -> 5.5 (6.0) MB, young 8.0 -> 0.1 MB
+[gc]   1242.636 ms: Scavenge (nursery full) 0.086 ms; old 5.5 (6.0) -> 5.8 (6.7) MB, young 8.0 -> 0.1 MB
+[gc]   1246.751 ms: Scavenge (nursery full) 0.160 ms; old 5.8 (6.7) -> 6.0 (7.4) MB, young 8.0 -> 0.1 MB
+[gc]   1250.899 ms: Scavenge (nursery full) 0.100 ms; old 6.0 (7.4) -> 6.2 (8.1) MB, young 8.0 -> 0.1 MB
+[gc]   1303.472 ms: Scavenge (nursery full) 0.137 ms; old 6.2 (8.1) -> 6.8 (11.5) MB, young 8.0 -> 0.0 MB
+[gc]   1307.514 ms: Scavenge (nursery full) 0.060 ms; old 6.8 (11.5) -> 7.0 (12.1) MB, young 8.0 -> 0.1 MB
+[gc]   1311.601 ms: Scavenge (nursery full) 0.117 ms; old 7.0 (12.1) -> 7.2 (12.8) MB, young 8.0 -> 0.1 MB
+[gc]   1315.794 ms: Scavenge (nursery full) 0.106 ms; old 7.2 (12.8) -> 7.5 (13.5) MB, young 8.0 -> 0.1 MB
+[gc]   1319.757 ms: Scavenge (nursery full) 0.109 ms; old 7.5 (13.5) -> 7.8 (14.2) MB, young 8.0 -> 0.1 MB
+[gc]   1323.761 ms: Scavenge (nursery full) 0.076 ms; old 7.8 (14.2) -> 8.0 (14.7) MB, young 7.7 -> 0.1 MB
+[gc]   1327.861 ms: Scavenge (nursery full) 0.080 ms; old 8.0 (14.7) -> 8.2 (15.1) MB, young 7.9 -> 0.1 MB
+[gc]   1332.110 ms: Scavenge (nursery full) 0.077 ms; old 8.2 (15.1) -> 8.2 (15.3) MB, young 7.8 -> 0.2 MB
+[gc]   1335.363 ms: Scavenge (nursery full) 0.056 ms; old 8.2 (15.3) -> 8.5 (15.9) MB, young 8.0 -> 0.1 MB
+[gc]   1339.271 ms: Scavenge (nursery full) 0.059 ms; old 8.5 (15.9) -> 8.8 (16.6) MB, young 8.0 -> 0.1 MB
+[gc]   1343.239 ms: Scavenge (nursery full) 0.076 ms; old 8.8 (16.6) -> 9.0 (17.3) MB, young 8.0 -> 0.1 MB
+[gc]   1346.327 ms: Scavenge (nursery full) 0.100 ms; old 9.0 (17.3) -> 9.0 (17.5) MB, young 6.3 -> 0.0 MB
+[gc]   1398.919 ms: Scavenge (nursery full) 0.125 ms; old 9.0 (17.5) -> 9.5 (20.6) MB, young 7.7 -> 0.1 MB
+[gc]   1403.040 ms: Scavenge (nursery full) 0.118 ms; old 9.5 (20.6) -> 9.8 (20.9) MB, young 7.9 -> 0.1 MB
+[gc]   1407.000 ms: Scavenge (nursery full) 0.054 ms; old 9.8 (20.9) -> 9.8 (21.1) MB, young 7.9 -> 0.2 MB
+[gc]   1410.328 ms: Scavenge (nursery full) 0.091 ms; old 9.8 (21.1) -> 10.0 (21.7) MB, young 8.0 -> 0.1 MB
+[gc]   1414.440 ms: Scavenge (nursery full) 0.076 ms; old 10.0 (21.7) -> 10.5 (22.4) MB, young 8.0 -> 0.1 MB
+[gc]   1418.379 ms: Scavenge (nursery full) 0.056 ms; old 10.5 (22.4) -> 11.0 (23.1) MB, young 8.0 -> 0.1 MB
+[gc]   1422.316 ms: Scavenge (nursery full) 0.078 ms; old 11.0 (23.1) -> 11.2 (23.8) MB, young 8.0 -> 0.1 MB
+[gc]   1426.360 ms: Scavenge (nursery full) 0.082 ms; old 11.2 (23.8) -> 11.8 (24.5) MB, young 8.0 -> 0.1 MB
+[gc]   1430.514 ms: Scavenge (nursery full) 0.093 ms; old 11.8 (24.5) -> 12.0 (25.2) MB, young 8.0 -> 0.1 MB
+[gc]   1434.477 ms: Scavenge (nursery full) 0.117 ms; old 12.0 (25.2) -> 12.5 (25.9) MB, young 8.0 -> 0.1 MB
+[gc]   1438.444 ms: Scavenge (nursery full) 0.095 ms; old 12.5 (25.9) -> 12.8 (26.6) MB, young 8.0 -> 0.1 MB
+[gc]   1490.401 ms: Scavenge (nursery full) 0.119 ms; old 12.8 (26.6) -> 13.8 (30.0) MB, young 8.0 -> 0.0 MB
+[gc]   1494.587 ms: Scavenge (nursery full) 0.091 ms; old 13.8 (30.0) -> 14.0 (30.6) MB, young 8.0 -> 0.1 MB
+[gc]   1498.545 ms: Scavenge (nursery full) 0.093 ms; old 14.0 (30.6) -> 14.2 (31.3) MB, young 8.0 -> 0.1 MB
+[gc]   1502.680 ms: Scavenge (nursery full) 0.098 ms; old 14.2 (31.3) -> 14.8 (31.8) MB, young 7.7 -> 0.1 MB
+[gc]   1502.857 ms: Concurrent mark start (old generation limit) 0.083 ms; old 14.8 (31.8) -> 15.0 (32.5) MB, young 0.6 -> 0.0 MB
+[gc]   1503.195 ms: Mark-sweep (old generation limit) 0.547 ms; old 15.0 (32.5) -> 6.8 (4.4) MB, young 0.2 -> 0.0 MB
+[gc]   1507.744 ms: Scavenge (nursery full) 0.083 ms; old 5.5 (4.4) -> 5.8 (5.1) MB, young 8.0 -> 0.1 MB
+[gc]   1511.820 ms: Scavenge (nursery full) 0.093 ms; old 5.8 (5.1) -> 6.0 (5.7) MB, young 8.0 -> 0.1 MB
+[gc]   1516.003 ms: Scavenge (nursery full) 0.083 ms; old 6.0 (5.7) -> 6.2 (6.3) MB, young 7.7 -> 0.1 MB
+[gc]   1520.025 ms: Scavenge (nursery full) 0.038 ms; old 6.2 (6.3) -> 6.5 (6.6) MB, young 7.9 -> 0.1 MB
+[gc]   1524.028 ms: Scavenge (nursery full) 0.064 ms; old 6.5 (6.6) -> 6.5 (6.8) MB, young 7.8 -> 0.2 MB
+[gc]   1527.417 ms: Scavenge (nursery full) 0.073 ms; old 6.5 (6.8) -> 6.8 (7.4) MB, young 8.0 -> 0.1 MB
+[gc]   1531.528 ms: Scavenge (nursery full) 0.095 ms; old 6.8 (7.4) -> 7.0 (8.1) MB, young 8.0 -> 0.1 MB
+[gc]   1534.511 ms: Scavenge (nursery full) 0.059 ms; old 7.0 (8.1) -> 7.0 (8.3) MB, young 6.0 -> 0.0 MB
+[gc]   1586.563 ms: Scavenge (nursery full) 0.062 ms; old 7.0 (8.3) -> 7.5 (11.4) MB, young 7.7 -> 0.1 MB
+[gc]   1590.524 ms: Scavenge (nursery full) 0.058 ms; old 7.5 (11.4) -> 7.8 (11.8) MB, young 7.9 -> 0.1 MB
+[gc]   1594.579 ms: Scavenge (nursery full) 0.102 ms; old 7.8 (11.8) -> 7.8 (11.9) MB, young 7.9 -> 0.2 MB
+[gc]   1598.041 ms: Scavenge (nursery full) 0.072 ms; old 7.8 (11.9) -> 8.0 (12.6) MB, young 8.0 -> 0.1 MB
+[gc]   1602.003 ms: Scavenge (nursery full) 0.059 ms; old 8.0 (12.6) -> 8.2 (13.3) MB, young 8.0 -> 0.1 MB
+[gc]   1605.903 ms: Scavenge (nursery full) 0.078 ms; old 8.2 (13.3) -> 8.5 (13.9) MB, young 8.0 -> 0.1 MB
+[gc]   1610.172 ms: Scavenge (nursery full) 0.113 ms; old 8.5 (13.9) -> 8.8 (14.7) MB, young 8.0 -> 0.1 MB
+[gc]   1614.254 ms: Scavenge (nursery full) 0.089 ms; old 8.8 (14.7) -> 9.0 (15.3) MB, young 8.0 -> 0.1 MB
+[gc]   1618.246 ms: Scavenge (nursery full) 0.113 ms; old 9.0 (15.3) -> 9.2 (16.0) MB, young 8.0 -> 0.1 MB
+[gc]   1622.200 ms: Scavenge (nursery full) 0.086 ms; old 9.2 (16.0) -> 9.5 (16.7) MB, young 8.0 -> 0.1 MB
+[gc]   1626.196 ms: Scavenge (nursery full) 0.085 ms; old 9.5 (16.7) -> 9.8 (17.4) MB, young 8.0 -> 0.1 MB
+[gc]   1678.795 ms: Scavenge (nursery full) 0.126 ms; old 9.8 (17.4) -> 10.2 (20.8) MB, young 8.0 -> 0.0 MB
+[gc]   1682.781 ms: Scavenge (nursery full) 0.058 ms; old 10.2 (20.8) -> 10.5 (21.4) MB, young 8.0 -> 0.1 MB
+[gc]   1686.687 ms: Scavenge (nursery full) 0.064 ms; old 10.5 (21.4) -> 10.8 (22.1) MB, young 8.0 -> 0.1 MB
+[gc]   1690.603 ms: Scavenge (nursery full) 0.079 ms; old 10.8 (22.1) -> 11.0 (22.7) MB, young 7.7 -> 0.1 MB
+[gc]   1695.008 ms: Scavenge (nursery full) 0.109 ms; old 11.0 (22.7) -> 11.2 (23.0) MB, young 7.9 -> 0.1 MB
+[gc]   1699.288 ms: Scavenge (nursery full) 0.107 ms; old 11.2 (23.0) -> 11.2 (23.2) MB, young 7.8 -> 0.2 MB
+[gc]   1702.549 ms: Scavenge (nursery full) 0.115 ms; old 11.2 (23.2) -> 11.5 (23.8) MB, young 8.0 -> 0.2 MB
+[gc]   1706.495 ms: Scavenge (nursery full) 0.067 ms; old 11.5 (23.8) -> 11.8 (24.5) MB, young 8.0 -> 0.1 MB
+[gc]   1710.528 ms: Scavenge (nursery full) 0.089 ms; old 11.8 (24.5) -> 12.5 (25.2) MB, young 8.0 -> 0.1 MB
+[gc]   1714.676 ms: Scavenge (nursery full) 0.128 ms; old 12.5 (25.2) -> 12.8 (25.9) MB, young 8.0 -> 0.1 MB
+[gc]   1718.827 ms: Scavenge (nursery full) 0.084 ms; old 12.8 (25.9) -> 13.0 (26.6) MB, young 8.0 -> 0.1 MB
+[gc]   1722.112 ms: Scavenge (nursery full) 0.070 ms; old 13.0 (26.6) -> 13.2 (26.8) MB, young 6.8 -> 0.0 MB
+[gc]   1774.504 ms: Scavenge (nursery full) 0.061 ms; old 13.2 (26.8) -> 13.8 (29.9) MB, young 7.7 -> 0.1 MB
+[gc]   1778.585 ms: Scavenge (nursery full) 0.159 ms; old 13.8 (29.9) -> 14.2 (30.2) MB, young 7.9 -> 0.1 MB
+[gc]   1782.875 ms: Scavenge (nursery full) 0.090 ms; old 14.2 (30.2) -> 14.5 (30.4) MB, young 7.9 -> 0.2 MB
+[gc]   1786.209 ms: Scavenge (nursery full) 0.061 ms; old 14.5 (30.4) -> 14.8 (31.0) MB, young 8.0 -> 0.1 MB
+[gc]   1786.320 ms: Concurrent mark start (old generation limit) 0.085 ms; old 14.8 (31.0) -> 14.8 (31.2) MB, young 0.1 -> 0.0 MB
+[gc]   1787.180 ms: Mark-sweep (old generation limit) 0.507 ms; old 14.8 (31.2) -> 6.8 (4.5) MB, young 0.0 -> 0.1 MB
+[gc]   1790.914 ms: Scavenge (nursery full) 0.086 ms; old 5.5 (4.5) -> 5.8 (5.1) MB, young 8.0 -> 0.1 MB
+[gc]   1795.011 ms: Scavenge (nursery full) 0.087 ms; old 5.8 (5.1) -> 6.0 (5.7) MB, young 8.0 -> 0.2 MB
+[gc]   1799.123 ms: Scavenge (nursery full) 0.072 ms; old 6.0 (5.7) -> 6.2 (6.5) MB, young 8.0 -> 0.1 MB
+[gc]   1803.138 ms: Scavenge (nursery full) 0.076 ms; old 6.2 (6.5) -> 6.5 (7.1) MB, young 8.0 -> 0.1 MB
+[gc]   1807.079 ms: Scavenge (nursery full) 0.066 ms; old 6.5 (7.1) -> 6.8 (7.8) MB, young 8.0 -> 0.1 MB
+[gc]   1811.102 ms: Scavenge (nursery full) 0.088 ms; old 6.8 (7.8) -> 7.0 (8.5) MB, young 8.0 -> 0.1 MB
+[gc]   1815.269 ms: Scavenge (nursery full) 0.103 ms; old 7.0 (8.5) -> 7.2 (9.2) MB, young 8.0 -> 0.1 MB
+[gc]   1867.267 ms: Scavenge (nursery full) 0.108 ms; old 7.2 (9.2) -> 7.8 (12.6) MB, young 8.0 -> 0.0 MB
+[gc]   1871.305 ms: Scavenge (nursery full) 0.084 ms; old 7.8 (12.6) -> 8.0 (13.2) MB, young 8.0 -> 0.1 MB
+[gc]   1875.314 ms: Scavenge (nursery full) 0.070 ms; old 8.0 (13.2) -> 8.2 (13.9) MB, young 8.0 -> 0.1 MB
+[gc]   1879.369 ms: Scavenge (nursery full) 0.176 ms; old 8.2 (13.9) -> 8.5 (14.6) MB, young 8.0 -> 0.1 MB
+[gc]   1883.563 ms: Scavenge (nursery full) 0.060 ms; old 8.5 (14.6) -> 8.8 (15.1) MB, young 7.7 -> 0.1 MB
+[gc]   1887.517 ms: Scavenge (nursery full) 0.042 ms; old 8.8 (15.1) -> 9.0 (15.5) MB, young 7.9 -> 0.1 MB
+[gc]   1891.450 ms: Scavenge (nursery full) 0.075 ms; old 9.0 (15.5) -> 9.0 (15.7) MB, young 7.8 -> 0.2 MB
+[gc]   1894.894 ms: Scavenge (nursery full) 0.088 ms; old 9.0 (15.7) -> 9.2 (16.3) MB, young 8.0 -> 0.1 MB
+[gc]   1898.847 ms: Scavenge (nursery full) 0.052 ms; old 9.2 (16.3) -> 9.5 (17.0) MB, young 8.0 -> 0.1 MB
+[gc]   1902.746 ms: Scavenge (nursery full) 0.076 ms; old 9.5 (17.0) -> 9.8 (17.7) MB, young 8.0 -> 0.1 MB
+[gc]   1906.942 ms: Scavenge (nursery full) 0.157 ms; old 9.8 (17.7) -> 10.0 (18.4) MB, young 8.0 -> 0.1 MB
+[gc]   1910.320 ms: Scavenge (nursery full) 0.123 ms; old 10.0 (18.4) -> 10.0 (18.6) MB, young 6.5 -> 0.0 MB
+[gc]   1963.159 ms: Scavenge (nursery full) 0.088 ms; old 10.0 (18.6) -> 10.5 (21.7) MB, young 7.7 -> 0.1 MB
+[gc]   1967.214 ms: Scavenge (nursery full) 0.073 ms; old 10.5 (21.7) -> 10.8 (22.0) MB, young 7.9 -> 0.1 MB
+[gc]   1971.134 ms: Scavenge (nursery full) 0.069 ms; old 10.8 (22.0) -> 10.8 (22.2) MB, young 7.9 -> 0.2 MB
+[gc]   1974.332 ms: Scavenge (nursery full) 0.096 ms; old 10.8 (22.2) -> 11.0 (22.8) MB, young 8.0 -> 0.1 MB
+[gc]   1978.351 ms: Scavenge (nursery full) 0.081 ms; old 11.0 (22.8) -> 11.2 (23.5) MB, young 8.0 -> 0.1 MB
+[gc]   1982.312 ms: Scavenge (nursery full) 0.068 ms; old 11.2 (23.5) -> 11.5 (24.2) MB, young 8.0 -> 0.1 MB
+[gc]   1986.289 ms: Scavenge (nursery full) 0.069 ms; old 11.5 (24.2) -> 11.8 (24.9) MB, young 8.0 -> 0.1 MB
+[gc]   1990.208 ms: Scavenge (nursery full) 0.091 ms; old 11.8 (24.9) -> 12.0 (25.6) MB, young 8.0 -> 0.1 MB
+[gc]   1994.253 ms: Scavenge (nursery full) 0.106 ms; old 12.0 (25.6) -> 12.8 (26.3) MB, young 8.0 -> 0.1 MB
+[gc]   1998.428 ms: Scavenge (nursery full) 0.088 ms; old 12.8 (26.3) -> 13.0 (27.0) MB, young 8.0 -> 0.1 MB
+[gc]   2002.406 ms: Scavenge (nursery full) 0.064 ms; old 13.0 (27.0) -> 13.2 (27.7) MB, young 8.0 -> 0.1 MB
+[gc]   2054.145 ms: Scavenge (nursery full) 0.109 ms; old 13.2 (27.7) -> 14.0 (31.1) MB, young 8.0 -> 0.0 MB
+[gc]   2058.146 ms: Scavenge (nursery full) 0.076 ms; old 14.0 (31.1) -> 14.2 (31.7) MB, young 8.0 -> 0.1 MB
+[gc]   2062.333 ms: Scavenge (nursery full) 0.159 ms; old 14.2 (31.7) -> 14.8 (32.4) MB, young 8.0 -> 0.1 MB
+[gc]   2062.568 ms: Concurrent mark start (old generation limit) 0.096 ms; old 14.8 (32.4) -> 14.8 (32.5) MB, young 0.1 -> 0.0 MB
+[gc]   2062.879 ms: Mark-sweep (old generation limit) 0.654 ms; old 14.8 (32.5) -> 6.5 (4.3) MB, young 0.2 -> 0.0 MB
+[gc]   2067.536 ms: Scavenge (nursery full) 0.060 ms; old 5.8 (4.3) -> 6.0 (4.9) MB, young 8.0 -> 0.1 MB
+[gc]   2071.418 ms: Scavenge (nursery full) 0.107 ms; old 6.0 (4.9) -> 6.2 (5.6) MB, young 8.0 -> 0.1 MB
+[gc]   2075.410 ms: Scavenge (nursery full) 0.071 ms; old 6.2 (5.6) -> 6.5 (6.3) MB, young 8.0 -> 0.1 MB
+[gc]   2079.368 ms: Scavenge (nursery full) 0.113 ms; old 6.5 (6.3) -> 6.8 (6.8) MB, young 7.7 -> 0.1 MB
+[gc]   2083.364 ms: Scavenge (nursery full) 0.063 ms; old 6.8 (6.8) -> 7.0 (7.2) MB, young 7.9 -> 0.1 MB
+[gc]   2087.310 ms: Scavenge (nursery full) 0.113 ms; old 7.0 (7.2) -> 7.0 (7.3) MB, young 7.8 -> 0.2 MB
+[gc]   2090.561 ms: Scavenge (nursery full) 0.060 ms; old 7.0 (7.3) -> 7.2 (8.0) MB, young 8.0 -> 0.1 MB
+[gc]   2094.661 ms: Scavenge (nursery full) 0.073 ms; old 7.2 (8.0) -> 7.5 (8.6) MB, young 8.0 -> 0.1 MB
+[gc]   2097.649 ms: Scavenge (nursery full) 0.058 ms; old 7.5 (8.6) -> 7.5 (8.9) MB, young 6.0 -> 0.0 MB
+[gc] Scavenge: 248 pauses, 21.507 ms total; p50 0.083, p99 0.176, max 0.274 ms
+[gc] Mark-sweep: 7 pauses, 4.285 ms total; p50 0.615, p99 0.763, max 0.763 ms
+[gc] Concurrent mark start: 7 pauses, 0.664 ms total; p50 0.095, p99 0.112, max 0.112 ms
+[gc] old generation: 6.5 MB after the last mark-sweep, 15.5 MB at most
+otter_cli_startup phase=done elapsed_us=2114425

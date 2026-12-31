@@ -1,0 +1,126 @@
+{
+  "benchmark": {
+    "suite": "engine",
+    "name": "call-host-arity-1",
+    "parameters": {
+      "arity": "1",
+      "iterations": "100000",
+      "kind": "host"
+    }
+  },
+  "provenance": {
+    "capturedAtUnixMs": 1784410202377,
+    "commit": "be4aae99351fe695a941951b24bb74d5d1823da9",
+    "dirty": false,
+    "platform": {
+      "os": "macos",
+      "arch": "aarch64",
+      "kernel": "Darwin 25.5.0",
+      "cpu": "aarch64"
+    },
+    "rustToolchain": "rustc 1.96.0 (ac68faa20 2026-05-25)\nbinary: rustc\ncommit-hash: ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96\ncommit-date: 2026-05-25\nhost: aarch64-apple-darwin\nrelease: 1.96.0\nLLVM version: 22.1.2",
+    "buildProfile": "release"
+  },
+  "configuration": {
+    "surface": "vm",
+    "jitPolicy": "interpreter",
+    "gcPolicy": "normal",
+    "gcStressStride": null,
+    "runtimeReuse": "not-applicable",
+    "cacheState": "not-applicable"
+  },
+  "sampling": {
+    "warmupCount": 3,
+    "sampleCount": 20,
+    "iterationsPerSample": 100000,
+    "timeoutMs": null
+  },
+  "metrics": [
+    {
+      "name": "wall-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "primary",
+      "samples": [
+        84123375,
+        59048125,
+        54294750,
+        54747750,
+        56642833,
+        54926000,
+        52251625,
+        55387958,
+        61730792,
+        61747500,
+        87902667,
+        123867750,
+        64481584,
+        51646333,
+        52021708,
+        54429208,
+        53758333,
+        51145000,
+        58827375,
+        52115750
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 55156979
+      }
+    },
+    {
+      "name": "execution-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        84123375,
+        59048125,
+        54294750,
+        54747750,
+        56642833,
+        54926000,
+        52251625,
+        55387958,
+        61730792,
+        61747500,
+        87902667,
+        123867750,
+        64481584,
+        51646333,
+        52021708,
+        54429208,
+        53758333,
+        51145000,
+        58827375,
+        52115750
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 55156979
+      }
+    }
+  ],
+  "outcome": {
+    "status": "validated",
+    "validationMarker": "return=100000",
+    "processExitCode": null,
+    "failure": null
+  },
+  "command": [
+    "target/release/otter-engine-benchmark",
+    "call",
+    "--kind",
+    "host",
+    "--arity",
+    "1",
+    "--jit-tier",
+    "interpreter",
+    "--iterations",
+    "100000",
+    "--samples",
+    "20",
+    "--warmup",
+    "3"
+  ]
+}

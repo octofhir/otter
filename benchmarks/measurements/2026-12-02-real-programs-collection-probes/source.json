@@ -1,0 +1,10 @@
+{
+  "baseCommit": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+  "baselineBinarySha256": "0b904ad05259dd29ed6c6e467bbe0e7baaba50b4455624d8c53edeb02139fc92",
+  "binarySha256": "7ff4dbb6246d34e14f1490de3f3aef134e2a35f762bb76ed16dff00f2d7d4c09",
+  "build": "cargo build --offline --locked --release -p otter-cli --bin otter",
+  "changedSourceSha256": {
+    "crates/otter-vm/src/collections.rs": "0e91998d67b3b63e41684cdda90727219af6f34881075f8477a6971d5f092b31",
+    "crates/otter-difftest/corpus/collection_insert_after_growth.js": "50edf0d3c113a27591b6cde70e1e0a6472b9f39c40588ce6e6d63a7729ebef07"
+  }
+}

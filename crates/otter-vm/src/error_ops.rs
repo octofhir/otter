@@ -1,0 +1,549 @@
+//! Error-object opcode helpers.
+//!
+//! Intrinsic error creation is fixed-width bytecode and stays on the compact
+//! executable operand path instead of the fallback operand-slice path.
+//!
+//! # Contents
+//! - Intrinsic error allocation for implicit language failures.
+//! - One-shot native completion projection for direct semantic opcodes.
+//!
+//! # Invariants
+//! - Error kind names are compiler-emitted string constants.
+//! - Allocated instances come from the interpreter's `ErrorClassRegistry` so
+//!   prototype identity matches `instanceof`.
+//! - Implicit error kind constants and intrinsic prototypes use the same source
+//!   function, including logical inline descendants. Linked metadata carries
+//!   scalar realm ids; the existing traced realm swap owns all moving-GC state.
+//! - Message coercion and error allocation share one rooted value kernel.
+//!   Construction stacks include published native frames and deopt owners once.
+//! - Native failures synthesized inside a runtime turn retain that turn's
+//!   activation stack as the allocation root set; their uncaught display is
+//!   the materialized error's own rendering, class name included. Final owned
+//!   execution failures restore their original detail/frames without
+//!   materialization.
+//! - Direct-source VM OOM retains its catchable RangeError projection. A
+//!   completed execution failure bypasses projection, while explicitly authored
+//!   native OOM projects once; failure of that build escapes unchanged.
+//!
+//! # See also
+//! - [`crate::error_classes`]
+//! - [`crate::executable`]
+
+use crate::heap_read::RootCurrent as _;
+#[cfg(test)]
+mod boundary_tests;
+#[cfg(test)]
+mod completion_tests;
+#[cfg(test)]
+mod semantic_completion_tests;
+mod throwable;
+
+use crate::ValueWindow;
+use crate::activation_stack::ActivationStack;
+use crate::native_abi::CommittedValueError;
+
+use crate::{
+    ErrorKind, ExecutionContext, Interpreter, JsString, NativeError, Value, VmError, error_classes,
+    object,
+};
+
+impl Interpreter {
+    /// Construct an intrinsic Error in the source function's realm. The message
+    /// is consumed by ToString before allocating the instance.
+    pub(crate) fn new_error_value(
+        &mut self,
+        context: &ExecutionContext,
+        stack: &mut ActivationStack,
+        function_id: u32,
+        kind: ErrorKind,
+        message: Value,
+    ) -> Result<Value, CommittedValueError> {
+        let mut build = |vm: &mut Self| {
+            let owned_message = vm.coerce_error_message(stack, context, &message)?;
+            let mut obj = vm
+                .make_error_instance_with_stack_roots(stack, kind, owned_message)
+                .map_err(CommittedValueError::JavaScript)?;
+            vm.capture_error_stack_frames(context, &mut obj)
+                .map_err(CommittedValueError::JavaScript)?;
+            Ok(Value::object(obj))
+        };
+        match self.foreign_function_realm(function_id) {
+            Some(realm) => self
+                .with_host_realm_id(realm, |vm| Ok(build(vm)))
+                .map_err(CommittedValueError::Fatal)?,
+            None => build(self),
+        }
+    }
+
+    /// Record the construction-site JS call stack (top-of-stack first,
+    /// bounded by `Error.stackTraceLimit`) onto a freshly built error
+    /// instance for `Error.prototype.stack`. No-op when the limit is 0
+    /// or the stack is empty.
+    fn capture_error_stack_frames(
+        &mut self,
+        context: &ExecutionContext,
+        obj: &mut object::JsObject,
+    ) -> Result<(), VmError> {
+        let limit = self.current_stack_trace_limit();
+        if limit == 0 {
+            return Ok(());
+        }
+        let draft = self.error_stack_draft(context, 0, limit);
+        if !draft.is_empty() {
+            object::set_error_stack(obj, self.gc_heap_mut(), &draft)?;
+        }
+        Ok(())
+    }
+
+    /// §20.5.1.1 step 3 — coerce the `message` argument through full
+    /// §7.1.17 `ToString`. Returns `None` when the argument is
+    /// `undefined` (the spec skips step 3 in that case, leaving
+    /// `message` inherited from the prototype). Delegates the spec
+    /// ladder to [`Interpreter::coerce_to_string`].
+    fn coerce_error_message(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        value: &Value,
+    ) -> Result<Option<String>, CommittedValueError> {
+        if value.is_undefined() {
+            return Ok(None);
+        }
+        Ok(Some(self.coerce_to_string(stack, context, value)?))
+    }
+
+    pub(crate) fn make_error_instance_with_stack_roots(
+        &mut self,
+        stack: &ActivationStack,
+        kind: ErrorKind,
+        message: Option<String>,
+    ) -> Result<object::JsObject, VmError> {
+        let scope = otter_gc::HandleScope::new(self.gc_heap.handle_stack());
+        let message = message
+            .as_deref()
+            .map(|text| {
+                JsString::from_str(text, self.gc_heap_mut())
+                    .map(|string| scope.local(string.handle(), &self.gc_heap))
+            })
+            .transpose()?;
+        let mut obj = self.with_allocation_roots(stack, |vm| vm.alloc_bare_object())?;
+        // Reload the canonical prototype from the registry after allocating
+        // the message and receiver. The message stays in its local slot
+        // through prototype installation and sidecar allocation.
+        let proto = self.error_classes().prototype(kind);
+        if !object::set_prototype(&mut obj, &mut self.gc_heap, Some(proto))? {
+            return Err(VmError::TypeError);
+        }
+        // §20.5.* — mark the `[[ErrorData]]` internal slot.
+        object::set_error_data(&mut obj, &mut self.gc_heap)?;
+        if let Some(message) = message {
+            let descriptor = object::PropertyDescriptor::data_local(
+                &self.gc_heap,
+                &message,
+                object::PropertyFlags::new(true, false, true),
+            );
+            // §20.5.1.1 step 4.c — `msgDesc` is `{ [[Value]]: msg,
+            // [[Writable]]: true, [[Enumerable]]: false,
+            // [[Configurable]]: true }`. Ordinary `set` would install
+            // an enumerable slot; route through `define_own_property`
+            // so reflective probes match the spec.
+            object::define_own_property_in_place(
+                &mut obj,
+                &mut self.gc_heap,
+                "message",
+                descriptor,
+            )?;
+        }
+        Ok(obj)
+    }
+
+    /// Build a freshly-allocated `TypeError` instance through the live frame
+    /// stack. Mirrors the shape produced by
+    /// [`Self::vm_error_to_throwable_with_stack_roots`] for `VmError::TypeError`
+    /// but skips the `VmError` wrapping.
+    pub(crate) fn make_type_error_with_stack_roots(
+        &mut self,
+        stack: &ActivationStack,
+        message: &str,
+    ) -> Result<Value, VmError> {
+        let obj = self.make_error_instance_with_stack_roots(
+            stack,
+            ErrorKind::TypeError,
+            Some(message.to_string()),
+        )?;
+        Ok(Value::object(obj))
+    }
+}
+
+/// Own `toString` for coded errors: `Name [CODE]: message`, degrading the
+/// same way `Error.prototype.toString` does when parts are absent.
+fn coded_error_to_string(
+    ctx: &mut crate::NativeCtx<'_>,
+    _args: ValueWindow<'_>,
+) -> Result<Value, NativeError> {
+    let this = ctx.this_value().get();
+    let read = |ctx: &crate::NativeCtx<'_>, key: &str| -> Option<String> {
+        let object = this.as_object()?;
+        crate::object::get(object, ctx.heap(), key)
+            .and_then(|value| value.as_string(ctx.heap()))
+            .map(|value| value.to_lossy_string(ctx.heap()))
+    };
+    let name = read(ctx, "name").unwrap_or_else(|| "Error".to_string());
+    let code = read(ctx, "code");
+    let message = read(ctx, "message").unwrap_or_default();
+    let head = match code {
+        Some(code) if !code.is_empty() => format!("{name} [{code}]"),
+        _ => name,
+    };
+    let rendered = if message.is_empty() {
+        head
+    } else {
+        format!("{head}: {message}")
+    };
+    ctx.scope(|mut scope| {
+        let rendered = scope.string(&rendered)?;
+        Ok(scope.finish(rendered))
+    })
+}
+
+fn system_error_code(message: &str) -> &str {
+    message
+        .split_once(" returned ")
+        .and_then(|(_, rest)| rest.split_once(' ').map(|(code, _)| code))
+        .unwrap_or("UNKNOWN")
+}
+
+/// Walk a live frame stack top-down and build a snapshot the
+/// runtime / CLI can render. Top-of-stack first.
+///
+/// # Source mapping
+///
+/// Each frame's `span` is the **original source byte range** for
+/// the bytecode instruction the frame was about to execute. The
+/// compiler populates [`otter_bytecode::Function::spans`] with
+/// `(pc, span)` pairs in PC order, where `span` is the byte range
+/// the lowered instruction came from in the source text.
+///
+/// The frame's PC may not have an exact entry in the spans table
+/// (the compiler emits sparse `SpanEntry`s — one per source
+/// statement / expression boundary, not one per instruction). We
+/// therefore look up the predecessor entry: the largest `pc <=
+/// frame.pc`. Falls back to the enclosing function's source span
+/// when the table has no eligible predecessor (defensive — every
+/// non-empty function body emits at least one span).
+///
+/// Each frame's `module` field is the per-function
+/// [`otter_bytecode::Function::module_url`] when populated. The
+/// linker stamps that field during module-fragment merging
+/// (`function.module_url = "file:///path/to/other.ts"`), so
+/// multi-module bytecode produces frames pointing at the original
+/// source URL rather than the bytecode module's synthesized name
+/// (`<entry>`).
+/// How many frames, counting from the innermost, sit at or above the
+/// topmost frame executing `callee`.
+///
+/// `Error.captureStackTrace(target, constructorOpt)` hides that function
+/// and everything it called. The match is on the exact function object the
+/// frame is running, because a bytecode function id means nothing outside
+/// the program it was numbered in — an entry script and the modules it
+/// requires are numbered separately, so comparing ids across them both
+/// misses the real frame and matches unrelated ones.
+pub(crate) fn frames_above_callee(stack: &ActivationStack, callee: Value) -> Option<usize> {
+    stack
+        .iter()
+        .rev()
+        .position(|frame| frame.self_value() == callee)
+        .map(|index| index + 1)
+}
+
+pub(crate) fn native_to_vm_error(interp: &mut crate::Interpreter, err: NativeError) -> VmError {
+    native_to_vm_error_with_stack(interp, &ActivationStack::new(), err)
+}
+
+/// Project one native failure into an exception value using the existing VM
+/// error owner. An allocation that failed while synthesizing the native error
+/// must escape as its exact OOM, rather than initiate another rejection build.
+/// An original native OOM follows ordinary catchable RangeError projection;
+/// deferred-result owners apply their own no-materialization OOM policy.
+pub(crate) fn native_error_to_throwable_with_stack(
+    interp: &mut Interpreter,
+    stack: &ActivationStack,
+    context: Option<&ExecutionContext>,
+    error: NativeError,
+) -> Result<Value, VmError> {
+    if let NativeError::ExecutionFailure(failure) = error {
+        return Err(restore_execution_failure(interp, failure));
+    }
+    let original_oom = matches!(error, NativeError::OutOfMemory { .. });
+    let error = native_to_vm_error_in(interp, stack, context, error);
+    if error.is_fatal() || (!original_oom && matches!(error, VmError::OutOfMemory { .. })) {
+        return Err(error);
+    }
+    interp.vm_error_to_throwable_with_stack_roots(context, stack, &error)
+}
+
+/// Finish a native operation at its live source/root boundary exactly once.
+///
+/// A boxed exception follows source handlers through `Uncaught`. An imported
+/// execution failure or refusal while building that exception is already
+/// terminal; its exact pending detail/frames must bypass source materialization.
+pub(crate) fn native_error_to_committed_with_stack(
+    interp: &mut Interpreter,
+    stack: &ActivationStack,
+    context: Option<&ExecutionContext>,
+    error: NativeError,
+) -> crate::CommittedValueError {
+    match native_error_to_throwable_with_stack(interp, stack, context, error) {
+        Ok(exception) => {
+            interp.set_pending_uncaught_throw(exception);
+            crate::CommittedValueError::JavaScript(VmError::Uncaught)
+        }
+        Err(error) => crate::CommittedValueError::Fatal(error),
+    }
+}
+
+/// Restore the one owned execution failure without rematerializing a value.
+fn restore_execution_failure(interp: &mut Interpreter, failure: crate::RunError) -> VmError {
+    let _ = interp.take_pending_uncaught_throw();
+    if !failure.is_fatal() {
+        let _ = interp.take_error_detail();
+        interp.clear_throw_provenance();
+        return VmError::InvalidOperand;
+    }
+    *interp.pending_error_detail.borrow_mut() = failure.detail;
+    interp.pending_throw_provenance = (!failure.frames.is_empty()).then_some(
+        crate::native_stack_snapshot::ThrowProvenance::Frames(failure.frames),
+    );
+    failure.error
+}
+
+/// Convert a native failure while retaining the current activation stack as an
+/// allocation root for the synthesized JavaScript error object.
+pub(crate) fn native_to_vm_error_with_stack(
+    interp: &mut crate::Interpreter,
+    stack: &ActivationStack,
+    err: NativeError,
+) -> VmError {
+    native_to_vm_error_in(interp, stack, None, err)
+}
+
+/// [`native_to_vm_error_with_stack`] inside the execution context of the
+/// script that called the native: an error it synthesizes records that
+/// script's call stack, as one the script constructed itself would, so
+/// `stack` names the frames that reached `Array.prototype.push` and not only
+/// the message.
+pub(crate) fn native_to_vm_error_in(
+    interp: &mut crate::Interpreter,
+    stack: &ActivationStack,
+    context: Option<&ExecutionContext>,
+    err: NativeError,
+) -> VmError {
+    let native_spec_error = |interp: &mut crate::Interpreter,
+                             stack: &ActivationStack,
+                             kind: ErrorKind,
+                             message: String|
+     -> VmError {
+        let made = interp
+            .make_error_instance_with_stack_roots(stack, kind, Some(message))
+            .and_then(|mut obj| {
+                if let Some(context) = context {
+                    interp.capture_error_stack_frames(context, &mut obj)?;
+                }
+                Ok(obj)
+            });
+        match made {
+            Ok(obj) => {
+                let thrown = Value::object(obj);
+                interp.set_pending_uncaught_throw(thrown);
+                // The uncaught display is the thrown value's own rendering,
+                // `Name: message` first, as for every other escaping throw.
+                let display = interp.render_thrown(&thrown);
+                interp.err_uncaught(display.into())
+            }
+            Err(err) => err,
+        }
+    };
+
+    match err {
+        NativeError::Resource { error } => interp.err_resource(error),
+        NativeError::ExecutionFailure(failure) => restore_execution_failure(interp, failure),
+        NativeError::MissingReturn => VmError::MissingReturn,
+        NativeError::InvalidOperand => VmError::InvalidOperand,
+        NativeError::Thrown { name: _, message } => interp.err_uncaught(message.into()),
+        NativeError::Error { message } => {
+            native_spec_error(interp, stack, ErrorKind::Error, message)
+        }
+        NativeError::SpecError { kind, message } => native_spec_error(interp, stack, kind, message),
+        NativeError::Coded {
+            kind,
+            code,
+            message,
+        } => interp.err_coded(kind, code, message),
+        NativeError::Syscall {
+            code,
+            message,
+            syscall,
+            path,
+            dest,
+            errno,
+        } => interp.err_syscall(crate::run_control::VmSyscallError {
+            code,
+            message,
+            syscall,
+            path,
+            dest,
+            errno,
+        }),
+        NativeError::TypeError { name, reason } => native_spec_error(
+            interp,
+            stack,
+            ErrorKind::TypeError,
+            format!("{name}: {reason}"),
+        ),
+        NativeError::SyntaxError { name, reason } => native_spec_error(
+            interp,
+            stack,
+            ErrorKind::SyntaxError,
+            format!("{name}: {reason}"),
+        ),
+        NativeError::RangeError { name, reason } => native_spec_error(
+            interp,
+            stack,
+            ErrorKind::RangeError,
+            format!("{name}: {reason}"),
+        ),
+        NativeError::URIError { name, reason } => native_spec_error(
+            interp,
+            stack,
+            ErrorKind::URIError,
+            format!("{name}: {reason}"),
+        ),
+        // Round-trips back to a ReferenceError-classed VmError so a TDZ
+        // error raised behind a native boundary keeps its class.
+        NativeError::ReferenceError { name, reason } => native_spec_error(
+            interp,
+            stack,
+            ErrorKind::ReferenceError,
+            format!("{name}: {reason}"),
+        ),
+        NativeError::Exit { code } => VmError::Exit { code },
+        NativeError::Interrupted => VmError::Interrupted,
+        NativeError::BudgetExceeded { reason } => interp.err_budget(reason.into()),
+        NativeError::OutOfMemory {
+            name: _,
+            requested_bytes,
+            heap_limit_bytes,
+        } => VmError::OutOfMemory {
+            requested_bytes,
+            heap_limit_bytes,
+        },
+    }
+}
+
+impl crate::Interpreter {
+    /// Render a thrown JS value for diagnostics, with a
+    /// constructor-name fallback over the heap-only
+    /// [`render_thrown_value`]: an error-shaped object whose class
+    /// never set a `name` property (e.g. the test262 harness's
+    /// `Test262Error`) renders under its constructor function's name
+    /// instead of the generic `Error`.
+    pub(crate) fn render_thrown(&self, value: &Value) -> String {
+        let heap = &self.gc_heap;
+        if let Some(obj) = value.as_object() {
+            let has_real_name = crate::object::get(obj, heap, "name")
+                .is_some_and(|name| !name.is_undefined() && !name.is_null());
+            let message = crate::object::get(obj, heap, "message");
+            // Node prints an uncaught Error's `stack`: the `Name: message`
+            // header followed by its frames. An own `stack` data property
+            // (user-assigned, or written by `Error.captureStackTrace`) wins;
+            // otherwise the frames captured at construction render the same
+            // string the `Error.prototype.stack` getter would. Anything
+            // without either falls back to the name/message rendering.
+            if let Some(stack) = crate::object::get(obj, heap, "stack")
+                && let Some(text) = stack.as_string(heap)
+            {
+                let rendered = text.to_lossy_string(heap);
+                if !rendered.is_empty() {
+                    return rendered;
+                }
+            }
+            if crate::object::has_error_data(obj, heap) {
+                let mut rendered = error_classes::render_error_to_string(value, heap);
+                if !rendered.is_empty()
+                    && crate::object::visit_error_stack_frames(
+                        obj,
+                        heap,
+                        |name, module, position| {
+                            error_classes::append_stack_frame(
+                                &mut rendered,
+                                name,
+                                module,
+                                position,
+                            );
+                        },
+                    )
+                {
+                    return rendered;
+                }
+            }
+            if !has_real_name && let Some(ctor_name) = self.thrown_constructor_name(obj) {
+                let message = message
+                    .filter(|v| !v.is_undefined())
+                    .map(|v| {
+                        v.as_string(heap)
+                            .map_or_else(|| v.display_string(heap), |s| s.to_lossy_string(heap))
+                    })
+                    .unwrap_or_default();
+                return if message.is_empty() {
+                    ctor_name
+                } else {
+                    format!("{ctor_name}: {message}")
+                };
+            }
+        }
+        render_thrown_value(value, heap)
+    }
+
+    /// Resolve the bytecode function name of an object's
+    /// `constructor`. `None` for missing/native/anonymous
+    /// constructors.
+    fn thrown_constructor_name(&self, obj: crate::object::JsObject) -> Option<String> {
+        let ctor = crate::object::get(obj, &self.gc_heap, "constructor")?;
+        // The constructor may be interned (`Value::function`) or a
+        // closure instance — both carry the same template id.
+        let function_id = ctor
+            .as_function()
+            .or_else(|| ctor.as_closure(&self.gc_heap).map(|c| c.cached_function_id))?;
+        let crate::code_space::ChunkResolution::Live {
+            function_base,
+            payload,
+        } = self.code_space().resolve_chunk(function_id)
+        else {
+            return None;
+        };
+        let local = function_id.checked_sub(function_base)? as usize;
+        let name = payload.module.functions.get(local)?.name.to_string();
+        (!name.is_empty()).then_some(name)
+    }
+}
+
+/// Render an uncaught JS value for diagnostic output. Routes
+/// Error-shaped objects through [`error_classes::render_error_to_string`]
+/// so the unwind printout matches what `e.toString()` returns at
+/// the JS surface (§20.5.3.4).
+pub(crate) fn render_thrown_value(value: &Value, gc_heap: &otter_gc::GcHeap) -> String {
+    if let Some(obj) = value.as_object() {
+        // Treat anything with both `name` and `message` data slots
+        // as an Error instance. Plain objects fall through to
+        // `[object Object]` via `display_string`.
+        let has_name = crate::object::get(obj, gc_heap, "name").is_some();
+        let has_message = crate::object::get(obj, gc_heap, "message").is_some();
+        if has_name || has_message {
+            let rendered = error_classes::render_error_to_string(value, gc_heap);
+            if !rendered.is_empty() {
+                return rendered;
+            }
+        }
+    }
+    value.display_string(gc_heap)
+}

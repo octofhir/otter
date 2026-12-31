@@ -1,0 +1,18 @@
+{
+  "revision": "dd781235d2eaad0c4b68f30d65566d77fc5de8cb",
+  "candidateBinarySha256": "d38e58c7b842ae96b9ca8cfd61137fe1d3ee03f9d161d2d839bd3cedbba9f99f",
+  "previousBinarySha256": "7ff4dbb6246d34e14f1490de3f3aef134e2a35f762bb76ed16dff00f2d7d4c09",
+  "buildCommand": "CARGO_TARGET_DIR=/tmp/otter-real-next cargo build --offline --locked --release -p otter-cli --bin otter",
+  "buildTree": "Working tree at the recorded base revision, including earlier measured optimization slices.",
+  "previousSource": "../2026-12-02-real-programs-collection-probes/source.json",
+  "modifiedFileSha256": {
+    "crates/otter-compiler/src/for_loops.rs": "2163ffe6ed5dbd508d1a0e0d9cc31c57e2ffc04013c8bb28e9725146d9725559",
+    "crates/otter-jit/src/entry.rs": "83d862ebb005476faec6086563cf9cb39c39d3a101d2e3c177e59a1bd3d2fa29",
+    "crates/otter-jit/src/entry/lowering.rs": "0ae571abac3f4b51185905c049f2b028f4c231a12c986ed818377a372856d9c7",
+    "crates/otter-jit/src/graph/builder.rs": "423343f5dddf1e57fbbb89674065a197e2bb6dace99639eacd4878cc158d56e6",
+    "crates/otter-jit/src/template/plan.rs": "a0fd7f7afdc0f980dcf07fb69421533490900aa4525609d869375b90439b029b",
+    "crates/otter-difftest/corpus/comparison_loaded_double.js": "dc0954d90da326e804cf85660d4eb6140e5d464146995f0208462f1eb8331c42",
+    "crates/otter-difftest/corpus/derived_object_spread_jit.js": "152ae5e77edbbdfe77cbe72b291d4774f5c77681886b137ed8ae51481940f526",
+    "crates/otter-difftest/corpus/for_in_internal_snapshot.js": "e0ca65b2b0a6d750f184651c8b46e489019a31c302e3b2f9462eeb715efa88bd"
+  }
+}

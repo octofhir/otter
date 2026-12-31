@@ -1,0 +1,1266 @@
+//! Activation driver and effect boundaries of the bytecode interpreter.
+//!
+//! # Contents
+//! - [Transfer] is the direct exit to the trampoline. [OpStep] covers
+//!   successful handlers. [Failure] keeps explicit throws separate from VM errors.
+//! - Each JS invocation runs on its published activation until transfer or return.
+//! - Register runs and single stepping share the same opcode bodies.
+//!   A run publishes its PC before handing control to an effectful operation.
+//! - [Interpreter::execute_opcode] handles instructions outside register execution.
+//! - Local arguments reads resolve live mapped slots before a property miss.
+//! - Global load misses carry the original binding site to published lookup.
+//! - [register_run] owns noncollecting operations and plain branches.
+//! - [heap_ops] owns noncollecting writes and placement probes over live registers.
+//! - The driver borrows the entering frame, publishes PCs, runs hooks and hands
+//!   committed requests to [super::dispatch_ops].
+//!
+//! # Invariants
+//! The source PC is visible before any hook or handler. Register hits and
+//! effectful instructions share the same work charge and branch policy.
+//! The trampoline turn supplies the owning chunk, admitted body and active
+//! frame index. Restored callers waiting for a child never enter this loop.
+//! A pending call keeps its source PC until successful delivery.
+//! Only a successful register operation advances its PC. A taken backedge
+//! polls before changing PC, including a self-loop. Only published activations
+//! enter the VM, OSR or a collecting operation. Operand registers stay rooted
+//! until the handler commits or stages its continuation.
+//!
+//! # See also
+//! - [super::jit_retraining] for deopt replacement admission.
+//! - [crate::arithmetic_dispatch] for primitive kernels and guest conversion.
+#![forbid(unsafe_code)]
+mod heap_ops;
+mod register_run;
+use super::call_dispatch::Failure::{self, Operation};
+use super::dispatch_ops::OpStep;
+use crate::activation_stack::{DispatchFrame, Transfer};
+use crate::native_abi::NativeResultPair;
+use crate::runtime_activation::CommittedValueError::{Fatal, JavaScript};
+use crate::*;
+use otter_bytecode::wordcode::Instruction as WordInstruction;
+
+/// Apply the signed instruction offset relative to the next logical PC.
+/// Rejected branches must retain the source PC for error reporting.
+#[inline(always)]
+fn apply_branch(pc: &mut u32, offset: i32, interrupt: &InterruptFlag) -> Result<(), VmError> {
+    let target = i64::from(*pc) + 1 + i64::from(offset);
+    let target = u32::try_from(target).map_err(|_| VmError::InvalidOperand)?;
+    if offset < 0 && interrupt.is_set() {
+        return Err(VmError::Interrupted);
+    }
+    *pc = target;
+    Ok(())
+}
+
+/// Source opcodes an interpreter run entered but has not yet charged to its
+/// CodeBlock's tier-policy cell. Publishing on drop covers every way a run
+/// leaves; the cell outlives the run because its CodeBlock does.
+pub(super) struct PendingSourceWork<'a> {
+    cell: &'a crate::native_abi::SourceWork,
+    pending: u64,
+    osr_header: u32,
+    osr_wakeup: u64,
+}
+
+impl<'a> PendingSourceWork<'a> {
+    #[inline]
+    pub(super) fn new(cell: &'a crate::native_abi::SourceWork) -> Self {
+        Self {
+            cell,
+            pending: 0,
+            osr_header: 0,
+            osr_wakeup: 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn count(&mut self) {
+        self.pending += 1;
+    }
+
+    #[inline]
+    pub(super) fn publish(&mut self) {
+        if self.pending != 0 {
+            self.cell.charge(std::mem::take(&mut self.pending));
+        }
+    }
+
+    /// A different loop may have its own installed entry. Retraining needs
+    /// the exact interpreted backedges; a finished worker bypasses the
+    /// pending work window so its result is visible on this backedge.
+    #[inline]
+    pub(super) fn osr_due(&self, header: u32, vm: &Interpreter) -> bool {
+        self.osr_header != header
+            || self.pending >= self.osr_wakeup
+            || vm.optimizing_tier_policy.has_retraining()
+            || vm.jit_compile_queue().has_finished()
+    }
+
+    pub(super) fn defer_osr(&mut self, header: u32, additional_work: u64) {
+        self.osr_header = header;
+        self.osr_wakeup = self.pending + additional_work;
+    }
+}
+
+impl Drop for PendingSourceWork<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.publish();
+    }
+}
+
+/// Charge a committed word to the caller's running total.
+fn charge_word(units: &mut u64, instruction: &WordInstruction) {
+    *units = units.wrapping_add(u64::from(instruction.work_units()));
+}
+
+impl Interpreter {
+    /// Borrow the physical activation for a run ending in a call, return or failure.
+    pub(super) fn dispatch_ticks(
+        &mut self,
+        context: &ExecutionContext,
+        function: &CodeBlock,
+        activation: &mut DispatchFrame<'_>,
+        top_idx: usize,
+        work_units: &mut u64,
+    ) -> Result<Transfer, Failure> {
+        let enforce_budget = self.work_budget.enforces_on_exceedance();
+        let jit_installed = self.jit_hook.is_some();
+        let has_hooks = enforce_budget || self.cpu_profiler.is_some() || self.tracer.is_some();
+        let function_id = activation.frame().function_id;
+        // Opcode work is metered in registers and published when the run
+        // leaves: the budget weight through `work_units`, which the caller
+        // records, and the tier policy's source work through this charge,
+        // which also publishes before every back-edge decision. Only a
+        // rejecting budget reads the ledger mid-run, and its checkpoint
+        // publishes first.
+        let mut source_work = PendingSourceWork::new(function.source_work());
+        let code = &function.code;
+        let instructions = code.wordcode().instructions();
+        let mut run = super::dispatch_ops::OpRun {
+            context,
+            activation,
+            top_idx,
+            function,
+            function_id,
+            jit_installed,
+        };
+        if !jit_installed
+            && !has_hooks
+            && run.activation.frame().is_construct()
+            && run.activation.frame().pc == 0
+            && !self.optimizing_tier_policy.has_retraining()
+        {
+            let terminal = if instructions
+                .first()
+                .is_some_and(|i| i.op == Op::ReturnUndefined)
+            {
+                Some((0, 0))
+            } else {
+                self.initialize_constructed_fields(run.activation.frame())
+            };
+            if let Some((pc, units)) = terminal {
+                let idx = pc as usize;
+                let ret = code.get(idx).ok_or(JavaScript(VmError::InvalidOperand))?;
+                debug_assert_eq!(ret.op, Op::ReturnUndefined);
+                *work_units = work_units.wrapping_add(units);
+                charge_word(work_units, &instructions[idx]);
+                run.activation.frame_mut().pc = pc;
+                return self
+                    .complete_activation(run.activation, Value::UNDEFINED, None)
+                    .map(|value| Transfer::Complete(NativeResultPair::success(value)))
+                    .map_err(|error| Operation(JavaScript(error)));
+            }
+        }
+        let mut pc = run.activation.frame().pc;
+        use register_run::Action;
+        loop {
+            debug_assert!(run.activation.is_current());
+            let (view, action) = {
+                let traced = if has_hooks {
+                    run.activation.frame_mut().pc = pc;
+                    let view = code
+                        .get(pc as usize)
+                        .ok_or(JavaScript(VmError::MissingReturn))?;
+                    charge_word(work_units, &view);
+                    if jit_installed {
+                        source_work.count();
+                    }
+                    let checkpoint = enforce_budget.then(|| std::mem::take(work_units));
+                    self.run_step_hooks(&run, view, checkpoint)
+                        .map_err(JavaScript)?;
+                    Some(view)
+                } else {
+                    None
+                };
+
+                let frame = run.activation.frame();
+                let mut block = register_run::Block {
+                    function,
+                    context,
+                    registers: frame.registers.cells(),
+                    frame,
+                    vm: self,
+                };
+                if let Some(view) = traced {
+                    (
+                        view,
+                        block
+                            .execute(view, jit_installed.then_some(function))
+                            .map_err(JavaScript)?,
+                    )
+                } else {
+                    let exit = block.run(
+                        work_units,
+                        &mut pc,
+                        jit_installed.then_some(&mut source_work),
+                    );
+                    run.activation.frame_mut().pc = pc;
+                    let (view, action) = exit
+                        .map_err(JavaScript)?
+                        .ok_or(JavaScript(VmError::MissingReturn))?;
+                    charge_word(work_units, &view);
+                    if jit_installed {
+                        source_work.count();
+                    }
+                    (view, action)
+                }
+            };
+            let step = match action {
+                Action::Fallthrough => Ok(OpStep::Next),
+                Action::Branch(offset) => {
+                    apply_branch(&mut pc, offset, &self.interrupt).map_err(JavaScript)?;
+                    if jit_installed && offset < 0 && source_work.osr_due(pc, self) {
+                        run.activation.frame_mut().pc = pc;
+                        if let Some(entry) = self
+                            .note_backedge_and_maybe_osr(
+                                run.activation.stack(),
+                                context,
+                                top_idx,
+                                &mut source_work,
+                            )
+                            .map_err(JavaScript)?
+                        {
+                            return Ok(Transfer::Tier(entry));
+                        }
+                    }
+                    run.activation.frame_mut().pc = pc;
+                    continue;
+                }
+                Action::Binary(operator, lhs, rhs, record) => {
+                    self.op_binary(&mut run, view, operator, lhs, rhs, record)
+                }
+                Action::Unary(operation, value) => {
+                    self.op_unary_numeric(&mut run, view, operation, value)
+                }
+                Action::ToPrimitive(obj, hint) => {
+                    self.op_to_primitive(&mut run, view.first_register(), obj, hint)
+                }
+                Action::Convert(input) => self
+                    .scalar_conversion(run.activation.stack(), context, view.op, input)
+                    .and_then(|result| run.write_result(view.first_register(), result)),
+                Action::Loose(pair) => self.op_loose_equal(&mut run, view, pair),
+                Action::ArgumentsMiss(key) => self.op_arguments_miss(&mut run, view, key),
+                Action::Getter(getter) => run.finish_get(
+                    view.first_register(),
+                    view.reg(1),
+                    crate::LoadHit::Getter(getter),
+                ),
+                Action::NamedLoad(slot, pending) => {
+                    self.op_load_property(&mut run, view, slot, pending)
+                }
+                Action::NamedStore(slot, pending) => {
+                    self.op_store_property(&mut run, view, slot, pending)
+                }
+                Action::IndexedStore(site, inputs, pending) => self
+                    .finish_indexed_set(run.activation.stack(), context, site, inputs, pending)
+                    .map(|_| OpStep::Next),
+                Action::Invoke => self.op_call(&mut run, view),
+                Action::Method => self.op_call_method_value(&mut run, view),
+                Action::Throw(value) => return Err(Failure::Throw { value, pc }),
+                Action::Return(value) => {
+                    return self
+                        .complete_activation(run.activation, value, None)
+                        .map(|value| Transfer::Complete(NativeResultPair::success(value)))
+                        .map_err(|error| Operation(JavaScript(error)));
+                }
+                Action::IteratorNext(cursor) => self.op_iterator_next(&mut run, view, cursor),
+                Action::Global(miss) => self.op_global_miss(&mut run, view, miss),
+                Action::IndexedLoad(miss) => self.op_load_element(&mut run, view, miss),
+                Action::HasPrototype(atom) => self.op_has_property(&mut run, view, Some(atom)),
+                Action::SlotFault(fault) => Err(JavaScript(fault.error(self, run.context))),
+                Action::InvalidOperand => Err(Fatal(VmError::InvalidOperand)),
+                Action::Opcode => self.execute_opcode(&mut run, view),
+            };
+            if step.is_err() && run.activation.is_current() {
+                run.activation.frame_mut().pc = pc;
+            }
+            match step? {
+                OpStep::Next => {
+                    debug_assert_eq!(run.activation.frame().pc, pc);
+                    debug_assert!(!run.activation.stack().has_pending_call());
+                    debug_assert!(
+                        !run.activation
+                            .frame()
+                            .header
+                            .flags
+                            .contains(crate::native_abi::NativeFrameFlags::COMPLETED)
+                    );
+                    pc += 1;
+                }
+                OpStep::Call => return Ok(Transfer::Call),
+                OpStep::Return(value) => {
+                    return Ok(Transfer::Complete(NativeResultPair::success(value)));
+                }
+            }
+        }
+    }
+
+    /// Execute the fetched word after the register borrow ends.
+    fn execute_opcode(
+        &mut self,
+        run: &mut super::dispatch_ops::OpRun<'_, '_>,
+        view: CodeBlockInstruction<'_>,
+    ) -> Result<OpStep, CommittedValueError> {
+        match view.op {
+            Op::CreateContext | Op::CopyContext => self.op_allocate_context(run, view),
+            Op::NewObject | Op::NewObjectLiteral | Op::NewArray | Op::NewArrayBoilerplate => {
+                self.op_literal(run, view)
+            }
+            Op::HasProperty | Op::HasNamedProperty => self.op_has_property(run, view, None),
+            Op::ReturnDerived => self.op_return_derived(run, view),
+            Op::Await => self.op_await(run, view),
+            Op::YieldDelegate | Op::Yield | Op::GeneratorStart => {
+                self.op_suspend_generator(run, view)
+            }
+            Op::Instanceof | Op::GetPrototype | Op::SetPrototype => {
+                self.op_object_protocol(run, view)
+            }
+            Op::GetIterator
+            | Op::IteratorClose
+            | Op::GetAsyncIterator
+            | Op::AsyncIteratorReturn
+            | Op::CheckIteratorResult => self.op_iterator_record(run, view),
+            Op::LoadSuperProperty
+            | Op::SetSuperProperty
+            | Op::LoadSuperElement
+            | Op::SetSuperElement => self.op_super_access(run, view),
+            Op::DeleteProperty | Op::DeleteElement => self.op_delete(run, view),
+            Op::Eval => self.op_eval(run, view),
+            Op::CollectArguments | Op::CollectRest => self.op_collect_arguments(run, view),
+            Op::LoadString
+            | Op::LoadBigInt
+            | Op::MakeFunction
+            | Op::MakeClosure
+            | Op::LoadRegExp
+            | Op::GetTemplateObject
+            | Op::NewPrivateName
+            | Op::EvaluateModule => self.op_load_constant(run, view),
+            Op::NewError => self.op_new_error(run, view),
+            Op::MakeClass | Op::ClassCheck | Op::SetFunctionName | Op::BindThisValue => {
+                self.op_class_initialization(run, view)
+            }
+            Op::GlobalBindingExists
+            | Op::StoreGlobalBinding
+            | Op::StoreGlobalChecked
+            | Op::LoadLookupSlot
+            | Op::StoreLookupSlot
+            | Op::DeleteLookupSlot
+            | Op::LoadLookupGlobal
+            | Op::TypeofLookupGlobal
+            | Op::StoreLookupGlobal
+            | Op::DeleteLookupGlobal
+            | Op::ResolveLookupRef
+            | Op::StoreRef
+            | Op::DeclareEvalVar
+            | Op::StoreVarScope
+            | Op::DeclareGlobalVar
+            | Op::DeclareGlobalLex
+            | Op::DefineGlobalVar
+            | Op::DefineGlobalFunction
+            | Op::ValidateGlobalDecl
+            | Op::InitGlobalLex => self.op_binding(run, view),
+            Op::DefineDataProperty
+            | Op::DefineMember
+            | Op::DefineOwnProperty
+            | Op::CopyDataProperties => self.op_property_effect(run, view),
+            Op::PrivateGet
+            | Op::PrivateSet
+            | Op::PrivateBrandCheck
+            | Op::ImportNamespace
+            | Op::LoadImportBinding
+            | Op::MarkModuleEvaluated
+            | Op::StarReexport
+            | Op::ImportMetaResolve => self.op_private_or_module(run, view),
+            Op::ArrayPush | Op::SpreadAppend => self.op_array_append(run, view),
+            Op::TdzError => Err(JavaScript(VmError::TemporalDeadZone {
+                local_index: view.const_word(0),
+            })),
+            Op::ImportNamespaceDynamic => self.op_dynamic_import(run, view),
+            Op::ForInKeys => self.op_for_in_keys(run, view),
+            _ => unreachable!("register operation has its own exit"),
+        }
+    }
+
+    /// Keep the budget checkpoint, CPU sampling and trace event preparation
+    /// outside the uninstrumented loop. The published activation owns the
+    /// frame and instruction identities for all three hooks.
+    #[cold]
+    #[inline(never)]
+    fn run_step_hooks(
+        &mut self,
+        run: &super::dispatch_ops::OpRun<'_, '_>,
+        instr: CodeBlockInstruction<'_>,
+        checkpoint: Option<u64>,
+    ) -> Result<(), VmError> {
+        if let Some(units) = checkpoint {
+            self.work_budget_stats.record_work(units);
+            self.enforce_work_budget_checkpoint()?;
+        }
+        if let Some(mut profiler) = self.cpu_profiler.take() {
+            profiler.maybe_sample_dispatch(self, run.context);
+            self.cpu_profiler = Some(profiler);
+        }
+        if let Some(tracer) = self.tracer.as_deref_mut() {
+            let function_name = run
+                .context
+                .function(run.function_id)
+                .map(|f| f.name.as_str())
+                .unwrap_or("<unknown>");
+            tracer.on_step(&inspect::StepEvent {
+                frame_depth: run.top_idx + 1,
+                function_id: run.function_id,
+                function_name,
+                byte_pc: run
+                    .function
+                    .instruction_byte_pc(instr.instruction_pc as usize)
+                    .ok_or(VmError::MissingReturn)?,
+                op: instr.op,
+                operands: run.function.operand_view(instr),
+                registers: run.activation.frame().registers.cells(),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otter_bytecode::Operand;
+
+    #[test]
+    fn joint_integer_tag_matches_two_independent_decodes() {
+        let values = [
+            Value::number_i32(i32::MIN),
+            Value::number_i32(i32::MAX),
+            Value::number_i32(0),
+            Value::number_i32(-1),
+            Value::number_f64(-0.0),
+            Value::number_f64(f64::INFINITY),
+            Value::number_f64(f64::NEG_INFINITY),
+            Value::number_f64(f64::NAN),
+            Value::number_f64(-1.25),
+            Value::boolean(true),
+            Value::undefined(),
+            Value::null(),
+            Value::hole(),
+        ];
+        for a in values {
+            for b in values {
+                assert_eq!(a.int32_pair(b), a.as_i32().zip(b.as_i32()));
+            }
+        }
+    }
+
+    #[test]
+    fn context_load_can_replace_its_base_before_warm_typeof() {
+        use otter_bytecode::{
+            ContextCoord, FunctionCodeBuilder,
+            Operand::{Imm32, Register},
+            ScopeDescriptor, ScopeKind, SlotDescriptor, SlotKind,
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("context-load.js");
+        let function = &mut module.functions[0];
+        function.scopes.push(ScopeDescriptor {
+            kind: ScopeKind::Body,
+            flags: Default::default(),
+            slots: vec![SlotDescriptor {
+                name: "x".into(),
+                kind: SlotKind::Let,
+                exported: false,
+            }],
+        });
+        let mut code = FunctionCodeBuilder::new();
+        let coordinate = ContextCoord::new(0, 0).unwrap().to_imm32();
+        code.push(Op::LoadUndefined, &[Register(0)]);
+        code.push(Op::CreateContext, &[Register(1), Register(0), Imm32(0)]);
+        code.push(Op::LoadInt32, &[Register(0), Imm32(71)]);
+        code.push(
+            Op::StoreContextSlot,
+            &[Register(0), Register(1), Imm32(coordinate)],
+        );
+        code.push(
+            Op::LoadContextSlot,
+            &[Register(0), Register(1), Imm32(coordinate)],
+        );
+        // The conditional consumes the value from the preceding load.
+        code.push(Op::JumpIfTrue, &[Imm32(1), Register(0)]);
+        code.push(Op::ReturnUndefined, &[]);
+        code.push(
+            Op::StoreContextSlotChecked,
+            &[Register(0), Register(1), Imm32(coordinate)],
+        );
+        code.push(Op::TypeOf, &[Register(0), Register(0)]);
+        code.push(
+            Op::LoadContextSlotChecked,
+            &[Register(1), Register(1), Imm32(coordinate)],
+        );
+        code.push(Op::TypeOf, &[Register(1), Register(1)]);
+        code.push(Op::Return, &[Register(1)]);
+        function.code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        let value = vm.run(&context).unwrap();
+        assert_eq!(
+            value
+                .as_string(vm.gc_heap())
+                .unwrap()
+                .to_lossy_string(vm.gc_heap()),
+            "number"
+        );
+    }
+
+    #[test]
+    fn context_numeric_consumers_select_the_correct_operand_and_charge_once() {
+        use otter_bytecode::{
+            ContextCoord, FunctionCodeBuilder,
+            Operand::{Imm32, Register},
+            ScopeDescriptor, ScopeKind, SlotDescriptor, SlotKind,
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("context-numeric.js");
+        let function = &mut module.functions[0];
+        function.locals = 4;
+        function.scopes.push(ScopeDescriptor {
+            kind: ScopeKind::Body,
+            flags: Default::default(),
+            slots: vec![SlotDescriptor {
+                name: "mask".into(),
+                kind: SlotKind::Let,
+                exported: false,
+            }],
+        });
+        let mut code = FunctionCodeBuilder::new();
+        let coord = Imm32(ContextCoord::new(0, 0).unwrap().to_imm32());
+        code.push(Op::LoadUndefined, &[Register(0)]);
+        code.push(Op::CreateContext, &[Register(1), Register(0), Imm32(0)]);
+        code.push(Op::LoadInt32, &[Register(0), Imm32(15)]);
+        code.push(Op::StoreContextSlot, &[Register(0), Register(1), coord]);
+        code.push(
+            Op::LoadContextSlotChecked,
+            &[Register(2), Register(1), coord],
+        );
+        code.push(Op::SubImm, &[Register(3), Register(2), Imm32(-1)]);
+        // The immediate equals the destination register index of the load,
+        // but its left operand is unrelated.
+        code.push(Op::LoadContextSlot, &[Register(2), Register(1), coord]);
+        code.push(Op::AddImm, &[Register(0), Register(3), Imm32(2)]);
+        code.push(Op::LoadContextSlot, &[Register(1), Register(1), coord]);
+        code.push(Op::BitwiseAnd, &[Register(1), Register(0), Register(1)]);
+        code.push(Op::Return, &[Register(1)]);
+        function.code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        let expected = context
+            .exec_function(context.function_base())
+            .unwrap()
+            .code
+            .wordcode()
+            .instructions()
+            .iter()
+            .map(|i| u64::from(i.work_units()))
+            .sum::<u64>();
+        let before = vm.work_budget_stats();
+        assert_eq!(vm.run(&context).unwrap(), Value::number_i32(2));
+        let after = vm.work_budget_stats();
+        assert_eq!(
+            after.work_units_executed - before.work_units_executed,
+            expected + after.gc_work_units - before.gc_work_units
+        );
+    }
+
+    #[test]
+    fn cached_global_load_uses_the_live_lexical_cell() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Register},
+        };
+
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("global-load.js");
+        module.constants = vec![Constant::String {
+            utf16: "cachedLexical".encode_utf16().collect(),
+        }];
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::LoadGlobalOrThrow, &[Register(0), ConstIndex(0)]);
+        code.push(Op::Return, &[Register(0)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        let fid = context.function_base();
+        vm.declare_global_lex_value(&context, fid, 0, false)
+            .unwrap();
+        // A TDZ miss cannot install a ready value for the later read.
+        assert!(vm.run(&context).is_err());
+        vm.init_global_lex_value(&context, fid, 0, Value::number_i32(1))
+            .unwrap();
+        assert_eq!(vm.run(&context).unwrap(), Value::number_i32(1));
+        vm.store_global_binding_value(
+            &context,
+            &mut ActivationStack::new(),
+            fid,
+            Value::number_i32(2),
+            0,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.probe_global_identifier(fid, 0).ok(),
+            Some(Value::number_i32(2))
+        );
+        assert_eq!(vm.run(&context).unwrap(), Value::number_i32(2));
+    }
+
+    #[test]
+    fn cached_binding_branches_distinguish_nullish_from_falsy() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("branch-load.js");
+        module.constants = vec![Constant::String {
+            utf16: "branchValue".encode_utf16().collect(),
+        }];
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::LoadGlobalOrThrow, &[Register(0), ConstIndex(0)]);
+        code.push(Op::JumpIfNullish, &[Imm32(4), Register(0)]);
+        code.push(Op::LoadGlobalOrThrow, &[Register(0), ConstIndex(0)]);
+        code.push(Op::JumpIfFalse, &[Imm32(1), Register(0)]);
+        code.push(Op::Return, &[Register(0)]);
+        code.push(Op::ReturnUndefined, &[]);
+        code.push(Op::LoadInt32, &[Register(0), Imm32(73)]);
+        code.push(Op::Return, &[Register(0)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        let fid = context.function_base();
+        vm.declare_global_lex_value(&context, fid, 0, false)
+            .unwrap();
+        vm.init_global_lex_value(&context, fid, 0, Value::null())
+            .unwrap();
+        for (value, expected) in [
+            (Value::null(), Value::number_i32(73)),
+            (Value::undefined(), Value::number_i32(73)),
+            (Value::number_i32(0), Value::undefined()),
+            (Value::boolean(false), Value::undefined()),
+            (Value::number_i32(41), Value::number_i32(41)),
+        ] {
+            vm.store_global_binding_value(
+                &context,
+                &mut ActivationStack::new(),
+                fid,
+                value,
+                0,
+                false,
+            )
+            .unwrap();
+            assert_eq!(vm.run(&context).unwrap(), expected);
+            assert_eq!(vm.probe_global_identifier(fid, 0).ok(), Some(value));
+        }
+    }
+
+    #[test]
+    fn cached_global_assignment_uses_current_record_and_prior_existence() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+        for (store, is_const, missing) in [
+            (Op::StoreGlobalBinding, false, false),
+            (Op::StoreGlobalChecked, false, false),
+            (Op::StoreGlobalChecked, true, false),
+            (Op::StoreGlobalChecked, false, true),
+        ] {
+            let mut vm = Interpreter::new().unwrap();
+            let mut module = crate::test_support::minimal_bytecode_module("cached-global.js");
+            module.constants = (0..33)
+                .map(|i| Constant::String {
+                    utf16: format!("cachedName{i}").encode_utf16().collect(),
+                })
+                .collect();
+            let mut code = FunctionCodeBuilder::new();
+            code.push(
+                Op::GlobalBindingExists,
+                &[Register(1), ConstIndex(if missing { 1 } else { 0 })],
+            );
+            code.push(Op::LoadGlobalOrThrow, &[Register(0), ConstIndex(0)]);
+            code.push(Op::Increment, &[Register(0), Register(0), Imm32(1)]);
+            let policy = if store == Op::StoreGlobalChecked {
+                Register(1)
+            } else {
+                Imm32(1)
+            };
+            code.push(store, &[Register(0), ConstIndex(0), policy]);
+            code.push(Op::LoadGlobalOrThrow, &[Register(0), ConstIndex(0)]);
+            code.push(Op::Return, &[Register(0)]);
+            module.functions[0].code = code.finish();
+            let context = vm.link_module(module, Default::default()).unwrap();
+            let fid = context.function_base();
+            vm.declare_global_lex_value(&context, fid, 0, is_const)
+                .unwrap();
+            vm.init_global_lex_value(&context, fid, 0, Value::number_i32(41))
+                .unwrap();
+            for pass in 0..2 {
+                let result = vm.run(&context);
+                let expected = if is_const || missing { 41 } else { 42 + pass };
+                if is_const || missing {
+                    assert!(result.is_err());
+                } else {
+                    assert_eq!(result.unwrap(), Value::number_i32(expected));
+                }
+                assert!(vm.cached_global_exists(fid, 0));
+                assert_eq!(
+                    vm.probe_global_identifier(fid, 0).ok(),
+                    Some(Value::number_i32(expected))
+                );
+                if pass == 0 {
+                    // Force growth between the first read and the next store.
+                    for name in 2..33 {
+                        vm.declare_global_lex_value(&context, fid, name, false)
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn typeof_global_caches_only_resolved_slots_and_respects_lexical_shadowing() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Register},
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("typeof-global.js");
+        module.constants = vec![Constant::String {
+            utf16: "shadowedGlobal".encode_utf16().collect(),
+        }];
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::LoadGlobalOrUndefined, &[Register(0), ConstIndex(0)]);
+        code.push(Op::Return, &[Register(0)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        let fid = context.function_base();
+
+        assert_eq!(vm.run(&context).unwrap(), Value::undefined());
+        assert!(vm.probe_global_identifier(fid, 0).is_err());
+        let property = Value::number_i32(13);
+        vm.define_global_var_value(&context, &mut ActivationStack::new(), fid, 0, property)
+            .unwrap();
+        assert_eq!(vm.run(&context).unwrap(), property);
+        assert_eq!(vm.probe_global_identifier(fid, 0).ok(), Some(property));
+
+        vm.declare_global_lex_value(&context, fid, 0, false)
+            .unwrap();
+        assert!(vm.probe_global_identifier(fid, 0).is_err());
+        assert!(vm.run(&context).is_err());
+        let lexical = Value::number_i32(27);
+        vm.init_global_lex_value(&context, fid, 0, lexical).unwrap();
+        assert_eq!(vm.run(&context).unwrap(), lexical);
+        assert_eq!(vm.probe_global_identifier(fid, 0).ok(), Some(lexical));
+    }
+
+    #[test]
+    fn element_then_named_load_preserves_aliases_and_meters_both_sites() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("element-field.js");
+        module.constants = vec![Constant::String {
+            utf16: "field".encode_utf16().collect(),
+        }];
+        module.functions[0].locals = 4;
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::NewObject, &[Register(0)]);
+        code.push(Op::LoadInt32, &[Register(1), Imm32(42)]);
+        code.push(
+            Op::StoreProperty,
+            &[Register(0), ConstIndex(0), Register(1), Register(2)],
+        );
+        code.push(Op::NewArray, &[Register(3), ConstIndex(1), Register(0)]);
+        code.push(Op::LoadInt32, &[Register(1), Imm32(0)]);
+        // The named load must use the object just written over the array.
+        code.push(Op::LoadElement, &[Register(3), Register(3), Register(1)]);
+        code.push(Op::LoadProperty, &[Register(3), Register(3), ConstIndex(0)]);
+        // An unrelated receiver cannot be replaced by a forwarded element.
+        code.push(Op::NewArray, &[Register(2), ConstIndex(1), Register(3)]);
+        code.push(Op::LoadElement, &[Register(1), Register(2), Register(1)]);
+        code.push(Op::LoadProperty, &[Register(0), Register(0), ConstIndex(0)]);
+        code.push(Op::Add, &[Register(0), Register(0), Register(1)]);
+        code.push(Op::Return, &[Register(0)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        let expected = context
+            .exec_function(context.function_base())
+            .unwrap()
+            .code
+            .wordcode()
+            .instructions()
+            .iter()
+            .map(|instruction| u64::from(instruction.work_units()))
+            .sum::<u64>();
+        vm.gc_heap_mut().set_gc_stress(1, false);
+        for _ in 0..3 {
+            let before = vm.work_budget_stats();
+            assert_eq!(vm.run(&context).unwrap(), Value::number_i32(84));
+            let after = vm.work_budget_stats();
+            // Stress collections share the same ledger as opcode charges.
+            assert_eq!(
+                after.work_units_executed - before.work_units_executed,
+                expected + (after.gc_work_units - before.gc_work_units)
+            );
+        }
+    }
+
+    #[test]
+    fn named_arithmetic_consumers_keep_the_loaded_slot_and_charge_once() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("named-consumer.js");
+        module.constants = vec![Constant::String {
+            utf16: "field".encode_utf16().collect(),
+        }];
+        module.functions[0].locals = 4;
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::NewObject, &[Register(0)]);
+        code.push(Op::LoadInt32, &[Register(1), Imm32(i32::MAX)]);
+        code.push(
+            Op::StoreProperty,
+            &[Register(0), ConstIndex(0), Register(1), Register(2)],
+        );
+        code.push(Op::LoadProperty, &[Register(1), Register(0), ConstIndex(0)]);
+        // Both inputs alias the loaded value and overflow the integer range.
+        code.push(Op::Add, &[Register(2), Register(1), Register(1)]);
+        // A nonnumeric right operand must receive ordinary ToNumeric.
+        code.push(Op::LoadUndefined, &[Register(3)]);
+        code.push(
+            Op::StoreProperty,
+            &[Register(0), ConstIndex(0), Register(3), Register(3)],
+        );
+        code.push(Op::LoadProperty, &[Register(0), Register(0), ConstIndex(0)]);
+        code.push(Op::BitwiseOr, &[Register(0), Register(1), Register(0)]);
+        code.push(Op::Sub, &[Register(2), Register(2), Register(0)]);
+        code.push(Op::Return, &[Register(2)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        let expected = context
+            .exec_function(context.function_base())
+            .unwrap()
+            .code
+            .wordcode()
+            .instructions()
+            .iter()
+            .map(|i| u64::from(i.work_units()))
+            .sum::<u64>();
+        for _ in 0..4 {
+            let before = vm.work_budget_stats();
+            assert_eq!(vm.run(&context).unwrap(), Value::number_i32(i32::MAX));
+            let after = vm.work_budget_stats();
+            assert_eq!(
+                after.work_units_executed - before.work_units_executed,
+                expected + after.gc_work_units - before.gc_work_units
+            );
+        }
+    }
+
+    #[test]
+    fn cached_named_store_continues_at_the_next_instruction() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+        for store in [Op::StoreProperty, Op::StorePropertyStrict] {
+            let mut vm = Interpreter::new().unwrap();
+            let mut module = crate::test_support::minimal_bytecode_module("store-next.js");
+            module.constants = vec![Constant::String {
+                utf16: "field".encode_utf16().collect(),
+            }];
+            module.functions[0].locals = 3;
+            let mut code = FunctionCodeBuilder::new();
+            code.push(Op::NewObject, &[Register(0)]);
+            code.push(Op::LoadInt32, &[Register(1), Imm32(32)]);
+            let operands = [Register(0), ConstIndex(0), Register(1), Register(2)];
+            code.push(store, &operands);
+            code.push(Op::LoadInt32, &[Register(1), Imm32(41)]);
+            code.push(store, &operands);
+            code.push(Op::LoadProperty, &[Register(0), Register(0), ConstIndex(0)]);
+            code.push(Op::AddImm, &[Register(1), Register(0), Imm32(1)]);
+            code.push(Op::Return, &[Register(1)]);
+            module.functions[0].code = code.finish();
+            let context = vm.link_module(module, Default::default()).unwrap();
+            for _ in 0..3 {
+                assert_eq!(vm.run(&context).unwrap(), Value::number_i32(42));
+            }
+        }
+    }
+
+    #[test]
+    fn primitive_store_honors_forced_strictness_in_a_sloppy_frame() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+        for store in [Op::StoreProperty, Op::StorePropertyStrict] {
+            let mut vm = Interpreter::new().unwrap();
+            let mut module = crate::test_support::minimal_bytecode_module("primitive-store.js");
+            module.constants = vec![Constant::String {
+                utf16: "ownField".encode_utf16().collect(),
+            }];
+            module.functions[0].locals = 3;
+            let mut code = FunctionCodeBuilder::new();
+            code.push(Op::LoadInt32, &[Register(0), Imm32(12)]);
+            code.push(Op::LoadInt32, &[Register(1), Imm32(34)]);
+            code.push(
+                store,
+                &[Register(0), ConstIndex(0), Register(1), Register(2)],
+            );
+            code.push(Op::LoadProperty, &[Register(0), Register(0), ConstIndex(0)]);
+            code.push(Op::Return, &[Register(0)]);
+            module.functions[0].code = code.finish();
+            let context = vm.link_module(module, Default::default()).unwrap();
+            let result = vm.run(&context);
+            if store == Op::StorePropertyStrict {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap(), Value::undefined());
+            }
+        }
+    }
+
+    #[test]
+    fn loose_identity_and_nullish_branches_preserve_aliased_results() {
+        use otter_bytecode::{
+            FunctionCodeBuilder,
+            Operand::{Imm32, Register},
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("loose-branch.js");
+        module.functions[0].locals = 2;
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::NewObject, &[Register(0)]);
+        code.push(Op::LoadUndefined, &[Register(1)]);
+        code.push(Op::LooseNotEqual, &[Register(1), Register(1), Register(0)]);
+        code.push(Op::JumpIfTrue, &[Imm32(1), Register(1)]);
+        code.push(Op::ReturnUndefined, &[]);
+        code.push(Op::LooseEqual, &[Register(0), Register(0), Register(0)]);
+        code.push(Op::JumpIfTrue, &[Imm32(1), Register(0)]);
+        code.push(Op::LogicalNot, &[Register(0), Register(0)]);
+        code.push(Op::Return, &[Register(0)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        assert_eq!(vm.run(&context).unwrap(), Value::boolean(true));
+    }
+
+    #[test]
+    fn literal_consumers_preserve_aliases_misses_and_work() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("literal-consumer.js");
+        module.constants = vec![Constant::Number {
+            bits: 0.5_f64.to_bits(),
+        }];
+        module.functions[0].locals = 3;
+        let mut code = FunctionCodeBuilder::new();
+        // Both operands and the destination alias the just-loaded slot.
+        code.push(Op::LoadInt32, &[Register(0), Imm32(3)]);
+        code.push(Op::Mul, &[Register(0), Register(0), Register(0)]);
+        code.push(Op::LoadNumber, &[Register(1), ConstIndex(0)]);
+        code.push(Op::Mul, &[Register(1), Register(0), Register(1)]);
+        // A different right operand must still come from its register.
+        code.push(Op::LoadInt32, &[Register(2), Imm32(1)]);
+        code.push(Op::Sub, &[Register(0), Register(0), Register(1)]);
+        // ToInt32(undefined) takes the original coercion path exactly once.
+        code.push(Op::LoadUndefined, &[Register(1)]);
+        code.push(Op::LoadInt32, &[Register(2), Imm32(2)]);
+        code.push(Op::BitwiseOr, &[Register(1), Register(1), Register(2)]);
+        code.push(Op::Add, &[Register(0), Register(0), Register(1)]);
+        code.push(Op::Return, &[Register(0)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        let expected = context
+            .exec_function(context.function_base())
+            .unwrap()
+            .code
+            .wordcode()
+            .instructions()
+            .iter()
+            .map(|instruction| u64::from(instruction.work_units()))
+            .sum::<u64>();
+        let before = vm.work_budget_stats();
+        assert_eq!(vm.run(&context).unwrap(), Value::number_f64(6.5));
+        let after = vm.work_budget_stats();
+        assert_eq!(
+            after.work_units_executed - before.work_units_executed,
+            expected + (after.gc_work_units - before.gc_work_units)
+        );
+    }
+
+    #[test]
+    fn toggling_step_tracing_preserves_folded_branch_work() {
+        use otter_bytecode::{
+            FunctionCodeBuilder,
+            Operand::{Imm32, Register},
+        };
+        use std::{cell::Cell, rc::Rc};
+        struct Steps(Rc<Cell<usize>>);
+        impl inspect::StepTracer for Steps {
+            fn on_step(&mut self, event: &inspect::StepEvent<'_>) {
+                let i = self.0.get();
+                assert_eq!(
+                    event.op,
+                    [Op::LoadInt32, Op::LogicalNot, Op::JumpIfFalse, Op::Return][i]
+                );
+                self.0.set(i + 1);
+            }
+        }
+
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("trace-toggle.js");
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::LoadInt32, &[Register(0), Imm32(1)]);
+        code.push(Op::LogicalNot, &[Register(0), Register(0)]);
+        code.push(Op::JumpIfFalse, &[Imm32(1), Register(0)]);
+        code.push(Op::ReturnUndefined, &[]);
+        code.push(Op::Return, &[Register(0)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        let steps = Rc::new(Cell::new(0));
+        let mut expected = None;
+        for traced in [false, true, false] {
+            vm.set_tracer(
+                traced.then(|| Box::new(Steps(steps.clone())) as Box<dyn inspect::StepTracer>),
+            );
+            let before = vm.work_budget_stats();
+            assert_eq!(vm.run(&context).unwrap(), Value::boolean(false));
+            let after = vm.work_budget_stats();
+            let work = after.work_units_executed
+                - before.work_units_executed
+                - (after.gc_work_units - before.gc_work_units);
+            assert!(work > 0);
+            assert_eq!(work, *expected.get_or_insert(work));
+            assert_eq!(steps.replace(0), if traced { 4 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn eval_guard_branches_on_aliased_operand() {
+        use otter_bytecode::{
+            FunctionCodeBuilder,
+            Operand::{Imm32, Register},
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("eval-guard.js");
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::LoadInt32, &[Register(0), Imm32(42)]);
+        code.push(Op::IsEvalIntrinsic, &[Register(0), Register(0)]);
+        code.push(Op::JumpIfFalse, &[Imm32(1), Register(0)]);
+        code.push(Op::LogicalNot, &[Register(0), Register(0)]);
+        code.push(Op::Return, &[Register(0)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        assert_eq!(vm.run(&context).unwrap(), Value::boolean(false));
+    }
+
+    #[test]
+    fn dense_iterator_step_branches_on_done_and_keeps_exhausted_cursor() {
+        use otter_bytecode::{
+            FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("dense-iteration.js");
+        module.functions[0].locals = 5;
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::LoadInt32, &[Register(4), Imm32(73)]);
+        code.push(Op::NewArray, &[Register(0), ConstIndex(1), Register(4)]);
+        code.push(Op::LoadInt32, &[Register(1), Imm32(0)]);
+        code.push(Op::IteratorNext, &[Register(2), Register(3), Register(0)]);
+        code.push(Op::JumpIfFalse, &[Imm32(1), Register(3)]);
+        code.push(Op::ReturnUndefined, &[]);
+        code.push(Op::IteratorNext, &[Register(4), Register(3), Register(0)]);
+        code.push(Op::JumpIfTrue, &[Imm32(1), Register(3)]);
+        code.push(Op::ReturnUndefined, &[]);
+        // Replacing the receiver cannot restart an exhausted iterator.
+        code.push(Op::LoadUndefined, &[Register(0)]);
+        code.push(Op::IteratorNext, &[Register(4), Register(3), Register(0)]);
+        code.push(Op::JumpIfTrue, &[Imm32(1), Register(3)]);
+        code.push(Op::ReturnUndefined, &[]);
+        code.push(Op::Return, &[Register(2)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        vm.gc_heap_mut().set_gc_stress(1, false);
+        assert_eq!(vm.run(&context).unwrap(), Value::number_i32(73));
+    }
+
+    #[test]
+    fn computed_presence_branches_preserve_aliased_key_and_receiver() {
+        use otter_bytecode::{
+            FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("computed-presence.js");
+        module.functions[0].locals = 2;
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::LoadInt32, &[Register(0), Imm32(0)]);
+        code.push(Op::NewArray, &[Register(1), ConstIndex(1), Register(0)]);
+        code.push(Op::HasProperty, &[Register(0), Register(0), Register(1)]);
+        code.push(Op::JumpIfTrue, &[Imm32(1), Register(0)]);
+        code.push(Op::ReturnUndefined, &[]);
+        code.push(Op::LoadInt32, &[Register(0), Imm32(1)]);
+        code.push(Op::HasProperty, &[Register(1), Register(0), Register(1)]);
+        code.push(Op::JumpIfFalse, &[Imm32(1), Register(1)]);
+        code.push(Op::ReturnUndefined, &[]);
+        code.push(Op::Return, &[Register(1)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        vm.gc_heap_mut().set_gc_stress(1, false);
+        assert_eq!(vm.run(&context).unwrap(), Value::boolean(false));
+        // Without the absence proof the second check must walk prototypes.
+        vm.array_index_accessor_protector = true;
+        assert_eq!(vm.run(&context).unwrap(), Value::boolean(false));
+    }
+
+    #[test]
+    fn named_presence_branch_preserves_aliased_boolean_on_miss_and_hit() {
+        use otter_bytecode::{
+            Constant, FunctionCodeBuilder,
+            Operand::{ConstIndex, Imm32, Register},
+        };
+        let mut vm = Interpreter::new().unwrap();
+        let mut module = crate::test_support::minimal_bytecode_module("named-presence.js");
+        module.constants = vec![Constant::String {
+            utf16: "absent".encode_utf16().collect(),
+        }];
+        let mut code = FunctionCodeBuilder::new();
+        code.push(Op::NewObject, &[Register(0)]);
+        code.push(
+            Op::HasNamedProperty,
+            &[Register(0), Register(0), ConstIndex(0)],
+        );
+        code.push(Op::JumpIfFalse, &[Imm32(1), Register(0)]);
+        code.push(Op::LogicalNot, &[Register(0), Register(0)]);
+        code.push(Op::Return, &[Register(0)]);
+        module.functions[0].code = code.finish();
+        let context = vm.link_module(module, Default::default()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(vm.run(&context).unwrap(), Value::boolean(false));
+        }
+    }
+
+    #[test]
+    fn observed_numeric_branches_see_the_boxed_value_and_exact_site() {
+        use crate::jit::JitTestInstruction;
+        use NumberValue::{Double, Smi};
+        use Operand::{Imm32, Register};
+        let vm = Interpreter::new().unwrap();
+        let function = CodeBlock::jit_test_stub(
+            0,
+            0,
+            1,
+            &[
+                JitTestInstruction::new(Op::JumpIfTrue, 0, 0, vec![Imm32(1), Register(0)]),
+                JitTestInstruction::new(Op::ReturnUndefined, 1, 10, vec![]),
+                JitTestInstruction::new(Op::ReturnUndefined, 2, 20, vec![]),
+            ],
+            &[],
+        );
+        for number in [
+            Smi(-1),
+            Smi(0),
+            Double(-0.0),
+            Double(f64::NAN),
+            Double(f64::INFINITY),
+        ] {
+            let value = Value::number(number);
+            let action = register_run::branch(
+                &vm,
+                &function.code.wordcode()[0],
+                &[std::cell::Cell::new(value)],
+                0,
+                Some(&function),
+            );
+            assert_eq!(matches!(action, Some(1)), value.to_boolean_pure().unwrap());
+        }
+        assert_eq!(function.feedback_epoch(), 2);
+        assert_eq!(
+            function.feedback_at(0).unwrap().branch_directions(),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn tiered_boolean_successors_charge_only_consumed_branches() {
+        let vm = Interpreter::new().unwrap();
+        use crate::jit::JitTestInstruction;
+        use Operand::{Imm32, Register};
+        let function = CodeBlock::jit_test_stub(
+            0,
+            0,
+            1,
+            &[
+                JitTestInstruction::new(Op::JumpIfFalse, 0, 0, vec![Imm32(1), Register(0)]),
+                JitTestInstruction::new(Op::JumpIfTrue, 1, 10, vec![Imm32(-2), Register(0)]),
+                JitTestInstruction::new(Op::ReturnUndefined, 2, 20, vec![]),
+            ],
+            &[],
+        );
+        let interrupt = InterruptFlag::new();
+        let mut source = PendingSourceWork::new(function.source_work());
+        let mut work = 0u64;
+        // Forward hit, forward miss, untaken and taken back-edge.
+        for (mut pc, result, expected_pc, count) in [
+            (0, false, 2, 1),
+            (0, true, 1, 2),
+            (1, false, 2, 3),
+            (1, true, 0, 4),
+        ] {
+            let inst = &function.code.wordcode()[pc as usize];
+            charge_word(&mut work, inst);
+            source.count();
+            let registers = [std::cell::Cell::new(Value::boolean(result))];
+            match register_run::branch(&vm, inst, &registers, pc as usize, Some(&function)) {
+                Some(offset) => apply_branch(&mut pc, offset, &interrupt).unwrap(),
+                None => pc += 1,
+            }
+            assert_eq!((pc, work, source.pending), (expected_pc, count, count));
+        }
+        assert_eq!(function.feedback_epoch(), 4);
+        assert_eq!(
+            function.feedback_at(0).unwrap().branch_directions(),
+            (true, true)
+        );
+        assert_eq!(
+            function.feedback_at(1).unwrap().branch_directions(),
+            (true, true)
+        );
+    }
+}

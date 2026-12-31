@@ -1,0 +1,314 @@
+{
+  "benchmark": {
+    "suite": "engine",
+    "name": "module-phases-module-entry.mjs",
+    "parameters": {
+      "entry": "benchmarks/fixtures/engine/module-entry.mjs"
+    }
+  },
+  "provenance": {
+    "capturedAtUnixMs": 1784410283262,
+    "commit": "be4aae99351fe695a941951b24bb74d5d1823da9",
+    "dirty": false,
+    "platform": {
+      "os": "macos",
+      "arch": "aarch64",
+      "kernel": "Darwin 25.5.0",
+      "cpu": "aarch64"
+    },
+    "rustToolchain": "rustc 1.96.0 (ac68faa20 2026-05-25)\nbinary: rustc\ncommit-hash: ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96\ncommit-date: 2026-05-25\nhost: aarch64-apple-darwin\nrelease: 1.96.0\nLLVM version: 22.1.2",
+    "buildProfile": "release"
+  },
+  "configuration": {
+    "surface": "runtime",
+    "jitPolicy": "interpreter",
+    "gcPolicy": "normal",
+    "gcStressStride": null,
+    "runtimeReuse": "fresh-per-sample",
+    "cacheState": "not-applicable"
+  },
+  "sampling": {
+    "warmupCount": 5,
+    "sampleCount": 20,
+    "iterationsPerSample": 1,
+    "timeoutMs": null
+  },
+  "metrics": [
+    {
+      "name": "wall-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "primary",
+      "samples": [
+        150959,
+        136084,
+        133750,
+        143584,
+        143667,
+        151000,
+        139167,
+        132917,
+        129333,
+        133333,
+        139166,
+        129000,
+        132708,
+        133250,
+        129250,
+        133875,
+        131250,
+        127958,
+        129792,
+        131250
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 133291.5
+      }
+    },
+    {
+      "name": "execution-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        12542,
+        10917,
+        10375,
+        10042,
+        17750,
+        14000,
+        10292,
+        10292,
+        10209,
+        10417,
+        9958,
+        9917,
+        10000,
+        10125,
+        10042,
+        10708,
+        12792,
+        9917,
+        10041,
+        9958
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 10250.5
+      }
+    },
+    {
+      "name": "parse-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        7458,
+        2167,
+        2125,
+        1959,
+        1958,
+        2417,
+        2000,
+        1917,
+        1917,
+        1792,
+        1834,
+        1793,
+        1792,
+        1875,
+        1833,
+        1874,
+        1708,
+        1750,
+        1750,
+        1667
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 1874.5
+      }
+    },
+    {
+      "name": "compile-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        17501,
+        15042,
+        16083,
+        16834,
+        15584,
+        17293,
+        16375,
+        13874,
+        13541,
+        15458,
+        13791,
+        13875,
+        15584,
+        15208,
+        13666,
+        16249,
+        13416,
+        13375,
+        15291,
+        13502
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 15249.5
+      }
+    },
+    {
+      "name": "resolve-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        66750,
+        63583,
+        62375,
+        65333,
+        64542,
+        67167,
+        63708,
+        61750,
+        61876,
+        62958,
+        64083,
+        61499,
+        61250,
+        62792,
+        61875,
+        62291,
+        61334,
+        61000,
+        61000,
+        61292
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 62333
+      }
+    },
+    {
+      "name": "load-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        26251,
+        26208,
+        25375,
+        29249,
+        25124,
+        30292,
+        28501,
+        28167,
+        25250,
+        25750,
+        29375,
+        25167,
+        24917,
+        26333,
+        25126,
+        25374,
+        25084,
+        25292,
+        25167,
+        28125
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 25562.5
+      }
+    },
+    {
+      "name": "link-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "secondary",
+      "samples": [
+        13875,
+        12041,
+        11458,
+        14292,
+        12959,
+        13541,
+        12666,
+        11333,
+        11042,
+        11458,
+        14666,
+        11208,
+        11000,
+        11125,
+        11167,
+        11792,
+        11417,
+        11083,
+        11042,
+        11292
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 11437.5
+      }
+    },
+    {
+      "name": "runtime-build-time",
+      "unit": "nanoseconds",
+      "direction": "lower-is-better",
+      "role": "diagnostic",
+      "samples": [
+        439833,
+        424542,
+        410958,
+        398792,
+        402375,
+        424792,
+        412375,
+        410583,
+        428292,
+        401666,
+        397875,
+        387750,
+        396208,
+        408125,
+        418250,
+        399500,
+        399625,
+        396209,
+        386834,
+        415542
+      ],
+      "aggregate": {
+        "statistic": "median",
+        "value": 405250
+      }
+    }
+  ],
+  "outcome": {
+    "status": "validated",
+    "validationMarker": "module assertions passed",
+    "processExitCode": null,
+    "failure": null
+  },
+  "command": [
+    "target/release/otter-engine-benchmark",
+    "module",
+    "--entry",
+    "benchmarks/fixtures/engine/module-entry.mjs",
+    "--runtime-reuse",
+    "fresh-per-sample",
+    "--jit-tier",
+    "interpreter",
+    "--samples",
+    "20",
+    "--warmup",
+    "5"
+  ]
+}

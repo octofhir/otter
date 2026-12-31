@@ -1,0 +1,419 @@
+{
+  "baseCommit": "053d5cbbd",
+  "baselineBinarySha256": "ac520c275234d8c684a7aa1fe5ddb1decd0ba141d93b8c741eed50b1b26fb98d",
+  "candidateBinarySha256": "a994ec2c4431f3804e696b3a23760e5ff54ea9f3fc865698b90e1433df42d6cc",
+  "platform": "macOS arm64",
+  "node": "v24.16.0",
+  "bun": "1.4.3",
+  "workload": {
+    "path": "benchmarks/fixtures/fixed-work/richards.js",
+    "sha256": "00cc9bfb210436af51dd94dfa25d754017dbd5700888cb69af6f89c25a2ac1de",
+    "launcher": "Same byte-identical .cjs fixture in a fresh process for each engine."
+  },
+  "richards": {
+    "runs": [
+      {
+        "engine": "previous",
+        "wallMs": 686.570624820888,
+        "instructions": 11474625889,
+        "rssBytes": 47022080
+      },
+      {
+        "engine": "otter",
+        "wallMs": 666.4676670916378,
+        "instructions": 10367301545,
+        "rssBytes": 46153728
+      },
+      {
+        "engine": "bun",
+        "wallMs": 619.5689169690013,
+        "instructions": 10647060486,
+        "rssBytes": 37945344
+      },
+      {
+        "engine": "node",
+        "wallMs": 679.8606673255563,
+        "instructions": 11570010893,
+        "rssBytes": 55590912
+      },
+      {
+        "engine": "node",
+        "wallMs": 666.4418750442564,
+        "instructions": 11432701045,
+        "rssBytes": 56131584
+      },
+      {
+        "engine": "bun",
+        "wallMs": 555.2182919345796,
+        "instructions": 10457216993,
+        "rssBytes": 37699584
+      },
+      {
+        "engine": "otter",
+        "wallMs": 661.7452502250671,
+        "instructions": 10472308287,
+        "rssBytes": 48709632
+      },
+      {
+        "engine": "previous",
+        "wallMs": 694.8062083683908,
+        "instructions": 11452904914,
+        "rssBytes": 46006272
+      },
+      {
+        "engine": "otter",
+        "wallMs": 669.275542255491,
+        "instructions": 10490063355,
+        "rssBytes": 48627712
+      },
+      {
+        "engine": "node",
+        "wallMs": 704.9329997971654,
+        "instructions": 11570079808,
+        "rssBytes": 55820288
+      },
+      {
+        "engine": "previous",
+        "wallMs": 705.3411658853292,
+        "instructions": 11536930899,
+        "rssBytes": 48939008
+      },
+      {
+        "engine": "bun",
+        "wallMs": 560.4411661624908,
+        "instructions": 10560773691,
+        "rssBytes": 37683200
+      },
+      {
+        "engine": "bun",
+        "wallMs": 560.4852088727057,
+        "instructions": 10523785494,
+        "rssBytes": 38207488
+      },
+      {
+        "engine": "previous",
+        "wallMs": 694.2952079698443,
+        "instructions": 11467385896,
+        "rssBytes": 46071808
+      },
+      {
+        "engine": "node",
+        "wallMs": 661.0442083328962,
+        "instructions": 11556097757,
+        "rssBytes": 55721984
+      },
+      {
+        "engine": "otter",
+        "wallMs": 656.0337920673192,
+        "instructions": 10333158345,
+        "rssBytes": 46628864
+      },
+      {
+        "engine": "previous",
+        "wallMs": 707.4668342247605,
+        "instructions": 11744383816,
+        "rssBytes": 48087040
+      },
+      {
+        "engine": "otter",
+        "wallMs": 671.5337908826768,
+        "instructions": 10483696955,
+        "rssBytes": 48218112
+      },
+      {
+        "engine": "bun",
+        "wallMs": 562.7164579927921,
+        "instructions": 10438786240,
+        "rssBytes": 37683200
+      },
+      {
+        "engine": "node",
+        "wallMs": 663.7807078659534,
+        "instructions": 11430660569,
+        "rssBytes": 56082432
+      },
+      {
+        "engine": "node",
+        "wallMs": 661.9378332979977,
+        "instructions": 11550784541,
+        "rssBytes": 55492608
+      },
+      {
+        "engine": "bun",
+        "wallMs": 554.5722502283752,
+        "instructions": 10423170181,
+        "rssBytes": 37158912
+      },
+      {
+        "engine": "otter",
+        "wallMs": 662.4395828694105,
+        "instructions": 10479518948,
+        "rssBytes": 48627712
+      },
+      {
+        "engine": "previous",
+        "wallMs": 693.6622499488294,
+        "instructions": 11549430104,
+        "rssBytes": 48447488
+      },
+      {
+        "engine": "otter",
+        "wallMs": 661.8982092477381,
+        "instructions": 10373325940,
+        "rssBytes": 46432256
+      },
+      {
+        "engine": "node",
+        "wallMs": 664.7191671654582,
+        "instructions": 11564490649,
+        "rssBytes": 55853056
+      },
+      {
+        "engine": "previous",
+        "wallMs": 717.554250266403,
+        "instructions": 11572473885,
+        "rssBytes": 48578560
+      },
+      {
+        "engine": "bun",
+        "wallMs": 555.2794998511672,
+        "instructions": 10472013497,
+        "rssBytes": 37601280
+      },
+      {
+        "engine": "bun",
+        "wallMs": 560.1857919245958,
+        "instructions": 10341910111,
+        "rssBytes": 38076416
+      },
+      {
+        "engine": "previous",
+        "wallMs": 831.8629167042673,
+        "instructions": 11599366124,
+        "rssBytes": 49152000
+      },
+      {
+        "engine": "node",
+        "wallMs": 896.1689998395741,
+        "instructions": 11611188712,
+        "rssBytes": 55803904
+      },
+      {
+        "engine": "otter",
+        "wallMs": 852.0390838384628,
+        "instructions": 10521461025,
+        "rssBytes": 50003968
+      }
+    ],
+    "medians": {
+      "previous": {
+        "wallMs": 700.07368712686,
+        "instructions": 11543180501.5,
+        "rssBytes": 48267264.0
+      },
+      "otter": {
+        "wallMs": 664.4536249805242,
+        "instructions": 10475913617.5,
+        "rssBytes": 48422912.0
+      },
+      "bun": {
+        "wallMs": 560.3134790435433,
+        "instructions": 10464615245.0,
+        "rssBytes": 37691392.0
+      },
+      "node": {
+        "wallMs": 665.5805211048573,
+        "instructions": 11560294203.0,
+        "rssBytes": 55812096.0
+      }
+    }
+  },
+  "pdfjsControl": {
+    "runs": [
+      {
+        "engine": "previous",
+        "msPerRender": 15.28125
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 16.0
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 14.15625
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 15.21875
+      },
+      {
+        "engine": "previous",
+        "msPerRender": 15.75
+      },
+      {
+        "engine": "otter",
+        "msPerRender": 14.46875
+      }
+    ],
+    "medians": {
+      "previous": 15.28125,
+      "otter": 14.46875
+    }
+  },
+  "independentNavierComparison": {
+    "runs": [
+      {
+        "engine": "previous",
+        "wallMs": 628.3342088572681,
+        "instructions": 4973701952,
+        "rssBytes": 32735232
+      },
+      {
+        "engine": "otter",
+        "wallMs": 626.456375233829,
+        "instructions": 4942115316,
+        "rssBytes": 32948224
+      },
+      {
+        "engine": "bun",
+        "wallMs": 719.611625187099,
+        "instructions": 5983069523,
+        "rssBytes": 26869760
+      },
+      {
+        "engine": "node",
+        "wallMs": 737.0466249994934,
+        "instructions": 8092132160,
+        "rssBytes": 59834368
+      },
+      {
+        "engine": "node",
+        "wallMs": 739.4427079707384,
+        "instructions": 8106647680,
+        "rssBytes": 59539456
+      },
+      {
+        "engine": "bun",
+        "wallMs": 860.209250357002,
+        "instructions": 5855822880,
+        "rssBytes": 25772032
+      },
+      {
+        "engine": "otter",
+        "wallMs": 625.4295418038964,
+        "instructions": 4941863588,
+        "rssBytes": 32571392
+      },
+      {
+        "engine": "previous",
+        "wallMs": 623.8314160145819,
+        "instructions": 4940651521,
+        "rssBytes": 33587200
+      },
+      {
+        "engine": "otter",
+        "wallMs": 625.6681247614324,
+        "instructions": 4939557981,
+        "rssBytes": 32899072
+      },
+      {
+        "engine": "node",
+        "wallMs": 737.6656248234212,
+        "instructions": 8125629329,
+        "rssBytes": 59867136
+      },
+      {
+        "engine": "previous",
+        "wallMs": 621.7317497357726,
+        "instructions": 4939489390,
+        "rssBytes": 33062912
+      },
+      {
+        "engine": "bun",
+        "wallMs": 862.1080829761922,
+        "instructions": 5853545885,
+        "rssBytes": 25772032
+      },
+      {
+        "engine": "bun",
+        "wallMs": 718.600083142519,
+        "instructions": 6024599163,
+        "rssBytes": 28917760
+      },
+      {
+        "engine": "previous",
+        "wallMs": 624.1288748569787,
+        "instructions": 4939194679,
+        "rssBytes": 32964608
+      },
+      {
+        "engine": "node",
+        "wallMs": 737.4627911485732,
+        "instructions": 8122617177,
+        "rssBytes": 59654144
+      },
+      {
+        "engine": "otter",
+        "wallMs": 625.5383328534663,
+        "instructions": 4943745061,
+        "rssBytes": 32948224
+      }
+    ],
+    "medians": {
+      "previous": {
+        "wallMs": 623.9801454357803,
+        "instructions": 4940070455.5,
+        "rssBytes": 33013760.0
+      },
+      "otter": {
+        "wallMs": 625.6032288074493,
+        "instructions": 4941989452.0,
+        "rssBytes": 32923648.0
+      },
+      "bun": {
+        "wallMs": 789.9104377720505,
+        "instructions": 5919446201.5,
+        "rssBytes": 26320896.0
+      },
+      "node": {
+        "wallMs": 737.5642079859972,
+        "instructions": 8114632428.5,
+        "rssBytes": 59744256.0
+      }
+    }
+  },
+  "machineCode": {
+    "source": "Scheduler.prototype.schedule, this.currentTcb != null",
+    "sourceFunctionId": 542,
+    "predicateBytePc": 62,
+    "sourceBranchBytePc": 73,
+    "baseline": {
+      "codeObjectId": 38,
+      "predicateBytes": 12,
+      "separateBranchBytes": 8,
+      "predicate": "tst; cset; orr"
+    },
+    "candidate": {
+      "codeObjectId": 34,
+      "predicateAndBranchBytes": 4,
+      "predicate": "tbnz w1, #1"
+    }
+  },
+  "validation": {
+    "interpreterVsTiered": [
+      "nullish_equal_value",
+      "loose_equal_nullish",
+      "short_string_equality",
+      "instanceof_array_prototype",
+      "context_slot_loop_phi",
+      "inline_scratch_semantics"
+    ],
+    "movingGcVerifiedStrides": [
+      1,
+      4
+    ],
+    "booleanMergeUnitTest": "passed",
+    "x86_64DarwinCodegenCrossCheck": "passed",
+    "standardArm64ReleaseBuild": "passed"
+  }
+}

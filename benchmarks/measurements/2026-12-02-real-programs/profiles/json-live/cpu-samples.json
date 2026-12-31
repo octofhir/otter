@@ -1,0 +1,2051 @@
+{
+  "categories": {
+    "host_startup_or_exit": 7,
+    "vm_runtime_or_interpreter": 894,
+    "allocation_leaf": 77,
+    "jit_compiler_thread": 15,
+    "gc": 404,
+    "generated_js": 36,
+    "result_validation": 2,
+    "diagnostic_artifacts": 12
+  },
+  "threads": {
+    "Main Thread": 24,
+    "otter-isolate": 1089,
+    "otter-jit-compiler-0": 11,
+    "otter-jit-compiler-1": 4,
+    "otter-gc-1": 109,
+    "otter-gc-2": 109,
+    "otter-gc-3": 106
+  },
+  "leaves": [
+    [
+      "<otter_gc::heap::sweep::OldSweep>::sweep_pages",
+      80
+    ],
+    [
+      "otter_vm::object::descriptor_install::define_string",
+      65
+    ],
+    [
+      "_platform_memmove",
+      43
+    ],
+    [
+      "<otter_gc::scavenger::Worker>::evacuate",
+      43
+    ],
+    [
+      "<otter_gc::scavenger::Worker>::visit",
+      37
+    ],
+    [
+      "<otter_gc::scavenger::Worker>::evacuate_slot",
+      34
+    ],
+    [
+      "_platform_memset",
+      28
+    ],
+    [
+      "core::str::validations::run_utf8_validation",
+      27
+    ],
+    [
+      "mi_free",
+      25
+    ],
+    [
+      "otter_gc::marking::mark_worker",
+      20
+    ],
+    [
+      "<otter_vm::property_atom::NameInterner>::hash_str",
+      18
+    ],
+    [
+      "core::sync::atomic::atomic_load::<*mut u8, false>",
+      17
+    ],
+    [
+      "otter_gc::marking::mark_one::{closure#0}",
+      17
+    ],
+    [
+      "core::sync::atomic::atomic_compare_exchange_weak::<u8>",
+      15
+    ],
+    [
+      "<otter_gc::heap::GcHeap>::can_admit_with_roots",
+      15
+    ],
+    [
+      "otter_vm::json::parse::read_step",
+      13
+    ],
+    [
+      "<otter_vm::object::ExoticSlots as otter_gc::trace::SafeTraceable>::trace_slots_safe",
+      12
+    ],
+    [
+      "<otter_vm::collections::MapKey>::matches",
+      12
+    ],
+    [
+      "<otter_vm::string::gc_body::JsStringBody>::repr",
+      12
+    ],
+    [
+      "<u32 as core::convert::TryFrom<usize>>::try_from",
+      12
+    ],
+    [
+      "otter_vm::value::tag::is_cell_bits",
+      11
+    ],
+    [
+      "<otter_vm::property_atom::NameInterner>::lookup",
+      11
+    ],
+    [
+      "otter_vm::json::parse::continue_container",
+      11
+    ],
+    [
+      "otter_vm::object::reserve_slot_meta_capacity",
+      11
+    ],
+    [
+      "_platform_memcmp",
+      11
+    ],
+    [
+      "otter_vm::json::parse::read_object_key",
+      10
+    ],
+    [
+      "<core::slice::iter::Iter<otter_gc::extra_roots::ExtraRoots> as core::iter::traits::iterator::Iterator>::any::<<otter_gc::heap::GcHeap>::has_extra_root_source::{closure#0}>",
+      10
+    ],
+    [
+      "core::ptr::read::<otter_gc::page::SpaceKind>",
+      10
+    ],
+    [
+      "otter_vm::object::body_offset_of_named_atom::<otter_gc::heap::GcHeap>",
+      10
+    ],
+    [
+      "<otter_gc::heap::GcHeap>::account_or_collect_with_roots",
+      10
+    ],
+    [
+      "<otter_vm::object::shape_body::ShapeBody>::is_dictionary",
+      10
+    ],
+    [
+      "mi_malloc_aligned",
+      10
+    ],
+    [
+      "core::sync::atomic::atomic_load::<u32, false>",
+      9
+    ],
+    [
+      "<otter_gc::space::OldSpace>::alloc_inner",
+      9
+    ],
+    [
+      "<otter_gc::page::Page>::page_base_of",
+      9
+    ],
+    [
+      "<otter_vm::runtime_cx::NativeCtx>::context_ref",
+      9
+    ],
+    [
+      "<otter_gc::heap::GcHeap>::apply_swept",
+      9
+    ],
+    [
+      "<usize as core::slice::index::SliceIndex<[u8]>>::get",
+      8
+    ],
+    [
+      "otter_gc::barrier::write_barrier",
+      8
+    ],
+    [
+      "<otter_vm::object::ObjectBody as otter_gc::trace::SafeTraceable>::trace_slots_safe",
+      8
+    ],
+    [
+      "<alloc::raw_vec::RawVecInner>::capacity",
+      7
+    ],
+    [
+      "otter_vm::string::gc_body::copy_payload",
+      7
+    ],
+    [
+      "<otter_vm::object::ObjectBody>::slot_count",
+      7
+    ],
+    [
+      "core::ptr::drop_glue::<otter_vm::object::ExoticSlots>",
+      7
+    ],
+    [
+      "core::ptr::write::<otter_gc::header::GcHeader>",
+      7
+    ],
+    [
+      "<otter_vm::object::ObjectBody>::invalidate_prototype_proofs",
+      7
+    ],
+    [
+      "otter_vm::object::descriptor_install::resolve_string",
+      7
+    ],
+    [
+      "otter_vm::json::parse::read_string",
+      7
+    ],
+    [
+      "<core::option::Option<&u8>>::copied",
+      7
+    ],
+    [
+      "<otter_gc::header::GcHeader>::claim_forwarding",
+      7
+    ],
+    [
+      "<otter_gc::scavenger::Worker>::alloc_old",
+      7
+    ],
+    [
+      "__open",
+      6
+    ],
+    [
+      "otter_vm::object::dictionary::table_for_install",
+      6
+    ],
+    [
+      "<otter_vm::value::Value>::trace_value_slot_mut",
+      6
+    ],
+    [
+      "<otter_vm::Interpreter>::step_fast_array_record",
+      6
+    ],
+    [
+      "<otter_vm::Interpreter>::ordinary_get_value_scoped",
+      6
+    ],
+    [
+      "<otter_gc::heap::GcHeap>::count_runtime_alloc",
+      6
+    ],
+    [
+      "otter_vm::object::reserve_slot_capacity",
+      6
+    ],
+    [
+      "DYLD-STUB$$memcpy",
+      6
+    ],
+    [
+      "<otter_vm::object::ObjectBody>::trace_fixed_slots",
+      6
+    ],
+    [
+      "core::sync::atomic::atomic_load::<u8, false>",
+      6
+    ],
+    [
+      "otter_vm::json::scan::find_first_escape",
+      6
+    ],
+    [
+      "<otter_gc::space::OldSpace>::alloc",
+      6
+    ],
+    [
+      "<otter_gc::trace::TraceTable>::trace",
+      5
+    ],
+    [
+      "<otter_gc::header::GcHeader>::type_tag",
+      5
+    ],
+    [
+      "<otter_vm::object::descriptor::PartialPropertyDescriptor>::from_full",
+      5
+    ],
+    [
+      "<u64>::trailing_zeros",
+      5
+    ],
+    [
+      "otter_jit::entry::runtime_ops::reentry::jit_iterator_op_stub",
+      5
+    ],
+    [
+      "_platform_memset_pattern16",
+      5
+    ],
+    [
+      "otter_vm::object::apply_mapped_arguments_partial_define",
+      5
+    ],
+    [
+      "<otter_gc::marking::MarkingState>::record_old_birth",
+      5
+    ],
+    [
+      "<otter_vm::object::ObjectBody>::adopt_shape",
+      4
+    ],
+    [
+      "otter_vm::object::alloc_object_body_with_roots",
+      4
+    ],
+    [
+      "<core::result::Result<u32, otter_gc::oom::OutOfMemory> as core::ops::try_trait::Try>::branch",
+      4
+    ],
+    [
+      "<otter_gc::heap::GcHeap>::alloc_old_with_roots_inner::<otter_vm::object::SlotMetaBody, <otter_gc::heap::GcHeap>::alloc_variable_with_roots<otter_vm::object::SlotMetaBody>::{closure#0}>",
+      4
+    ],
+    [
+      "<otter_vm::object::ObjectBody>::enter_dictionary_mode_as",
+      4
+    ],
+    [
+      "<core::result::Result<(), otter_gc::oom::OutOfMemory> as core::ops::try_trait::Try>::branch",
+      4
+    ],
+    [
+      "otter_vm::object::descriptor_install::define_string::{closure#9}",
+      4
+    ],
+    [
+      "OUTLINED_FUNCTION_41",
+      4
+    ],
+    [
+      "_mi_theap_realloc_zero",
+      4
+    ],
+    [
+      "<otter_vm::handles::HandleArena>::get",
+      4
+    ],
+    [
+      "otter_vm::object::dict_push_key",
+      4
+    ],
+    [
+      "otter_gc::scavenger::copy_cell",
+      4
+    ],
+    [
+      "DYLD-STUB$$bzero",
+      4
+    ],
+    [
+      "otter_vm::object::slot_meta_table_for_install",
+      4
+    ],
+    [
+      "<otter_gc::heap::GcHeap>::drain_old_sweep",
+      4
+    ],
+    [
+      "otter_vm::object::shape_body::root_for_layout",
+      4
+    ],
+    [
+      "otter_vm::collections::map_find_entry",
+      4
+    ],
+    [
+      "<otter_vm::string::number_strings::NumberStrings>::decimal_text",
+      4
+    ],
+    [
+      "<otter_gc::scavenger::Worker>::trace_one",
+      4
+    ],
+    [
+      "0x10a79126d",
+      4
+    ],
+    [
+      "<otter_gc::space::free_list::OldFreeList>::take",
+      4
+    ],
+    [
+      "<otter_gc::heap::GcHeap>::alloc_old_with_roots_inner::<otter_vm::object::dictionary::DictKeysBody, <otter_vm::object::dictionary::DictKeysBody>::clear>",
+      4
+    ],
+    [
+      "otter_vm::json::parse::read_number",
+      4
+    ],
+    [
+      "<otter_gc::trace::TraceTable>::needs_cleanup",
+      4
+    ],
+    [
+      "<otter_vm::Interpreter>::array_live_method_dispatch",
+      4
+    ],
+    [
+      "write",
+      4
+    ],
+    [
+      "otter_gc::heap::read_payload::<otter_vm::object::ObjectBody, core::option::Option<(otter_gc::compressed::Gc<otter_vm::context::ContextBody>, u16)>, otter_vm::object::apply_mapped_arguments_partial_define::{closure#0}>",
+      3
+    ],
+    [
+      "<[u8] as core::cmp::PartialEq>::eq",
+      3
+    ],
+    [
+      "otter_vm::array_prototype::native_array_method",
+      3
+    ]
+  ],
+  "generated": [
+    {
+      "samples": 11,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 3876,
+        "endOffset": 4208,
+        "block": 12,
+        "functionId": 524,
+        "logicalPc": 20,
+        "bytePc": 183,
+        "operationIndex": 54,
+        "operation": "v54 LoadNamedProperty { byte_pc: 183, programs: [0, 1], receiver: Covered, dictionary: true, string_prototype_atom: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000fac",
+          "n": 4
+        },
+        {
+          "offset": "+0x00000f84",
+          "n": 3
+        },
+        {
+          "offset": "+0x00000f6c",
+          "n": 2
+        },
+        {
+          "offset": "+0x00000f9c",
+          "n": 1
+        },
+        {
+          "offset": "+0x00000f50",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 4,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2400,
+        "endOffset": 2760,
+        "block": 11,
+        "functionId": 522,
+        "logicalPc": 19,
+        "bytePc": 222,
+        "operationIndex": 50,
+        "operation": "v50 LoadNamedProperty { byte_pc: 222, programs: [0, 1], receiver: Unknown, dictionary: true, string_prototype_atom: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000098c",
+          "n": 1
+        },
+        {
+          "offset": "+0x00000a00",
+          "n": 1
+        },
+        {
+          "offset": "+0x000009a8",
+          "n": 1
+        },
+        {
+          "offset": "+0x000009cc",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 3,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2016,
+        "endOffset": 2280,
+        "block": 11,
+        "functionId": 522,
+        "logicalPc": 15,
+        "bytePc": 170,
+        "operationIndex": 45,
+        "operation": "v45 NativeNewContext(0)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000824",
+          "n": 2
+        },
+        {
+          "offset": "+0x000007f0",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2396,
+        "endOffset": 3468,
+        "block": 11,
+        "functionId": 524,
+        "logicalPc": 30,
+        "bytePc": 275,
+        "operationIndex": 64,
+        "operation": "v64 NewArrayLiteral"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000c20",
+          "n": 1
+        },
+        {
+          "offset": "+0x00000cf8",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1892,
+        "endOffset": 2176,
+        "block": 4,
+        "functionId": 524,
+        "logicalPc": 14,
+        "bytePc": 120,
+        "operationIndex": 41,
+        "operation": "v41 Generic { pc: 14, registers: [15, 16] }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000077c",
+          "n": 1
+        },
+        {
+          "offset": "+0x0000078c",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 3480,
+        "endOffset": 3836,
+        "block": 12,
+        "functionId": 524,
+        "logicalPc": 17,
+        "bytePc": 151,
+        "operationIndex": 49,
+        "operation": "v49 LoadNamedProperty { byte_pc: 151, programs: [0, 1], receiver: Unknown, dictionary: true, string_prototype_atom: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000dd0",
+          "n": 1
+        },
+        {
+          "offset": "+0x00000db8",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1720,
+        "endOffset": 1800,
+        "block": 1,
+        "functionId": 522,
+        "logicalPc": 13,
+        "bytePc": 149,
+        "operationIndex": 37,
+        "operation": "v37 Generic { pc: 13, registers: [5, 6] }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000006e4",
+          "n": 1
+        },
+        {
+          "offset": "+0x000006ec",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2192,
+        "endOffset": 2312,
+        "block": 4,
+        "functionId": 524,
+        "logicalPc": 15,
+        "bytePc": 131,
+        "operationIndex": 46,
+        "operation": "v46 Branch { kind: Truthy, if_true: BlockId(11), if_false: BlockId(12) }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000008bc",
+          "n": 1
+        },
+        {
+          "offset": "+0x000008c4",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0008-optimizing-f507-c9",
+      "tier": "optimizing",
+      "id": 9,
+      "name": "fingerprint",
+      "bytecodeBytes": 463,
+      "codeBytes": 9376,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2532,
+        "endOffset": 2604,
+        "block": 26,
+        "functionId": 507,
+        "logicalPc": 28,
+        "bytePc": 309,
+        "operationIndex": 83,
+        "operation": "v83 CallJs { pc: 28, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000009f4",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0008-optimizing-f507-c9",
+      "tier": "optimizing",
+      "id": 9,
+      "name": "fingerprint",
+      "bytecodeBytes": 463,
+      "codeBytes": 9376,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2236,
+        "endOffset": 2372,
+        "block": 26,
+        "functionId": 507,
+        "logicalPc": 24,
+        "bytePc": 257,
+        "operationIndex": 75,
+        "operation": "v75 CheckGuardedMethod(257)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000008f0",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2280,
+        "endOffset": 2284,
+        "block": 11,
+        "functionId": 522,
+        "logicalPc": 16,
+        "bytePc": 183,
+        "operationIndex": 46,
+        "operation": "v46 StoreContextSlot(32)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000008e8",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 3836,
+        "endOffset": 3848,
+        "block": 12,
+        "functionId": 524,
+        "logicalPc": 18,
+        "bytePc": 164,
+        "operationIndex": 50,
+        "operation": "v50 CheckNumber"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000efc",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2800,
+        "endOffset": 2848,
+        "block": 11,
+        "functionId": 522,
+        "logicalPc": 20,
+        "bytePc": 235,
+        "operationIndex": 52,
+        "operation": "v52 NativeLeaf(2)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000b00",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2760,
+        "endOffset": 2800,
+        "block": 11,
+        "functionId": 522,
+        "logicalPc": 20,
+        "bytePc": 235,
+        "operationIndex": 51,
+        "operation": "v51 CheckNative(299, WrongValue)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000ae0",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 3864,
+        "endOffset": 3876,
+        "block": 12,
+        "functionId": 524,
+        "logicalPc": 19,
+        "bytePc": 172,
+        "operationIndex": 53,
+        "operation": "v53 Int32Add"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000f18",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1656,
+        "endOffset": 1836,
+        "block": 2,
+        "functionId": 524,
+        "logicalPc": 13,
+        "bytePc": 112,
+        "operationIndex": 30,
+        "operation": "v30 Generic { pc: 13, registers: [14] }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000006b4",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 4248,
+        "endOffset": 4280,
+        "block": 12,
+        "functionId": 524,
+        "logicalPc": 23,
+        "bytePc": 215,
+        "operationIndex": 61,
+        "operation": "v61 JumpLoop(BlockId(4))"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000010a4",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0002-optimizing-f524-c3",
+      "tier": "optimizing",
+      "id": 3,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 6280,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2188,
+        "endOffset": 2192,
+        "block": 4,
+        "functionId": 524,
+        "logicalPc": 14,
+        "bytePc": 120,
+        "operationIndex": 45,
+        "operation": "v45 LoadWindow(16)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000088c",
+          "n": 1
+        }
+      ],
+      "helper": null
+    }
+  ],
+  "helpers": [
+    {
+      "samples": 62,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 62
+        }
+      ],
+      "helper": "otter_vm::object::descriptor_install::define_string"
+    },
+    {
+      "samples": 24,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 24
+        }
+      ],
+      "helper": "_platform_memset"
+    },
+    {
+      "samples": 24,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 24
+        }
+      ],
+      "helper": "core::str::validations::run_utf8_validation"
+    },
+    {
+      "samples": 20,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 20
+        }
+      ],
+      "helper": "_platform_memmove"
+    },
+    {
+      "samples": 17,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 17
+        }
+      ],
+      "helper": "mi_free"
+    },
+    {
+      "samples": 16,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 16
+        }
+      ],
+      "helper": "<otter_vm::property_atom::NameInterner>::hash_str"
+    },
+    {
+      "samples": 15,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 15
+        }
+      ],
+      "helper": "<otter_gc::heap::GcHeap>::can_admit_with_roots"
+    },
+    {
+      "samples": 13,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 13
+        }
+      ],
+      "helper": "otter_vm::json::parse::read_step"
+    },
+    {
+      "samples": 12,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 12
+        }
+      ],
+      "helper": "<u32 as core::convert::TryFrom<usize>>::try_from"
+    },
+    {
+      "samples": 11,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 11
+        }
+      ],
+      "helper": "otter_vm::object::reserve_slot_meta_capacity"
+    },
+    {
+      "samples": 11,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2800,
+        "endOffset": 2848,
+        "block": 11,
+        "functionId": 522,
+        "logicalPc": 20,
+        "bytePc": 235,
+        "operationIndex": 52,
+        "operation": "v52 NativeLeaf(2)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000b04",
+          "n": 11
+        }
+      ],
+      "helper": "<otter_vm::collections::MapKey>::matches"
+    },
+    {
+      "samples": 10,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2800,
+        "endOffset": 2848,
+        "block": 11,
+        "functionId": 522,
+        "logicalPc": 20,
+        "bytePc": 235,
+        "operationIndex": 52,
+        "operation": "v52 NativeLeaf(2)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000b04",
+          "n": 10
+        }
+      ],
+      "helper": "<otter_vm::string::gc_body::JsStringBody>::repr"
+    },
+    {
+      "samples": 9,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 5368,
+        "endOffset": 5400,
+        "block": 7,
+        "functionId": 522,
+        "logicalPc": 45,
+        "bytePc": 563,
+        "operationIndex": 91,
+        "operation": "v91 CallJs { pc: 45, plan: Generic, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001510",
+          "n": 9
+        }
+      ],
+      "helper": "<otter_vm::runtime_cx::NativeCtx>::context_ref"
+    },
+    {
+      "samples": 9,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 9
+        }
+      ],
+      "helper": "<otter_vm::object::shape_body::ShapeBody>::is_dictionary"
+    },
+    {
+      "samples": 9,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 9
+        }
+      ],
+      "helper": "otter_vm::json::parse::continue_container"
+    },
+    {
+      "samples": 9,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 5368,
+        "endOffset": 5400,
+        "block": 7,
+        "functionId": 522,
+        "logicalPc": 45,
+        "bytePc": 563,
+        "operationIndex": 91,
+        "operation": "v91 CallJs { pc: 45, plan: Generic, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001510",
+          "n": 9
+        }
+      ],
+      "helper": "_platform_memmove"
+    },
+    {
+      "samples": 8,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 8
+        }
+      ],
+      "helper": "otter_vm::json::parse::read_object_key"
+    },
+    {
+      "samples": 8,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 8
+        }
+      ],
+      "helper": "_platform_memcmp"
+    },
+    {
+      "samples": 8,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 8
+        }
+      ],
+      "helper": "otter_vm::object::body_offset_of_named_atom::<otter_gc::heap::GcHeap>"
+    },
+    {
+      "samples": 8,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 8
+        }
+      ],
+      "helper": "<otter_gc::heap::GcHeap>::apply_swept"
+    }
+  ],
+  "calls": [
+    {
+      "samples": 554,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 554
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 116,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 5368,
+        "endOffset": 5400,
+        "block": 7,
+        "functionId": 522,
+        "logicalPc": 45,
+        "bytePc": 563,
+        "operationIndex": 91,
+        "operation": "v91 CallJs { pc: 45, plan: Generic, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001510",
+          "n": 116
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 55,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2800,
+        "endOffset": 2848,
+        "block": 11,
+        "functionId": 522,
+        "logicalPc": 20,
+        "bytePc": 235,
+        "operationIndex": 52,
+        "operation": "v52 NativeLeaf(2)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000b04",
+          "n": 55
+        },
+        {
+          "offset": "+0x00000b00",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 52,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1720,
+        "endOffset": 1800,
+        "block": 1,
+        "functionId": 522,
+        "logicalPc": 13,
+        "bytePc": 149,
+        "operationIndex": 37,
+        "operation": "v37 Generic { pc: 13, registers: [5, 6] }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000006e8",
+          "n": 52
+        },
+        {
+          "offset": "+0x000006e4",
+          "n": 1
+        },
+        {
+          "offset": "+0x000006ec",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 21,
+      "directory": "jit-0006-optimizing-f522-c7",
+      "tier": "optimizing",
+      "id": 7,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9184,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1252,
+        "endOffset": 1324,
+        "block": 8,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89,
+        "operationIndex": 26,
+        "operation": "v26 CallJs { pc: 8, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000518",
+          "n": 21
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 18,
+      "directory": "jit-0008-optimizing-f507-c9",
+      "tier": "optimizing",
+      "id": 9,
+      "name": "fingerprint",
+      "bytecodeBytes": 463,
+      "codeBytes": 9376,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2532,
+        "endOffset": 2604,
+        "block": 26,
+        "functionId": 507,
+        "logicalPc": 28,
+        "bytePc": 309,
+        "operationIndex": 83,
+        "operation": "v83 CallJs { pc: 28, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000a1c",
+          "n": 18
+        },
+        {
+          "offset": "+0x000009f4",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 9,
+      "directory": "jit-0005-template-f522-c6",
+      "tier": "template",
+      "id": 6,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 11984,
+      "region": {
+        "kind": "callTrampoline",
+        "startOffset": 2020,
+        "endOffset": 2412,
+        "functionId": 522,
+        "logicalPc": 8,
+        "bytePc": 89
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000828",
+          "n": 9
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 6,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 5212,
+        "endOffset": 5292,
+        "block": 7,
+        "functionId": 522,
+        "logicalPc": 44,
+        "bytePc": 539,
+        "operationIndex": 89,
+        "operation": "v89 CallJs { pc: 44, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001498",
+          "n": 6
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 5,
+      "directory": "jit-0008-optimizing-f507-c9",
+      "tier": "optimizing",
+      "id": 9,
+      "name": "fingerprint",
+      "bytecodeBytes": 463,
+      "codeBytes": 9376,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1312,
+        "endOffset": 1380,
+        "block": 21,
+        "functionId": 507,
+        "logicalPc": 11,
+        "bytePc": 111,
+        "operationIndex": 19,
+        "operation": "v19 CallJs { pc: 11, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000554",
+          "n": 5
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 3,
+      "directory": "jit-0006-optimizing-f522-c7",
+      "tier": "optimizing",
+      "id": 7,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9184,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 4996,
+        "endOffset": 5028,
+        "block": 15,
+        "functionId": 522,
+        "logicalPc": 45,
+        "bytePc": 563,
+        "operationIndex": 85,
+        "operation": "v85 CallJs { pc: 45, plan: Generic, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000139c",
+          "n": 3
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0005-template-f522-c6",
+      "tier": "template",
+      "id": 6,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 11984,
+      "region": {
+        "kind": "nativeLeafCall",
+        "startOffset": 4068,
+        "endOffset": 4144,
+        "functionId": 522,
+        "nativeLeafCall": "collection_map_get_leaf",
+        "logicalPc": 20,
+        "bytePc": 235
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001020",
+          "n": 2
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0006-optimizing-f522-c7",
+      "tier": "optimizing",
+      "id": 7,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9184,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2796,
+        "endOffset": 2844,
+        "block": 11,
+        "functionId": 522,
+        "logicalPc": 20,
+        "bytePc": 235,
+        "operationIndex": 52,
+        "operation": "v52 NativeLeaf(2)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000b00",
+          "n": 2
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 3092,
+        "endOffset": 3408,
+        "block": 12,
+        "functionId": 522,
+        "logicalPc": 28,
+        "bytePc": 329,
+        "operationIndex": 61,
+        "operation": "v61 Generic { pc: 28, registers: [15, 2, 16, 12] }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000cc0",
+          "n": 2
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0011-optimizing-f84-c12",
+      "tier": "optimizing",
+      "id": 12,
+      "name": "now",
+      "bytecodeBytes": 36,
+      "codeBytes": 2168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 320,
+        "endOffset": 1064,
+        "block": 1,
+        "functionId": 84,
+        "logicalPc": 2,
+        "bytePc": 18,
+        "operationIndex": 8,
+        "operation": "v8 Generic { pc: 2, registers: [0] }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000002c8",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0001-template-f524-c2",
+      "tier": "template",
+      "id": 2,
+      "name": "<arrow>",
+      "bytecodeBytes": 302,
+      "codeBytes": 4984,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 4076,
+        "endOffset": 4164,
+        "functionId": 524,
+        "logicalPc": 30,
+        "bytePc": 275,
+        "operationIndex": 30,
+        "operation": "NewArray { dst: 17, elements: TemplateTail { start: 0, len: 4 } }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001028",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0005-template-f522-c6",
+      "tier": "template",
+      "id": 6,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 11984,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 5116,
+        "endOffset": 5400,
+        "functionId": 522,
+        "logicalPc": 28,
+        "bytePc": 329,
+        "operationIndex": 28,
+        "operation": "CallWithThis { dst: 17, callee: 15, this_value: 2, argc: 2, packed_args: 786448, byte_pc: 329 }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000148c",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0006-optimizing-f522-c7",
+      "tier": "optimizing",
+      "id": 7,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9184,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1720,
+        "endOffset": 1800,
+        "block": 1,
+        "functionId": 522,
+        "logicalPc": 13,
+        "bytePc": 149,
+        "operationIndex": 37,
+        "operation": "v37 Generic { pc: 13, registers: [5, 6] }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000006e8",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0006-optimizing-f522-c7",
+      "tier": "optimizing",
+      "id": 7,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9184,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 5028,
+        "endOffset": 9184
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000014a8",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0005-template-f522-c6",
+      "tier": "template",
+      "id": 6,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 11984,
+      "region": {
+        "kind": "callTrampoline",
+        "startOffset": 9588,
+        "endOffset": 9756,
+        "functionId": 522,
+        "logicalPc": 45,
+        "bytePc": 563
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00002594",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0010-optimizing-f522-c11",
+      "tier": "optimizing",
+      "id": 11,
+      "name": "refreshFlightIndex",
+      "bytecodeBytes": 586,
+      "codeBytes": 9736,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 5400,
+        "endOffset": 9736
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001d04",
+          "n": 1
+        }
+      ],
+      "helper": null
+    }
+  ],
+  "script": "json-live.warm.cjs",
+  "command": [
+    "/private/tmp/otter-real-workloads/batch-array-copies/otter",
+    "--jit-events=/private/tmp/otter-map-profile.FBD7nC/json-live/events.json",
+    "--jit-artifacts=/private/tmp/otter-map-profile.FBD7nC/json-live/artifacts",
+    "--timeout",
+    "0",
+    "run",
+    "/private/tmp/otter-map-generated/json-live.warm.cjs"
+  ]
+}

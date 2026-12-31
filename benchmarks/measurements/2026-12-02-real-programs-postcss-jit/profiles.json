@@ -1,0 +1,536 @@
+{
+  "css-work": {
+    "cpuProfileSha256": "4da22291bb705bf3a8c3599e16081f2ebc90f2f90dc28e024c0f2832996aac66",
+    "jsSamples": 2886,
+    "droppedSamples": 0,
+    "truncatedFrames": 0,
+    "leafFunctions": [
+      [
+        "fromOffset",
+        1662
+      ],
+      [
+        "other",
+        257
+      ],
+      [
+        "nextToken",
+        209
+      ],
+      [
+        "body",
+        206
+      ],
+      [
+        "parse",
+        156
+      ],
+      [
+        "each",
+        139
+      ],
+      [
+        "getLineToIndex",
+        107
+      ],
+      [
+        "raw",
+        75
+      ],
+      [
+        "fingerprint",
+        33
+      ],
+      [
+        "spacesAndCommentsFromEnd",
+        13
+      ],
+      [
+        "atrule",
+        6
+      ],
+      [
+        "<anonymous>",
+        3
+      ],
+      [
+        "Input2",
+        3
+      ],
+      [
+        "decl",
+        2
+      ],
+      [
+        "nanoid",
+        2
+      ]
+    ],
+    "fingerprintLeafSamples": 33,
+    "postcssDeclarationLeafSamples": 0,
+    "result": {
+      "hashes": [
+        "916508:1511ae9d"
+      ],
+      "libraryMs": 5.068416999999998,
+      "setupMs": 0.02945800000000176,
+      "workMs": 3194.17692,
+      "validationMs": 40.35574699999859,
+      "count": 32
+    },
+    "selectedCounters": {
+      "jitCompileAttempts": 176,
+      "jitCodeGenerations": 174,
+      "jitOptimizedDeopts": 34,
+      "jitRuntimePropertyStubs": 1537605,
+      "jitRuntimeStubTransitions": 2973299,
+      "gcAllocBytesTotal": 3354685136,
+      "gcFullPauseNsTotal": 78354753,
+      "gcMinorPauseNsTotal": 473714502
+    }
+  },
+  "ts-zod": {
+    "cpuProfileSha256": "008c30d1ca7df1b9277b2e5045e757fd4dbb7687dbf1893adfcd847d56e868f4",
+    "jsSamples": 5775,
+    "droppedSamples": 565,
+    "truncatedFrames": 4090,
+    "leafFunctions": [
+      [
+        "getUnmatchedProperties",
+        1063
+      ],
+      [
+        "scan",
+        535
+      ],
+      [
+        "iterateCommentRanges",
+        415
+      ],
+      [
+        "scanIdentifier",
+        325
+      ],
+      [
+        "scanJSDocCommentTextToken",
+        293
+      ],
+      [
+        "findAncestor",
+        176
+      ],
+      [
+        "getSourceFileOfNode",
+        148
+      ],
+      [
+        "getTypeListId",
+        108
+      ],
+      [
+        "computeLineStarts",
+        107
+      ],
+      [
+        "forEachEntry",
+        87
+      ],
+      [
+        "forEach",
+        77
+      ],
+      [
+        "binarySearchKey",
+        74
+      ],
+      [
+        "resolveNameHelper",
+        67
+      ],
+      [
+        "<arrow>",
+        63
+      ],
+      [
+        "getConditionalFlowTypeOfType",
+        56
+      ]
+    ],
+    "fingerprintLeafSamples": 50,
+    "postcssDeclarationLeafSamples": 0,
+    "result": {
+      "hashes": [
+        "240820:595c7f36",
+        "240820:595c7f36",
+        "240820:595c7f36",
+        "240820:595c7f36",
+        "240820:595c7f36",
+        "240820:595c7f36"
+      ],
+      "libraryMs": 31.928167,
+      "setupMs": 0.8291660000000007,
+      "workMs": 5779.705207999999,
+      "validationMs": 43.65470800000094,
+      "count": 4
+    },
+    "selectedCounters": {
+      "jitCompileAttempts": 10152,
+      "jitCodeGenerations": 10096,
+      "jitOptimizedDeopts": 9308,
+      "jitRuntimePropertyStubs": 4969002,
+      "jitRuntimeStubTransitions": 9026286,
+      "gcAllocBytesTotal": 1895058968,
+      "gcFullPauseNsTotal": 110486583,
+      "gcMinorPauseNsTotal": 356015292
+    }
+  },
+  "ts-validation": {
+    "cpuProfileSha256": "c5d009c2ac0f1700679d2837760f0afbc675592810f927e19d62839b7ae856c1",
+    "jsSamples": 6481,
+    "droppedSamples": 10314,
+    "truncatedFrames": 3032,
+    "leafFunctions": [
+      [
+        "getUnmatchedProperties",
+        998
+      ],
+      [
+        "scan",
+        571
+      ],
+      [
+        "iterateCommentRanges",
+        494
+      ],
+      [
+        "fingerprint",
+        438
+      ],
+      [
+        "scanJSDocCommentTextToken",
+        320
+      ],
+      [
+        "scanIdentifier",
+        310
+      ],
+      [
+        "getSourceFileOfNode",
+        151
+      ],
+      [
+        "findAncestor",
+        151
+      ],
+      [
+        "computeLineStarts",
+        108
+      ],
+      [
+        "<arrow>",
+        85
+      ],
+      [
+        "getTypeListId",
+        80
+      ],
+      [
+        "binarySearchKey",
+        76
+      ],
+      [
+        "forEachEntry",
+        65
+      ],
+      [
+        "forEach",
+        49
+      ],
+      [
+        "getConditionalFlowTypeOfType",
+        46
+      ]
+    ],
+    "fingerprintLeafSamples": 438,
+    "postcssDeclarationLeafSamples": 0,
+    "result": {
+      "hashes": [
+        "240820:595c7f36",
+        "240820:595c7f36",
+        "240820:595c7f36",
+        "240820:595c7f36",
+        "240820:595c7f36",
+        "240820:595c7f36"
+      ],
+      "libraryMs": 67.668125,
+      "setupMs": 1.6236669999999975,
+      "workMs": 9361.165625000001,
+      "validationMs": 903.1070420000015,
+      "count": 4
+    },
+    "selectedCounters": {
+      "jitCompileAttempts": 10044,
+      "jitCodeGenerations": 10030,
+      "jitOptimizedDeopts": 9334,
+      "jitRuntimePropertyStubs": 4974324,
+      "jitRuntimeStubTransitions": 9027820,
+      "gcAllocBytesTotal": 2211090616,
+      "gcFullPauseNsTotal": 297450708,
+      "gcMinorPauseNsTotal": 705783295
+    },
+    "eventCapture": {
+      "storedEvents": 16384,
+      "truncated": true,
+      "droppedEvents": 1014097
+    }
+  },
+  "ts-zod-timed": {
+    "before": {
+      "validationMsByRound": [
+        43.16566700000021,
+        42.8792089999979,
+        49.4083759999985,
+        43.072457999996914,
+        43.68737500000043,
+        43.62791599999946,
+        43.15308399999776
+      ],
+      "medianValidationMs": 43.16566700000021,
+      "medianWallMs": 9120.027750264853,
+      "medianInstructions": 82442416290
+    },
+    "otter": {
+      "validationMsByRound": [
+        43.24812500000007,
+        622.3665839999976,
+        646.6595410000027,
+        44.002832999999555,
+        595.4755830000004,
+        651.9786659999991,
+        625.8022080000001
+      ],
+      "medianValidationMs": 622.3665839999976,
+      "medianWallMs": 9755.205125082284,
+      "medianInstructions": 90945251051
+    }
+  },
+  "notes": [
+    "CPU profile stacks are JS sampler observations. The coverage and observed sample population can differ between interpreter and native code. They do not attribute wall-clock percentages.",
+    "The ts-validation diagnostic enabled JIT event collection and ran while unit tests were building. Its own timing is not part of the comparative matrix."
+  ],
+  "fingerprintSplitDiagnostic": {
+    "scriptSha256": "54a812ea3ae76a67637142af454d6e95bd99c8129c6f4dc8c14611b23e1e58ca",
+    "hash": "240820:595c7f36",
+    "runs": {
+      "before": {
+        "jsonStringifyAndSetupMs": [
+          1.2727500000000873,
+          1.2490829999997004,
+          1.8320420000000013,
+          1.2885410000017146,
+          1.1670409999987896,
+          1.2405419999995502
+        ],
+        "hashLoopMs": [
+          10.262249999999767,
+          12.076583999999457,
+          14.783082999999351,
+          10.583541999998488,
+          9.297292000001107,
+          9.601000000000568
+        ],
+        "validationMs": 49.91429100000096
+      },
+      "after-1": {
+        "jsonStringifyAndSetupMs": [
+          1.4342920000003687,
+          1.1957910000000993,
+          1.234999999998763,
+          1.219875000000684,
+          1.1589999999996508,
+          1.1984579999989364
+        ],
+        "hashLoopMs": [
+          10.99566700000014,
+          13.523041999999805,
+          152.01166700000067,
+          153.17891699999927,
+          149.62812499999927,
+          279.82837500000096
+        ],
+        "validationMs": 739.5602919999992
+      },
+      "after-2": {
+        "jsonStringifyAndSetupMs": [
+          1.2519589999997152,
+          1.2090410000000702,
+          2.113333000000239,
+          1.1650420000005397,
+          1.194499999999607,
+          1.1842089999991003
+        ],
+        "hashLoopMs": [
+          9.989583000000493,
+          13.638624999999593,
+          150.26587500000005,
+          236.71554200000082,
+          150.85070799999994,
+          247.6382080000003
+        ],
+        "validationMs": 791.2187910000011
+      },
+      "template": {
+        "jsonStringifyAndSetupMs": [
+          2.2125420000002123,
+          1.22162500000195,
+          1.162292000000889,
+          1.1478750000005675,
+          1.1762090000011085,
+          1.2107499999983702
+        ],
+        "hashLoopMs": [
+          12.966207999999824,
+          9.806624999999258,
+          9.785874999999578,
+          9.890916999998808,
+          9.9217499999977,
+          9.85962500000096
+        ],
+        "validationMs": 44.267000999996526
+      }
+    }
+  },
+  "fingerprintIsolatedDiagnostic": {
+    "scriptSha256": "bb80ccd1c04b6277df763f0d00501a2617f59fbb23e3b48214a07d594b333fe1",
+    "inputResultSha256": "20c110a861791906c8c5b094df74b976a077b7154d281cb14064e652439faa7c",
+    "hash": "240820:595c7f36",
+    "events": {
+      "before": [
+        {
+          "type": "compileFinished",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "outcome": {
+            "kind": "compiled",
+            "codeObjectId": 1,
+            "codeBytes": 5912
+          }
+        },
+        {
+          "type": "bail",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "resumePc": 34,
+          "exitReason": "typeMismatch",
+          "opDebug": "Add"
+        },
+        {
+          "type": "compileFinished",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "outcome": {
+            "kind": "compiled",
+            "codeObjectId": 2,
+            "codeBytes": 9544
+          }
+        },
+        {
+          "type": "bail",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "resumePc": 38,
+          "exitReason": "shapeGuard",
+          "opDebug": "CallMethodValue"
+        },
+        {
+          "type": "compileFinished",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "outcome": {
+            "kind": "compiled",
+            "codeObjectId": 3,
+            "codeBytes": 9416
+          }
+        }
+      ],
+      "after": [
+        {
+          "type": "compileFinished",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "outcome": {
+            "kind": "compiled",
+            "codeObjectId": 1,
+            "codeBytes": 5912
+          }
+        },
+        {
+          "type": "bail",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "resumePc": 34,
+          "exitReason": "typeMismatch",
+          "opDebug": "Add"
+        },
+        {
+          "type": "compileFinished",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "outcome": {
+            "kind": "compiled",
+            "codeObjectId": 2,
+            "codeBytes": 9544
+          }
+        },
+        {
+          "type": "bail",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "resumePc": 38,
+          "exitReason": "shapeGuard",
+          "opDebug": "CallMethodValue"
+        },
+        {
+          "type": "compileFinished",
+          "tier": "optimizing",
+          "target": {
+            "kind": "osr",
+            "pc": 15
+          },
+          "outcome": {
+            "kind": "compiled",
+            "codeObjectId": 3,
+            "codeBytes": 9416
+          }
+        }
+      ]
+    }
+  }
+}

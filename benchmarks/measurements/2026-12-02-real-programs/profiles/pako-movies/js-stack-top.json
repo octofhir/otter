@@ -1,0 +1,245 @@
+{
+  "total": 2163,
+  "top": [
+    {
+      "samples": 485,
+      "functionName": "buf2binstring",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 60719
+    },
+    {
+      "samples": 224,
+      "functionName": "longest_match",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 26117
+    },
+    {
+      "samples": 221,
+      "functionName": "crc32",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 20213
+    },
+    {
+      "samples": 208,
+      "functionName": "crc32",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 20213
+    },
+    {
+      "samples": 156,
+      "functionName": "buf2string",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 61106
+    },
+    {
+      "samples": 142,
+      "functionName": "fingerprint",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 1684263
+    },
+    {
+      "samples": 139,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36025
+    },
+    {
+      "samples": 72,
+      "functionName": "string2buf",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 59701
+    },
+    {
+      "samples": 57,
+      "functionName": "inflate_fast",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 72863
+    },
+    {
+      "samples": 55,
+      "functionName": "slide_hash",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 23699
+    },
+    {
+      "samples": 49,
+      "functionName": "string2buf",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 59278
+    },
+    {
+      "samples": 48,
+      "functionName": "slide_hash",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 23822
+    },
+    {
+      "samples": 30,
+      "functionName": "inflate_fast",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 68166
+    },
+    {
+      "samples": 27,
+      "functionName": "longest_match",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 26371
+    },
+    {
+      "samples": 26,
+      "functionName": "compress_block",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 10393
+    },
+    {
+      "samples": 23,
+      "functionName": "inflate_fast",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 72244
+    },
+    {
+      "samples": 18,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 34742
+    },
+    {
+      "samples": 8,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36023
+    },
+    {
+      "samples": 6,
+      "functionName": "string2buf",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 59768
+    },
+    {
+      "samples": 6,
+      "functionName": "compress_block",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 10393
+    },
+    {
+      "samples": 5,
+      "functionName": "string2buf",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 60016
+    },
+    {
+      "samples": 5,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36065
+    },
+    {
+      "samples": 5,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36155
+    },
+    {
+      "samples": 5,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36275
+    },
+    {
+      "samples": 5,
+      "functionName": "compress_block",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 10393
+    },
+    {
+      "samples": 4,
+      "functionName": "string2buf",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 59769
+    },
+    {
+      "samples": 4,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36216
+    },
+    {
+      "samples": 4,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36080
+    },
+    {
+      "samples": 4,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36075
+    },
+    {
+      "samples": 4,
+      "functionName": "deflate_slow",
+      "scriptId": "0",
+      "url": "/private/tmp/otter-map-portable.sajIhf/generated/pako-movies.warm.cjs",
+      "lineNumber": 0,
+      "columnNumber": 36092
+    }
+  ]
+}

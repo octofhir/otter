@@ -1,0 +1,64 @@
+otter_cli_startup phase=parse_args elapsed_us=425
+otter_cli_startup phase=build_capabilities elapsed_us=580
+otter_cli_startup phase=vm_gc_heap elapsed_us=46
+otter_cli_startup phase=vm_shape_runtime elapsed_us=120
+otter_cli_startup phase=vm_well_known_symbols elapsed_us=145
+otter_cli_startup phase=vm_error_classes elapsed_us=207
+otter_cli_startup phase=vm_global_this elapsed_us=792
+otter_cli_startup phase=runtime_build elapsed_us=5534
+otter_cli_startup phase=runtime_run_file elapsed_us=1445264
+{"durationMs":1439.445375,"exitCode":0,"stats":{"propertyLoadHits":13249,"propertyLoadMisses":949,"propertyLoadInstalls":343,"propertyLoadDisables":4,"propertyStoreHits":10,"propertyStoreMisses":31,"propertyStoreInstalls":27,"propertyStoreDisables":0,"workUnitsExecuted":139842696,"regexBacktrackSteps":0,"gcWorkUnits":5407561,"forcedYields":0,"budgetRejections":0,"bytecodeCalls":10443,"nativeCalls":5731584,"constructCalls":235,"maxStackDepthObserved":12,"maxTurnAllocatedBytes":1190188824,"maxTurnNanos":1438368625,"jitRuntimeCalls":0,"jitGeneratedCalls":9328,"jitGeneratedCallDeopts":8,"jitCallerInvalidations":0,"jitToRustCallTransitions":0,"jitGeneratedTemplateEntries":9328,"jitGeneratedTemplateReturns":9328,"jitGeneratedTemplateDeopts":0,"jitGeneratedOptimizingEntries":0,"jitGeneratedOptimizingReturns":0,"jitGeneratedOptimizingDeopts":8,"jitOptimizedEntries":4,"jitOptimizedOsrEntries":4,"jitOptimizedDeopts":10,"jitCompileAttempts":46,"jitCodeGenerations":46,"jitOsrAttempts":10,"jitRuntimePropertyStubs":9567711,"jitRuntimeStubTransitions":9789598,"jitLeafStubTransitions":2198,"jitAllocStubTransitions":0,"jitReentrantStubTransitions":9787400,"jitAllocValueStubOk":4740,"jitAllocValueStubMiss":0,"jitAllocValueStubOutOfMemory":0,"jitAllocValueStubOther":0,"jitReceiverAllocGuardMisses":0,"jitReceiverAllocSpaceMisses":0,"jitReceiverAllocCanonical":5,"jitReceiverAllocDeopts":0,"jitCollectionMethodIcSlots":22,"jitCollectionMethodIcEmptySlots":9,"jitCollectionMethodIcCollectionSlots":3,"jitCollectionMethodIcLeafStubSlots":1,"jitCollectionMethodIcAllocStubSlots":3,"gcAllocBytesTotal":1191008048,"gcLiveObjects":516117,"gcLiveBytes":57453568,"gcCycles":11,"gcLastPauseMs":1.4237499237060547,"gcFullPauseNsTotal":24828707,"gcMinorCycles":49,"gcMinorPauseNsTotal":104419414,"gcMinorRootSlotsScanned":91680,"gcMinorRootSlotsPeak":10479,"gcMinorSlotUpdates":7131654,"gcMinorDirtyCardsScanned":222949,"gcMinorOldHeadersWalked":0,"gcMinorObjectsRetraced":222949,"gcMinorSlotsScanned":5393161}}
+[gc]      8.132 ms: Scavenge (nursery full) 1.093 ms; old 7.8 (7.6) -> 8.2 (8.2) MB, young 4.0 -> 3.3 MB
+[gc]     10.105 ms: Scavenge (nursery full) 1.095 ms; old 9.0 (9.3) -> 12.8 (12.7) MB, young 3.9 -> 0.6 MB
+[gc]     22.258 ms: Scavenge (nursery full) 0.995 ms; old 15.0 (15.2) -> 15.8 (15.8) MB, young 7.6 -> 5.1 MB
+[gc]     26.981 ms: Scavenge (nursery full) 1.218 ms; old 15.8 (15.8) -> 22.8 (22.7) MB, young 7.9 -> 0.0 MB
+[gc]     60.107 ms: Scavenge (nursery full) 2.712 ms; old 33.2 (33.5) -> 38.5 (38.3) MB, young 16.0 -> 6.2 MB
+[gc]     75.337 ms: Scavenge (nursery full) 3.496 ms; old 38.5 (38.3) -> 50.8 (50.5) MB, young 15.7 -> 0.0 MB
+[gc]     79.213 ms: Concurrent mark start (old generation limit) 0.143 ms; old 50.8 (50.5) -> 50.8 (50.7) MB, young 0.0 -> 0.0 MB
+[gc]     83.700 ms: Mark-sweep (old generation limit) 3.408 ms; old 50.8 (50.7) -> 53.0 (41.9) MB, young 2.7 -> 0.0 MB
+[gc]    152.385 ms: Scavenge (nursery full) 2.655 ms; old 64.0 (64.3) -> 75.8 (75.4) MB, young 32.0 -> 4.9 MB
+[gc]    199.647 ms: Scavenge (nursery full) 2.939 ms; old 87.0 (87.1) -> 99.5 (99.3) MB, young 31.8 -> 5.4 MB
+[gc]    244.877 ms: Scavenge (nursery full) 3.947 ms; old 110.2 (110.1) -> 122.2 (122.1) MB, young 31.8 -> 5.4 MB
+[gc]    290.327 ms: Scavenge (nursery full) 3.605 ms; old 133.0 (132.9) -> 145.0 (144.7) MB, young 31.5 -> 5.4 MB
+[gc]    335.407 ms: Scavenge (nursery full) 4.029 ms; old 155.5 (155.6) -> 167.8 (167.6) MB, young 31.7 -> 5.4 MB
+[gc]    339.459 ms: Concurrent mark start (old generation limit) 1.466 ms; old 167.8 (167.6) -> 173.5 (173.0) MB, young 5.4 -> 0.0 MB
+[gc]    343.626 ms: Mark-sweep (old generation limit) 1.302 ms; old 173.5 (173.0) -> 174.0 (27.2) MB, young 1.2 -> 0.1 MB
+[gc]    408.743 ms: Scavenge (nursery full) 3.422 ms; old 48.2 (48.4) -> 59.2 (59.2) MB, young 32.0 -> 5.4 MB
+[gc]    442.101 ms: Concurrent mark start (old generation limit) 2.516 ms; old 62.0 (62.3) -> 71.0 (71.0) MB, young 22.3 -> 1.2 MB
+[gc]    444.985 ms: Mark-sweep (old generation limit) 1.713 ms; old 71.2 (71.5) -> 72.8 (5.8) MB, young 1.2 -> 0.3 MB
+[gc]    496.270 ms: Scavenge (nursery full) 3.652 ms; old 23.5 (23.8) -> 36.2 (36.4) MB, young 31.5 -> 5.4 MB
+[gc]    528.289 ms: Concurrent mark start (old generation limit) 3.988 ms; old 42.8 (43.0) -> 50.0 (49.8) MB, young 21.3 -> 3.2 MB
+[gc]    532.839 ms: Mark-sweep (old generation limit) 3.025 ms; old 50.5 (50.7) -> 54.0 (11.7) MB, young 3.4 -> 0.5 MB
+[gc]    583.986 ms: Scavenge (nursery full) 3.275 ms; old 25.5 (25.8) -> 39.8 (39.7) MB, young 31.6 -> 5.4 MB
+[gc]    627.963 ms: Scavenge (nursery full) 2.830 ms; old 50.2 (50.5) -> 62.5 (62.5) MB, young 31.7 -> 5.4 MB
+[gc]    673.248 ms: Scavenge (nursery full) 3.298 ms; old 73.0 (73.3) -> 85.5 (85.3) MB, young 31.7 -> 5.4 MB
+[gc]    676.568 ms: Concurrent mark start (old generation limit) 1.625 ms; old 85.5 (85.3) -> 91.0 (90.7) MB, young 5.4 -> 0.0 MB
+[gc]    680.880 ms: Mark-sweep (old generation limit) 1.805 ms; old 91.0 (90.8) -> 92.0 (27.2) MB, young 1.7 -> 0.2 MB
+[gc]    740.831 ms: Scavenge (nursery full) 3.873 ms; old 48.2 (48.4) -> 59.5 (59.3) MB, young 31.9 -> 5.4 MB
+[gc]    779.572 ms: Concurrent mark start (old generation limit) 4.450 ms; old 69.8 (70.1) -> 78.8 (78.8) MB, young 26.5 -> 5.4 MB
+[gc]    784.648 ms: Mark-sweep (old generation limit) 3.527 ms; old 78.8 (78.8) -> 84.8 (17.6) MB, young 5.6 -> 0.0 MB
+[gc]    838.950 ms: Scavenge (nursery full) 3.326 ms; old 31.2 (28.6) -> 44.0 (43.9) MB, young 31.7 -> 5.4 MB
+[gc]    882.761 ms: Scavenge (nursery full) 3.106 ms; old 54.5 (54.8) -> 66.8 (66.7) MB, young 31.6 -> 5.4 MB
+[gc]    926.168 ms: Scavenge (nursery full) 3.677 ms; old 77.2 (77.5) -> 88.8 (88.7) MB, young 31.5 -> 5.8 MB
+[gc]    940.364 ms: Concurrent mark start (old generation limit) 0.511 ms; old 90.8 (91.0) -> 91.2 (91.1) MB, young 7.7 -> 1.0 MB
+[gc]    941.707 ms: Mark-sweep (old generation limit) 1.500 ms; old 91.8 (92.0) -> 93.2 (5.5) MB, young 1.2 -> 0.5 MB
+[gc]    992.555 ms: Scavenge (nursery full) 3.051 ms; old 23.2 (23.5) -> 36.0 (36.0) MB, young 31.5 -> 5.4 MB
+[gc]   1025.398 ms: Concurrent mark start (old generation limit) 4.552 ms; old 43.8 (44.0) -> 51.0 (51.0) MB, young 22.3 -> 3.9 MB
+[gc]   1031.251 ms: Mark-sweep (old generation limit) 3.254 ms; old 52.0 (52.3) -> 56.2 (14.3) MB, young 4.4 -> 0.7 MB
+[gc]   1082.734 ms: Scavenge (nursery full) 3.165 ms; old 31.5 (26.5) -> 41.0 (40.8) MB, young 31.4 -> 5.4 MB
+[gc]   1126.269 ms: Scavenge (nursery full) 3.881 ms; old 51.2 (51.6) -> 63.5 (63.5) MB, young 31.6 -> 5.4 MB
+[gc]   1171.542 ms: Scavenge (nursery full) 2.108 ms; old 74.2 (74.4) -> 86.5 (86.4) MB, young 31.8 -> 5.4 MB
+[gc]   1173.701 ms: Concurrent mark start (old generation limit) 1.201 ms; old 86.5 (86.4) -> 92.0 (91.8) MB, young 5.4 -> 0.0 MB
+[gc]   1177.555 ms: Mark-sweep (old generation limit) 1.371 ms; old 92.0 (91.8) -> 92.8 (27.2) MB, young 1.0 -> 0.1 MB
+[gc]   1239.530 ms: Scavenge (nursery full) 2.201 ms; old 48.2 (48.4) -> 59.5 (59.3) MB, young 32.0 -> 5.4 MB
+[gc]   1273.273 ms: Concurrent mark start (old generation limit) 3.277 ms; old 64.8 (65.0) -> 73.8 (73.7) MB, young 23.7 -> 2.7 MB
+[gc]   1277.126 ms: Mark-sweep (old generation limit) 2.755 ms; old 74.2 (74.6) -> 77.2 (10.3) MB, young 2.9 -> 0.5 MB
+[gc]   1331.482 ms: Scavenge (nursery full) 2.519 ms; old 26.0 (25.2) -> 39.0 (38.8) MB, young 31.6 -> 5.4 MB
+[gc]   1374.809 ms: Scavenge (nursery full) 3.820 ms; old 49.5 (49.7) -> 61.5 (61.6) MB, young 31.7 -> 5.4 MB
+[gc]   1378.649 ms: Concurrent mark start (old generation limit) 1.594 ms; old 61.5 (61.6) -> 67.2 (67.0) MB, young 5.4 -> 0.0 MB
+[gc]   1382.666 ms: Mark-sweep (old generation limit) 1.440 ms; old 67.2 (67.1) -> 68.5 (24.6) MB, young 1.5 -> 0.0 MB
+[gc] Scavenge: 27 pauses, 78.987 ms total; p50 3.165, p99 4.029, max 4.029 ms
+[gc] Mark-sweep: 11 pauses, 25.101 ms total; p50 1.805, p99 3.527, max 3.527 ms
+[gc] Concurrent mark start: 11 pauses, 25.323 ms total; p50 1.625, p99 4.552, max 4.552 ms
+[gc] old generation: 68.5 MB after the last mark-sweep, 174.0 MB at most
+otter_cli_startup phase=done elapsed_us=1446389

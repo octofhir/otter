@@ -1,0 +1,2453 @@
+{
+  "categories": {
+    "host_startup_or_exit": 51,
+    "allocation_leaf": 813,
+    "vm_runtime_or_interpreter": 5855,
+    "other": 2,
+    "jit_compiler_thread": 339,
+    "js_frontend": 4,
+    "generated_js": 1490,
+    "gc": 34,
+    "result_validation": 23,
+    "diagnostic_artifacts": 174
+  },
+  "threads": {
+    "Main Thread": 198,
+    "otter-isolate": 8242,
+    "otter-jit-compiler-0": 82,
+    "otter-jit-compiler-1": 61,
+    "otter-jit-compiler-2": 139,
+    "otter-jit-compiler-3": 57,
+    "otter-gc-3": 8,
+    "otter-gc-1": 8,
+    "otter-gc-2": 5
+  },
+  "leaves": [
+    [
+      "_platform_memmove",
+      324
+    ],
+    [
+      "<otter_gc::header::GcHeader>::type_tag",
+      300
+    ],
+    [
+      "mi_malloc_aligned",
+      260
+    ],
+    [
+      "<core::slice::iter::Iter<otter_gc::extra_roots::ExtraRoots> as core::iter::traits::iterator::Iterator>::any::<<otter_gc::heap::GcHeap>::has_extra_root_source::{closure#0}>",
+      195
+    ],
+    [
+      "otter_vm::value::tag::is_cell_bits",
+      189
+    ],
+    [
+      "otter_vm::object::key_order::array_index_property_bytes",
+      149
+    ],
+    [
+      "<otter_vm::handles::HandleArena>::get",
+      137
+    ],
+    [
+      "<otter_vm::property_atom::NameInterner>::lookup",
+      127
+    ],
+    [
+      "0x10c2ccec9",
+      114
+    ],
+    [
+      "<otter_vm::Interpreter>::ordinary_set_data_value",
+      112
+    ],
+    [
+      "0x10c2cced5",
+      109
+    ],
+    [
+      "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write",
+      101
+    ],
+    [
+      "<otter_vm::Interpreter>::ordinary_get_value_scoped",
+      99
+    ],
+    [
+      "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&usize>",
+      98
+    ],
+    [
+      "mi_free",
+      95
+    ],
+    [
+      "<alloc::raw_vec::RawVecInner>::capacity",
+      94
+    ],
+    [
+      "0x10c2ccf01",
+      94
+    ],
+    [
+      "__open",
+      87
+    ],
+    [
+      "DYLD-STUB$$memcpy",
+      84
+    ],
+    [
+      "<otter_vm::Interpreter>::jit_runtime_resolve_method",
+      83
+    ],
+    [
+      "<alloc::vec::Vec<otter_vm::value::Value>>::push_mut",
+      83
+    ],
+    [
+      "<alloc::vec::Vec<otter_gc::extra_roots::ExtraRoots>>::as_slice",
+      77
+    ],
+    [
+      "0x10c2ccec1",
+      74
+    ],
+    [
+      "<otter_vm::Interpreter>::define_own_property_value",
+      73
+    ],
+    [
+      "<alloc::vec::Vec<otter_vm::value::Value>>::as_slice",
+      73
+    ],
+    [
+      "<hashbrown::raw::ProbeSeq>::move_next",
+      70
+    ],
+    [
+      "<otter_vm::VmPropertyKey>::string_name",
+      68
+    ],
+    [
+      "<otter_vm::property_atom::NameInterner>::hash_str",
+      65
+    ],
+    [
+      "core::sync::atomic::atomic_load::<*mut u8, false>",
+      64
+    ],
+    [
+      "<core::mem::maybe_uninit::MaybeUninit<u8>>::write",
+      64
+    ],
+    [
+      "<otter_vm::Interpreter>::array_own_index_descriptor",
+      60
+    ],
+    [
+      "write",
+      58
+    ],
+    [
+      "<otter_vm::Interpreter>::ensure_deferred_namespace_ready",
+      57
+    ],
+    [
+      "<otter_vm::Interpreter>::iterator_next_full",
+      57
+    ],
+    [
+      "<otter_vm::Interpreter>::ordinary_get_own_property_descriptor_value",
+      55
+    ],
+    [
+      "<core::ptr::non_null::NonNull<otter_gc::extra_roots::ExtraRoots>>::add",
+      54
+    ],
+    [
+      "<alloc::raw_vec::RawVecInner>::try_allocate_in",
+      54
+    ],
+    [
+      "<core::hash::sip::Sip13Rounds as core::hash::sip::Sip>::d_rounds",
+      53
+    ],
+    [
+      "otter_vm::coerce::primitive_to_number",
+      52
+    ],
+    [
+      "otter_vm::object::get_own_descriptor",
+      52
+    ],
+    [
+      "core::core_arch::arm_shared::neon::generated::vreinterpret_u64_u8",
+      51
+    ],
+    [
+      "otter_vm::runtime_activation::semantic_source::frame_semantic_source_at",
+      49
+    ],
+    [
+      "<otter_vm::Interpreter>::jit_runtime_resolve_method::{closure#0}",
+      42
+    ],
+    [
+      "<otter_vm::Interpreter>::array_own_property_descriptor",
+      42
+    ],
+    [
+      "<core::num::nonzero::NonZero<u64>>::trailing_zeros",
+      41
+    ],
+    [
+      "<otter_vm::binary::typed_array::JsTypedArray>::storage::{closure#0}",
+      40
+    ],
+    [
+      "<u64>::wrapping_add",
+      37
+    ],
+    [
+      "<otter_gc::compressed::RawGc>::checked_cast::<otter_vm::object::ObjectBody>",
+      37
+    ],
+    [
+      "<alloc::vec::Vec<otter_vm::value::Value>>::truncate",
+      35
+    ],
+    [
+      "otter_vm::array::has_own_element::{closure#0}",
+      34
+    ],
+    [
+      "0x10c2df0fd",
+      34
+    ],
+    [
+      "<otter_vm::binary::typed_array::JsTypedArray>::set_element_bits",
+      33
+    ],
+    [
+      "<otter_vm::Interpreter>::get_prototype_for_op",
+      29
+    ],
+    [
+      "<otter_gc::marking::MarkingState>::mutator_phase",
+      29
+    ],
+    [
+      "<usize>::to_ne_bytes",
+      28
+    ],
+    [
+      "<core::ptr::non_null::NonNull<otter_jit::artifact::relocation::ValidatedRelocation> as core::cmp::PartialEq>::eq",
+      28
+    ],
+    [
+      "<otter_vm::Interpreter>::ordinary_get_value",
+      28
+    ],
+    [
+      "<otter_vm::array::ArrayBody>::dense_value",
+      27
+    ],
+    [
+      "otter_vm::bootstrap_typed_array::ta_from_store",
+      27
+    ],
+    [
+      "<otter_vm::feedback::storage::FeedbackIndices>::get",
+      27
+    ],
+    [
+      "<otter_vm::Interpreter>::dispatch_ticks",
+      26
+    ],
+    [
+      "otter_vm::math::coercion::coerce_math_args",
+      26
+    ],
+    [
+      "<otter_vm::Interpreter>::array_push_scoped",
+      26
+    ],
+    [
+      "<otter_vm::Interpreter>::ordinary_set_on_receiver",
+      25
+    ],
+    [
+      "<core::option::Option<usize> as core::ops::try_trait::Try>::branch",
+      25
+    ],
+    [
+      "<core::option::Option<otter_gc::isolate_data::IsolateDataSlot>>::as_ref",
+      25
+    ],
+    [
+      "core::hash::sip::u8to64_le",
+      25
+    ],
+    [
+      "<alloc::vec::Vec<otter_bytecode::Function>>::len",
+      24
+    ],
+    [
+      "core::intrinsics::rotate_left::<u64>",
+      24
+    ],
+    [
+      "core::ptr::copy_nonoverlapping::<u8>",
+      23
+    ],
+    [
+      "<otter_vm::binary::typed_array::TypedArrayKind>::encode_bits",
+      23
+    ],
+    [
+      "otter_vm::object::lookup_resolved_slot::<otter_vm::heap_read::HeapView>",
+      23
+    ],
+    [
+      "otter_vm::array::has_own_element",
+      23
+    ],
+    [
+      "<core::cell::once::OnceCell<core::option::Option<*const otter_vm::execution_context::ExecutionContext>>>::try_init::<<core::cell::once::OnceCell<core::option::Option<*const otter_vm::execution_context::ExecutionContext>>>::get_or_init<<otter_vm::interp::host_call::CallerContext>::get::{closure#0}>::{closure#0}, !>",
+      22
+    ],
+    [
+      "core::str::traits::check_range",
+      22
+    ],
+    [
+      "<otter_vm::runtime_activation::RuntimeCall>::resolve_method_values",
+      22
+    ],
+    [
+      "otter_gc::heap::read_payload::<otter_vm::array::ArrayBody, core::option::Option<(core::option::Option<otter_vm::value::Value>, core::option::Option<otter_vm::value::Value>)>, otter_vm::array::get_index_accessor::{closure#0}>",
+      22
+    ],
+    [
+      "0x10c30a321",
+      22
+    ],
+    [
+      "otter_gc::heap::read_payload::<otter_vm::binary::typed_array::TypedArrayBodyGc, otter_vm::binary::typed_array::TypedArrayKind, <otter_vm::binary::typed_array::TypedArrayBodyGc>::kind>",
+      21
+    ],
+    [
+      "<usize>::_fmt_inner",
+      21
+    ],
+    [
+      "otter_vm::binary::typed_array::number_to_int32",
+      21
+    ],
+    [
+      "0x10c309e05",
+      21
+    ],
+    [
+      "close",
+      21
+    ],
+    [
+      "madvise",
+      20
+    ],
+    [
+      "otter_vm::array::expando::classify_property_key",
+      20
+    ],
+    [
+      "<otter_jit::artifact::relocation::ValidatedRelocation>::start",
+      20
+    ],
+    [
+      "<otter_vm::Interpreter>::load_property_value",
+      19
+    ],
+    [
+      "<alloc::raw_vec::RawVecInner>::non_null::<u8>",
+      19
+    ],
+    [
+      "otter_vm::array::get",
+      18
+    ],
+    [
+      "<std::hash::random::RandomState as core::hash::BuildHasher>::build_hasher",
+      18
+    ],
+    [
+      "0x10c2dcbbd",
+      18
+    ],
+    [
+      "<deduplicated_symbol>",
+      18
+    ],
+    [
+      "<otter_vm::Interpreter>::record_jit_runtime_stub_class",
+      18
+    ],
+    [
+      "<otter_vm::runtime_activation::RuntimeCall>::bind",
+      18
+    ],
+    [
+      "<otter_vm::Interpreter>::ordinary_get_value::{closure#0}",
+      18
+    ],
+    [
+      "<otter_vm::property_atom::AtomTable>::spelling",
+      17
+    ],
+    [
+      "otter_vm::object::lookup_own_name",
+      17
+    ],
+    [
+      "<otter_vm::Interpreter>::with_handle_scope::<core::result::Result<otter_vm::VmGetOutcome, otter_vm::runtime_activation::committed_values::CommittedValueError>, <otter_vm::Interpreter>::ordinary_get_value::{closure#0}>",
+      17
+    ],
+    [
+      "<otter_vm::Interpreter>::iterator_next_full::{closure#0}",
+      17
+    ],
+    [
+      "0x10c2dcbd5",
+      17
+    ]
+  ],
+  "generated": [
+    {
+      "samples": 435,
+      "directory": "jit-0008-optimizing-f90-c9",
+      "tier": "optimizing",
+      "id": 9,
+      "name": "encode",
+      "bytecodeBytes": 1221,
+      "codeBytes": 8328,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 652,
+        "endOffset": 812,
+        "block": 2,
+        "functionId": 90,
+        "logicalPc": 8,
+        "bytePc": 82,
+        "operationIndex": 16,
+        "operation": "v16 NewArrayEmpty"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000002c8",
+          "n": 114
+        },
+        {
+          "offset": "+0x000002d4",
+          "n": 109
+        },
+        {
+          "offset": "+0x00000300",
+          "n": 94
+        },
+        {
+          "offset": "+0x000002c0",
+          "n": 74
+        },
+        {
+          "offset": "+0x000002f8",
+          "n": 10
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 58,
+      "directory": "jit-0020-optimizing-f581-c21",
+      "tier": "optimizing",
+      "id": 21,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {},
+      "hotOffsets": [
+        {
+          "offset": "+0x00000108",
+          "n": 4
+        },
+        {
+          "offset": "+0x00000090",
+          "n": 4
+        },
+        {
+          "offset": "+0x000000a8",
+          "n": 4
+        },
+        {
+          "offset": "+0x00000074",
+          "n": 4
+        },
+        {
+          "offset": "+0x00000188",
+          "n": 4
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 42,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000015fc",
+          "n": 18
+        },
+        {
+          "offset": "+0x00001614",
+          "n": 17
+        },
+        {
+          "offset": "+0x00001118",
+          "n": 2
+        },
+        {
+          "offset": "+0x000011bc",
+          "n": 2
+        },
+        {
+          "offset": "+0x00001150",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 37,
+      "directory": "jit-0042-optimizing-f552-c40",
+      "tier": "optimizing",
+      "id": 40,
+      "name": "compress_block",
+      "bytecodeBytes": 932,
+      "codeBytes": 8960,
+      "region": {},
+      "hotOffsets": [
+        {
+          "offset": "+0x00000034",
+          "n": 7
+        },
+        {
+          "offset": "+0x0000004c",
+          "n": 6
+        },
+        {
+          "offset": "+0x000000d8",
+          "n": 5
+        },
+        {
+          "offset": "+0x00000080",
+          "n": 5
+        },
+        {
+          "offset": "+0x00000090",
+          "n": 4
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 35,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 4028,
+        "endOffset": 4148,
+        "block": 91,
+        "functionId": 581,
+        "logicalPc": 208,
+        "bytePc": 2515,
+        "operationIndex": 391,
+        "operation": "v391 Branch { kind: Truthy, if_true: BlockId(93), if_false: BlockId(94) }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000100c",
+          "n": 14
+        },
+        {
+          "offset": "+0x00000fec",
+          "n": 9
+        },
+        {
+          "offset": "+0x0000102c",
+          "n": 8
+        },
+        {
+          "offset": "+0x00001018",
+          "n": 4
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 34,
+      "directory": "jit-0059-optimizing-f604-c61",
+      "tier": "optimizing",
+      "id": 61,
+      "name": "inflate_fast",
+      "bytecodeBytes": 5370,
+      "codeBytes": 10376,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 956,
+        "endOffset": 964,
+        "block": 77,
+        "functionId": 604,
+        "logicalPc": 59,
+        "bytePc": 491,
+        "operationIndex": 46,
+        "operation": "v46 Int32Sub"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000003bc",
+          "n": 34
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 34,
+      "directory": "jit-0045-optimizing-f581-c47",
+      "tier": "optimizing",
+      "id": 47,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 10168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1228,
+        "endOffset": 1308,
+        "block": 69,
+        "functionId": 581,
+        "logicalPc": 81,
+        "bytePc": 946,
+        "operationIndex": 143,
+        "operation": "v143 CallJs { pc: 81, plan: Bytecode(JitDirectCallPlan { function_id: 577, code_object_id: 23, entry_cell: 2199039076968, tier: Optimizing, this_mode: StrictOrLexical, is_derived_constructor: false, call_flags: 17, callee_cell: 2199056488240 }), construct: false, tail: false, receiver: false, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000504",
+          "n": 21
+        },
+        {
+          "offset": "+0x000004fc",
+          "n": 13
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 23,
+      "directory": "jit-0045-optimizing-f581-c47",
+      "tier": "optimizing",
+      "id": 47,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 10168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1320,
+        "endOffset": 1384,
+        "block": 69,
+        "functionId": 581,
+        "logicalPc": 82,
+        "bytePc": 965,
+        "operationIndex": 145,
+        "operation": "v145 StoreOwnField { field: FieldLocation(2147483672), atom: 1527, owners: [(1695816, FieldStoreOwner { owner_shape: 1690456, stored_shapes: [], nullish_mask: 0, int32: true, double: false, int32_constant: None })] }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000053c",
+          "n": 13
+        },
+        {
+          "offset": "+0x00000530",
+          "n": 10
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 23,
+      "directory": "jit-0059-optimizing-f604-c61",
+      "tier": "optimizing",
+      "id": 61,
+      "name": "inflate_fast",
+      "bytecodeBytes": 5370,
+      "codeBytes": 10376,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 932,
+        "endOffset": 948,
+        "block": 77,
+        "functionId": 604,
+        "logicalPc": 58,
+        "bytePc": 480,
+        "operationIndex": 44,
+        "operation": "v44 CheckedNumberToInt32"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000003b0",
+          "n": 14
+        },
+        {
+          "offset": "+0x000003a4",
+          "n": 9
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 22,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 3272,
+        "endOffset": 3336,
+        "block": 85,
+        "functionId": 581,
+        "logicalPc": 156,
+        "bytePc": 1877,
+        "operationIndex": 322,
+        "operation": "v322 StoreOwnField { field: FieldLocation(2147483666), atom: 1525, owners: [(1695816, FieldStoreOwner { owner_shape: 1689592, stored_shapes: [], nullish_mask: 0, int32: true, double: false, int32_constant: None })] }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000cd4",
+          "n": 12
+        },
+        {
+          "offset": "+0x00000d04",
+          "n": 10
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 22,
+      "directory": "jit-0042-optimizing-f552-c40",
+      "tier": "optimizing",
+      "id": 40,
+      "name": "compress_block",
+      "bytecodeBytes": 932,
+      "codeBytes": 8960,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 416,
+        "endOffset": 420,
+        "block": 16,
+        "functionId": 552,
+        "logicalPc": 0,
+        "bytePc": 0,
+        "operationIndex": 2,
+        "operation": "v2 InitialRegister(1)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000001a0",
+          "n": 22
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 18,
+      "directory": "jit-0020-optimizing-f581-c21",
+      "tier": "optimizing",
+      "id": 21,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 768,
+        "endOffset": 784,
+        "block": 55,
+        "functionId": 581,
+        "logicalPc": 18,
+        "bytePc": 186,
+        "operationIndex": 39,
+        "operation": "v39 CheckedNumberToInt32"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000304",
+          "n": 9
+        },
+        {
+          "offset": "+0x0000030c",
+          "n": 9
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 18,
+      "directory": "jit-0069-optimizing-f581-c71",
+      "tier": "optimizing",
+      "id": 71,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 15168,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 8332,
+        "endOffset": 15168
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000020e0",
+          "n": 6
+        },
+        {
+          "offset": "+0x00002134",
+          "n": 5
+        },
+        {
+          "offset": "+0x000020e4",
+          "n": 2
+        },
+        {
+          "offset": "+0x00002124",
+          "n": 2
+        },
+        {
+          "offset": "+0x000020ec",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 17,
+      "directory": "jit-0020-optimizing-f581-c21",
+      "tier": "optimizing",
+      "id": 21,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 828,
+        "endOffset": 832,
+        "block": 20,
+        "functionId": 581,
+        "logicalPc": 28,
+        "bytePc": 291,
+        "operationIndex": 55,
+        "operation": "v55 LoadContextSlot(816)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000033c",
+          "n": 17
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 16,
+      "directory": "jit-0077-optimizing-f604-c79",
+      "tier": "optimizing",
+      "id": 79,
+      "name": "inflate_fast",
+      "bytecodeBytes": 5370,
+      "codeBytes": 12656,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 6392,
+        "endOffset": 12656
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001984",
+          "n": 5
+        },
+        {
+          "offset": "+0x0000198c",
+          "n": 2
+        },
+        {
+          "offset": "+0x00001928",
+          "n": 2
+        },
+        {
+          "offset": "+0x00001904",
+          "n": 2
+        },
+        {
+          "offset": "+0x000018fc",
+          "n": 2
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 14,
+      "directory": "jit-0019-optimizing-f577-c20",
+      "tier": "optimizing",
+      "id": 20,
+      "name": "longest_match",
+      "bytecodeBytes": 2126,
+      "codeBytes": 5928,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 636,
+        "endOffset": 656,
+        "block": 32,
+        "functionId": 577,
+        "logicalPc": 47,
+        "bytePc": 524,
+        "operationIndex": 352,
+        "operation": "v352 CheckedNumberToInt32"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000280",
+          "n": 10
+        },
+        {
+          "offset": "+0x0000028c",
+          "n": 3
+        },
+        {
+          "offset": "+0x0000027c",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 14,
+      "directory": "jit-0019-optimizing-f577-c20",
+      "tier": "optimizing",
+      "id": 20,
+      "name": "longest_match",
+      "bytecodeBytes": 2126,
+      "codeBytes": 5928,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 624,
+        "endOffset": 628,
+        "block": 32,
+        "functionId": 577,
+        "logicalPc": 0,
+        "bytePc": 0,
+        "operationIndex": 15,
+        "operation": "v15 InitialRegister(13)"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000270",
+          "n": 14
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 14,
+      "directory": "jit-0045-optimizing-f581-c47",
+      "tier": "optimizing",
+      "id": 47,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 10168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1384,
+        "endOffset": 1412,
+        "block": 69,
+        "functionId": 581,
+        "logicalPc": 82,
+        "bytePc": 965,
+        "operationIndex": 146,
+        "operation": "v146 WriteBarrier"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000580",
+          "n": 14
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 13,
+      "directory": "jit-0069-optimizing-f581-c71",
+      "tier": "optimizing",
+      "id": 71,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 15168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 5188,
+        "endOffset": 5220,
+        "block": 132,
+        "functionId": 581,
+        "logicalPc": 154,
+        "bytePc": 1844,
+        "operationIndex": 586,
+        "operation": "v586 CheckElements { receiver: Map(2399), guards: [None, None], holes: None, cached_base: Some(72) }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000144c",
+          "n": 6
+        },
+        {
+          "offset": "+0x00001458",
+          "n": 3
+        },
+        {
+          "offset": "+0x00001444",
+          "n": 3
+        },
+        {
+          "offset": "+0x00001448",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 13,
+      "directory": "jit-0069-optimizing-f581-c71",
+      "tier": "optimizing",
+      "id": 71,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 15168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 5336,
+        "endOffset": 5372,
+        "block": 132,
+        "functionId": 581,
+        "logicalPc": 164,
+        "bytePc": 1980,
+        "operationIndex": 615,
+        "operation": "v615 CheckElements { receiver: Map(8543), guards: [None, None], holes: None, cached_base: Some(72) }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000014f0",
+          "n": 8
+        },
+        {
+          "offset": "+0x000014e0",
+          "n": 3
+        },
+        {
+          "offset": "+0x000014dc",
+          "n": 2
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 13,
+      "directory": "jit-0045-optimizing-f581-c47",
+      "tier": "optimizing",
+      "id": 47,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 10168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1164,
+        "endOffset": 1172,
+        "block": 67,
+        "functionId": 581,
+        "logicalPc": 73,
+        "bytePc": 854,
+        "operationIndex": 132,
+        "operation": "v132 Int32Sub"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000490",
+          "n": 13
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 12,
+      "directory": "jit-0045-optimizing-f581-c47",
+      "tier": "optimizing",
+      "id": 47,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 10168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1180,
+        "endOffset": 1196,
+        "block": 67,
+        "functionId": 581,
+        "logicalPc": 76,
+        "bytePc": 891,
+        "operationIndex": 136,
+        "operation": "v136 CheckedNumberToInt32"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000004a8",
+          "n": 12
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 11,
+      "directory": "jit-0045-optimizing-f581-c47",
+      "tier": "optimizing",
+      "id": 47,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 10168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1472,
+        "endOffset": 1488,
+        "block": 71,
+        "functionId": 581,
+        "logicalPc": 89,
+        "bytePc": 1051,
+        "operationIndex": 157,
+        "operation": "v157 Branch { kind: Int32(Equal), if_true: BlockId(73), if_false: BlockId(74) }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000005cc",
+          "n": 6
+        },
+        {
+          "offset": "+0x000005c0",
+          "n": 5
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 11,
+      "directory": "jit-0020-optimizing-f581-c21",
+      "tier": "optimizing",
+      "id": 21,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 808,
+        "endOffset": 816,
+        "block": 5,
+        "functionId": 581,
+        "logicalPc": 23,
+        "bytePc": 238,
+        "operationIndex": 48,
+        "operation": "v48 Branch { kind: Int32(Equal), if_true: BlockId(59), if_false: BlockId(60) }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000328",
+          "n": 11
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 11,
+      "directory": "jit-0089-optimizing-f507-c91",
+      "tier": "optimizing",
+      "id": 91,
+      "name": "fingerprint",
+      "bytecodeBytes": 463,
+      "codeBytes": 8520,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1888,
+        "endOffset": 1992,
+        "block": 5,
+        "functionId": 507,
+        "logicalPc": 15,
+        "bytePc": 162,
+        "operationIndex": 62,
+        "operation": "v62 LoadTypedArrayLength"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000788",
+          "n": 2
+        },
+        {
+          "offset": "+0x00000778",
+          "n": 2
+        },
+        {
+          "offset": "+0x00000760",
+          "n": 2
+        },
+        {
+          "offset": "+0x0000076c",
+          "n": 1
+        },
+        {
+          "offset": "+0x00000770",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 10,
+      "directory": "jit-0059-optimizing-f604-c61",
+      "tier": "optimizing",
+      "id": 61,
+      "name": "inflate_fast",
+      "bytecodeBytes": 5370,
+      "codeBytes": 10376,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 912,
+        "endOffset": 920,
+        "block": 77,
+        "functionId": 604,
+        "logicalPc": 54,
+        "bytePc": 430,
+        "operationIndex": 38,
+        "operation": "v38 Int32Add"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000394",
+          "n": 10
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 10,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 4196,
+        "endOffset": 4208,
+        "block": 92,
+        "functionId": 581,
+        "logicalPc": 237,
+        "bytePc": 2864,
+        "operationIndex": 432,
+        "operation": "v432 Jump(BlockId(47))"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001068",
+          "n": 10
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 10,
+      "directory": "jit-0019-optimizing-f577-c20",
+      "tier": "optimizing",
+      "id": 20,
+      "name": "longest_match",
+      "bytecodeBytes": 2126,
+      "codeBytes": 5928,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 864,
+        "endOffset": 880,
+        "block": 34,
+        "functionId": 577,
+        "logicalPc": 29,
+        "bytePc": 321,
+        "operationIndex": 56,
+        "operation": "v56 CheckedNumberToInt32"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000360",
+          "n": 6
+        },
+        {
+          "offset": "+0x0000036c",
+          "n": 4
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 9,
+      "directory": "jit-0045-optimizing-f581-c47",
+      "tier": "optimizing",
+      "id": 47,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 10168,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1204,
+        "endOffset": 1212,
+        "block": 67,
+        "functionId": 581,
+        "logicalPc": 77,
+        "bytePc": 902,
+        "operationIndex": 139,
+        "operation": "v139 Branch { kind: Int32(LessEqual), if_true: BlockId(69), if_false: BlockId(70) }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000004b4",
+          "n": 9
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 9,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 3504,
+        "endOffset": 3512,
+        "block": 85,
+        "functionId": 581,
+        "logicalPc": 164,
+        "bytePc": 1980,
+        "operationIndex": 340,
+        "operation": "v340 CheckBounds"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000db0",
+          "n": 9
+        }
+      ],
+      "helper": null
+    }
+  ],
+  "helpers": [
+    {
+      "samples": 272,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 179
+        },
+        {
+          "offset": "+0x00001154",
+          "n": 48
+        },
+        {
+          "offset": "+0x0000175c",
+          "n": 45
+        }
+      ],
+      "helper": "<otter_gc::header::GcHeader>::type_tag"
+    },
+    {
+      "samples": 227,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000175c",
+          "n": 218
+        },
+        {
+          "offset": "+0x000011c0",
+          "n": 9
+        }
+      ],
+      "helper": "_platform_memmove"
+    },
+    {
+      "samples": 184,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 119
+        },
+        {
+          "offset": "+0x0000175c",
+          "n": 56
+        },
+        {
+          "offset": "+0x00001154",
+          "n": 9
+        }
+      ],
+      "helper": "<core::slice::iter::Iter<otter_gc::extra_roots::ExtraRoots> as core::iter::traits::iterator::Iterator>::any::<<otter_gc::heap::GcHeap>::has_extra_root_source::{closure#0}>"
+    },
+    {
+      "samples": 179,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 102
+        },
+        {
+          "offset": "+0x0000175c",
+          "n": 47
+        },
+        {
+          "offset": "+0x00001154",
+          "n": 30
+        }
+      ],
+      "helper": "otter_vm::value::tag::is_cell_bits"
+    },
+    {
+      "samples": 143,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 88
+        },
+        {
+          "offset": "+0x0000175c",
+          "n": 53
+        },
+        {
+          "offset": "+0x00001154",
+          "n": 2
+        }
+      ],
+      "helper": "otter_vm::object::key_order::array_index_property_bytes"
+    },
+    {
+      "samples": 130,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000175c",
+          "n": 60
+        },
+        {
+          "offset": "+0x000011c0",
+          "n": 57
+        },
+        {
+          "offset": "+0x00001154",
+          "n": 13
+        }
+      ],
+      "helper": "<otter_vm::handles::HandleArena>::get"
+    },
+    {
+      "samples": 125,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 125
+        }
+      ],
+      "helper": "<otter_vm::property_atom::NameInterner>::lookup"
+    },
+    {
+      "samples": 107,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 107
+        }
+      ],
+      "helper": "<otter_vm::Interpreter>::ordinary_set_data_value"
+    },
+    {
+      "samples": 98,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 77
+        },
+        {
+          "offset": "+0x0000175c",
+          "n": 21
+        }
+      ],
+      "helper": "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&usize>"
+    },
+    {
+      "samples": 98,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 80
+        },
+        {
+          "offset": "+0x0000175c",
+          "n": 18
+        }
+      ],
+      "helper": "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write"
+    },
+    {
+      "samples": 96,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000175c",
+          "n": 61
+        },
+        {
+          "offset": "+0x00001154",
+          "n": 35
+        }
+      ],
+      "helper": "<otter_vm::Interpreter>::ordinary_get_value_scoped"
+    },
+    {
+      "samples": 89,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000175c",
+          "n": 65
+        },
+        {
+          "offset": "+0x000011c0",
+          "n": 24
+        }
+      ],
+      "helper": "mi_free"
+    },
+    {
+      "samples": 81,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001154",
+          "n": 81
+        }
+      ],
+      "helper": "<otter_vm::Interpreter>::jit_runtime_resolve_method"
+    },
+    {
+      "samples": 75,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000175c",
+          "n": 74
+        },
+        {
+          "offset": "+0x000011c0",
+          "n": 1
+        }
+      ],
+      "helper": "DYLD-STUB$$memcpy"
+    },
+    {
+      "samples": 71,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 71
+        }
+      ],
+      "helper": "<otter_vm::Interpreter>::define_own_property_value"
+    },
+    {
+      "samples": 69,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 69
+        }
+      ],
+      "helper": "<hashbrown::raw::ProbeSeq>::move_next"
+    },
+    {
+      "samples": 68,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 51
+        },
+        {
+          "offset": "+0x0000175c",
+          "n": 12
+        },
+        {
+          "offset": "+0x00001154",
+          "n": 5
+        }
+      ],
+      "helper": "<otter_vm::VmPropertyKey>::string_name"
+    },
+    {
+      "samples": 64,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 64
+        }
+      ],
+      "helper": "<otter_vm::property_atom::NameInterner>::hash_str"
+    },
+    {
+      "samples": 61,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000175c",
+          "n": 45
+        },
+        {
+          "offset": "+0x000011c0",
+          "n": 16
+        }
+      ],
+      "helper": "<core::mem::maybe_uninit::MaybeUninit<u8>>::write"
+    },
+    {
+      "samples": 59,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 41
+        },
+        {
+          "offset": "+0x0000175c",
+          "n": 18
+        }
+      ],
+      "helper": "core::sync::atomic::atomic_load::<*mut u8, false>"
+    }
+  ],
+  "calls": [
+    {
+      "samples": 5163,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4372,
+        "endOffset": 9272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000011c0",
+          "n": 2655
+        },
+        {
+          "offset": "+0x0000175c",
+          "n": 1587
+        },
+        {
+          "offset": "+0x00001154",
+          "n": 920
+        },
+        {
+          "offset": "+0x000015fc",
+          "n": 18
+        },
+        {
+          "offset": "+0x00001614",
+          "n": 17
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 116,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 4260,
+        "endOffset": 4268,
+        "block": 94,
+        "functionId": 581,
+        "logicalPc": 218,
+        "bytePc": 2637,
+        "operationIndex": 404,
+        "operation": "v404 Int32Add"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000010a8",
+          "n": 116
+        },
+        {
+          "offset": "+0x000010a4",
+          "n": 8
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 103,
+      "directory": "jit-0089-optimizing-f507-c91",
+      "tier": "optimizing",
+      "id": 91,
+      "name": "fingerprint",
+      "bytecodeBytes": 463,
+      "codeBytes": 8520,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2208,
+        "endOffset": 2280,
+        "block": 26,
+        "functionId": 507,
+        "logicalPc": 28,
+        "bytePc": 309,
+        "operationIndex": 86,
+        "operation": "v86 CallJs { pc: 28, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000008d8",
+          "n": 103
+        },
+        {
+          "offset": "+0x000008b0",
+          "n": 3
+        },
+        {
+          "offset": "+0x000008bc",
+          "n": 1
+        },
+        {
+          "offset": "+0x000008a8",
+          "n": 1
+        },
+        {
+          "offset": "+0x000008e0",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 21,
+      "directory": "jit-0024-optimizing-f581-c22",
+      "tier": "optimizing",
+      "id": 22,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 11136,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 6112,
+        "endOffset": 11136
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00002884",
+          "n": 21
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 19,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 4336,
+        "endOffset": 4372,
+        "block": 47,
+        "functionId": 581,
+        "logicalPc": 238,
+        "bytePc": 2880,
+        "operationIndex": 436,
+        "operation": "v436 JumpLoop(BlockId(1))"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000010f8",
+          "n": 19
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 17,
+      "directory": "jit-0042-optimizing-f552-c40",
+      "tier": "optimizing",
+      "id": 40,
+      "name": "compress_block",
+      "bytecodeBytes": 932,
+      "codeBytes": 8960,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 4008,
+        "endOffset": 8960
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00001464",
+          "n": 16
+        },
+        {
+          "offset": "+0x000013f4",
+          "n": 2
+        },
+        {
+          "offset": "+0x00001364",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 7,
+      "directory": "jit-0064-optimizing-f507-c67",
+      "tier": "optimizing",
+      "id": 67,
+      "name": "fingerprint",
+      "bytecodeBytes": 463,
+      "codeBytes": 5016,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2208,
+        "endOffset": 2280,
+        "block": 26,
+        "functionId": 507,
+        "logicalPc": 28,
+        "bytePc": 309,
+        "operationIndex": 86,
+        "operation": "v86 CallJs { pc: 28, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000008d8",
+          "n": 7
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 6,
+      "directory": "jit-0122-template-f601-c123",
+      "tier": "template",
+      "id": 123,
+      "name": "<anonymous>",
+      "bytecodeBytes": 1792,
+      "codeBytes": 20688,
+      "region": {
+        "kind": "callTrampoline",
+        "startOffset": 3732,
+        "endOffset": 3912,
+        "functionId": 601,
+        "logicalPc": 36,
+        "bytePc": 331
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000ebc",
+          "n": 6
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 5,
+      "directory": "jit-0081-optimizing-f507-c83",
+      "tier": "optimizing",
+      "id": 83,
+      "name": "fingerprint",
+      "bytecodeBytes": 463,
+      "codeBytes": 8656,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2208,
+        "endOffset": 2280,
+        "block": 26,
+        "functionId": 507,
+        "logicalPc": 28,
+        "bytePc": 309,
+        "operationIndex": 86,
+        "operation": "v86 CallJs { pc: 28, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000008d8",
+          "n": 5
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 5,
+      "directory": "jit-0004-optimizing-f546-c5",
+      "tier": "optimizing",
+      "id": 5,
+      "name": "gen_codes",
+      "bytecodeBytes": 573,
+      "codeBytes": 5576,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 980,
+        "endOffset": 2436,
+        "block": 12,
+        "functionId": 546,
+        "logicalPc": 25,
+        "bytePc": 257,
+        "operationIndex": 45,
+        "operation": "v45 StoreKeyedCached { pc: 25 }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000003ec",
+          "n": 5
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 4,
+      "directory": "jit-0086-optimizing-f546-c88",
+      "tier": "optimizing",
+      "id": 88,
+      "name": "gen_codes",
+      "bytecodeBytes": 573,
+      "codeBytes": 8936,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 3296,
+        "endOffset": 4136,
+        "block": 13,
+        "functionId": 546,
+        "logicalPc": 36,
+        "bytePc": 373,
+        "operationIndex": 52,
+        "operation": "v52 LoadKeyedCached { pc: 36 }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000fe0",
+          "n": 4
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 4,
+      "directory": "jit-0110-template-f619-c112",
+      "tier": "template",
+      "id": 112,
+      "name": "<anonymous>",
+      "bytecodeBytes": 2518,
+      "codeBytes": 29056,
+      "region": {
+        "kind": "callTrampoline",
+        "startOffset": 23528,
+        "endOffset": 24000,
+        "functionId": 619,
+        "callTargetFunctionId": 621,
+        "logicalPc": 207,
+        "bytePc": 2401
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00005c7c",
+          "n": 4
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 3,
+      "directory": "jit-0013-template-f539-c16",
+      "tier": "template",
+      "id": 16,
+      "name": "d_code",
+      "bytecodeBytes": 150,
+      "codeBytes": 2880,
+      "region": {
+        "kind": "entryPrologue",
+        "startOffset": 0,
+        "endOffset": 496
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x0000003c",
+          "n": 3
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0020-optimizing-f581-c21",
+      "tier": "optimizing",
+      "id": 21,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 612,
+        "endOffset": 692,
+        "block": 53,
+        "functionId": 581,
+        "logicalPc": 12,
+        "bytePc": 110,
+        "operationIndex": 27,
+        "operation": "v27 CallJs { pc: 12, plan: Bytecode(JitDirectCallPlan { function_id: 578, code_object_id: 0, entry_cell: 2199039077072, tier: Interpreter, this_mode: StrictOrLexical, is_derived_constructor: false, call_flags: 17, callee_cell: 2199056502672 }), construct: false, tail: false, receiver: false, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000002a4",
+          "n": 2
+        },
+        {
+          "offset": "+0x00000270",
+          "n": 1
+        },
+        {
+          "offset": "+0x000002a0",
+          "n": 1
+        },
+        {
+          "offset": "+0x00000280",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0086-optimizing-f546-c88",
+      "tier": "optimizing",
+      "id": 88,
+      "name": "gen_codes",
+      "bytecodeBytes": 573,
+      "codeBytes": 8936,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 860,
+        "endOffset": 1708,
+        "block": 11,
+        "functionId": 546,
+        "logicalPc": 17,
+        "bytePc": 174,
+        "operationIndex": 30,
+        "operation": "v30 LoadKeyedCached { pc: 17 }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000664",
+          "n": 2
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0101-optimizing-f92-c103",
+      "tier": "optimizing",
+      "id": 103,
+      "name": "TextDecoder",
+      "bytecodeBytes": 907,
+      "codeBytes": 9536,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 2588,
+        "endOffset": 2680,
+        "block": 8,
+        "functionId": 92,
+        "logicalPc": 40,
+        "bytePc": 398,
+        "operationIndex": 64,
+        "operation": "v64 CallJs { pc: 40, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000a68",
+          "n": 2
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 2,
+      "directory": "jit-0099-optimizing-f614-c101",
+      "tier": "optimizing",
+      "id": 101,
+      "name": "updatewindow",
+      "bytecodeBytes": 1166,
+      "codeBytes": 4384,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1180,
+        "endOffset": 1252,
+        "block": 16,
+        "functionId": 614,
+        "logicalPc": 33,
+        "bytePc": 393,
+        "operationIndex": 48,
+        "operation": "v48 CallJs { pc: 33, plan: Native, construct: false, tail: false, receiver: true, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x000004d4",
+          "n": 2
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0022-optimizing-f570-c24",
+      "tier": "optimizing",
+      "id": 24,
+      "name": "slide_hash",
+      "bytecodeBytes": 469,
+      "codeBytes": 2272,
+      "region": {
+        "kind": "out-of-line",
+        "startOffset": 760,
+        "endOffset": 2272
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000354",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0016-optimizing-f581-c17",
+      "tier": "optimizing",
+      "id": 17,
+      "name": "deflate_slow",
+      "bytecodeBytes": 3504,
+      "codeBytes": 9272,
+      "region": {
+        "kind": "instruction",
+        "startOffset": 1540,
+        "endOffset": 1624,
+        "block": 67,
+        "functionId": 581,
+        "logicalPc": 81,
+        "bytePc": 946,
+        "operationIndex": 144,
+        "operation": "v144 CallJs { pc: 81, plan: Bytecode(JitDirectCallPlan { function_id: 577, code_object_id: 0, entry_cell: 2199039076968, tier: Interpreter, this_mode: StrictOrLexical, is_derived_constructor: false, call_flags: 17, callee_cell: 2199056482544 }), construct: false, tail: false, receiver: false, receiver_object: false, allocation: None }"
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000648",
+          "n": 1
+        }
+      ],
+      "helper": null
+    },
+    {
+      "samples": 1,
+      "directory": "jit-0084-template-f572-c86",
+      "tier": "template",
+      "id": 86,
+      "name": "flush_pending",
+      "bytecodeBytes": 618,
+      "codeBytes": 8632,
+      "region": {
+        "kind": "callTrampoline",
+        "startOffset": 3196,
+        "endOffset": 3596,
+        "functionId": 572,
+        "logicalPc": 18,
+        "bytePc": 222
+      },
+      "hotOffsets": [
+        {
+          "offset": "+0x00000cc4",
+          "n": 1
+        }
+      ],
+      "helper": null
+    }
+  ],
+  "script": "pako-movies.warm.cjs",
+  "command": [
+    "/private/tmp/otter-real-workloads/batch-array-copies/otter",
+    "--jit-events=/private/tmp/otter-map-profile.FBD7nC/pako-movies/events.json",
+    "--jit-artifacts=/private/tmp/otter-map-profile.FBD7nC/pako-movies/artifacts",
+    "--timeout",
+    "0",
+    "run",
+    "/private/tmp/otter-map-generated/pako-movies.warm.cjs"
+  ]
+}

@@ -611,8 +611,8 @@ pub fn abstract_relational_comparison(
     }
 
     // Numeric coercion path.
-    let lnum = to_numeric_for_compare(x, heap);
-    let rnum = to_numeric_for_compare(y, heap);
+    let lnum = to_numeric_kind(x, heap);
+    let rnum = to_numeric_kind(y, heap);
     match (lnum, rnum) {
         (Some(NumericKind::Num(a)), Some(NumericKind::Num(b))) => match number::compare(a, b) {
             number::NumericOrdering::Less => RelationalOutcome::LessThan,
@@ -659,25 +659,9 @@ pub fn to_numeric_kind(value: &Value, heap: &otter_gc::GcHeap) -> Option<Numeric
         Some(NumericKind::Num(n))
     } else if let Some(b) = value.as_big_int() {
         Some(NumericKind::Big(b))
-    } else if let Some(s) = value.as_string(heap) {
-        Some(NumericKind::Num(number::to_number_from_js_string(s, heap)))
-    } else if let Some(b) = value.as_boolean() {
-        Some(NumericKind::Num(NumberValue::from_i32(if b {
-            1
-        } else {
-            0
-        })))
-    } else if value.is_null() {
-        Some(NumericKind::Num(NumberValue::from_i32(0)))
-    } else if value.is_undefined() {
-        Some(NumericKind::Num(NumberValue::Double(f64::NAN)))
     } else {
-        None
+        number::parse::convert_non_number(*value, heap).map(NumericKind::Num)
     }
-}
-
-fn to_numeric_for_compare(value: &Value, heap: &otter_gc::GcHeap) -> Option<NumericKind> {
-    to_numeric_kind(value, heap)
 }
 
 #[cfg(test)]

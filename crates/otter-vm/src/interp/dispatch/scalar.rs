@@ -1,9 +1,9 @@
 //! Scalar evaluation from frozen operands and the current register bank.
 //!
 //! # Contents
-//! - [binary_inputs] decodes register and immediate forms before evaluation.
-//! - [unary] returns its value before the destination write.
-//! - [equality] preserves the operands on a coercing miss.
+//! - Register and immediate inputs are read once, including on a coercion miss.
+//! - Each arithmetic site retains its feedback cell through completion.
+//! - [branch_taken] tests a condition independently of branch transfer.
 //!
 //! # Invariants
 //! All inputs and feedback precede the destination write. A failed conversion
@@ -18,158 +18,166 @@ use super::{
     BinaryOperator, CodeBlock, CodeBlockInstruction, CommittedValueError, Interpreter, NumberValue,
     Op, OpRun, OpStep, Value, WordInstruction,
 };
-use crate::arithmetic_dispatch::{self, LooseCoercion, UnaryNumeric};
+use crate::arithmetic_dispatch::{self, UnaryNumeric};
 use std::cell::Cell;
-#[inline]
-fn binary_inputs(registers: &[Cell<Value>], inst: &WordInstruction) -> (u16, Value, Value, bool) {
-    let immediate = matches!(
-        inst.op,
-        Op::AddImm | Op::SubImm | Op::BitwiseAndImm | Op::LessThanImm
-    );
-    let (dst, left, right) = inst.triple();
-    let lhs = registers[left as usize].get();
-    let rhs = if immediate {
-        Value::number_i32(right as i32)
-    } else {
-        registers[right as usize].get()
-    };
-    (dst, lhs, rhs, immediate)
-}
 
 impl Interpreter {
-    #[inline(always)]
+    /// Do not retain a register borrow across an effect. The feedback vector
+    /// belongs to the admitted code and stays live for the entire operation.
     pub(super) fn binary_registers(
         &mut self,
         run: &mut OpRun<'_, '_>,
         inst: CodeBlockInstruction<'_>,
-        operator: BinaryOperator,
+        op: BinaryOperator,
     ) -> Result<OpStep, CommittedValueError> {
-        let index = inst.instruction_pc as usize;
-        let registers = run.activation.frame().registers.cells();
-        let (dst, lhs, rhs, immediate) = binary_inputs(registers, &inst);
-        let comparison = matches!(
-            operator,
-            BinaryOperator::LessThan
-                | BinaryOperator::LessEq
-                | BinaryOperator::GreaterThan
-                | BinaryOperator::GreaterEq
+        let (dst, left, right) = inst.triple();
+        let immediate = matches!(
+            inst.op,
+            Op::AddImm | Op::SubImm | Op::BitwiseAndImm | Op::LessThanImm
         );
-        let record = !comparison && !immediate;
-        let cell = run.tier.and_then(|f| f.feedback_recorder_at(index));
+        let cells = run.activation.frame().registers.cells();
+        let lhs = cells[left as usize].get();
+        let rhs = if immediate {
+            Value::number_i32(right as i32)
+        } else {
+            cells[right as usize].get()
+        };
+        let pc = inst.instruction_pc;
+        let cell = run.tier.and_then(|f| f.feedback_recorder_at(pc as usize));
         let pair = if let Some((a, b)) = lhs.int32_pair(rhs) {
             Some((NumberValue::Smi(a), NumberValue::Smi(b)))
         } else {
             lhs.as_number().zip(rhs.as_number())
         };
-        let Some((a, b)) = pair else {
-            if let Some(cell) = cell {
-                cell.record_arith(lhs, rhs);
-            }
-            return self.op_binary(
-                run.publish(inst.instruction_pc),
-                inst,
-                operator,
-                lhs,
-                rhs,
-                record,
-            );
-        };
-        let value = if comparison {
-            if let Some(cell) = cell {
-                cell.record_numeric(a, b, None);
-            }
-            Value::boolean(arithmetic_dispatch::compare_numbers(operator, a, b))
-        } else {
-            let result = arithmetic_dispatch::fold_numbers(operator, a, b);
-            if let Some(cell) = cell {
-                cell.record_numeric(a, b, record.then_some(result));
-            }
-            Value::number(result)
-        };
-        registers[dst as usize].set(value);
-        Ok(OpStep::Next)
-    }
-}
-
-#[inline(always)]
-pub(super) fn unary(
-    inst: &WordInstruction,
-    registers: &[Cell<Value>],
-    index: usize,
-    tier: Option<&CodeBlock>,
-) -> Result<Value, (UnaryNumeric, Value)> {
-    let op = inst.op;
-
-    let read = |reg: u32| registers[reg as usize].get();
-
-    let (input, operation) = match op {
-        Op::Neg => (read(inst.direct_word(1)), UnaryNumeric::Neg),
-        Op::BitwiseNot => (read(inst.direct_word(1)), UnaryNumeric::BitwiseNot),
-        Op::Increment => {
-            let (_, src, step) = inst.triple();
-            (
-                registers[src as usize].get(),
-                UnaryNumeric::Increment(step as i32),
-            )
+        if let Some((a, b)) = pair {
+            let result = if op.is_comparison() {
+                if let Some(cell) = cell {
+                    cell.record_numeric(a, b, None);
+                }
+                Value::boolean(arithmetic_dispatch::compare_numbers(op, a, b))
+            } else {
+                let result = arithmetic_dispatch::fold_numbers(op, a, b);
+                if let Some(cell) = cell {
+                    cell.record_numeric(a, b, (!immediate).then_some(result));
+                }
+                Value::number(result)
+            };
+            cells[dst as usize].set(result);
+            return Ok(OpStep::Next);
         }
-        _ => unreachable!(),
-    };
-    let cell = if op == Op::BitwiseNot {
-        None
-    } else {
-        tier.and_then(|f| f.feedback_recorder_at(index))
-    };
-    let Some(number) = input.as_number() else {
-        if let Some(cell) = cell {
-            cell.record_arith(input, operation.feedback_rhs(input));
-        }
-        return Err((operation, input));
-    };
-    let result = operation.fold(number);
-    if let Some(cell) = cell {
-        cell.record_numeric(
-            number,
-            operation.feedback_step().map_or(number, NumberValue::Smi),
-            Some(result),
-        );
-    }
-    Ok(Value::number(result))
-}
-
-#[inline(always)]
-pub(super) fn equality(
-    inst: &WordInstruction,
-    registers: &[Cell<Value>],
-    index: usize,
-    tier: Option<&CodeBlock>,
-    vm: &Interpreter,
-) -> Result<bool, LooseCoercion> {
-    let op = inst.op;
-
-    let (_, left, right) = inst.triple();
-    let lhs = registers[left as usize].get();
-    let rhs = if matches!(op, Op::EqualImm | Op::NotEqualImm) {
-        Value::number_i32(right as i32)
-    } else {
-        registers[right as usize].get()
-    };
-    let cell = tier.and_then(|f| f.feedback_recorder_at(index));
-    let equal = if let Some((a, b)) = lhs.as_number().zip(rhs.as_number()) {
-        if let Some(cell) = cell {
-            cell.record_numeric(a, b, None);
-        }
-        a == b
-    } else {
         if let Some(cell) = cell {
             cell.record_arith(lhs, rhs);
         }
-        if matches!(op, Op::LooseEqual | Op::LooseNotEqual) {
-            arithmetic_dispatch::probe_loose_equal(lhs, rhs, &vm.gc_heap)?
+        run.publish(pc);
+        let site = if op == BinaryOperator::Add {
+            run.function.allocation_site_at(pc as usize)
         } else {
-            crate::abstract_ops::is_strictly_equal(&lhs, &rhs, &vm.gc_heap)
+            None
+        };
+        let value =
+            self.binary_after_number_miss(run.activation.stack(), run.context, op, lhs, rhs, site)?;
+        if let Some(cell) = cell
+            && !immediate
+            && !op.is_comparison()
+        {
+            cell.record_arith(value, value);
         }
-    };
-    Ok(equal ^ matches!(op, Op::NotEqual | Op::NotEqualImm | Op::LooseNotEqual))
+        run.write_result(dst, value)
+    }
+
+    pub(super) fn unary_registers(
+        &mut self,
+        run: &mut OpRun<'_, '_>,
+        inst: CodeBlockInstruction<'_>,
+    ) -> Result<OpStep, CommittedValueError> {
+        let (dst, src, operation) = match inst.op {
+            Op::Neg => (
+                inst.first_register(),
+                inst.direct_word(1) as u16,
+                UnaryNumeric::Neg,
+            ),
+            Op::BitwiseNot => (
+                inst.first_register(),
+                inst.direct_word(1) as u16,
+                UnaryNumeric::BitwiseNot,
+            ),
+            Op::Increment => {
+                let (dst, src, step) = inst.triple();
+                (dst, src, UnaryNumeric::Increment(step as i32))
+            }
+            _ => unreachable!("unary numeric instruction"),
+        };
+        let pc = inst.instruction_pc;
+        let cell = if inst.op == Op::BitwiseNot {
+            None
+        } else {
+            run.tier.and_then(|f| f.feedback_recorder_at(pc as usize))
+        };
+        let input = run.activation.frame().registers.cells()[src as usize].get();
+        let value = if let Some(number) = input.as_number() {
+            let result = operation.fold(number);
+            if let Some(cell) = cell {
+                cell.record_numeric(
+                    number,
+                    operation.feedback_step().map_or(number, NumberValue::Smi),
+                    Some(result),
+                );
+            }
+            Value::number(result)
+        } else {
+            if let Some(cell) = cell {
+                cell.record_arith(input, operation.feedback_rhs(input));
+            }
+            run.publish(pc);
+            let result =
+                self.unary_numeric_value(run.activation.stack(), run.context, input, operation)?;
+            if let Some(cell) = cell {
+                cell.record_arith(result, result);
+            }
+            result
+        };
+        run.write_result(dst, value)
+    }
+
+    pub(super) fn equality_registers(
+        &mut self,
+        run: &mut OpRun<'_, '_>,
+        inst: CodeBlockInstruction<'_>,
+    ) -> Result<OpStep, CommittedValueError> {
+        let (dst, left, right) = inst.triple();
+        let registers = run.activation.frame().registers.cells();
+        let lhs = registers[left as usize].get();
+        let rhs = if matches!(inst.op, Op::EqualImm | Op::NotEqualImm) {
+            Value::number_i32(right as i32)
+        } else {
+            registers[right as usize].get()
+        };
+        let pc = inst.instruction_pc;
+        let cell = run.tier.and_then(|f| f.feedback_recorder_at(pc as usize));
+        let equal = if let Some((a, b)) = lhs.as_number().zip(rhs.as_number()) {
+            if let Some(cell) = cell {
+                cell.record_numeric(a, b, None);
+            }
+            a == b
+        } else {
+            if let Some(cell) = cell {
+                cell.record_arith(lhs, rhs);
+            }
+            if matches!(inst.op, Op::LooseEqual | Op::LooseNotEqual) {
+                match arithmetic_dispatch::probe_loose_equal(lhs, rhs, &self.gc_heap) {
+                    Ok(result) => result,
+                    Err(pair) => {
+                        run.publish(pc);
+                        self.coerce_loose_equal(run.activation.stack(), run.context, pair)?
+                    }
+                }
+            } else {
+                crate::abstract_ops::is_strictly_equal(&lhs, &rhs, &self.gc_heap)
+            }
+        };
+        let negate = matches!(inst.op, Op::NotEqual | Op::NotEqualImm | Op::LooseNotEqual);
+        run.write_result(dst, Value::boolean(equal ^ negate))
+    }
 }
 
 /// Test the branch at its own PC before any backedge poll.

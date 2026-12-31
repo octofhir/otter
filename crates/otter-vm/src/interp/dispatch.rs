@@ -314,14 +314,7 @@ impl Interpreter {
                     self.convert_register(run, view)
                 }
                 Op::ToPrimitive => self.primitive_register(run, view),
-                Op::Neg | Op::Increment | Op::BitwiseNot => {
-                    match scalar::unary(&view, registers, index, tier) {
-                        Ok(value) => run.write_result(view.first_register(), value),
-                        Err((operation, input)) => {
-                            self.op_unary_numeric(run.publish(pc), view, operation, input)
-                        }
-                    }
-                }
+                Op::Neg | Op::Increment | Op::BitwiseNot => self.unary_registers(run, view),
                 Op::Add | Op::AddImm => self.binary_registers(run, view, B::Add),
                 Op::Sub | Op::SubImm => self.binary_registers(run, view, B::Sub),
                 Op::Mul => self.binary_registers(run, view, B::Mul),
@@ -346,12 +339,7 @@ impl Interpreter {
                 | Op::EqualImm
                 | Op::NotEqualImm
                 | Op::LooseEqual
-                | Op::LooseNotEqual => {
-                    match scalar::equality(&view, registers, index, tier, self) {
-                        Ok(equal) => run.write_result(view.first_register(), Value::boolean(equal)),
-                        Err(pair) => self.op_loose_equal(run.publish(pc), view, pair),
-                    }
-                }
+                | Op::LooseNotEqual => self.equality_registers(run, view),
                 Op::Jump | Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => {
                     if !scalar::branch_taken(self, &view, registers, index, tier) {
                         pc += 1;

@@ -20,10 +20,7 @@
 //! - Private fields and synchronous module operations share their word decoders
 //!   with compiled frames. Literal placement borrows registers only after
 //!   shape resolution and stages inputs only when allocation can collect.
-//! - One `Interpreter::op_*` handler per opcode family: inline caches,
-//!   the slow paths of the arithmetic folds the fetch loop commits
-//!   itself, and the JIT tier-up hooks. Each is its own
-//!   function, so each prologue saves only what its family uses.
+//! - [super::dispatch] owns scalar operations through final commit.
 //!
 //! # Invariants
 //! - Ordinary returns finish in the activation driver. A derived
@@ -50,7 +47,6 @@
 #![forbid(unsafe_code)]
 use super::dispatch::OpRun;
 use crate::activation_stack::{DispatchFrame, Transfer};
-use crate::arithmetic_dispatch::UnaryNumeric;
 use crate::binding_dispatch::BindingSite;
 use crate::frame_state::PendingProtocol;
 use crate::iterator_ops::IteratorStep;
@@ -96,25 +92,6 @@ impl OpRun<'_, '_> {
                 Ok(OpStep::Call)
             }
         }
-    }
-
-    /// A conversion can move the activation. Reacquire the destination only
-    /// after the value kernel returns, keeping fatal errors off the catch path.
-    fn commit_numeric(
-        &mut self,
-        instr: CodeBlockInstruction<'_>,
-        result: Result<Value, CommittedValueError>,
-        record: bool,
-    ) -> Result<OpStep, CommittedValueError> {
-        let result = result?;
-        if record
-            && let Some(cell) = self
-                .tier
-                .and_then(|body| body.feedback_recorder_at(instr.instruction_pc as usize))
-        {
-            cell.record_arith(result, result);
-        }
-        self.write_result(instr.reg(0), result)
     }
 }
 
@@ -960,61 +937,6 @@ impl Interpreter {
             instr.reg(1),
         )
         .map(|_| OpStep::Next)
-    }
-
-    /// Coercing binary operations. Only register arithmetic observes the result.
-    #[inline(never)]
-    pub(super) fn op_binary(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-        operator: crate::BinaryOperator,
-        lhs: Value,
-        rhs: Value,
-        record: bool,
-    ) -> Result<OpStep, CommittedValueError> {
-        let site = if operator == crate::BinaryOperator::Add {
-            run.function
-                .allocation_site_at(instr.instruction_pc as usize)
-        } else {
-            None
-        };
-        let result = self.binary_operator_value(
-            run.activation.stack(),
-            run.context,
-            operator,
-            lhs,
-            rhs,
-            site,
-        );
-        run.commit_numeric(instr, result, record)
-    }
-
-    /// Unary numeric operations whose input requires conversion or BigInt.
-    #[inline(never)]
-    pub(super) fn op_unary_numeric(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-        operation: UnaryNumeric,
-        value: Value,
-    ) -> Result<OpStep, CommittedValueError> {
-        let result =
-            self.unary_numeric_value(run.activation.stack(), run.context, value, operation);
-        run.commit_numeric(instr, result, instr.op != Op::BitwiseNot)
-    }
-
-    /// Loose equality can reenter JavaScript while converting an object.
-    #[inline(never)]
-    pub(super) fn op_loose_equal(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-        pair: crate::arithmetic_dispatch::LooseCoercion,
-    ) -> Result<OpStep, CommittedValueError> {
-        let eq = self.coerce_loose_equal(run.activation.stack(), run.context, pair)?;
-        let result = Value::boolean(eq ^ (instr.op == Op::LooseNotEqual));
-        run.write_result(instr.reg(0), result)
     }
 
     pub(super) fn op_for_in_keys(

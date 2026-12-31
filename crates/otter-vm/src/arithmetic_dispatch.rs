@@ -7,7 +7,7 @@
 //! - [`NumericRuntimeOp`] — fully decoded numeric slow-path requests shared by
 //!   native tiers.
 //! - [fold_numeric_conversion] resolves simple primitive inputs without a frame.
-//! - Value-in/value-out arithmetic kernels independent of frame storage.
+//! - [binary] owns ordered binary coercion, concatenation and numeric completion.
 //! - [UnaryNumeric] shares Number and BigInt semantics across execution tiers.
 //! - `+` string-or-numeric dispatch.
 //! - [probe_loose_equal] separates pure comparisons from observable object coercion.
@@ -31,11 +31,12 @@
 //! - [`crate::bigint`]
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
+mod binary;
 use crate::native_abi::CommittedValueError;
 use otter_bytecode::Op;
 
 use crate::{
-    BinaryOperator, Interpreter, JsString, NumberValue, Value, VmError, abstract_ops,
+    BinaryOperator, Interpreter, NumberValue, Value, VmError, abstract_ops,
     activation_stack::ActivationStack, bigint, number, oom_to_vm,
 };
 
@@ -73,9 +74,6 @@ pub(crate) fn probe_loose_equal(
         }),
     }
 }
-
-/// Signature of every BigInt binary op routed through this module.
-pub(crate) type BigIntBinop = bigint::ops::Binary;
 
 /// Compiled arithmetic operands. The operator is the same one used by the
 /// interpreter's register loop and coercion fallback. Only binary operations
@@ -216,318 +214,6 @@ impl UnaryNumeric {
 }
 
 impl Interpreter {
-    /// Convert both operands of a binary operator through `ToPrimitive`, left
-    /// operand first.
-    ///
-    /// The conversions can run arbitrary user code, so both operands are held
-    /// in the handle arena across them: a `valueOf` on the left operand may
-    /// trigger a moving collection that relocates the right one.
-    pub(crate) fn coerce_operand_pair(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &crate::execution_context::ExecutionContext,
-        lhs: Value,
-        rhs: Value,
-        hint: abstract_ops::ToPrimitiveHint,
-    ) -> Result<(Value, Value), CommittedValueError> {
-        if lhs.is_primitive() && rhs.is_primitive() {
-            return Ok((lhs, rhs));
-        }
-        self.with_handle_scope(|interp, scope| {
-            let lhs_handle = interp.scoped_value(scope, lhs);
-            let rhs_handle = interp.scoped_value(scope, rhs);
-            let left = interp.escape_scoped(lhs_handle);
-            let left = interp.evaluate_to_primitive(stack, context, &left, hint)?;
-            let left_handle = interp.scoped_value(scope, left);
-            let right = interp.escape_scoped(rhs_handle);
-            let right = interp.evaluate_to_primitive(stack, context, &right, hint)?;
-            let right_handle = interp.scoped_value(scope, right);
-            Ok((
-                interp.escape_scoped(left_handle),
-                interp.escape_scoped(right_handle),
-            ))
-        })
-    }
-
-    /// §13.15.3 steps 3-4 — `ToNumeric` over both operands of a non-additive
-    /// numeric, bitwise, or shift operator, left operand first.
-    ///
-    /// The whole of `ToNumeric(lval)` — its `ToPrimitive(number)` ladder, its
-    /// Symbol rejection, and its numeric conversion — completes before the
-    /// right operand is touched at all. Splitting it into "both `ToPrimitive`,
-    /// then both `ToNumber`" is observably wrong: a left operand whose
-    /// `valueOf` yields a Symbol must throw before the right operand's
-    /// `valueOf` ever runs.
-    pub(crate) fn coerce_numeric_operands(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &crate::execution_context::ExecutionContext,
-        lhs: Value,
-        rhs: Value,
-    ) -> Result<(Value, Value), CommittedValueError> {
-        // A Number or BigInt is its own `ToNumeric` result and runs no user
-        // code, so the common shape never opens a scope.
-        if (lhs.is_number() || lhs.is_big_int()) && (rhs.is_number() || rhs.is_big_int()) {
-            return Ok((lhs, rhs));
-        }
-        self.with_handle_scope(|interp, scope| {
-            let lhs_handle = interp.scoped_value(scope, lhs);
-            let rhs_handle = interp.scoped_value(scope, rhs);
-            let left = interp.escape_scoped(lhs_handle);
-            let left = interp.coerce_unary_value(
-                stack,
-                context,
-                left,
-                crate::jit_runtime_ops::UnaryCoercionOp::ToNumeric,
-            )?;
-            let left_handle = interp.scoped_value(scope, left);
-            let right = interp.escape_scoped(rhs_handle);
-            let right = interp.coerce_unary_value(
-                stack,
-                context,
-                right,
-                crate::jit_runtime_ops::UnaryCoercionOp::ToNumeric,
-            )?;
-            let right_handle = interp.scoped_value(scope, right);
-            Ok((
-                interp.escape_scoped(left_handle),
-                interp.escape_scoped(right_handle),
-            ))
-        })
-    }
-
-    /// Evaluate `+` without coupling its observable semantics to frame storage.
-    /// §13.15.3 ApplyStringOrNumericBinaryOperator for `+`.
-    ///
-    /// Step 1 sends both operands through `ToPrimitive(default)`, left first,
-    /// before the String-concatenation test decides between concatenation and
-    /// numeric addition.
-    ///
-    /// `site` is the instruction's allocation-site cell, which places the
-    /// strings a concatenation creates.
-    pub(crate) fn add_value(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &crate::execution_context::ExecutionContext,
-        lhs: Value,
-        rhs: Value,
-        site: Option<&std::sync::atomic::AtomicU16>,
-    ) -> Result<Value, CommittedValueError> {
-        // Number + Number is the dominant shape and allocates nothing, so it
-        // needs neither the handle scope nor the `ToNumeric` ladder: both
-        // operands are already the `Num`/`Num` case below.
-        if let (Some(a), Some(b)) = (lhs.as_number(), rhs.as_number()) {
-            return Ok(Value::number(number::add(a, b)));
-        }
-        if let Some(left) = lhs.as_string_gc()
-            && let Some(right) = rhs.as_string_gc()
-        {
-            let placement = self.literal_site_placement(site);
-            return crate::string::gc_body::concat_string_bodies(
-                &mut self.gc_heap,
-                left,
-                right,
-                placement,
-            )
-            .map(Value::string_gc)
-            .map_err(|error| {
-                CommittedValueError::JavaScript(crate::string::concat_error_to_vm(self, error))
-            });
-        }
-        let (lhs, rhs) = self.coerce_operand_pair(
-            stack,
-            context,
-            lhs,
-            rhs,
-            abstract_ops::ToPrimitiveHint::Default,
-        )?;
-        self.with_handle_scope(|interp, scope| -> Result<Value, CommittedValueError> {
-            let lhs = interp.scoped_value(scope, lhs);
-            let rhs = interp.scoped_value(scope, rhs);
-            let lhs_value = interp.escape_scoped(lhs);
-            let rhs_value = interp.escape_scoped(rhs);
-
-            // §13.15.4 ApplyStringOrNumericBinaryOperator for `+`:
-            // already-primitive operands enter here (the compiler emits
-            // `Op::ToPrimitive(default)` ahead of `Op::Add`). If either
-            // primitive is a String, concatenate; otherwise apply ToNumeric
-            // to each primitive and fold via the numeric / BigInt rules.
-            if lhs_value.is_string() || rhs_value.is_string() {
-                let placement = interp.literal_site_placement(site);
-                if let Some(fast) = interp.try_concat_string_int32(lhs_value, rhs_value, placement)
-                {
-                    return fast
-                        .map_err(oom_to_vm)
-                        .map_err(CommittedValueError::JavaScript);
-                }
-
-                let lhs_string = interp
-                    .js_string_for_concat(lhs_value, placement)
-                    .map_err(CommittedValueError::JavaScript)?;
-                let lhs_string = interp.scoped_value(scope, Value::string(lhs_string));
-                let rhs_value = interp.escape_scoped(rhs);
-                let rhs_string = interp
-                    .js_string_for_concat(rhs_value, placement)
-                    .map_err(CommittedValueError::JavaScript)?;
-                let rhs_string = interp.scoped_value(scope, Value::string(rhs_string));
-                let lhs_string = interp
-                    .escape_scoped(lhs_string)
-                    .as_string(&interp.gc_heap)
-                    .ok_or(VmError::TypeMismatch)
-                    .map_err(CommittedValueError::JavaScript)?;
-                let rhs_string = interp
-                    .escape_scoped(rhs_string)
-                    .as_string(&interp.gc_heap)
-                    .ok_or(VmError::TypeMismatch)
-                    .map_err(CommittedValueError::JavaScript)?;
-                let result =
-                    JsString::concat_at(lhs_string, rhs_string, interp.gc_heap_mut(), placement);
-                result.map(Value::string).map_err(|error| {
-                    CommittedValueError::JavaScript(crate::string::concat_error_to_vm(
-                        interp, error,
-                    ))
-                })
-            } else {
-                let lhs_numeric = abstract_ops::to_numeric_kind(&lhs_value, &interp.gc_heap)
-                    .ok_or(VmError::TypeMismatch)
-                    .map_err(CommittedValueError::JavaScript)?;
-                let rhs_numeric = abstract_ops::to_numeric_kind(&rhs_value, &interp.gc_heap)
-                    .ok_or(VmError::TypeMismatch)
-                    .map_err(CommittedValueError::JavaScript)?;
-                match (lhs_numeric, rhs_numeric) {
-                    (abstract_ops::NumericKind::Num(a), abstract_ops::NumericKind::Num(b)) => {
-                        Ok(Value::number(number::add(a, b)))
-                    }
-                    (abstract_ops::NumericKind::Big(a), abstract_ops::NumericKind::Big(b)) => {
-                        bigint::ops::add(&mut interp.gc_heap, a, b, &mut bigint::gc_body::no_roots)
-                            .map(Value::big_int)
-                            .map_err(|err| bigint_to_vm_error(interp, err))
-                            .map_err(CommittedValueError::JavaScript)
-                    }
-                    // §6.1.6.2 Numeric Type Conversion forbids mixing
-                    // Number and BigInt operands without an explicit coercion.
-                    (abstract_ops::NumericKind::Num(_), abstract_ops::NumericKind::Big(_))
-                    | (abstract_ops::NumericKind::Big(_), abstract_ops::NumericKind::Num(_)) => {
-                        Err(CommittedValueError::JavaScript(VmError::TypeMismatch))
-                    }
-                }
-            }
-        })
-    }
-
-    /// Complete one generic binary operator over boxed operands through the
-    /// same kernels for interpreter and compiled sites, including every
-    /// observable coercion.
-    /// `site` is the instruction's allocation-site cell, used by `+`.
-    pub(crate) fn binary_operator_value(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &crate::execution_context::ExecutionContext,
-        operator: crate::BinaryOperator,
-        lhs: Value,
-        rhs: Value,
-        site: Option<&std::sync::atomic::AtomicU16>,
-    ) -> Result<Value, CommittedValueError> {
-        use crate::BinaryOperator as B;
-        match operator {
-            B::Add => self.add_value(stack, context, lhs, rhs, site),
-            B::Sub => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::sub,
-                bigint::ops::sub,
-            ),
-            B::Mul => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::mul,
-                bigint::ops::mul,
-            ),
-            B::Div => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::div,
-                bigint::ops::div,
-            ),
-            B::Rem => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::rem,
-                bigint::ops::rem,
-            ),
-            B::Pow => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::pow,
-                bigint::ops::pow,
-            ),
-            B::LessThan | B::LessEq | B::GreaterThan | B::GreaterEq => {
-                compare_value(self, stack, context, lhs, rhs, operator)
-            }
-            B::BitwiseAnd => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::bitwise_and,
-                bigint::ops::bitwise_and,
-            ),
-            B::BitwiseOr => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::bitwise_or,
-                bigint::ops::bitwise_or,
-            ),
-            B::BitwiseXor => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::bitwise_xor,
-                bigint::ops::bitwise_xor,
-            ),
-            B::Shl => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::shl,
-                bigint::ops::shl,
-            ),
-            B::Shr => numeric_binary_value(
-                self,
-                stack,
-                context,
-                lhs,
-                rhs,
-                number::shr_arith,
-                bigint::ops::shr,
-            ),
-            B::Ushr => ushr_value(self, stack, context, lhs, rhs),
-        }
-    }
-
     /// Negation, complement and update each perform ToNumeric exactly once.
     /// Conversion can invoke JavaScript. Only the resulting primitive is used
     /// when selecting the Number or BigInt implementation.
@@ -539,14 +225,12 @@ impl Interpreter {
         operation: UnaryNumeric,
     ) -> Result<Value, CommittedValueError> {
         let numeric = crate::coerce::to_numeric_or_throw(self, stack, context, &value)?;
-        let kind = abstract_ops::to_numeric_kind(&numeric, &self.gc_heap)
-            .ok_or(CommittedValueError::JavaScript(VmError::TypeMismatch))?;
-        let big = match kind {
-            abstract_ops::NumericKind::Num(number) => {
-                return Ok(Value::number(operation.fold(number)));
-            }
-            abstract_ops::NumericKind::Big(big) => big,
-        };
+        if let Some(number) = numeric.as_number() {
+            return Ok(Value::number(operation.fold(number)));
+        }
+        let big = numeric
+            .as_big_int()
+            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
         match operation {
             UnaryNumeric::Neg => bigint::ops::neg(&mut self.gc_heap, big),
             UnaryNumeric::BitwiseNot => bigint::ops::bitwise_not(&mut self.gc_heap, big),
@@ -609,122 +293,6 @@ impl Interpreter {
     }
 }
 
-/// §13.15.3 ApplyStringOrNumericBinaryOperator steps 3-4 for the non-additive
-/// numeric, bitwise, and shift operators.
-///
-/// The operands arrive exactly as the expression produced them. `ToNumeric`
-/// over the left operand completes — including any `valueOf` /
-/// `[Symbol.toPrimitive]` it runs — before the right operand's begins, so the
-/// observable conversion order is the spec's.
-fn numeric_binary_value(
-    interp: &mut Interpreter,
-    stack: &mut ActivationStack,
-    context: &crate::execution_context::ExecutionContext,
-    lhs: Value,
-    rhs: Value,
-    op: impl Fn(NumberValue, NumberValue) -> NumberValue,
-    bigint_op: BigIntBinop,
-) -> Result<Value, CommittedValueError> {
-    // Two numbers are already their own `ToNumeric` result; folding them here
-    // skips building and matching two `NumericKind` values that each carry a
-    // BigInt payload.
-    if let (Some(a), Some(b)) = (lhs.as_number(), rhs.as_number()) {
-        return Ok(Value::number(op(a, b)));
-    }
-    let (lhs, rhs) = interp.coerce_numeric_operands(stack, context, lhs, rhs)?;
-    let lnum = abstract_ops::to_numeric_kind(&lhs, interp.gc_heap())
-        .ok_or(VmError::TypeMismatch)
-        .map_err(CommittedValueError::JavaScript)?;
-    let rnum = abstract_ops::to_numeric_kind(&rhs, interp.gc_heap())
-        .ok_or(VmError::TypeMismatch)
-        .map_err(CommittedValueError::JavaScript)?;
-    match (lnum, rnum) {
-        (abstract_ops::NumericKind::Num(a), abstract_ops::NumericKind::Num(b)) => {
-            Ok(Value::number(op(a, b)))
-        }
-        (abstract_ops::NumericKind::Big(a), abstract_ops::NumericKind::Big(b)) => {
-            bigint_op(interp.gc_heap_mut(), a, b, &mut bigint::gc_body::no_roots)
-                .map(Value::big_int)
-                .map_err(|err| bigint_to_vm_error(interp, err))
-                .map_err(CommittedValueError::JavaScript)
-        }
-        _ => Err(CommittedValueError::JavaScript(VmError::TypeMismatch)),
-    }
-}
-
-fn ushr_value(
-    interp: &mut Interpreter,
-    stack: &mut ActivationStack,
-    context: &crate::execution_context::ExecutionContext,
-    lhs: Value,
-    rhs: Value,
-) -> Result<Value, CommittedValueError> {
-    let (lhs, rhs) = interp.coerce_numeric_operands(stack, context, lhs, rhs)?;
-    let heap = &interp.gc_heap;
-    let lhs = abstract_ops::to_numeric_kind(&lhs, heap)
-        .ok_or(VmError::TypeMismatch)
-        .map_err(CommittedValueError::JavaScript)?;
-    let rhs = abstract_ops::to_numeric_kind(&rhs, heap)
-        .ok_or(VmError::TypeMismatch)
-        .map_err(CommittedValueError::JavaScript)?;
-    match (lhs, rhs) {
-        (abstract_ops::NumericKind::Num(a), abstract_ops::NumericKind::Num(b)) => {
-            Ok(Value::number(number::shr_logical(a, b)))
-        }
-        _ => Err(CommittedValueError::JavaScript(VmError::TypeMismatch)),
-    }
-}
-
-/// §7.2.14 IsLessThan — the relational operators, including their
-/// `ToPrimitive(number)` step over each operand.
-///
-/// Step 1 orders the two conversions left-to-right, and a `valueOf` /
-/// `[Symbol.toPrimitive]` on the left operand is fully observed before the
-/// right operand is touched.
-fn compare_value(
-    interp: &mut Interpreter,
-    stack: &mut ActivationStack,
-    context: &crate::execution_context::ExecutionContext,
-    lhs: Value,
-    rhs: Value,
-    op: BinaryOperator,
-) -> Result<Value, CommittedValueError> {
-    let (lhs, rhs) = interp.coerce_operand_pair(
-        stack,
-        context,
-        lhs,
-        rhs,
-        abstract_ops::ToPrimitiveHint::Number,
-    )?;
-    let heap = &interp.gc_heap;
-    // §7.2.14 step 3.b — relational comparison applies ToNumeric
-    // after ToPrimitive(number). Symbols cannot be converted to a
-    // numeric value, so all four relational operators throw.
-    if lhs.is_symbol() || rhs.is_symbol() {
-        return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-    }
-    let truthy = match op {
-        BinaryOperator::LessThan => matches!(
-            abstract_ops::abstract_relational_comparison(&lhs, &rhs, heap),
-            abstract_ops::RelationalOutcome::LessThan
-        ),
-        BinaryOperator::GreaterThan => matches!(
-            abstract_ops::abstract_relational_comparison(&rhs, &lhs, heap),
-            abstract_ops::RelationalOutcome::LessThan
-        ),
-        BinaryOperator::LessEq => matches!(
-            abstract_ops::abstract_relational_comparison(&rhs, &lhs, heap),
-            abstract_ops::RelationalOutcome::NotLessThan
-        ),
-        BinaryOperator::GreaterEq => matches!(
-            abstract_ops::abstract_relational_comparison(&lhs, &rhs, heap),
-            abstract_ops::RelationalOutcome::NotLessThan
-        ),
-        _ => unreachable!("run_compare_values called with non-relational op"),
-    };
-    Ok(Value::boolean(truthy))
-}
-
 fn bigint_to_vm_error(interp: &Interpreter, err: bigint::ops::OpError) -> VmError {
     // §6.1.6.2.5 / .3 / .9 — BigInt division and remainder by zero,
     // a negative `**` exponent, and an unrepresentable shift all
@@ -738,6 +306,7 @@ fn bigint_to_vm_error(interp: &Interpreter, err: bigint::ops::OpError) -> VmErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::JsString;
     use crate::heap_read::CurrentPayload as _;
 
     #[test]
@@ -986,9 +555,10 @@ mod tests {
         );
         let cell = std::sync::atomic::AtomicU16::new(0);
         let sum = interp
-            .add_value(
+            .binary_operator_value(
                 &mut stack,
                 &context,
+                BinaryOperator::Add,
                 Value::number_i32(2),
                 Value::number_i32(3),
                 Some(&cell),
@@ -1002,9 +572,10 @@ mod tests {
         );
 
         let tracked = interp
-            .add_value(
+            .binary_operator_value(
                 &mut stack,
                 &context,
+                BinaryOperator::Add,
                 prefix,
                 Value::number_f64(0.25),
                 Some(&cell),
@@ -1023,9 +594,10 @@ mod tests {
             .allocation_sites_mut()
             .set_decision_for_test(site, PretenureDecision::Tenure);
         let tenured = interp
-            .add_value(
+            .binary_operator_value(
                 &mut stack,
                 &context,
+                BinaryOperator::Add,
                 prefix,
                 Value::number_f64(0.75),
                 Some(&cell),
@@ -1065,7 +637,14 @@ mod tests {
         )
         .expect("valid bytecode fixture");
         let result = interp
-            .add_value(&mut stack, &context, lhs, Value::number_i32(7), None)
+            .binary_operator_value(
+                &mut stack,
+                &context,
+                BinaryOperator::Add,
+                lhs,
+                Value::number_i32(7),
+                None,
+            )
             .expect("string addition");
         let text = result
             .as_string(interp.gc_heap())

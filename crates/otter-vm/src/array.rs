@@ -9,7 +9,7 @@
 //! - Dense and sparse indexed storage with array-exotic descriptor state.
 //! - [indexed_store] selects immediate, reserved and observable element writes.
 //! - [indexed_integrity] shares seal and freeze defaults across present indices.
-//! - Joint nursery reservation for dense slabs and their site-tracked shells.
+//! - [allocation] reserves dense slabs and publishes their site-tracked shells.
 //! - Register literals and rooted inputs share one representation and publication path.
 //! - GC-root-aware growth, mutation, bulk-fill, and structural helpers.
 //! - JIT-visible compressed slab handle and lengths plus allocation-free plain-slot
@@ -66,6 +66,13 @@
 use crate::heap_read::CurrentEdit as _;
 use crate::heap_read::CurrentPayload as _;
 use crate::heap_read::{CurrentMutation as _, RootCurrent as _};
+mod allocation;
+#[cfg(test)]
+pub(crate) use allocation::{alloc_array_old_for_fixture, from_elements_old_for_fixture};
+pub(crate) use allocation::{
+    alloc_array_with_roots, from_dense, from_elements_with_roots, from_shared_slab,
+    from_values_with_roots, place_tagged_array, slice_plain_dense, tagged_array_cell_bytes,
+};
 mod dense_append;
 mod dense_guard;
 mod dense_push;
@@ -85,7 +92,7 @@ pub(crate) use dense_append::append_plain_dense;
 pub(crate) use dense_guard::element_family as dense_element_family;
 pub(crate) use dense_guard::{DENSE_OWN_GUARD_EXOTIC, DENSE_OWN_GUARD_SHARED};
 pub(crate) use dense_push::{append_code_units, try_push_without_collection};
-pub(crate) use elements::DenseElementKind;
+pub(crate) use elements::{DenseElementKind, DenseInput};
 pub(crate) use expando::{ArrayPropertyKey, classify_property_key, expando_object, own_indices};
 use indexed_integrity::IndexedIntegrity;
 pub(crate) use indexed_integrity::{set_indexed_integrity_level, test_indexed_integrity_level};
@@ -733,367 +740,7 @@ pub(crate) fn set_prototype_override(
     Ok(())
 }
 
-/// Allocate an old-space empty array for raw GC fixtures.
-///
-/// # Errors
-///
-/// Returns [`otter_gc::OutOfMemory`] if the array shell allocation
-/// would exceed the configured heap cap.
-#[cfg(test)]
-pub(crate) fn alloc_array_old_for_fixture(
-    heap: &mut GcHeap,
-) -> Result<JsArray, otter_gc::OutOfMemory> {
-    heap.alloc_old(ArrayBody::default())
-}
-
-/// Allocate a fresh array with no own elements and the given logical length.
-pub(crate) fn alloc_array_with_roots(
-    heap: &mut GcHeap,
-    len: u32,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsArray, otter_gc::OutOfMemory> {
-    let body = ArrayBody {
-        logical_length: len,
-        ..ArrayBody::default()
-    };
-    heap.alloc_with_roots(body, external_visit)
-}
-
-/// Construct an old-space fixture array from initial elements.
-///
-/// # Errors
-///
-/// Returns [`otter_gc::OutOfMemory`] if either the array shell or
-/// off-slot dense storage reservation would exceed the heap cap.
-#[cfg(test)]
-pub(crate) fn from_elements_old_for_fixture(
-    heap: &mut GcHeap,
-    values: impl IntoIterator<Item = Value>,
-) -> Result<JsArray, otter_gc::OutOfMemory> {
-    let mut collected: Vec<Value> = values.into_iter().collect();
-    let length = collected.len();
-    let kind = initial_dense_kind(&collected);
-    let slab = slab_from_values(
-        heap,
-        &mut collected,
-        kind,
-        otter_gc::SitePlacement::Young(0),
-        &mut |_| {},
-    )?;
-    let mut body = ArrayBody::default();
-    body.set_length(length);
-    body.adopt_slab(slab, heap);
-    heap.alloc_old(body)
-}
-
-/// Construct an array from initial elements through the young-generation
-/// allocation path.
-///
-/// The caller-provided roots cover interpreter/runtime slots. The allocation
-/// API also traces the pending [`ArrayBody`] payload itself, so the copied
-/// element values are visible if a collection runs before the array shell is
-/// materialised.
-pub(crate) fn from_elements_with_roots(
-    heap: &mut GcHeap,
-    values: impl IntoIterator<Item = Value>,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsArray, otter_gc::OutOfMemory> {
-    let mut collected: smallvec::SmallVec<[Value; 8]> = values.into_iter().collect();
-    from_values_with_roots(
-        heap,
-        &mut collected,
-        otter_gc::SitePlacement::Young(0),
-        external_visit,
-    )
-}
-
-/// Construct an array from an already materialized element vector at
-/// `placement`: the shell carries a tracking site, and a tenured site's slab
-/// and shell are both born old.
-///
-/// This is the array-literal fast boundary: bytecode/JIT callers have already
-/// copied source registers into owned storage, so taking the vector directly
-/// avoids a second transient argument container before the GC allocation.
-pub(crate) fn from_values_with_roots(
-    heap: &mut GcHeap,
-    collected: &mut [Value],
-    placement: otter_gc::SitePlacement,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsArray, otter_gc::OutOfMemory> {
-    let length = collected.len();
-    let kind = initial_dense_kind(collected);
-    if length != 0
-        && let otter_gc::SitePlacement::Young(site) = placement
-        && let Some(array) = try_place_dense_array(
-            heap,
-            length,
-            kind,
-            site,
-            elements::SlabInit::Grouped(collected),
-        )
-    {
-        return Ok(array);
-    }
-    let slab_placement = if placement == otter_gc::SitePlacement::Old {
-        otter_gc::SitePlacement::Old
-    } else {
-        otter_gc::SitePlacement::Young(0)
-    };
-    let slab = slab_from_values(heap, collected, kind, slab_placement, external_visit)?;
-    let mut body = ArrayBody {
-        ..Default::default()
-    };
-    body.set_length(length);
-    body.adopt_slab(slab, heap);
-    alloc_body_with_adopted_elements(heap, body, placement, external_visit)
-}
-
-/// A shell and its backing store must fit together. A refusal cannot have
-/// consumed a slab, activated a site, or overwritten an aliased source.
-pub(crate) fn try_place_register_array(
-    heap: &mut GcHeap,
-    values: crate::literal_allocation::LiteralRegisters<'_>,
-    placement: otter_gc::SitePlacement,
-) -> Option<JsArray> {
-    if values.len() == 0 {
-        let mut body = ArrayBody::default();
-        body.adopt_slab(elements::ElementSlabHandle::null(), heap);
-        return heap.try_alloc_no_collect(body);
-    }
-    let otter_gc::SitePlacement::Young(site) = placement else {
-        return None;
-    };
-    let kind = dense_kind(values.iter());
-    try_place_dense_array(
-        heap,
-        values.len(),
-        kind,
-        site,
-        elements::SlabInit::Registers(values),
-    )
-}
-
-/// One reservation covers both cells. The slab writer publishes its live
-/// prefix and the birth barrier visits tagged edges during marking. Only the
-/// shell carries the allocation site, and its sole edge is the young slab.
-fn try_place_dense_array(
-    heap: &mut GcHeap,
-    len: usize,
-    kind: DenseElementKind,
-    site: u16,
-    input: elements::SlabInit<'_, '_>,
-) -> Option<JsArray> {
-    let extra = elements::ElementSlabBody::trailing_bytes(len, kind);
-    let bytes = GcHeap::cell_bytes::<elements::ElementSlabBody>(extra);
-    if bytes > otter_gc::page::LARGE_OBJECT_THRESHOLD {
-        return None;
-    }
-    let table = heap.trace_table();
-    if !table.registered_as::<ArrayBody>() || !table.registered_as::<elements::ElementSlabBody>() {
-        return None;
-    }
-    let mut carve = heap.carve(bytes + GcHeap::cell_bytes::<ArrayBody>(0))?;
-    let slab = carve.place_inline_storage(
-        elements::ElementSlabBody::new(len, kind),
-        elements::ElementInput(input),
-    );
-    let mut body = ArrayBody::default();
-    body.set_length(len);
-    body.install_slab(
-        slab,
-        DenseLayout {
-            len: len as u32,
-            capacity: len as u32,
-            kind,
-            shared: false,
-        },
-    );
-    Some(carve.finish_with_owner(body, site))
-}
-
-/// `Array.prototype.slice` of a plain array over a range of present dense
-/// elements: one slab of the source's representation sized to the range,
-/// with its words copied under a fresh shell. The range is evaluated against
-/// the logical length, and an implicit hole falls outside the dense prefix.
-/// `None` leaves the operation to ordinary indexed reads. The allocations
-/// rewrite the `source` root slot if it moves.
-pub(crate) fn slice_plain_dense(
-    heap: &mut GcHeap,
-    source: &mut JsArray,
-    range: impl FnOnce(usize) -> std::ops::Range<usize>,
-    external_visit: &mut PendingRoots<'_>,
-) -> Option<Result<JsArray, otter_gc::OutOfMemory>> {
-    let (start, count, kind, slab) = heap.read_payload(*source, |body| {
-        if !body.exotic.is_null() {
-            return None;
-        }
-        let len = body.length();
-        let range = range(len);
-        let start = range.start.min(len);
-        let end = range.end.min(len).max(start);
-        if start != end
-            && (end > body.dense_len()
-                || body.slab.is_null()
-                || elements::read_slab(heap, body.slab, |slab| slab.has_hole_in(start, end)))
-        {
-            return None;
-        }
-        Some((start, end - start, body.dense_kind().packed(), body.slab))
-    })?;
-    if count == 0 {
-        return Some(from_values_with_roots(
-            heap,
-            &mut [],
-            otter_gc::SitePlacement::Young(0),
-            external_visit,
-        ));
-    }
-    let scope = otter_gc::HandleScope::new(heap.handle_stack());
-    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
-        external_visit(visitor);
-        visitor.handle(source);
-    };
-    let slab = match elements::alloc_initialized_slab(
-        heap,
-        count,
-        kind,
-        otter_gc::SitePlacement::Young(0),
-        &mut visit,
-        elements::SlabInit::Range {
-            source: scope.local(slab, heap),
-            start,
-            count,
-        },
-    ) {
-        Ok(slab) => slab,
-        Err(error) => return Some(Err(error)),
-    };
-    let mut body = ArrayBody::default();
-    body.set_length(count);
-    body.adopt_slab(slab, heap);
-    Some(alloc_body_with_adopted_elements(
-        heap,
-        body,
-        otter_gc::SitePlacement::Young(0),
-        &mut visit,
-    ))
-}
-
-/// Allocation-buffer bytes [`place_tagged_array`] takes for `len` elements:
-/// the shell and, for a non-empty array, its slab.
-pub(crate) fn tagged_array_cell_bytes(len: usize) -> usize {
-    let slab = if len == 0 {
-        0
-    } else {
-        GcHeap::cell_bytes::<elements::ElementSlabBody>(elements::ElementSlabBody::trailing_bytes(
-            len,
-            DenseElementKind::Tagged,
-        ))
-    };
-    GcHeap::cell_bytes::<ArrayBody>(0) + slab
-}
-
-/// Place tagged values and their owner in the same nursery group. A short
-/// result initializes the exact slab directly from the stack. Longer results
-/// extend a private live prefix in bounded batches. Each batch releases its
-/// word borrow before placing any further children in the remaining space.
-pub(crate) fn place_tagged_array<const BATCH: usize>(
-    mut carve: otter_gc::CellCarve<'_>,
-    len: usize,
-    expando: crate::object::JsObject,
-    mut element: impl FnMut(&mut otter_gc::CellCarve<'_>, usize) -> Value,
-) -> JsArray {
-    const { assert!(BATCH > 0) };
-    let mut batch = [Value::UNDEFINED; BATCH];
-    let new_slab = || elements::ElementSlabBody::new(len, DenseElementKind::Tagged);
-    let slab = if len == 0 {
-        elements::ElementSlabHandle::null()
-    } else if len <= BATCH {
-        let values = &mut batch[..len];
-        for (index, slot) in values.iter_mut().enumerate() {
-            *slot = element(&mut carve, index);
-        }
-        carve.place_inline_storage(
-            new_slab(),
-            elements::ElementInput(elements::SlabInit::Grouped(values)),
-        )
-    } else {
-        let slab = carve.place_inline_storage(
-            new_slab(),
-            elements::ElementInput(elements::SlabInit::Prefix(None)),
-        );
-        for start in (0..len).step_by(BATCH) {
-            let values = &mut batch[..BATCH.min(len - start)];
-            for (offset, slot) in values.iter_mut().enumerate() {
-                *slot = element(&mut carve, start + offset);
-            }
-            crate::heap_read::install_group_words(
-                &mut carve,
-                slab,
-                values,
-                start,
-                |body, words, values, start| {
-                    elements::SlabMut::new(body, words).splice(
-                        start,
-                        0,
-                        values,
-                        DenseElementKind::Tagged,
-                    );
-                },
-            );
-        }
-        slab
-    };
-    let body = ArrayBody::fresh_dense_tagged(slab, len, expando);
-    #[cfg(debug_assertions)]
-    debug_assert!(body.element_cache_is_current(carve.heap()));
-    let array = carve.place(body, 0, |_| {});
-    debug_assert_eq!(carve.remaining(), 0);
-    let heap = carve.finish();
-    if heap.marking().is_marking() && !expando.is_null() {
-        heap.record_write(array, &expando);
-    }
-    array
-}
-
-/// Allocate a slab sized to `values` and copy them in.
-///
-/// The values are rooted across the allocation — they are ordinary
-/// `Value`s on the caller's stack, and a collection here would otherwise
-/// leave the copies naming pre-move objects.
-fn slab_from_values(
-    heap: &mut GcHeap,
-    values: &mut [Value],
-    kind: DenseElementKind,
-    placement: otter_gc::SitePlacement,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<elements::ElementSlabHandle, otter_gc::OutOfMemory> {
-    if values.is_empty() {
-        return Ok(elements::ElementSlabHandle::null());
-    }
-    let count = values.len();
-    let pending = std::cell::RefCell::new(values);
-    elements::alloc_initialized_slab(
-        heap,
-        count,
-        kind,
-        placement,
-        &mut |visitor| {
-            external_visit(visitor);
-            for value in pending.borrow_mut().iter_mut() {
-                value.trace_body(visitor);
-            }
-        },
-        elements::SlabInit::Values(&pending),
-    )
-}
-
-/// Dense kind of a boilerplate slab holding `values`.
-pub(crate) fn boilerplate_kind(values: &[Value]) -> DenseElementKind {
-    initial_dense_kind(values)
-}
-
-fn initial_dense_kind(values: &[Value]) -> DenseElementKind {
+pub(crate) fn initial_dense_kind(values: &[Value]) -> DenseElementKind {
     dense_kind(values.iter().copied())
 }
 
@@ -1118,30 +765,6 @@ fn dense_kind_for_value(value: Value) -> DenseElementKind {
         DenseElementKind::PackedDouble
     } else {
         DenseElementKind::Tagged
-    }
-}
-
-/// Allocate an [`ArrayBody`] whose dense element slab has already been
-/// materialized and adopted by the body.
-///
-/// The slab was accounted when it was allocated. The common path now tries a
-/// no-collect young allocation for the array shell; any miss falls back to the
-/// rooted allocator, which traces the pending body and its slab handle.
-fn alloc_body_with_adopted_elements(
-    heap: &mut GcHeap,
-    body: ArrayBody,
-    placement: otter_gc::SitePlacement,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsArray, otter_gc::OutOfMemory> {
-    match heap.try_alloc_no_collect_or_return(body, placement) {
-        Ok(array) => Ok(array),
-        Err(body) => heap.alloc_trailing_at_site_with_roots_initialized(
-            body,
-            0,
-            placement,
-            external_visit,
-            |_, _| {},
-        ),
     }
 }
 
@@ -2408,64 +2031,6 @@ fn detach_elements(
 #[must_use]
 pub(crate) fn has_shared_elements(arr: JsArray, heap: &otter_gc::GcHeap) -> bool {
     heap.read_payload(arr, ArrayBody::shared_slab)
-}
-
-/// Allocate over the old boilerplate. Frequently written short numeric
-/// literals can take a private young slab while the nursery has room.
-///
-/// # Errors
-///
-/// Returns [`otter_gc::OutOfMemory`] when the shell cannot be allocated.
-pub(crate) fn from_shared_slab(
-    heap: &mut otter_gc::GcHeap,
-    slab: elements::ElementSlabHandle,
-    placement: otter_gc::SitePlacement,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsArray, otter_gc::OutOfMemory> {
-    let body = shared_literal_body(heap, slab);
-    let array = alloc_body_with_adopted_elements(heap, body, placement, external_visit)?;
-    finish_shared_literal(heap, array, slab, placement);
-    Ok(array)
-}
-
-/// Place a cached boilerplate shell in the default realm. No sampling or
-/// private copy is attempted until this instruction owns a complete shell.
-pub(crate) fn try_place_shared_literal(
-    heap: &mut GcHeap,
-    slab: elements::ElementSlabHandle,
-    placement: otter_gc::SitePlacement,
-) -> Option<JsArray> {
-    let body = shared_literal_body(heap, slab);
-    let array = heap.try_alloc_no_collect_or_return(body, placement).ok()?;
-    finish_shared_literal(heap, array, slab, placement);
-    Some(array)
-}
-
-fn shared_literal_body(heap: &GcHeap, slab: elements::ElementSlabHandle) -> ArrayBody {
-    let mut body = ArrayBody::default();
-    body.adopt_slab(slab, heap);
-    debug_assert!(body.shared_slab());
-    body.set_length(body.dense_len());
-    body
-}
-
-fn finish_shared_literal(
-    heap: &mut GcHeap,
-    array: JsArray,
-    slab: elements::ElementSlabHandle,
-    placement: otter_gc::SitePlacement,
-) {
-    if heap.marking().is_marking() {
-        heap.record_write(array, &slab);
-    }
-    // Copying is speculative. A failed nursery reservation leaves the
-    // shared owner intact for the required copy on its first mutation.
-    if heap.read_payload(slab, elements::ElementSlabBody::sample_shell)
-        && matches!(placement, otter_gc::SitePlacement::Young(_))
-        && let Ok(Some(copy)) = elements::copy_private_no_collect(heap, slab, false)
-    {
-        replace_slab(heap, array, copy);
-    }
 }
 
 #[cfg(test)]

@@ -50,7 +50,7 @@ fn capacity_root(heap: &mut GcHeap, capacity: usize) -> ShapeHandle {
 
 fn seeded_object(heap: &mut GcHeap, capacity: usize, fields: usize) -> JsObject {
     let root = capacity_root(heap, capacity);
-    let mut object = alloc_object_body_old(heap, empty_object_body(root)).expect("old owner");
+    let mut object = alloc_object_old(heap, root).expect("old owner");
     for index in 0..fields {
         assert!(
             define_own_property_in_place(

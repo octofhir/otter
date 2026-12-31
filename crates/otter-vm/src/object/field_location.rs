@@ -322,11 +322,7 @@ mod tests {
                 capacity
             );
             let object = scope.local(
-                super::super::alloc_object_body_old(
-                    interpreter.gc_heap_mut(),
-                    super::super::empty_object_body(root),
-                )
-                .expect("object"),
+                super::super::alloc_object_old(interpreter.gc_heap_mut(), root).expect("object"),
                 interpreter.gc_heap(),
             );
             for index in 0..4 {

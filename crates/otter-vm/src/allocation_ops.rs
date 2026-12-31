@@ -5,7 +5,7 @@
 //! the main dispatch loop can keep allocation tails out of `lib.rs`.
 //!
 //! # Contents
-//! - Object literal allocation and creation in a caller-selected prototype shape.
+//! - Host layout validation and object creation in a caller-selected prototype shape.
 //! - Fixed-layout iterator results with a rooted cold layout lookup.
 //! - Array allocation from a collector-rewritable element slice.
 //! - Dense virtual-object materialization from scoped fields and live frame actuals.
@@ -13,7 +13,7 @@
 //! - Iterator state allocation for native and interpreter callers.
 //!
 //! # Invariants
-//! - Dispatch collects verified register operands before entering the value kernels.
+//! - Literal dispatch owns register operands. Host layout inputs are pending values.
 //! - Value kernels leave register publication and PC advancement to their caller.
 //! - Empty objects and arrays select their own source-function realm through
 //!   `literal_allocation`, including native inlined slow transitions.
@@ -111,20 +111,25 @@ impl Interpreter {
         &mut self,
         values: &mut [Value],
     ) -> Result<crate::array::JsArray, VmError> {
-        self.alloc_array_at_site(values, otter_gc::SitePlacement::Young(0))
+        self.alloc_array_at_site(
+            crate::array::DenseInput::pending(values),
+            otter_gc::SitePlacement::Young(0),
+        )
     }
 
+    /// Empty literals use an untracked shell in every realm. The allocator
+    /// owns the pending inputs until the realm can stamp the finished array.
     pub(crate) fn alloc_array_at_site(
         &mut self,
-        values: &mut [Value],
+        values: crate::array::DenseInput<'_>,
         placement: otter_gc::SitePlacement,
     ) -> Result<crate::array::JsArray, VmError> {
-        let array = crate::array::from_values_with_roots(
-            &mut self.gc_heap,
-            values,
-            placement,
-            &mut |_| {},
-        )?;
+        let placement = if values.len() == 0 {
+            otter_gc::SitePlacement::Young(0)
+        } else {
+            placement
+        };
+        let array = crate::array::from_dense(&mut self.gc_heap, values, placement, &mut |_| {})?;
         self.register_array_prototype_override(array)
             .map_err(VmError::from)
     }
@@ -296,35 +301,6 @@ impl Interpreter {
         self.with_allocation_roots(stack, |vm| {
             vm.allocate_iterator_body(state).map_err(VmError::from)
         })
-    }
-
-    /// The complete hidden class of one static object-literal site, cached by
-    /// function and key run. Resolve the isolate layout once. The compiler
-    /// root set marks the nonmoving shape until the source is evicted.
-    pub(crate) fn object_literal_layout(
-        &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        first_key: u32,
-        count: usize,
-    ) -> Result<crate::object::ShapeHandle, VmError> {
-        if let Some(&shape) = self.object_literal_layouts().get(&(function_id, first_key)) {
-            return Ok(shape);
-        }
-        let keys = (0..count as u32)
-            .map(|offset| {
-                context
-                    .string_constant_str_for_function(function_id, first_key + offset)
-                    .map(str::to_owned)
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or(VmError::InvalidOperand)?;
-        let keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
-        let layout = self.object_layout(&keys)?;
-        let shape = self.object_layout_shape(layout, count)?;
-        self.object_literal_layouts_mut()
-            .insert((function_id, first_key), shape);
-        Ok(shape)
     }
 
     /// Validate an embedding layout before using it in this isolate.

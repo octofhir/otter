@@ -43,7 +43,7 @@ fn source_shape(vm: &mut Interpreter, capacity: usize) -> (ShapeHandle, usize) {
         .expect("source root");
     for index in 0..count {
         shape = vm
-            .shape_child(shape, &format!("p{index}"))
+            .shape_child(shape, format!("p{index}").as_str())
             .expect("source child");
     }
     (shape, count)

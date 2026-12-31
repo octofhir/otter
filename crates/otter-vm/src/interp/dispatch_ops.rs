@@ -18,8 +18,8 @@
 //!   fixed context slots and cache hits. Other bindings use the native schema.
 //! - Object definitions and copies consume three values. Dispatch owns the successor.
 //! - Private fields and synchronous module operations share their word decoders
-//!   with compiled frames. Variadic literals gather verified register words
-//!   into one pending buffer and commit like other synchronous value kernels.
+//!   with compiled frames. Literal placement borrows registers only after
+//!   shape resolution and stages inputs only when allocation can collect.
 //! - One `Interpreter::op_*` handler per opcode family: inline caches,
 //!   calls, the slow paths of the arithmetic folds the fetch loop commits
 //!   itself, and the JIT tier-up hooks. Each is its own
@@ -895,75 +895,28 @@ impl Interpreter {
         Ok(OpStep::Next)
     }
 
-    /// Only a refused placement needs a published frame and rooted values.
-    /// Gather once before the allocator takes over tracing. The destination
-    /// may alias an input, and only a fresh frame borrow may commit the result.
-    #[inline(never)]
+    /// A site-bearing literal enters the source realm with the frame
+    /// published. The selected allocation may borrow registers after layout
+    /// discovery. Commit once, even when the destination aliases an input.
     pub(super) fn op_literal(
         &mut self,
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
+        allocate: impl FnOnce(
+            &mut Self,
+            &DispatchFrame<'_>,
+            otter_gc::SitePlacement,
+        ) -> Result<Value, VmError>,
     ) -> Result<OpStep, CommittedValueError> {
-        let dst = instr.reg(0);
-        if let Some(value) = self.try_place_literal(
-            run.context,
-            run.function,
-            instr,
-            run.activation.frame().registers.cells(),
-        ) {
-            return run.write_result(dst, value);
-        }
-        run.publish(instr.instruction_pc);
-        if instr.op == Op::NewObject {
-            let object = self
-                .allocate_object_literal_value(run.function_id)
-                .map_err(JavaScript)?;
-            return run.write_result(dst, object);
-        }
-        let function = run.function;
-        let placement =
-            self.literal_site_placement(function.allocation_site_at(instr.instruction_pc as usize));
-        let value = match instr.op {
-            Op::NewArrayBoilerplate => self
-                .allocate_array_boilerplate_value(
-                    run.context,
-                    run.function_id,
-                    instr.const_word(1),
-                    placement,
-                )
-                .map_err(JavaScript)?,
-            Op::NewArray | Op::NewObjectLiteral => {
-                let object = instr.op == Op::NewObjectLiteral;
-                let tail = instr.tail();
-                let sources = &tail[usize::from(object)..];
-                debug_assert_eq!(sources.len(), instr.const_word(1) as usize);
-                let registers = run.activation.frame().registers.cells();
-                let mut values = smallvec::SmallVec::<[Value; 8]>::with_capacity(sources.len());
-                for &source in sources {
-                    values.push(
-                        registers
-                            .get(source as usize)
-                            .ok_or(JavaScript(VmError::InvalidOperand))?
-                            .get(),
-                    );
-                }
-                if object {
-                    self.allocate_static_object_literal(
-                        run.context,
-                        run.function_id,
-                        tail[0],
-                        &mut values,
-                        placement,
-                    )
-                    .map_err(JavaScript)?
-                } else {
-                    self.allocate_array_literal_value(run.function_id, values, placement)
-                        .map_err(JavaScript)?
-                }
-            }
-            _ => return Err(JavaScript(VmError::InvalidOperand)),
-        };
-        run.write_result(dst, value)
+        let cell = run
+            .function
+            .allocation_site_at(instr.instruction_pc as usize);
+        let site = self.literal_site_placement(cell);
+        let value = self
+            .in_literal_realm(run.function_id, |vm| allocate(vm, run.activation, site))
+            .map_err(JavaScript)?;
+        // Variadic literals can store the destination in overflow words.
+        run.write_result(instr.reg(0), value)
     }
 
     /// Class and constructor effects complete at the source PC.

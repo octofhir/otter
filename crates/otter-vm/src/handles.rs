@@ -447,7 +447,7 @@ impl Interpreter {
             crate::object::ShapeState::ORDINARY,
         )?;
         for key in keys {
-            shape = self.layout_shape_child(shape, key)?;
+            shape = self.shape_child(shape, *key)?;
         }
         // A match record's fields hold whatever each match produced, as a
         // fixed result layout's fields do: they track nothing.
@@ -481,7 +481,7 @@ impl Interpreter {
         }
         let mut shape = root;
         for key in keys {
-            shape = self.layout_shape_child(shape, key.as_str())?;
+            shape = self.shape_child(shape, key.as_str())?;
         }
         let layout = ObjectLayout {
             owner: self.handle_arena.owner,
@@ -546,36 +546,6 @@ impl Interpreter {
         }
         self.gc_heap.store_field(arr, bag, |body| &mut body.expando);
         Ok(())
-    }
-
-    /// One transition of [`Self::object_layout`], cached where possible.
-    fn layout_shape_child(
-        &mut self,
-        parent: crate::object::ShapeHandle,
-        key: &str,
-    ) -> Result<crate::object::ShapeHandle, VmError> {
-        if let Some(child) = self.shape_runtime.child_if_cached(
-            &self.gc_heap,
-            parent,
-            key,
-            crate::object::PropertyFlags::data_default(),
-            false,
-        ) {
-            return Ok(child);
-        }
-        // Both layout builders publish the runtime. The shape interner
-        // roots its parent across key preparation and child allocation.
-        let mut external_visit = |_: &mut otter_gc::BodyTracer<'_>| {};
-        self.shape_runtime
-            .child_with_roots(
-                &mut self.gc_heap,
-                parent,
-                key,
-                crate::object::PropertyFlags::data_default(),
-                false,
-                &mut external_visit,
-            )
-            .map_err(VmError::from)
     }
 
     /// Build an object that already has `layout`'s properties, every one of

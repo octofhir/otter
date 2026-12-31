@@ -581,6 +581,27 @@ pub(crate) fn alloc_element_slab(
     )
 }
 
+/// A register loan is consumed before collection. A contiguous input
+/// exposes the same cells to the root visitor and the slab writer.
+#[derive(Clone, Copy)]
+pub(crate) enum DenseInput<'a> {
+    Registers(crate::literal_allocation::LiteralRegisters<'a>),
+    Cells(&'a [std::cell::Cell<Value>]),
+}
+
+impl<'a> DenseInput<'a> {
+    pub(crate) fn pending(values: &'a mut [Value]) -> Self {
+        Self::Cells(std::cell::Cell::from_mut(values).as_slice_of_cells())
+    }
+
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Cells(cells) => cells.len(),
+            Self::Registers(registers) => registers.len(),
+        }
+    }
+}
+
 /// The allocator supplies an initialized bank for random writes. Each
 /// collecting source is a strong root reloaded after admission. Grouped
 /// slices and registers are only consumed under an admitted nursery loan.
@@ -603,10 +624,8 @@ pub(super) enum SlabInit<'a, 'items> {
         removed: Option<&'a mut smallvec::SmallVec<[Value; 8]>>,
     },
     Repeated(&'a std::cell::Cell<Value>),
-    Values(&'a std::cell::RefCell<&'items mut [Value]>),
+    Values(DenseInput<'a>),
     Shared(&'a [Value]),
-    Grouped(&'a [Value]),
-    Registers(crate::literal_allocation::LiteralRegisters<'a>),
 }
 
 impl otter_gc::heap::WordPayload for ElementSlabBody {
@@ -884,7 +903,7 @@ mod tests {
             HoleyInt32,
             otter_gc::SitePlacement::Young(0),
             &mut |_| {},
-            SlabInit::Values(&std::cell::RefCell::new(&mut values)),
+            SlabInit::Values(DenseInput::pending(&mut values)),
         )
         .unwrap();
         // Five bitmap blocks move right by only two words. A mismatched
@@ -938,7 +957,7 @@ mod tests {
             DenseElementKind::HoleyInt32,
             otter_gc::SitePlacement::Young(0),
             &mut |_| {},
-            SlabInit::Values(&std::cell::RefCell::new(&mut values)),
+            SlabInit::Values(DenseInput::pending(&mut values)),
         )
         .unwrap();
         // Reload the source after a collecting admission and transfer all

@@ -17,8 +17,7 @@
 //! - [`SlotSlabHandle`] — handle type stored by an object body.
 //! - [`alloc_slot_slab`] — allocate one, with the caller's roots live
 //!   across the allocation.
-//! - [`alloc_slot_slab_with_values`] — allocate and seed the live prefix
-//!   before publication.
+//! - [`SlotInit`] consumes the owner’s rooted suffix or copies an existing bank.
 //!
 //! # Invariants
 //!
@@ -217,32 +216,6 @@ pub fn alloc_slot_slab(
     SlotInit::Values(&[]).allocate(heap, capacity, external_visit)
 }
 
-/// Allocate a slab whose visible prefix already contains `values`.
-///
-/// The caller-owned slice is traced as pending roots if allocation collects.
-/// The initializer then copies the collector-rewritten words into their final
-/// tail before the allocator performs its publication-time edge scan. No
-/// mutator store or per-word write barrier is needed afterward.
-///
-/// # Errors
-/// Propagates [`otter_gc::OutOfMemory`].
-pub fn alloc_slot_slab_with_values(
-    heap: &mut GcHeap,
-    capacity: usize,
-    values: &mut [Value],
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<SlotSlabHandle, OutOfMemory> {
-    assert!(values.len() <= capacity);
-    let values = Cell::from_mut(values).as_slice_of_cells();
-    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
-        external_visit(visitor);
-        for value in values {
-            Value::trace_body_cell(value, visitor);
-        }
-    };
-    SlotInit::Values(values).allocate(heap, capacity, &mut visit)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,8 +240,9 @@ mod tests {
         let mut heap = GcHeap::new().expect("fixture heap");
         register_gc_traceables(&mut heap);
         let mut values = std::array::from_fn::<_, 4, _>(|index| Value::number_i32(index as i32));
-        let slab =
-            alloc_slot_slab_with_values(&mut heap, 4, &mut values, &mut |_| {}).expect("slab");
+        let slab = SlotInit::Values(Cell::from_mut(values.as_mut_slice()).as_slice_of_cells())
+            .allocate(&mut heap, 4, &mut |_| {})
+            .expect("slab");
         for index in 0..4usize {
             let word = crate::heap_read::inspect(&heap, slab, |pin| word(&pin, index));
             assert_eq!(word, Value::number_i32(index as i32));
@@ -284,8 +258,9 @@ mod tests {
             Value::number_i32(11),
             Value::function(19),
         ];
-        let slab =
-            alloc_slot_slab_with_values(&mut heap, 5, &mut values, &mut |_| {}).expect("slab");
+        let slab = SlotInit::Values(Cell::from_mut(values.as_mut_slice()).as_slice_of_cells())
+            .allocate(&mut heap, 5, &mut |_| {})
+            .expect("slab");
         let words = crate::heap_read::inspect(&heap, slab, |pin| {
             std::array::from_fn::<_, 5, _>(|i| word(&pin, i))
         });

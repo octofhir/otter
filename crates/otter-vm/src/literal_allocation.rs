@@ -3,7 +3,7 @@
 //! # Contents
 //! - Representation-neutral literal allocation selected by exact source fid.
 //! - [LiteralRegisters] supplies object fields and dense array storage in verified order.
-//! - Cached layouts and boilerplates admit placement without a safepoint.
+//! - Static layouts use linked chunk atoms. Boilerplates share old slabs.
 //! - Active-realm cell creation shared with deopt materialization.
 //! - Allocation-site placement: each literal instruction's feedback cell names
 //!   one isolate site, registered on its first allocation.
@@ -12,7 +12,8 @@
 //! Interpreter and compiled/inlined instructions use the same source-function
 //! realm. A realm switch precedes allocation and is restored on completion.
 //! A pending literal buffer is traced by the allocator during admission.
-//! Layout discovery protects its inputs in a handle scope until admission.
+//! During layout discovery the published frame owns registers. A handle
+//! scope protects native values only until their pending buffer is current.
 //! Native frames remain published throughout the slow transition.
 //! Boilerplate strings are pinned in old space and held by typed locals until
 //! the shared slab is published in the realm cache.
@@ -43,7 +44,11 @@ pub(crate) struct LiteralRegisters<'a> {
     sources: &'a [u32],
 }
 
-impl LiteralRegisters<'_> {
+impl<'a> LiteralRegisters<'a> {
+    pub(crate) fn new(registers: &'a [std::cell::Cell<Value>], sources: &'a [u32]) -> Self {
+        Self { registers, sources }
+    }
+
     pub(crate) fn len(self) -> usize {
         self.sources.len()
     }
@@ -79,20 +84,6 @@ impl Interpreter {
     pub(crate) fn literal_site_placement(&mut self, cell: Option<&AtomicU16>) -> SitePlacement {
         let site = self.literal_site(cell);
         self.placement_for_site(site)
-    }
-
-    pub(crate) fn resident_literal_placement(
-        &self,
-        cell: Option<&AtomicU16>,
-    ) -> Option<SitePlacement> {
-        let Some(cell) = cell else {
-            return Some(SitePlacement::Young(0));
-        };
-        let site = cell.load(Ordering::Relaxed);
-        self.gc_heap
-            .allocation_sites()
-            .contains(site)
-            .then(|| self.placement_for_site(site))
     }
 
     fn placement_for_site(&self, site: u16) -> SitePlacement {
@@ -135,96 +126,92 @@ pub(crate) fn registered_site(
     }
 }
 
+/// During a layout miss the published interpreter frame already owns its
+/// fields. Only a native caller needs an additional set of moving roots.
+pub(crate) enum LiteralFields<'a> {
+    Registers(usize),
+    Pending(&'a mut [Value]),
+}
+
 impl Interpreter {
-    /// Admit only a resident literal in the source realm. Extra realms
-    /// require a rooted array sidecar. A refusal leaves site registration,
-    /// layout creation and all observable work to the published frame.
-    pub(crate) fn try_place_literal(
+    /// Resolve the allocating realm once, before borrowing register inputs.
+    pub(crate) fn in_literal_realm(
         &mut self,
-        context: &crate::ExecutionContext,
-        function: &crate::CodeBlock,
-        instr: crate::executable::CodeBlockInstruction<'_>,
-        registers: &[std::cell::Cell<Value>],
-    ) -> Option<Value> {
-        use crate::{Op, array, object};
-        if self.foreign_function_realm(function.id).is_some() {
-            return None;
-        }
-        if instr.op == Op::NewObject {
-            let root = object::cached_empty_object_root(
-                self.object_prototype_object_opt()?,
-                &self.gc_heap,
-            )?;
-            return object::try_alloc_initialized_receiver(&mut self.gc_heap, root, &[])
-                .map(Value::object);
-        }
-        let placement = self.resident_literal_placement(
-            function.allocation_site_at(instr.instruction_pc as usize),
-        )?;
-        match instr.op {
-            Op::NewObjectLiteral => {
-                let (&first_key, sources) = instr.tail().split_first()?;
-                let shape = *self
-                    .object_literal_layouts()
-                    .get(&(function.id, first_key))?;
-                object::try_alloc_register_object(
-                    &mut self.gc_heap,
-                    shape,
-                    placement,
-                    LiteralRegisters { registers, sources },
-                )
-                .map(Value::object)
-            }
-            Op::NewArray if !self.active_realm_is_extra => {
-                let values = LiteralRegisters {
-                    registers,
-                    sources: instr.tail(),
-                };
-                array::try_place_register_array(&mut self.gc_heap, values, placement)
-                    .map(Value::array)
-            }
-            Op::NewArrayBoilerplate if !self.active_realm_is_extra => {
-                let (key, _) =
-                    context.array_boilerplate_for_function(function.id, instr.const_word(1))?;
-                let slab = *self.array_boilerplates().get(&key)?;
-                array::try_place_shared_literal(&mut self.gc_heap, slab, placement)
-                    .map(Value::array)
-            }
-            _ => None,
+        fid: u32,
+        allocate: impl FnOnce(&mut Self) -> Result<Value, VmError>,
+    ) -> Result<Value, VmError> {
+        match self.foreign_function_realm(fid) {
+            Some(realm) => self.with_host_realm_id(realm, allocate),
+            None => allocate(self),
         }
     }
 
-    /// Consume one pending field buffer. A local cache hit cannot collect
-    /// before the object allocator installs its input roots. A missing layout
-    /// or foreign realm must protect the inputs before resolving the shape.
-    pub(crate) fn allocate_static_object_literal(
+    /// One lookup per literal. A hit can proceed directly to placement.
+    pub(crate) fn literal_shape(
         &mut self,
         context: &crate::ExecutionContext,
-        function_id: u32,
-        first_key: u32,
-        values: &mut [Value],
-        placement: SitePlacement,
-    ) -> Result<Value, VmError> {
-        let realm = self.foreign_function_realm(function_id);
-        if realm.is_none()
-            && let Some(&shape) = self.object_literal_layouts().get(&(function_id, first_key))
-        {
-            return self.allocate_object_with_shape(shape, values, placement);
+        fid: u32,
+        first: u32,
+        fields: LiteralFields<'_>,
+    ) -> Result<crate::object::ShapeHandle, VmError> {
+        if let Some(&shape) = self.object_literal_layouts().get(&(fid, first)) {
+            return Ok(shape);
         }
-        self.with_handle_scope(|vm, scope| {
-            let handles = vm.scoped_values(scope, values);
-            let allocate = |vm: &mut Self| {
-                let shape =
-                    vm.object_literal_layout(context, function_id, first_key, handles.len())?;
+        match fields {
+            LiteralFields::Registers(count) => self.build_literal_shape(context, fid, first, count),
+            LiteralFields::Pending(values) => self.with_handle_scope(|vm, scope| {
+                let handles = vm.scoped_values(scope, values);
+                let shape = vm.build_literal_shape(context, fid, first, values.len())?;
                 for (value, local) in values.iter_mut().zip(handles) {
                     *value = vm.escape_scoped(local);
                 }
-                vm.allocate_object_with_shape(shape, values, placement)
-            };
-            match realm {
-                Some(realm) => vm.with_host_realm_id(realm, allocate),
-                None => allocate(vm),
-            }
+                Ok(shape)
+            }),
+        }
+    }
+
+    /// The linked chunk supplies property atoms in compiler order. Retain
+    /// only the completed shape, traced until source eviction.
+    fn build_literal_shape(
+        &mut self,
+        context: &crate::ExecutionContext,
+        fid: u32,
+        first: u32,
+        count: usize,
+    ) -> Result<crate::object::ShapeHandle, VmError> {
+        let end = first
+            .checked_add(u32::try_from(count).map_err(|_| VmError::InvalidOperand)?)
+            .ok_or(VmError::InvalidOperand)?;
+        let mut shape = self.object_root(
+            self.object_prototype_object_opt(),
+            crate::object::inline_capacity_for(count),
+            crate::object::ShapeState::ORDINARY,
+        )?;
+        for index in first..end {
+            let key = context
+                .property_atom(index)
+                .ok_or(VmError::InvalidOperand)?;
+            shape = self.shape_child(shape, key)?;
+        }
+        self.object_literal_layouts_mut()
+            .insert((fid, first), shape);
+        Ok(shape)
+    }
+
+    /// Native inputs have no interpreter register bank. Protect their
+    /// pending copies only during a collecting layout miss, then let the
+    /// object allocator trace the slice directly.
+    pub(crate) fn allocate_static_object_literal(
+        &mut self,
+        context: &crate::ExecutionContext,
+        fid: u32,
+        first: u32,
+        values: &mut [Value],
+        placement: SitePlacement,
+    ) -> Result<Value, VmError> {
+        self.in_literal_realm(fid, |vm| {
+            let shape = vm.literal_shape(context, fid, first, LiteralFields::Pending(values))?;
+            vm.allocate_object_with_shape(shape, values, placement)
         })
     }
 
@@ -232,10 +219,7 @@ impl Interpreter {
         &mut self,
         function_id: u32,
     ) -> Result<Value, VmError> {
-        if let Some(realm) = self.foreign_function_realm(function_id) {
-            return self.with_host_realm_id(realm, Self::allocate_object_in_active_realm);
-        }
-        self.allocate_object_in_active_realm()
+        self.in_literal_realm(function_id, Self::allocate_object_in_active_realm)
     }
 
     pub(crate) fn allocate_array_literal_value(
@@ -244,19 +228,9 @@ impl Interpreter {
         mut elements: impl AsMut<[Value]>,
         placement: SitePlacement,
     ) -> Result<Value, VmError> {
-        let elements = elements.as_mut();
-        // An empty literal is a bare shell the generated tiers never attribute.
-        let placement = if elements.is_empty() {
-            SitePlacement::Young(0)
-        } else {
-            placement
-        };
-        if let Some(realm) = self.foreign_function_realm(function_id) {
-            return self.with_host_realm_id(realm, move |vm| {
-                vm.allocate_array_in_active_realm(elements, placement)
-            });
-        }
-        self.allocate_array_in_active_realm(elements, placement)
+        self.in_literal_realm(function_id, |vm| {
+            vm.allocate_array_in_active_realm(elements.as_mut(), placement)
+        })
     }
 
     /// The shared slab of the array-literal boilerplate constant `idx` in the
@@ -297,7 +271,7 @@ impl Interpreter {
             };
             values.push(value);
         }
-        let kind = crate::array::boilerplate_kind(&values);
+        let kind = crate::array::initial_dense_kind(&values);
         let slab = crate::array::elements::alloc_shared_slab(
             &mut self.gc_heap,
             &values,
@@ -309,7 +283,7 @@ impl Interpreter {
     }
 
     /// A fresh array of the boilerplate constant `idx`, using its slab or a private copy.
-    pub(crate) fn allocate_array_boilerplate_value(
+    pub(crate) fn allocate_boilerplate_in_active_realm(
         &mut self,
         context: &crate::ExecutionContext,
         function_id: u32,
@@ -317,15 +291,9 @@ impl Interpreter {
         placement: SitePlacement,
     ) -> Result<Value, VmError> {
         let slab = self.array_boilerplate_slab(context, function_id, idx)?;
-        let allocate = move |vm: &mut Self| {
-            let array =
-                crate::array::from_shared_slab(&mut vm.gc_heap, slab, placement, &mut |_| {})?;
-            Ok(Value::array(vm.register_array_prototype_override(array)?))
-        };
-        match self.foreign_function_realm(function_id) {
-            Some(realm) => self.with_host_realm_id(realm, allocate),
-            None => allocate(self),
-        }
+        let array =
+            crate::array::from_shared_slab(&mut self.gc_heap, slab, placement, &mut |_| {})?;
+        Ok(Value::array(self.register_array_prototype_override(array)?))
     }
 
     pub(crate) fn allocate_object_in_active_realm(&mut self) -> Result<Value, VmError> {
@@ -348,15 +316,7 @@ impl Interpreter {
         &mut self,
         root: crate::object::ShapeHandle,
     ) -> Result<Value, VmError> {
-        let object =
-            match crate::object::try_alloc_initialized_receiver(&mut self.gc_heap, root, &[]) {
-                Some(object) => object,
-                None => crate::object::alloc_object_with_shape_roots(
-                    &mut self.gc_heap,
-                    root,
-                    &mut |_| {},
-                )?,
-            };
+        let object = crate::object::alloc_object_with_roots(&mut self.gc_heap, root, &mut |_| {})?;
         Ok(Value::object(object))
     }
 
@@ -365,8 +325,11 @@ impl Interpreter {
         mut elements: impl AsMut<[Value]>,
         placement: SitePlacement,
     ) -> Result<Value, VmError> {
-        self.alloc_array_at_site(elements.as_mut(), placement)
-            .map(Value::array)
+        self.alloc_array_at_site(
+            crate::array::DenseInput::pending(elements.as_mut()),
+            placement,
+        )
+        .map(Value::array)
     }
 }
 
@@ -537,8 +500,13 @@ mod tests {
             registers: &registers,
             sources: &[1, 0, 0],
         };
-        let result =
-            array::try_place_register_array(&mut heap, values, SitePlacement::Young(site)).unwrap();
+        let result = array::from_dense(
+            &mut heap,
+            array::DenseInput::Registers(values),
+            SitePlacement::Young(site),
+            &mut |_| {},
+        )
+        .unwrap();
         assert!(heap.is_marked(edge.raw()));
         assert_eq!(
             crate::heap_read::inspect(&heap, result, |pin| pin.allocation_site()),

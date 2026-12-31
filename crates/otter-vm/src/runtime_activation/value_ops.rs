@@ -284,34 +284,23 @@ impl RuntimeCall<'_> {
     pub fn new_array_value(&mut self, elements: &[Value]) -> Result<Value, VmError> {
         let (function_id, pc) = self.semantic_source()?;
         let owner = self.source.owner(self.vm.get(), function_id)?;
-        let boilerplate = {
-            let function = owner
-                .exec_function(function_id)
-                .ok_or(VmError::InvalidOperand)?;
-            match function.instr_at_index(pc as usize) {
-                Some(instruction)
-                    if function.op(instruction) == otter_bytecode::Op::NewArrayBoilerplate =>
-                {
-                    Some(
-                        function
-                            .const_index(instruction, 1)
-                            .ok_or(VmError::InvalidOperand)?,
-                    )
-                }
-                _ => None,
-            }
-        };
+        let function = owner
+            .exec_function(function_id)
+            .ok_or(VmError::InvalidOperand)?;
         let vm = self.vm.get_mut();
-        let placement = vm.literal_site_placement(
-            owner
-                .exec_function(function_id)
-                .and_then(|function| function.allocation_site_at(pc as usize)),
-        );
-        if let Some(constant) = boilerplate {
+        let placement = vm.literal_site_placement(function.allocation_site_at(pc as usize));
+        if let Some(instruction) = function.instr_at_index(pc as usize)
+            && function.op(instruction) == otter_bytecode::Op::NewArrayBoilerplate
+        {
             if !elements.is_empty() {
                 return Err(VmError::InvalidOperand);
             }
-            return vm.allocate_array_boilerplate_value(&owner, function_id, constant, placement);
+            let constant = function
+                .const_index(instruction, 1)
+                .ok_or(VmError::InvalidOperand)?;
+            return vm.in_literal_realm(function_id, |vm| {
+                vm.allocate_boilerplate_in_active_realm(&owner, function_id, constant, placement)
+            });
         }
         let elements = SmallVec::<[Value; 8]>::from_slice(elements);
         vm.allocate_array_literal_value(function_id, elements, placement)
@@ -355,33 +344,25 @@ impl RuntimeCall<'_> {
     pub fn new_object_literal_value(&mut self, values: &[Value]) -> Result<Value, VmError> {
         let (function_id, pc) = self.semantic_source()?;
         let owner = self.source.owner(self.vm.get(), function_id)?;
-        let first_key = {
-            let function = owner
-                .exec_function(function_id)
-                .ok_or(VmError::InvalidOperand)?;
-            let instruction = function
-                .instr_at_index(pc as usize)
-                .ok_or(VmError::InvalidOperand)?;
-            if function.op(instruction) != otter_bytecode::Op::NewObjectLiteral {
-                return Err(VmError::InvalidOperand);
-            }
-            if function
+        let function = owner
+            .exec_function(function_id)
+            .ok_or(VmError::InvalidOperand)?;
+        let instruction = function
+            .instr_at_index(pc as usize)
+            .ok_or(VmError::InvalidOperand)?;
+        if function.op(instruction) != otter_bytecode::Op::NewObjectLiteral
+            || function
                 .const_index(instruction, 1)
-                .ok_or(VmError::InvalidOperand)? as usize
-                != values.len()
-            {
-                return Err(VmError::InvalidOperand);
-            }
-            function
-                .const_index(instruction, 2)
-                .ok_or(VmError::InvalidOperand)?
-        };
+                .map(|count| count as usize)
+                != Some(values.len())
+        {
+            return Err(VmError::InvalidOperand);
+        }
+        let first_key = function
+            .const_index(instruction, 2)
+            .ok_or(VmError::InvalidOperand)?;
         let vm = self.vm.get_mut();
-        let placement = vm.literal_site_placement(
-            owner
-                .exec_function(function_id)
-                .and_then(|function| function.allocation_site_at(pc as usize)),
-        );
+        let placement = vm.literal_site_placement(function.allocation_site_at(pc as usize));
         let mut values = SmallVec::<[Value; 8]>::from_slice(values);
         vm.allocate_static_object_literal(&owner, function_id, first_key, &mut values, placement)
     }

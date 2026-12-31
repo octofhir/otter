@@ -5,6 +5,7 @@
 //!   successful handlers. [Failure] keeps explicit throws separate from VM errors.
 //! - Each JS invocation runs on its published activation until transfer or return.
 //! - One exhaustive opcode match serves ordinary execution, observation and OSR.
+//! - Literal arms select the allocator before borrowing its source registers.
 //! - [scalar] evaluates numeric operands and branches on the live register bank.
 //! - [properties] resolves each property probe through its remaining effects.
 //! - [registers] owns frame inputs, conversions and lexical slot access.
@@ -32,6 +33,7 @@ use super::call_dispatch::Failure::{self, Operation};
 use super::dispatch_ops::OpRun;
 use super::dispatch_ops::OpStep;
 use crate::activation_stack::{DispatchFrame, Transfer};
+use crate::literal_allocation::{LiteralFields, LiteralRegisters};
 use crate::native_abi::NativeResultPair;
 use crate::runtime_activation::CommittedValueError::{Fatal, JavaScript};
 use crate::*;
@@ -301,9 +303,42 @@ impl Interpreter {
                 Op::CreateContext | Op::CopyContext => {
                     self.op_allocate_context(run.publish(pc), view)
                 }
-                Op::NewObject | Op::NewObjectLiteral | Op::NewArray | Op::NewArrayBoilerplate => {
-                    self.op_literal(&mut run, view)
+                Op::NewObject => {
+                    run.publish(pc);
+                    self.allocate_object_literal_value(function_id)
+                        .map_err(JavaScript)
+                        .and_then(|object| run.write_result(view.reg(0), object))
                 }
+                Op::NewObjectLiteral => {
+                    self.op_literal(run.publish(pc), view, |vm, activation, site| {
+                        let (&first, sources) =
+                            view.tail().split_first().ok_or(VmError::InvalidOperand)?;
+                        let shape = vm.literal_shape(
+                            context,
+                            function_id,
+                            first,
+                            LiteralFields::Registers(sources.len()),
+                        )?;
+                        let fields =
+                            LiteralRegisters::new(activation.frame().registers.cells(), sources);
+                        object::alloc_register_object(&mut vm.gc_heap, shape, fields, site)
+                            .map(Value::object)
+                    })
+                }
+                Op::NewArray => self.op_literal(run.publish(pc), view, |vm, activation, site| {
+                    let elements =
+                        LiteralRegisters::new(activation.frame().registers.cells(), view.tail());
+                    vm.alloc_array_at_site(array::DenseInput::Registers(elements), site)
+                        .map(Value::array)
+                }),
+                Op::NewArrayBoilerplate => self.op_literal(run.publish(pc), view, |vm, _, site| {
+                    vm.allocate_boilerplate_in_active_realm(
+                        context,
+                        function_id,
+                        view.const_word(1),
+                        site,
+                    )
+                }),
                 Op::LoadString | Op::LoadBigInt => self.read_literal(&mut run, view),
                 Op::LogicalNot
                 | Op::IsEvalIntrinsic

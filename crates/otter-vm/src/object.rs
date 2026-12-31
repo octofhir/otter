@@ -49,7 +49,7 @@
 //! - `materialize` prepares dictionary keys, attributes and relocation in one shape walk.
 //! - Field reads consume the offset and attributes from one slot resolution.
 //! - Mapped arguments read their traced parameter cell in place of the stored word.
-//! - [receiver] allocates a constructor receiver with its complete storage.
+//! - [allocation] installs complete object layouts, including constructor receivers.
 //! - [ExoticSlots] keeps one pointer to lazy prototype-chain and dictionary-layout watchpoints.
 //! - Native constructors trace one target shared by calls and construction.
 //! - Primitive brands initialize the exotic sidecar before its first publication.
@@ -144,7 +144,7 @@ use crate::string::JsString;
 use crate::symbol::JsSymbol;
 use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
-use otter_gc::heap::{PendingRoots, SlabPayload, SlabWriter, WordPayload};
+use otter_gc::heap::{PendingRoots, WordPayload};
 use otter_gc::trace::WordTrace;
 use smallvec::SmallVec;
 
@@ -182,15 +182,25 @@ use symbol_table::{SymbolPropsBody, SymbolPropsHandle};
 mod integrity_transition;
 mod intrinsic_brand;
 pub(crate) use intrinsic_brand::{is_array_prototype, mark_array_prototype};
+mod allocation;
 mod key_order;
 mod lookup;
 mod materialize;
 #[cfg(test)]
 mod persistent_fields_tests;
 pub(crate) mod prototype_validity;
-mod receiver;
-pub(crate) use receiver::{
-    alloc_constructor_receiver, try_alloc_initialized_receiver, try_alloc_register_object,
+use allocation::debug_assert_object_shape_handle;
+pub(crate) use allocation::{
+    alloc_constructor_receiver, alloc_diagnostic_object, alloc_dictionary_object_with_roots,
+    alloc_host_object_with_shape_roots, alloc_non_extensible_dictionary, alloc_object_old,
+    alloc_object_with_roots, alloc_object_with_shape_and_values_roots,
+    alloc_object_with_shape_roots, alloc_register_object,
+    alloc_traced_host_object_with_shape_roots, empty_object_body, place_inline_object,
+};
+#[cfg(test)]
+pub(crate) use allocation::{
+    alloc_fixture_object_with_roots, alloc_host_object_with_roots, alloc_object_old_for_fixture,
+    fixture_heap, fixture_root_shape, intern_fixture_key,
 };
 pub(crate) mod shape_body;
 mod shape_cache;
@@ -2331,432 +2341,6 @@ fn register_vm_layouts(heap: &mut otter_gc::GcHeap) {
         shape_keys::ShapeKeysBody,
         slot_slab::SlotSlabBody,
     }
-}
-
-/// Inputs for one complete physical prefix. Collecting allocations read
-/// their rooted values after admission. Noncollecting placements consume
-/// the inline prefix from a slice or a verified register list.
-enum ObjectInit<'a> {
-    Empty,
-    PendingReceiver,
-    Rooted(&'a [std::cell::Cell<Value>]),
-    Inline(&'a [Value]),
-    Registers(crate::literal_allocation::LiteralRegisters<'a>),
-}
-
-/// Opaque input to one shape-sized allocation.
-#[doc(hidden)]
-pub struct ObjectInput<'a>(ObjectInit<'a>);
-
-impl SlabPayload for ObjectBody {
-    type Slot = std::mem::MaybeUninit<u64>;
-    type Input<'a, 'items: 'a> = ObjectInput<'a>;
-
-    #[inline]
-    fn word_count(&self) -> usize {
-        self.inline_capacity()
-    }
-
-    #[inline]
-    fn initialize_slab<'a, 'items: 'a>(
-        &mut self,
-        input: ObjectInput<'a>,
-        _: otter_gc::InitRead<'_>,
-        storage: &mut SlabWriter<'_, Self::Slot>,
-    ) {
-        self.debug_verify_field_layout();
-        match input.0 {
-            ObjectInit::Empty => {
-                if self.slot_count() != 0 {
-                    field_type::seed_undefined(self.shape);
-                }
-            }
-            // Constructor placeholders must be traceable, but are not
-            // observations of JS values. Only actual writes seed the fields.
-            ObjectInit::PendingReceiver => {}
-            ObjectInit::Rooted(values) => {
-                storage.extend(values.iter().map(|v| v.get().to_abi_bits()))
-            }
-            ObjectInit::Inline(values) => {
-                assert!(values.len() <= self.inline_capacity());
-                storage.extend(values.iter().map(|v| v.to_abi_bits()));
-            }
-            ObjectInit::Registers(values) => storage.extend(values.iter().map(|v| v.to_abi_bits())),
-        }
-        storage.fill(Value::undefined().to_abi_bits());
-    }
-}
-
-// An object cell ends exactly at the last inline word. The fixed body's
-// internal alignment padding is never part of the traced tail.
-const _: () = assert!(otter_gc::page::CELL_SIZE == size_of::<u64>());
-const _: () = assert!(otter_gc::GcHeap::cell_bytes::<ObjectBody>(0) == 24);
-
-/// An empty body with the prototype and inline layout of its shape.
-pub(crate) fn empty_object_body(shape: ShapeHandle) -> ObjectBody {
-    debug_assert_object_shape_handle(shape, "object allocation shape");
-    ObjectBody {
-        shape,
-        slab: otter_gc::Gc::null(),
-        exotic: ExoticSlot::null(),
-    }
-}
-
-fn debug_assert_object_shape_handle(shape: ShapeHandle, context: &str) {
-    debug_assert!(!shape.is_null(), "an object always has a shape ({context})");
-    debug_assert_eq!(
-        crate::heap_read::current_tag(shape.erase()),
-        Some(shape_body::SHAPE_BODY_TYPE_TAG),
-        "ObjectBody shape points at non-shape cell during {context}: shape={shape:?}"
-    );
-}
-
-/// Allocate an ordinary object body in the young generation (old when the
-/// heap tenures), reserving its in-object slots.
-fn alloc_object_body_with_roots(
-    heap: &mut GcHeap,
-    body: ObjectBody,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    heap.alloc_inline_storage_at_site(
-        body,
-        otter_gc::SitePlacement::Young(0),
-        external_visit,
-        ObjectInput(ObjectInit::Empty),
-    )
-}
-
-/// Allocate an ordinary object body directly in old space.
-fn alloc_object_body_old(
-    heap: &mut GcHeap,
-    body: ObjectBody,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    heap.alloc_old_inline_storage(body, &mut |_| {}, ObjectInput(ObjectInit::Empty))
-}
-
-/// Allocate an old-space object for raw GC fixtures.
-///
-/// Production VM allocation paths must use stack/runtime/native root contracts.
-#[cfg(test)]
-pub(crate) fn alloc_object_old_for_fixture(
-    heap: &mut GcHeap,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let root = fixture_root_shape(heap)?;
-    alloc_object_body_old(heap, empty_object_body(root))
-}
-
-/// The heap's `null`-prototype root for raw GC fixtures, created and
-/// installed on a heap no interpreter owns.
-#[cfg(test)]
-pub(crate) fn fixture_root_shape(heap: &mut GcHeap) -> Result<ShapeHandle, otter_gc::OutOfMemory> {
-    if crate::isolate_names::IsolateNames::get(heap).is_none() {
-        let _facade = ShapeRuntime::new(heap)?;
-    }
-    Ok(shape_body::null_root(heap))
-}
-
-/// A raw heap for fixtures that run heap-only VM code without an
-/// interpreter: it carries the `null`-prototype root that code allocates on.
-#[cfg(test)]
-pub(crate) fn fixture_heap() -> GcHeap {
-    let mut heap = GcHeap::new().expect("heap");
-    fixture_root_shape(&mut heap).expect("null-prototype root");
-    heap
-}
-
-#[cfg(test)]
-pub(crate) fn intern_fixture_key<'a>(heap: &mut GcHeap, name: &'a str) -> AtomizedPropertyKey<'a> {
-    let atom = crate::isolate_names::names_mut(heap).intern(name);
-    AtomizedPropertyKey::new(crate::property_atom::PropertyAtom::new(atom), name)
-}
-
-/// An empty `null`-prototype object for GC fixtures, on a heap with or
-/// without an interpreter.
-#[cfg(test)]
-pub(crate) fn alloc_fixture_object_with_roots(
-    heap: &mut GcHeap,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let root = fixture_root_shape(heap)?;
-    alloc_object_with_roots(heap, root, external_visit)
-}
-
-/// Allocate an empty object directly in non-moving old space.
-///
-/// For permanent singleton roots — the realm global object — that live for
-/// the whole isolate. Pinning them in old space keeps every handle stable
-/// across young scavenges and avoids copying a large, long-lived object on
-/// every minor collection. The empty body holds no GC edges, so no caller
-/// roots are required across the allocation.
-pub(crate) fn alloc_object_old(
-    heap: &mut GcHeap,
-    root: ShapeHandle,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    alloc_object_body_old(heap, empty_object_body(root))
-}
-
-/// Allocate a fresh empty object of `root`'s lineage — whose prototype the
-/// root fixes — through the young-generation allocation path.
-///
-/// Callers must provide every stack/register root the scavenger may need to
-/// rewrite if allocation triggers a minor collection.
-pub(crate) fn alloc_object_with_roots(
-    heap: &mut GcHeap,
-    root: ShapeHandle,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    alloc_object_body_with_roots(heap, empty_object_body(root), external_visit)
-}
-
-/// Allocate a fresh empty dictionary-mode object with a `null` prototype:
-/// the heap-only allocation, for callers without a shape runtime to take
-/// transitions through.
-pub(crate) fn alloc_dictionary_object_with_roots(
-    heap: &mut GcHeap,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let shape = shape_body::dictionary_of(shape_body::null_root(heap));
-    alloc_object_with_roots(heap, shape, external_visit)
-}
-
-/// Allocate a non-extensible property bag directly in its final shape.
-/// Shape preparation and object allocation share the same pending roots.
-pub(crate) fn alloc_non_extensible_dictionary(
-    heap: &mut GcHeap,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let source = shape_body::dictionary_of(shape_body::null_root(heap));
-    let target = shape_body::state_of(source).with_extensible(false);
-    let shape = state_transition::prepare_state_shape(heap, source, target, external_visit)?;
-    alloc_object_with_roots(heap, shape, external_visit)
-}
-
-/// Allocate a fresh object using exactly its hidden class's inline capacity.
-/// Counted fields are initialized before publication; overflow is suffix-only.
-pub(crate) fn alloc_object_with_shape_roots(
-    heap: &mut GcHeap,
-    shape: ShapeHandle,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let count = shape_property_count(shape, heap) as usize;
-    allocate_shape_slots(
-        heap,
-        shape,
-        count,
-        &mut [],
-        otter_gc::SitePlacement::Young(0),
-        external_visit,
-    )
-}
-
-/// Allocate a fresh shaped object whose complete data-slot prefix is installed
-/// before the object becomes reachable.
-///
-/// Values that fit the in-object capacity are copied into the young object's
-/// own slots. Wider objects first allocate an old-space slab with its
-/// collector-rewritten values already in the trailing words, then publish the
-/// object that owns that slab. In either case no empty property is exposed and
-/// no later per-property mutator store is required.
-pub(crate) fn alloc_object_with_shape_and_values_roots(
-    heap: &mut GcHeap,
-    shape: ShapeHandle,
-    values: &mut [Value],
-    placement: otter_gc::SitePlacement,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    debug_assert_eq!(
-        shape_property_count(shape, heap) as usize,
-        values.len(),
-        "shape slot count and initialization values diverged"
-    );
-
-    allocate_shape_slots(heap, shape, values.len(), values, placement, external_visit)
-}
-
-/// The shape fixes the number of visible fields. A missing initializer
-/// supplies undefined without creating or tracing an intermediate buffer.
-fn allocate_shape_slots(
-    heap: &mut GcHeap,
-    mut shape: ShapeHandle,
-    count: usize,
-    values: &mut [Value],
-    placement: otter_gc::SitePlacement,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    debug_assert!(values.is_empty() || values.len() == count);
-    let capacity = shape_body::inline_capacity_of(shape);
-    let slab = if count <= capacity {
-        slot_slab::SlotSlabHandle::null()
-    } else {
-        let (inline, tail) = values.split_at_mut(capacity.min(values.len()));
-        let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
-            external_visit(visitor);
-            visitor.handle(&mut shape);
-            for value in &mut *inline {
-                value.trace_body(visitor);
-            }
-        };
-        slot_slab::alloc_slot_slab_with_values(heap, count - capacity, tail, &mut visit)?
-    };
-    let mut body = empty_object_body(shape);
-    body.slab = slab;
-    // The tail borrow ended. The collector and initializer share a
-    // single slice of cells, with no second buffer or raw slice traversal.
-    let values = std::cell::Cell::from_mut(values).as_slice_of_cells();
-    let mut visit = |visitor: &mut otter_gc::BodyTracer<'_>| {
-        external_visit(visitor);
-        visitor.handle(&mut shape);
-        for value in values {
-            Value::trace_body_cell(value, visitor);
-        }
-    };
-    let object = heap.alloc_inline_storage_at_site(
-        body,
-        placement,
-        &mut visit,
-        ObjectInput(ObjectInit::Rooted(values)),
-    )?;
-    // Admission rewrites the entire source, including overflow fields.
-    field_type::seed(heap, shape, count, |slot| {
-        values
-            .get(slot as usize)
-            .map_or_else(Value::undefined, std::cell::Cell::get)
-    });
-    Ok(object)
-}
-
-/// Place an ordinary object wholly inside a reserved nursery group.
-/// Observe every field unless its shape has already been generalized.
-pub(crate) fn place_inline_object(
-    carve: &mut otter_gc::CellCarve<'_>,
-    body: ObjectBody,
-    values: &[Value],
-    observe_fields: bool,
-) -> JsObject {
-    let shape = body.shape;
-    debug_assert_eq!(shape_body::property_count_of(shape) as usize, values.len());
-    debug_assert!(values.len() <= body.inline_capacity());
-    let object = carve.place_inline_storage(body, ObjectInput(ObjectInit::Inline(values)));
-    if observe_fields {
-        field_type::seed(carve.heap(), shape, values.len(), |slot| {
-            values[slot as usize]
-        });
-    }
-    object
-}
-
-/// Allocate a fresh empty object for diagnostic delivery after the
-/// heap cap has already fired.
-///
-/// This uses [`otter_gc::GcHeap::alloc_diagnostic_inline_storage`] so the VM
-/// can throw a catchable `RangeError` for an allocation failure instead of
-/// immediately losing the error object to the same cap.
-///
-/// # Errors
-///
-/// Surfaces cage exhaustion; heap-cap exhaustion is intentionally
-/// bypassed for this diagnostic object only.
-///
-/// # Spec
-///
-/// - <https://tc39.es/ecma262/#sec-error-objects>
-pub(crate) fn alloc_diagnostic_object(
-    heap: &mut GcHeap,
-    root: ShapeHandle,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    heap.alloc_diagnostic_inline_storage(empty_object_body(root), ObjectInput(ObjectInit::Empty))
-}
-
-/// Prepare an opaque host shape and publish its sidecar together with the
-/// object. During shape preparation the payload is a pending root. After
-/// that, each allocation traces and barriers its own complete pending body.
-fn alloc_host_body(
-    heap: &mut GcHeap,
-    source: ShapeHandle,
-    mut data: HostData,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let state = shape_body::state_of(source).with_lookup(LookupFact::HostLookup, true);
-    let shape = state_transition::prepare_state_shape(heap, source, state, &mut |visitor| {
-        external_visit(visitor);
-        if let HostData::Traced(data) = &mut data {
-            data.trace_gc_slots(visitor);
-        }
-    })?;
-    let scope = otter_gc::HandleScope::new(heap.handle_stack());
-    let shape = scope.local(shape, heap);
-    let mut exotic = ExoticSlots {
-        host_data: Some(data),
-        ..Default::default()
-    };
-    if state.is_dictionary() {
-        exotic.dictionary_layout = 1;
-        exotic.dictionary_shape_id = next_shape_id();
-    }
-    let sidecar = scope.local(
-        heap.alloc_variable_with_roots(exotic, 0, external_visit)?,
-        heap,
-    );
-    let mut body = ObjectBody {
-        shape: ShapeHandle::null(),
-        slab: otter_gc::Gc::null(),
-        exotic: ExoticSlot::null(),
-    };
-    shape.store_into(heap, &mut body.shape);
-    sidecar.store_into(heap, &mut body.exotic.handle);
-    assert!(
-        shape_body::state_of(body.shape).is_opaque(),
-        "host shape prepared before allocation"
-    );
-    let result = alloc_object_body_with_roots(heap, body, external_visit);
-    if result.is_err() {
-        // An unpublished native payload must be released on allocation
-        // failure, even if the sidecar itself survives until a later sweep.
-        sidecar
-            .borrow_mut(heap)
-            .clear_optional(otter_gc::gc_field!(ExoticSlots, host_data));
-    }
-    result
-}
-
-/// Allocate a fresh dictionary host-data object for heap fixtures.
-#[cfg(test)]
-pub(crate) fn alloc_host_object_with_roots<T: HostObjectData>(
-    heap: &mut GcHeap,
-    data: T,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let shape = shape_body::dictionary_of(fixture_root_shape(heap)?);
-    alloc_host_object_with_shape_roots(heap, shape, data, external_visit)
-}
-
-/// Allocate a fresh host-data object with the root hidden class installed.
-/// This payload cannot own untraced JavaScript references.
-pub(crate) fn alloc_host_object_with_shape_roots<T: HostObjectData>(
-    heap: &mut GcHeap,
-    shape: ShapeHandle,
-    data: T,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    let record = ErasedPageKey::reserve::<ExoticSlots, _>(heap, data);
-    alloc_host_body(heap, shape, HostData::Paged(record), external_visit)
-        .inspect_err(|_| record.release(heap.host_refs_mut()))
-}
-
-/// Allocate a fresh host object whose payload explicitly traces JavaScript
-/// references through [`HostValueSlot`] fields.
-pub(crate) fn alloc_traced_host_object_with_shape_roots<T: TracedHostObjectData>(
-    heap: &mut GcHeap,
-    shape: ShapeHandle,
-    data: T,
-    external_visit: &mut PendingRoots<'_>,
-) -> Result<JsObject, otter_gc::OutOfMemory> {
-    alloc_host_body(
-        heap,
-        shape,
-        HostData::Traced(Box::new(Traced(data))),
-        external_visit,
-    )
 }
 
 /// Mark an object as an ECMA-262 §10.4.4 arguments-exotic object so

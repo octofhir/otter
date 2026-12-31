@@ -19,7 +19,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::{DenseElementKind, ElementSlabBody, SlabInit, SlabRead, Value, bitmap};
+use super::{DenseElementKind, DenseInput, ElementSlabBody, SlabInit, SlabRead, Value, bitmap};
 
 struct Writer<'a> {
     kind: DenseElementKind,
@@ -317,16 +317,15 @@ impl ElementSlabBody {
                 }
             }
             SlabInit::Repeated(value) => writer.repeated(value.get()),
-            SlabInit::Registers(values) => {
+            SlabInit::Values(DenseInput::Registers(values)) => {
                 assert_eq!(values.len(), self.capacity());
                 writer.encode(values.len(), values.iter())
             }
-            SlabInit::Values(values) => {
-                let values = values.borrow();
+            SlabInit::Values(DenseInput::Cells(values)) => {
                 assert_eq!(values.len(), self.capacity());
-                writer.encode(values.len(), values.iter().copied())
+                writer.encode(values.len(), values.iter().map(std::cell::Cell::get))
             }
-            SlabInit::Shared(values) | SlabInit::Grouped(values) => {
+            SlabInit::Shared(values) => {
                 assert_eq!(values.len(), self.capacity());
                 writer.encode(values.len(), values.iter().copied())
             }

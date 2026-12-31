@@ -19,25 +19,6 @@
 use crate::*;
 
 impl Interpreter {
-    /// Return the GC-managed child shape for appending `key` to `parent`.
-    #[cfg(test)]
-    pub(crate) fn shape_child(
-        &mut self,
-        parent: object::ShapeHandle,
-        key: &str,
-    ) -> Result<object::ShapeHandle, VmError> {
-        self.shape_runtime
-            .child_with_roots(
-                &mut self.gc_heap,
-                parent,
-                key,
-                object::PropertyFlags::data_default(),
-                false,
-                &mut |_| {},
-            )
-            .map_err(VmError::from)
-    }
-
     /// Keep the receiver live without registering the address of a Rust local.
     /// Always reload it, including after a collection followed by an error.
     pub(super) fn with_shape_receiver<R>(
@@ -54,6 +35,25 @@ impl Interpreter {
                 .expect("rooted receiver");
             result
         })
+    }
+
+    /// Extend a record by one data field. The interner probes the exact
+    /// transition and keeps the parent live while allocating a missing key.
+    pub(crate) fn shape_child<'a>(
+        &mut self,
+        parent: object::ShapeHandle,
+        key: impl Into<crate::property_atom::AtomizedPropertyKey<'a>>,
+    ) -> Result<object::ShapeHandle, VmError> {
+        self.shape_runtime
+            .child_with_roots(
+                &mut self.gc_heap,
+                parent,
+                key,
+                object::PropertyFlags::data_default(),
+                false,
+                &mut |_| {},
+            )
+            .map_err(VmError::from)
     }
 
     pub(crate) fn shape_child_rooting_object_value(

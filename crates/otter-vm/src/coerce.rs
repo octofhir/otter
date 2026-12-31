@@ -274,7 +274,6 @@ pub(crate) fn to_number_for_number_ctor(
     primitive_to_number(interp, &primitive).map_err(CommittedValueError::JavaScript)
 }
 
-#[allow(dead_code)]
 /// §7.1.20 ToLength — ToIntegerOrInfinity clamped to
 /// [0, 2^53 - 1], with full user coercion (valueOf / @@toPrimitive)
 /// and abrupt completions propagated.

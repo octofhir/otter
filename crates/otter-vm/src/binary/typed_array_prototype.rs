@@ -6,11 +6,9 @@
 //! [`crate::binary::TypedArrayKind`] off the value to pick
 //! element-type-specific behaviour.
 //!
-//! Callback-driven methods (`map`, `filter`, `forEach`, `every`,
-//! `some`, `find*`, `reduce*`, `sort` with comparator) live in the
-//! interpreter's `typed_array_callback_dispatch` because they need
-//! access to the engine to drive synchronous callbacks. This module
-//! covers the remaining native method surface, including ordered fill stores.
+//! Native declarations are bound directly by [crate::bootstrap_typed_array].
+//! [crate::array_prototype::callbacks] owns synchronous iteration and
+//! [species] constructs results after observable constructor lookup.
 //!
 //! # Contents
 //! - Native dispatch and live typed-array value/buffer operations.
@@ -29,8 +27,13 @@
 //! - <https://tc39.es/ecma262/#sec-properties-of-the-%25typedarrayprototype%25-object>
 
 mod copy_within;
+pub(crate) use copy_within::run as ta_copy_within;
 mod fill;
+pub(crate) use fill::run as ta_fill;
 mod reverse;
+pub(crate) use reverse::run as ta_reverse;
+mod species;
+pub(crate) use species::{ta_slice, ta_subarray};
 
 use crate::ValueWindow;
 use crate::string::JsString;
@@ -95,77 +98,12 @@ fn to_integer_or_infinity_arg(
     }
     let exec = ctx
         .execution_context()
-        .cloned()
         .ok_or_else(|| type_error("missing execution context"))?;
-    let number = ctx.with_turn_parts(|interp, stack| {
-        crate::coerce::to_number_or_throw(interp, stack, &exec, value)
-            .map_err(|e| e.into_native(interp, name))
-    })?;
-    let n = number.as_f64();
-    if n.is_nan() {
-        return Ok(0);
-    }
-    if !n.is_finite() {
-        return Ok(if n.is_sign_positive() {
-            i64::MAX
-        } else {
-            i64::MIN
-        });
-    }
-    Ok(n.trunc() as i64)
-}
-
-/// `ToIntegerOrInfinity(fromIndex)` for the `indexOf` / `lastIndexOf` /
-/// `includes` search methods. Unlike [`integer_arg`] this runs the full
-/// `ToNumber` so a `valueOf` / `@@toPrimitive` hook fires (and may detach
-/// the buffer) and a Symbol / BigInt argument throws. The detached / range
-/// checks that follow are the caller's responsibility, matching the spec
-/// order (`ValidateTypedArray` precedes `ToIntegerOrInfinity`).
-fn integer_index_arg(
-    ctx: &mut NativeCtx<'_>,
-    arg: Option<&Value>,
-    default: i64,
-) -> Result<i64, NativeError> {
-    let Some(v) = arg else {
-        return Ok(default);
-    };
-    if v.is_undefined() {
-        return Ok(default);
-    }
-    let exec = ctx
-        .execution_context()
-        .cloned()
-        .ok_or_else(|| type_error("missing execution context"))?;
-    let n = ctx
-        .with_turn_parts(|interp, stack| {
-            crate::coerce::to_number_or_throw(interp, stack, &exec, v)
-                .map_err(|e| e.into_native(interp, "TypedArray.prototype"))
-        })?
-        .as_f64();
-    if n.is_nan() {
-        return Ok(0);
-    }
-    if !n.is_finite() {
-        return Ok(if n.is_sign_positive() {
-            i64::MAX
-        } else {
-            i64::MIN
-        });
-    }
-    Ok(n.trunc() as i64)
-}
-
-/// Integer-indexed `[[Get]]` for a possibly-detached view. After a
-/// `fromIndex` coercion detaches (or a resizable buffer shrinks) the
-/// backing buffer, `align-detached-buffer-semantics-with-web-reality`
-/// makes the index read yield `undefined` rather than throwing, so the
-/// search loops keep running against the length captured before coercion.
-fn ta_element_or_undefined(ctx: &mut NativeCtx<'_>, i: usize) -> Result<Value, NativeError> {
-    let t = receiver(ctx)?;
-    if t.buffer(ctx.heap()).is_detached(ctx.heap()) || i >= t.length(ctx.heap_mut()) {
-        return Ok(Value::undefined());
-    }
-    Ok(t.get(ctx.heap_mut(), i).unwrap_or(Value::undefined()))
+    ctx.with_turn_parts(|vm, stack| {
+        vm.integer_or_infinity_for_arg(stack, exec, Some(value))
+            .map(|v| v as i64)
+            .map_err(|e| e.into_native(vm, name))
+    })
 }
 
 /// The first argument, read from its live slot: an allocation or a JS call
@@ -184,27 +122,6 @@ fn with_anchors<R>(
     let result = body(ctx, base);
     ctx.cx.interp.pop_iteration_anchors_to(base);
     result
-}
-
-/// §23.2.3.26 step 5 — `ToIntegerOrInfinity(offset)` for
-/// `%TypedArray%.prototype.set`. Runs `ToNumber` through the
-/// interpreter so a `valueOf` / `@@toPrimitive` hook fires (it may
-/// detach the target buffer) and its abrupt completion propagates,
-/// then truncates toward zero (`NaN` → 0, `±Infinity` preserved). The
-/// caller maps a negative or out-of-bounds result to a `RangeError`.
-fn ta_set_offset(ctx: &mut NativeCtx<'_>, arg: Option<&Value>) -> Result<f64, NativeError> {
-    let undefined = Value::undefined();
-    let value = arg.unwrap_or(&undefined);
-    let exec = ctx
-        .execution_context()
-        .cloned()
-        .ok_or_else(|| type_error("missing execution context"))?;
-    let number = ctx.with_turn_parts(|interp, stack| {
-        crate::coerce::to_number_or_throw(interp, stack, &exec, value)
-            .map_err(|e| e.into_native(interp, "TypedArray.prototype.set"))
-    })?;
-    let n = number.as_f64();
-    Ok(if n.is_nan() { 0.0 } else { n.trunc() })
 }
 
 fn native_oom(_: otter_gc::OutOfMemory) -> NativeError {
@@ -253,14 +170,14 @@ fn build_new_typed_array(
 
 // ---- pure-functional methods --------------------------------------------
 
-fn impl_at(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn ta_at(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let t = receiver(ctx)?;
     // §23.2.3.1 — ValidateTypedArray (step 2) and the length read
     // (step 3) precede ToIntegerOrInfinity(index) (step 4), whose
     // observable coercion may resize the backing buffer.
     validate_typed_array(&t, ctx.heap())?;
     let len = t.length(ctx.heap_mut()) as i64;
-    let idx = integer_index_arg(ctx, args.first().as_ref(), 0)?;
+    let idx = to_integer_or_infinity_arg(ctx, args.first().as_ref(), 0, NAME)?;
     let resolved = if idx < 0 { len + idx } else { idx };
     if resolved < 0 || resolved >= len {
         return Ok(Value::undefined());
@@ -273,88 +190,10 @@ fn impl_at(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nati
         .map_err(native_oom)
 }
 
-fn impl_index_of(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let t = receiver(ctx)?;
-    // §23.2.3.16 — ValidateTypedArray and the length read precede
-    // ToIntegerOrInfinity(fromIndex), so `len` is captured before the
-    // coercion's `valueOf` can detach the buffer.
-    validate_typed_array(&t, ctx.heap())?;
-    let len = t.length(ctx.heap_mut()) as i64;
-    if len == 0 {
-        return Ok(smi(-1));
-    }
-    let start = integer_index_arg(ctx, args.get(1).as_ref(), 0)?;
-    let from = if start < 0 {
-        (len + start).max(0)
-    } else {
-        start.min(len)
-    } as usize;
-    for i in from..(len as usize) {
-        let element = ta_element_or_undefined(ctx, i)?;
-        if values_equal_strict(&element, &first_arg(args), ctx.heap()) {
-            return Ok(smi(i as i32));
-        }
-    }
-    Ok(smi(-1))
-}
-
-fn impl_last_index_of(
+pub(crate) fn ta_join(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    let t = receiver(ctx)?;
-    validate_typed_array(&t, ctx.heap())?;
-    let len = t.length(ctx.heap_mut()) as i64;
-    if len == 0 {
-        return Ok(smi(-1));
-    }
-    // §23.2.3.20 — a PRESENT-but-undefined fromIndex still runs
-    // ToIntegerOrInfinity (yielding +0); only an absent argument
-    // defaults to len-1.
-    let start = if args.len() > 1 && args.at(1).is_undefined() {
-        0
-    } else {
-        integer_index_arg(ctx, args.get(1).as_ref(), len - 1)?
-    };
-    let from = if start < 0 {
-        (len + start).max(-1)
-    } else {
-        start.min(len - 1)
-    };
-    let mut i = from;
-    while i >= 0 {
-        let element = ta_element_or_undefined(ctx, i as usize)?;
-        if values_equal_strict(&element, &first_arg(args), ctx.heap()) {
-            return Ok(smi(i as i32));
-        }
-        i -= 1;
-    }
-    Ok(smi(-1))
-}
-
-fn impl_includes(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let t = receiver(ctx)?;
-    validate_typed_array(&t, ctx.heap())?;
-    let len = t.length(ctx.heap_mut()) as i64;
-    if len == 0 {
-        return Ok(Value::boolean(false));
-    }
-    let start = integer_index_arg(ctx, args.get(1).as_ref(), 0)?;
-    let from = if start < 0 {
-        (len + start).max(0)
-    } else {
-        start.min(len)
-    } as usize;
-    for i in from..(len as usize) {
-        let element = ta_element_or_undefined(ctx, i)?;
-        if values_equal_zero(&element, &first_arg(args), ctx.heap()) {
-            return Ok(Value::boolean(true));
-        }
-    }
-    Ok(Value::boolean(false))
-}
-
-fn impl_join(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let t = receiver(ctx)?;
     validate_typed_array(&t, ctx.heap())?;
     // §23.2.3.18 step 2 — the length is captured BEFORE
@@ -407,14 +246,7 @@ fn join_into_string(
     Ok(Value::string(JsString::from_str(&out, ctx.heap_mut())?))
 }
 
-fn impl_to_string(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    let t = receiver(ctx)?;
-    validate_typed_array(&t, ctx.heap())?;
-    let len = t.length(ctx.heap_mut());
-    join_into_string(ctx, len, ",")
-}
-
-fn impl_to_locale_string(
+pub(crate) fn ta_to_locale_string(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
@@ -475,13 +307,15 @@ fn ta_set_target_offset(
     Ok(offset_f as usize)
 }
 
-fn impl_set(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn ta_set(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     receiver(ctx)?;
     // §23.2.3.26 step 5 — `targetOffset = ToIntegerOrInfinity(offset)`
     // runs before the detached / range checks, so its `valueOf` fires
     // (and may detach the buffer), its abrupt completion propagates,
     // and a negative result is a RangeError rather than a TypeError.
-    let offset_f = ta_set_offset(ctx, args.get(1).as_ref())?;
+    let offset_f =
+        to_integer_or_infinity_arg(ctx, args.get(1).as_ref(), 0, "TypedArray.prototype.set")?
+            as f64;
     if offset_f < 0.0 {
         return Err(range_error("Start offset is out of bounds"));
     }
@@ -490,14 +324,6 @@ fn impl_set(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nat
     let target_len = t.length(ctx.heap_mut());
     let source = args.argument(0);
     let kind = t.kind();
-    fn coerce(
-        kind: TypedArrayKind,
-        v: &Value,
-        gc_heap: &mut otter_gc::GcHeap,
-    ) -> Result<Value, NativeError> {
-        crate::binary::dispatch::coerce_element_for_store(gc_heap, kind, v)
-            .map_err(|_| type_error("element type mismatch"))
-    }
     if let Some(src) = source.as_typed_array(ctx.heap_mut()) {
         // §23.2.3.26.1 SetTypedArrayFromTypedArray — the offset
         // coercion above may have detached the SOURCE buffer too.
@@ -549,24 +375,19 @@ fn impl_set(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nat
                 }
             }
         }
-        // Snapshot first to handle aliasing of the same buffer. The snapshot
-        // rides the anchor stack: a BigInt element read moves both views
-        // and every element read before it.
-        with_anchors(ctx, |ctx, base| {
-            for i in 0..src_len {
-                let src = first_arg(args)
-                    .as_typed_array(ctx.heap())
-                    .ok_or_else(|| type_error("expected typedarray"))?;
-                let value = src.get(ctx.heap_mut(), i).map_err(native_oom)?;
-                ctx.cx.interp.push_iteration_anchor(value);
-            }
-            for i in 0..src_len {
-                let value = ctx.cx.interp.iteration_anchor(base + i);
-                let coerced = coerce(kind, &value, ctx.heap_mut())?;
-                receiver(ctx)?.set(ctx.heap_mut(), off + i, &coerced);
-            }
-            Ok(())
-        })?;
+        // Only a cross-kind Number copy remains. Overlapping views need
+        // a snapshot, but decoded Numbers have no GC edges.
+        if kind.is_bigint() || src.kind() == kind {
+            return Err(type_error("typed array copy range became invalid"));
+        }
+        let mut snapshot = Vec::with_capacity(src_len);
+        for index in 0..src_len {
+            let value = src.get(ctx.heap_mut(), index).map_err(native_oom)?;
+            snapshot.push(value);
+        }
+        for (index, value) in snapshot.into_iter().enumerate() {
+            t.set(ctx.heap_mut(), off + index, &value);
+        }
     } else {
         // §23.2.3.26.2 SetTypedArrayFromArrayLike — every non-TypedArray
         // source is coerced through ToObject, then `length` and each
@@ -591,9 +412,7 @@ fn impl_set(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, Nat
             // step 6 still converts every value but a store into a
             // detached view is a no-op.
             let t = receiver(ctx)?;
-            if !t.buffer(ctx.heap()).is_detached(ctx.heap()) {
-                t.set(ctx.heap_mut(), off + i, &coerced);
-            }
+            t.set(ctx.heap_mut(), off + i, &coerced);
         }
     }
     Ok(Value::undefined())
@@ -612,22 +431,14 @@ fn ta_get(
 
 /// §7.3.20 LengthOfArrayLike — `ToLength(Get(source, "length"))`.
 fn ta_array_like_length(ctx: &mut NativeCtx<'_>, source: Value) -> Result<usize, NativeError> {
-    let len_value = ta_get(ctx, source, crate::VmPropertyKey::String("length"))?;
-    let exec = ctx
+    let len = ta_get(ctx, source, crate::VmPropertyKey::String("length"))?;
+    let context = ctx
         .execution_context()
-        .cloned()
         .ok_or_else(|| type_error("missing execution context"))?;
-    let number = ctx.with_turn_parts(|interp, stack| {
-        crate::coerce::to_number_or_throw(interp, stack, &exec, &len_value)
-            .map_err(|e| e.into_native(interp, NAME))
-    })?;
-    let n = number.as_f64();
-    let len = if n.is_nan() || n <= 0.0 {
-        0.0
-    } else {
-        n.trunc().min(9_007_199_254_740_991.0)
-    };
-    Ok(len as usize)
+    ctx.with_turn_parts(|vm, stack| {
+        crate::coerce::to_length_or_throw(vm, stack, context, &len)
+            .map_err(|e| e.into_native(vm, NAME))
+    })
 }
 
 /// §23.2.3.26.2 step 6.c — convert a source element with `ToBigInt`
@@ -639,28 +450,19 @@ fn ta_coerce_value(
     kind: TypedArrayKind,
     value: &Value,
 ) -> Result<Value, NativeError> {
-    let exec = ctx
+    let context = ctx
         .execution_context()
-        .cloned()
         .ok_or_else(|| type_error("missing execution context"))?;
-    let converted = if kind.is_bigint() {
-        let big = ctx.with_turn_parts(|interp, stack| {
-            crate::coerce::to_big_int_or_throw(interp, stack, &exec, value)
-                .map_err(|e| e.into_native(interp, NAME))
-        })?;
-        Value::big_int(big)
-    } else {
-        let number = ctx.with_turn_parts(|interp, stack| {
-            crate::coerce::to_number_or_throw(interp, stack, &exec, value)
-                .map_err(|e| e.into_native(interp, NAME))
-        })?;
-        number_value(number.as_f64())
-    };
-    crate::binary::dispatch::coerce_element_for_store(ctx.heap_mut(), kind, &converted)
-        .map_err(|_| type_error("element type mismatch"))
+    ctx.with_turn_parts(|vm, stack| {
+        super::dispatch::convert_element(vm, stack, context, kind, *value)
+            .map_err(|e| e.into_native(vm, NAME))
+    })
 }
 
-fn impl_to_reversed(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn ta_to_reversed(
+    ctx: &mut NativeCtx<'_>,
+    _args: ValueWindow<'_>,
+) -> Result<Value, NativeError> {
     let t = receiver(ctx)?;
     validate_typed_array(&t, ctx.heap())?;
     let len = t.length(ctx.heap());
@@ -676,7 +478,7 @@ fn impl_to_reversed(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<V
     })
 }
 
-fn impl_to_sorted_default(
+pub(crate) fn ta_to_sorted(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
@@ -708,7 +510,10 @@ fn impl_to_sorted_default(
     })
 }
 
-fn impl_sort_default(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn ta_sort(
+    ctx: &mut NativeCtx<'_>,
+    args: ValueWindow<'_>,
+) -> Result<Value, NativeError> {
     // §23.2.3.29 step 1 — comparator must be undefined or callable,
     // checked before ValidateTypedArray.
     let comparefn = args.first().filter(|v| !v.is_undefined());
@@ -818,7 +623,10 @@ fn sort_with_comparefn(
     })
 }
 
-fn impl_with(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn ta_with(
+    ctx: &mut NativeCtx<'_>,
+    args: ValueWindow<'_>,
+) -> Result<Value, NativeError> {
     let t = receiver(ctx)?;
     validate_typed_array(&t, ctx.heap())?;
     let len = t.length(ctx.heap_mut()) as i64;
@@ -904,56 +712,31 @@ fn live_typed_array_iterator(
     ))
 }
 
-fn impl_keys(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn ta_keys(
+    ctx: &mut NativeCtx<'_>,
+    _args: ValueWindow<'_>,
+) -> Result<Value, NativeError> {
     let t = receiver(ctx)?;
     validate_typed_array(&t, ctx.heap())?;
     live_typed_array_iterator(ctx, t, crate::iterator_state::ArrayIterKind::Key)
 }
 
-fn impl_values(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn ta_values(
+    ctx: &mut NativeCtx<'_>,
+    _args: ValueWindow<'_>,
+) -> Result<Value, NativeError> {
     let t = receiver(ctx)?;
     validate_typed_array(&t, ctx.heap())?;
     live_typed_array_iterator(ctx, t, crate::iterator_state::ArrayIterKind::Value)
 }
 
-fn impl_entries(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn ta_entries(
+    ctx: &mut NativeCtx<'_>,
+    _args: ValueWindow<'_>,
+) -> Result<Value, NativeError> {
     let t = receiver(ctx)?;
     validate_typed_array(&t, ctx.heap())?;
     live_typed_array_iterator(ctx, t, crate::iterator_state::ArrayIterKind::Entry)
-}
-
-// ---- comparison helpers -------------------------------------------------
-
-fn values_equal_strict(a: &Value, b: &Value, heap: &otter_gc::GcHeap) -> bool {
-    if let (Some(x), Some(y)) = (a.as_number(), b.as_number()) {
-        crate::number::equals(x, y)
-    } else if let (Some(x), Some(y)) = (a.as_big_int(), b.as_big_int()) {
-        // §7.2.12 — BigInt equality compares the NUMERIC values;
-        // two heap cells holding the same integer must match.
-        x.numeric_eq(y, heap)
-    } else {
-        false
-    }
-}
-
-/// SameValueZero — like strict equality but `NaN === NaN`.
-fn values_equal_zero(a: &Value, b: &Value, heap: &otter_gc::GcHeap) -> bool {
-    // SameValueZero(undefined, undefined) is true. `includes` reads each
-    // index with `[[Get]]`, which yields `undefined` on a detached view,
-    // so `includes(undefined, …)` after a mid-call detach matches.
-    if a.is_undefined() && b.is_undefined() {
-        return true;
-    }
-    if let (Some(x), Some(y)) = (a.as_number(), b.as_number()) {
-        if x.is_nan() && y.is_nan() {
-            return true;
-        }
-        crate::number::equals(x, y)
-    } else if let (Some(x), Some(y)) = (a.as_big_int(), b.as_big_int()) {
-        x.numeric_eq(y, heap)
-    } else {
-        false
-    }
 }
 
 /// Default sort: numeric ascending for number kinds, BigInt
@@ -986,37 +769,6 @@ fn sort_default(values: &mut [Value], bigint_kind: bool, heap: &otter_gc::GcHeap
             }
         });
     }
-}
-
-// ---- native dispatch ----------------------------------------------------
-
-type TypedArrayNativeFn = fn(&mut NativeCtx<'_>, ValueWindow<'_>) -> Result<Value, NativeError>;
-
-/// Resolve a `%TypedArray%.prototype` method implemented in this
-/// module. Callback-driven methods live in `bootstrap_typed_array`.
-#[must_use]
-pub fn method_impl(name: &str) -> Option<TypedArrayNativeFn> {
-    Some(match name {
-        "at" => impl_at,
-        "fill" => fill::run,
-        "copyWithin" => copy_within::run,
-        "reverse" => reverse::run,
-        "indexOf" => impl_index_of,
-        "lastIndexOf" => impl_last_index_of,
-        "includes" => impl_includes,
-        "join" => impl_join,
-        "toString" => impl_to_string,
-        "toLocaleString" => impl_to_locale_string,
-        "set" => impl_set,
-        "toReversed" => impl_to_reversed,
-        "toSorted" => impl_to_sorted_default,
-        "sort" => impl_sort_default,
-        "with" => impl_with,
-        "keys" => impl_keys,
-        "values" => impl_values,
-        "entries" => impl_entries,
-        _ => return None,
-    })
 }
 
 /// `%TypedArray%.prototype` getter access for `buffer`, `byteLength`,
@@ -1066,7 +818,7 @@ mod tests {
             &mut interp,
             NativeCallInfo::call(receiver),
             None,
-            |ctx| impl_entries(ctx, ValueWindow::from(&[])).expect("entries"),
+            |ctx| ta_entries(ctx, ValueWindow::from(&[])).expect("entries"),
         );
 
         let after = interp.gc_heap().stats().old_allocated_bytes;

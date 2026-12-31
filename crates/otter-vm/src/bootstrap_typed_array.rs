@@ -10,6 +10,8 @@
 //!   `@@iterator` + `@@toStringTag` fixups.
 //!
 //! # Invariants
+//! - Each prototype method is installed once by the abstract descriptor.
+//!   The well-known fixups share existing values and add accessors.
 //! - Each `new <T>(...)` call routes through the real
 //!   `NativeFunction` ctor and delegates to
 //!   [`crate::binary::dispatch`] with the
@@ -35,8 +37,17 @@ use crate::heap_read::RootCurrent as _;
 use otter_gc::raw::LocalTransfer as _;
 use smallvec::SmallVec;
 
+use crate::array_prototype::callbacks::{
+    ta_every, ta_filter, ta_find, ta_find_index, ta_find_last, ta_find_last_index, ta_for_each,
+    ta_map, ta_reduce, ta_reduce_right, ta_some,
+};
+use crate::array_prototype::indexed::{ta_includes, ta_index_of, ta_last_index_of};
+use crate::binary::dispatch;
 use crate::binary::typed_array::TypedArrayKind;
-use crate::binary::{dispatch, typed_array_prototype};
+use crate::binary::typed_array_prototype::{
+    ta_at, ta_copy_within, ta_entries, ta_fill, ta_join, ta_keys, ta_reverse, ta_set, ta_slice,
+    ta_sort, ta_subarray, ta_to_locale_string, ta_to_reversed, ta_to_sorted, ta_values, ta_with,
+};
 use crate::js_surface::JsSurfaceError;
 use crate::object::{self, JsObject, PartialPropertyDescriptor, PropertyDescriptor};
 use crate::{Local, NativeCtx, NativeError, NativeScope, Value};
@@ -58,38 +69,9 @@ pub fn install_typed_array_well_knowns_post_bootstrap(
     let prototype = get_abstract_typed_array_prototype(global.for_store(heap), heap)
         .map(|p| scope.local(p, heap));
 
-    // §22.2.3.{6-11,13,14,15,17,18,21,22} callback prototype
-    // methods — install NativeFunction wrappers so reflective
-    // access (`TypedArray.prototype.every.length`,
-    // `TypedArray.prototype.map.name`) sees the spec property
-    // descriptor. The actual dispatch fires via
-    // `Interpreter::typed_array_callback_dispatch` on the
-    // method-call fast path. The wrappers below cover the
-    // `Function.prototype.call` / explicit-invoke fallback by
-    // re-entering the same callback loop in the wrapper body.
+    // Methods already belong to the abstract prototype descriptor.
     if let Some(proto) = &prototype {
         let mut builder = ObjectBuilder::from_local(heap, proto);
-        let methods: [(&str, u8, NativeFastFn); 11] = [
-            ("forEach", 1, ta_proto_for_each),
-            ("map", 1, ta_proto_map),
-            ("filter", 1, ta_proto_filter),
-            ("find", 1, ta_proto_find),
-            ("findIndex", 1, ta_proto_find_index),
-            ("findLast", 1, ta_proto_find_last),
-            ("findLastIndex", 1, ta_proto_find_last_index),
-            ("every", 1, ta_proto_every),
-            ("some", 1, ta_proto_some),
-            ("reduce", 1, ta_proto_reduce),
-            ("reduceRight", 1, ta_proto_reduce_right),
-        ];
-        for (name, length, call) in methods {
-            builder.method(
-                name,
-                length,
-                crate::NativeCall::Static(call),
-                Attr::builtin_function(),
-            )?;
-        }
         let getters: [(&str, &str, NativeFastFn); 4] = [
             ("buffer", "get buffer", ta_buffer_getter),
             ("byteLength", "get byteLength", ta_byte_length_getter),
@@ -312,28 +294,15 @@ fn coerce_values_for_kind<'scope>(
     let mut values = values;
     for slot in &mut values {
         let value = scope.raw(*slot);
-        let converted = if kind.is_bigint() {
-            let big = scope.with_turn_parts(|interp, stack| {
-                crate::coerce::to_big_int_or_throw(interp, stack, exec, &value)
-                    .map_err(|e| e.into_native(interp, "TypedArray"))
-            })?;
-            Value::big_int(big)
-        } else {
-            let number = scope.with_turn_parts(|interp, stack| {
-                crate::coerce::to_number_or_throw(interp, stack, exec, &value)
-                    .map_err(|e| e.into_native(interp, "TypedArray"))
-            })?;
-            Value::number(number)
-        };
+        let converted = scope.with_turn_parts(|vm, stack| {
+            dispatch::convert_element(vm, stack, exec, kind, value)
+                .map_err(|e| e.into_native(vm, "TypedArray"))
+        })?;
         *slot = scope.value(converted);
     }
     Ok(values)
 }
 
-/// §7.3.20 LengthOfArrayLike + raw element reads — `Get(source, k)`
-/// for each `k < ToLength(Get(source, "length"))`, running getters but
-/// **not** numeric-coercing (the caller maps, then converts). Reserves
-/// fallibly so a pathological `length` throws `RangeError`.
 /// §7.3.3 Get + run an accessor, propagating an abrupt completion.
 fn ta_get_via<'scope>(
     scope: &mut NativeScope<'scope, '_>,
@@ -363,16 +332,10 @@ fn read_array_like_coerced<'scope>(
 ) -> Result<Vec<Local<'scope>>, NativeError> {
     let len_value = ta_get_via(scope, exec, source, &crate::VmPropertyKey::String("length"))?;
     let len_value_raw = scope.raw(len_value);
-    let len_number = scope.with_turn_parts(|interp, stack| {
-        crate::coerce::to_number_or_throw(interp, stack, exec, &len_value_raw)
-            .map_err(|e| e.into_native(interp, "TypedArray"))
+    let len = scope.with_turn_parts(|vm, stack| {
+        crate::coerce::to_length_or_throw(vm, stack, exec, &len_value_raw)
+            .map_err(|e| e.into_native(vm, "TypedArray"))
     })?;
-    let n = len_number.as_f64();
-    let len = if n.is_nan() || n <= 0.0 {
-        0
-    } else {
-        n.trunc().min(9_007_199_254_740_991.0) as usize
-    };
     // §23.2.5.1.1 AllocateTypedArrayBuffer rejects a length the host
     // cannot back with a RangeError; reserve up-front (fallibly) so a
     // pathological `length` (e.g. 2**53) fails cleanly instead of
@@ -392,78 +355,13 @@ fn read_array_like_coerced<'scope>(
             &crate::VmPropertyKey::OwnedString(i.to_string()),
         )?;
         let value = scope.raw(value);
-        let converted = if kind.is_bigint() {
-            let big = scope.with_turn_parts(|interp, stack| {
-                crate::coerce::to_big_int_or_throw(interp, stack, exec, &value)
-                    .map_err(|e| e.into_native(interp, "TypedArray"))
-            })?;
-            Value::big_int(big)
-        } else {
-            let number = scope.with_turn_parts(|interp, stack| {
-                crate::coerce::to_number_or_throw(interp, stack, exec, &value)
-                    .map_err(|e| e.into_native(interp, "TypedArray"))
-            })?;
-            Value::number(number)
-        };
+        let converted = scope.with_turn_parts(|vm, stack| {
+            dispatch::convert_element(vm, stack, exec, kind, value)
+                .map_err(|e| e.into_native(vm, "TypedArray"))
+        })?;
         out.push(scope.value(converted));
     }
     Ok(out)
-}
-
-fn ta_proto_for_each(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "forEach")
-}
-
-fn ta_proto_map(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "map")
-}
-
-fn ta_proto_filter(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "filter")
-}
-
-fn ta_proto_find(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "find")
-}
-
-fn ta_proto_find_index(
-    ctx: &mut NativeCtx<'_>,
-    args: ValueWindow<'_>,
-) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "findIndex")
-}
-
-fn ta_proto_find_last(
-    ctx: &mut NativeCtx<'_>,
-    args: ValueWindow<'_>,
-) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "findLast")
-}
-
-fn ta_proto_find_last_index(
-    ctx: &mut NativeCtx<'_>,
-    args: ValueWindow<'_>,
-) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "findLastIndex")
-}
-
-fn ta_proto_every(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "every")
-}
-
-fn ta_proto_some(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "some")
-}
-
-fn ta_proto_reduce(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "reduce")
-}
-
-fn ta_proto_reduce_right(
-    ctx: &mut NativeCtx<'_>,
-    args: ValueWindow<'_>,
-) -> Result<Value, NativeError> {
-    ta_callback_dispatch(ctx, args, "reduceRight")
 }
 
 /// §22.2.6.1 `get %TypedArray%.prototype.buffer` — return the
@@ -804,39 +702,11 @@ fn ta_from_store<'scope>(
     } else {
         value
     };
-    let target_kind = scope
-        .raw(target)
-        .as_typed_array(scope.context().heap())
-        .ok_or_else(|| NativeError::TypeError {
-            name,
-            reason: "constructor result is no longer a TypedArray".to_string(),
-        })?
-        .kind();
     let mapped = scope.raw(mapped);
-    let converted = if target_kind.is_bigint() {
-        let big = scope.with_turn_parts(|interp, stack| {
-            crate::coerce::to_big_int_or_throw(interp, stack, exec, &mapped)
-                .map_err(|e| e.into_native(interp, name))
-        })?;
-        Value::big_int(big)
-    } else {
-        let number = scope.with_turn_parts(|interp, stack| {
-            crate::coerce::to_number_or_throw(interp, stack, exec, &mapped)
-                .map_err(|e| e.into_native(interp, name))
-        })?;
-        Value::number(number)
-    };
-    let converted = scope.value(converted);
-    let target = scope
-        .raw(target)
-        .as_typed_array(scope.context().heap())
-        .ok_or_else(|| NativeError::TypeError {
-            name,
-            reason: "constructor result is no longer a TypedArray".to_string(),
-        })?;
-    let converted = scope.raw(converted);
-    target.set(scope.context().heap_mut(), k, &converted);
-    Ok(())
+    scope.with_turn_parts(|vm, stack| {
+        dispatch::store_element(vm, stack, exec, target, k, mapped)
+            .map_err(|err| err.into_native(vm, name))
+    })
 }
 
 fn ta_ctor_dispatch(
@@ -944,142 +814,6 @@ fn ta_ctor_dispatch(
 }
 
 // ---------------------------------------------------------------
-// Prototype method wrappers — pure methods delegate to the shared
-// typed-array implementation module.
-// ---------------------------------------------------------------
-
-macro_rules! ta_proto_method {
-    ($name:ident, $method:expr) => {
-        fn $name(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-            ta_proto_dispatch(ctx, args, $method)
-        }
-    };
-}
-
-ta_proto_method!(ta_at, "at");
-ta_proto_method!(ta_fill, "fill");
-ta_proto_method!(ta_copy_within, "copyWithin");
-ta_proto_method!(ta_reverse, "reverse");
-ta_proto_method!(ta_index_of, "indexOf");
-ta_proto_method!(ta_last_index_of, "lastIndexOf");
-ta_proto_method!(ta_includes, "includes");
-ta_proto_method!(ta_join, "join");
-ta_proto_method!(ta_to_string, "toString");
-ta_proto_method!(ta_to_locale_string, "toLocaleString");
-ta_proto_method!(ta_set, "set");
-ta_proto_method!(ta_to_reversed, "toReversed");
-ta_proto_method!(ta_to_sorted, "toSorted");
-ta_proto_method!(ta_sort, "sort");
-ta_proto_method!(ta_with, "with");
-ta_proto_method!(ta_keys, "keys");
-ta_proto_method!(ta_values, "values");
-ta_proto_method!(ta_entries, "entries");
-
-fn ta_proto_dispatch(
-    ctx: &mut NativeCtx<'_>,
-    args: ValueWindow<'_>,
-    method_name: &str,
-) -> Result<Value, NativeError> {
-    let impl_fn =
-        typed_array_prototype::method_impl(method_name).ok_or_else(|| NativeError::TypeError {
-            name: "TypedArray.prototype",
-            reason: format!("method {method_name} missing"),
-        })?;
-    // The impl reads its arguments from the caller's window, which the
-    // collector rewrites in place, and runs every coercion itself in spec
-    // order.
-    impl_fn(ctx, args)
-}
-
-// §23.2.3 callback-driven prototype methods re-enter the interpreter to
-// drive synchronous callbacks and `TypedArraySpeciesCreate`.
-
-macro_rules! ta_cb_method {
-    ($name:ident, $method:expr) => {
-        fn $name(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-            ta_callback_dispatch(ctx, args, $method)
-        }
-    };
-}
-
-ta_cb_method!(ta_map, "map");
-ta_cb_method!(ta_filter, "filter");
-ta_cb_method!(ta_for_each, "forEach");
-ta_cb_method!(ta_every, "every");
-ta_cb_method!(ta_some, "some");
-ta_cb_method!(ta_find, "find");
-ta_cb_method!(ta_find_index, "findIndex");
-ta_cb_method!(ta_find_last, "findLast");
-ta_cb_method!(ta_find_last_index, "findLastIndex");
-ta_cb_method!(ta_reduce, "reduce");
-ta_cb_method!(ta_reduce_right, "reduceRight");
-
-/// §23.2.3.26 / §23.2.3.27 `slice` / `subarray` — both run
-/// `TypedArraySpeciesCreate` and `ToIntegerOrInfinity` operand coercion.
-fn ta_slice(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    ta_species_dispatch(ctx, args, "slice")
-}
-
-fn ta_subarray(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
-    ta_species_dispatch(ctx, args, "subarray")
-}
-
-fn ta_species_dispatch(
-    ctx: &mut NativeCtx<'_>,
-    args: ValueWindow<'_>,
-    method_name: &'static str,
-) -> Result<Value, NativeError> {
-    let receiver = ctx.this_value().get();
-    let Some(t) = receiver.as_typed_array(ctx.heap()) else {
-        return Err(NativeError::TypeError {
-            name: method_name,
-            reason: "method called on a non-TypedArray receiver".to_string(),
-        });
-    };
-    let context = ctx
-        .execution_context()
-        .cloned()
-        .ok_or_else(|| NativeError::TypeError {
-            name: method_name,
-            reason: "missing execution context".to_string(),
-        })?;
-    let result = ctx.with_turn_parts(|interp, stack| {
-        if method_name == "slice" {
-            interp.typed_array_slice_value_dispatch(stack, &context, &t, args)
-        } else {
-            interp.typed_array_subarray_value_dispatch(stack, &context, &t, args)
-        }
-    });
-    result.map_err(|err| err.into_native(ctx.interp_mut(), method_name))
-}
-
-fn ta_callback_dispatch(
-    ctx: &mut NativeCtx<'_>,
-    args: ValueWindow<'_>,
-    method_name: &'static str,
-) -> Result<Value, NativeError> {
-    let receiver = ctx.this_value().get();
-    let Some(t) = receiver.as_typed_array(ctx.heap()) else {
-        return Err(NativeError::TypeError {
-            name: method_name,
-            reason: "method called on a non-TypedArray receiver".to_string(),
-        });
-    };
-    let context = ctx
-        .execution_context()
-        .cloned()
-        .ok_or_else(|| NativeError::TypeError {
-            name: method_name,
-            reason: "missing execution context".to_string(),
-        })?;
-    ctx.with_turn_parts(|interp, stack| {
-        interp
-            .typed_array_callback_value_dispatch(stack, &context, &t, method_name, args)
-            .map_err(|err| err.into_native(interp, method_name))
-    })
-}
-
-// ---------------------------------------------------------------
 // Abstract %TypedArray% + per-kind couch!-driven installers.
 // ---------------------------------------------------------------
 
@@ -1125,7 +859,6 @@ otter_macros::couch! {
             "lastIndexOf"    / 1 => ta_last_index_of,
             "includes"       / 1 => ta_includes,
             "join"           / 1 => ta_join,
-            "toString"       / 0 => ta_to_string,
             "toLocaleString" / 0 => ta_to_locale_string,
             "set"            / 1 => ta_set,
             "toReversed"     / 0 => ta_to_reversed,

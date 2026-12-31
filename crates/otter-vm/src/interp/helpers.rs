@@ -3,7 +3,7 @@
 //! # Contents
 //! URL resolution for `import.meta.resolve`, register read/write,
 //! iterator stepping (`step_iterator`, `GeneratorResumeKind`),
-//! callability checks, and small property-key coercions. Re-exported
+//! and small property-key coercions. Re-exported
 //! from the crate root where previously public.
 //!
 //! # Invariants
@@ -189,17 +189,6 @@ pub(crate) fn to_length(value: &Value, heap: &otter_gc::GcHeap) -> Result<usize,
         Ok(usize::MAX)
     } else {
         Ok(len as usize)
-    }
-}
-
-/// Validate that the first callback argument to an Array method is
-/// callable per ECMA-262 §23.1.3 step 3 (CheckObjectCoercible +
-/// IsCallable). Returns the callable value cloned out for the
-/// dispatch loop.
-pub(crate) fn require_callable(arg: Option<&Value>) -> Result<Value, VmError> {
-    match arg {
-        Some(v) if abstract_ops::is_callable(v) => Ok(*v),
-        _ => Err(VmError::NotCallable),
     }
 }
 

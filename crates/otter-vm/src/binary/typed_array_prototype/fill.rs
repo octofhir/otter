@@ -25,7 +25,7 @@ use crate::{NativeCtx, NativeError, Value, ValueWindow};
 #[cfg(test)]
 mod tests;
 
-pub(super) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let name = "TypedArray.prototype.fill";
     let view = receiver(ctx)?;
     validate_typed_array(&view, ctx.heap())?;

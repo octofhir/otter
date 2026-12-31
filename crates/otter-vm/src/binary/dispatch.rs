@@ -2,6 +2,8 @@
 //!
 //! # Contents
 //! - Typed views over binary backing stores.
+//! - [convert_element] owns observable numeric conversion for typed writes.
+//! - [store_element] reloads a scoped destination after conversion.
 //! - [ViewRequest] carries validated inputs from native and species callers.
 //!
 //! # Invariants
@@ -202,42 +204,39 @@ pub(crate) fn typed_array_from_view(
     Ok(dest)
 }
 
-/// §6.2.10 SetValueFromBuffer's element-type conversion gates: a
-/// BigInt array rejects Number inputs and vice versa per §10.4.5.14.
-pub fn coerce_element_for_store(
-    gc_heap: &mut otter_gc::GcHeap,
-    kind: TypedArrayKind,
-    value: &Value,
-) -> Result<Value, VmError> {
-    if kind.is_bigint() {
-        if value.is_big_int() {
-            Ok(*value)
-        } else if let Some(b) = value.as_boolean() {
-            let n = if b { 1 } else { 0 };
-            Ok(Value::big_int(
-                crate::bigint::BigIntValue::from_i32(gc_heap, n).map_err(oom_to_vm)?,
+/// Convert once before reloading a possibly moved or resized destination.
+pub(crate) fn store_element(
+    vm: &mut crate::Interpreter,
+    stack: &mut crate::ActivationStack,
+    context: &crate::ExecutionContext,
+    destination: crate::Local<'_>,
+    index: usize,
+    value: Value,
+) -> Result<(), crate::native_abi::CommittedValueError> {
+    let target = |vm: &crate::Interpreter| {
+        vm.escape_scoped(destination)
+            .as_typed_array(&vm.gc_heap)
+            .ok_or(crate::native_abi::CommittedValueError::Fatal(
+                crate::VmError::InvalidOperand,
             ))
-        } else if value.is_number() {
-            Err(VmError::TypeMismatch)
-        } else if let Some(s) = value.as_string(gc_heap) {
-            let text = s.to_lossy_string(gc_heap);
-            match crate::bigint::BigIntValue::from_decimal(gc_heap, text.trim()) {
-                Some(Ok(b)) => Ok(Value::big_int(b)),
-                Some(Err(e)) => Err(oom_to_vm(e)),
-                None => Err(VmError::TypeMismatch),
-            }
-        } else {
-            Err(VmError::TypeMismatch)
-        }
-    } else if value.is_big_int() {
-        Err(VmError::TypeMismatch)
-    } else if value.is_symbol() {
-        // §7.1.4 ToNumber(Symbol) is a TypeError; a Symbol element
-        // stored into a numeric TypedArray must throw rather than
-        // silently coercing to a number.
-        Err(VmError::TypeMismatch)
+    };
+    let kind = target(vm)?.kind();
+    let converted = convert_element(vm, stack, context, kind, value)?;
+    target(vm)?.set(&mut vm.gc_heap, index, &converted);
+    Ok(())
+}
+
+pub(crate) fn convert_element(
+    vm: &mut crate::Interpreter,
+    stack: &mut crate::ActivationStack,
+    context: &crate::ExecutionContext,
+    kind: TypedArrayKind,
+    value: Value,
+) -> Result<Value, crate::native_abi::CommittedValueError> {
+    if kind.is_bigint() {
+        crate::coerce::to_big_int_or_throw(vm, stack, context, &value).map(Value::big_int)
     } else {
-        Ok(*value)
+        crate::coerce::to_number_or_throw(vm, stack, context, &value).map(Value::number)
     }
 }
 

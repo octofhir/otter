@@ -27,7 +27,7 @@ mod tests;
 const COPY_BATCH_BYTES: usize = 64 * 1024;
 const NAME: &str = "TypedArray.prototype.copyWithin";
 
-pub(super) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn run(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let view = receiver(ctx)?;
     validate_typed_array(&view, ctx.heap())?;
     let len = view.length(ctx.heap()) as i64;

@@ -24,7 +24,7 @@ mod tests;
 const REVERSE_BATCH_BYTES: usize = 64 * 1024;
 const NAME: &str = "TypedArray.prototype.reverse";
 
-pub(super) fn run(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
+pub(crate) fn run(ctx: &mut NativeCtx<'_>, _args: ValueWindow<'_>) -> Result<Value, NativeError> {
     let view = receiver(ctx)?;
     validate_typed_array(&view, ctx.heap())?;
     let len = view.length(ctx.heap());

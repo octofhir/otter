@@ -11,6 +11,7 @@
 //! [crate::activation_stack] owns argument publication.
 
 use super::module_with;
+use crate::interp::dispatch::OpRun;
 use crate::{Interpreter, Value, activation_stack::DispatchFrame, test_support::FrameChainFixture};
 use otter_bytecode::wordcode::{ArgumentRegisters, CallKind};
 use otter_bytecode::{Instruction, Op, Operand::*};
@@ -24,13 +25,17 @@ fn passive_call_charges_only_a_hit_and_reads_aliased_actuals_before_writing() {
     frame.registers.set(1, Value::UNDEFINED).unwrap();
     let mut stack = FrameChainFixture::new();
     stack.push(frame);
+    let context = vm.link_module(module, Default::default()).unwrap();
+    let function = context.exec_function(context.function_base()).unwrap();
     let native =
         crate::NativeFunction::new_static(vm.gc_heap_mut(), "imul", 2, crate::math::native_imul)
             .unwrap();
     let callee = Value::native_function(native);
     let before = vm.work_budget_stats();
+    let mut activation = DispatchFrame::current(&mut stack).unwrap();
+    let mut run = OpRun::new(&vm, &context, function, &mut activation, 0);
     vm.dispatch_register_call(
-        &mut DispatchFrame::current(&mut stack).unwrap(),
+        &mut run,
         callee,
         CallKind::Method(Value::UNDEFINED),
         0,
@@ -43,8 +48,10 @@ fn passive_call_charges_only_a_hit_and_reads_aliased_actuals_before_writing() {
     assert_eq!(after.native_calls, before.native_calls + 1);
     assert_eq!(after.bytecode_calls, before.bytecode_calls);
     assert_eq!(after.work_units_executed, before.work_units_executed + 8);
+    let mut activation = DispatchFrame::current(&mut stack).unwrap();
+    let mut run = OpRun::new(&vm, &context, function, &mut activation, 0);
     vm.dispatch_register_call(
-        &mut DispatchFrame::current(&mut stack).unwrap(),
+        &mut run,
         callee,
         CallKind::Plain,
         0,
@@ -97,12 +104,9 @@ fn contiguous_actuals_follow_moving_registers_until_handoff_but_tail_calls_own_a
         ]);
         let mut stack = FrameChainFixture::new();
         stack.push(frame);
-        vm.stage_opcode_call(
-            &mut DispatchFrame::current(&mut stack).unwrap(),
-            instruction.call_operands(),
-            Some(op),
-        )
-        .unwrap();
+        let mut activation = DispatchFrame::current(&mut stack).unwrap();
+        let mut run = OpRun::new(&vm, &context, function, &mut activation, 0);
+        vm.op_call(&mut run, instruction).unwrap();
         assert!(stack.has_pending_call());
         vm.with_allocation_roots(&stack, |vm| vm.collect_minor_tracing_runtime_roots());
         let moved = stack[0].registers.get(1).unwrap();

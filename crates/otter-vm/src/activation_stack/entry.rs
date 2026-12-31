@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - Thread services shared by host calls and resumed frame fixtures.
-//! - Paired publication of the heap and activation stack contexts.
+//! - Paired publication of the heap and stack contexts within the current work turn.
 //! - One result decoder for fresh and nested native-to-JavaScript calls.
 //! - Escaping exceptions acquire source diagnostics at the Rust boundary.
 //!
@@ -112,21 +112,20 @@ impl Interpreter {
         let outermost = self.jit_context().is_none();
         let result = {
             let entry = BoundEntry::new(self, stack, &mut ctx);
-            entry.vm.begin_work_budget_turn();
-            let mut activation = VmRuntimeActivation::new(entry.vm, entry.stack, context);
-            thread.runtime_context = std::ptr::from_mut(&mut activation) as u64;
-            // SAFETY: project from the same context pointer published to both
-            // owners, without creating a second mutable context reference.
-            thread.frame_cell = unsafe { &raw mut (*entry.ctx.as_ptr()).native_frame } as u64;
-            // SAFETY: the thread, activation, frame cell and error mailbox stay
-            // stationary until this synchronous call returns. Only the trampoline
-            // accesses the VM and stack during that interval.
-            let result = unsafe {
-                (*entry.ctx.as_ptr()).thread = &mut thread;
-                call_trampoline(entry.ctx.as_ptr())
-            };
-            entry.vm.finish_work_budget_turn();
-            result
+            entry.vm.with_work_budget_turn(|vm| {
+                let mut activation = VmRuntimeActivation::new(vm, entry.stack, context);
+                thread.runtime_context = std::ptr::from_mut(&mut activation) as u64;
+                // SAFETY: project from the same context pointer published to both
+                // owners, without creating a second mutable context reference.
+                thread.frame_cell = unsafe { &raw mut (*entry.ctx.as_ptr()).native_frame } as u64;
+                // SAFETY: the thread, activation, frame cell and error mailbox stay
+                // stationary until this synchronous call returns. Only the trampoline
+                // accesses the VM and stack during that interval.
+                unsafe {
+                    (*entry.ctx.as_ptr()).thread = &mut thread;
+                    call_trampoline(entry.ctx.as_ptr())
+                }
+            })
         };
         if outermost {
             self.caller_source_cache.set(None);

@@ -21,7 +21,7 @@
 //!   with compiled frames. Literal placement borrows registers only after
 //!   shape resolution and stages inputs only when allocation can collect.
 //! - One `Interpreter::op_*` handler per opcode family: inline caches,
-//!   calls, the slow paths of the arithmetic folds the fetch loop commits
+//!   the slow paths of the arithmetic folds the fetch loop commits
 //!   itself, and the JIT tier-up hooks. Each is its own
 //!   function, so each prologue saves only what its family uses.
 //!
@@ -48,6 +48,7 @@
 //! # See also
 //! - [`super::dispatch`] — the fetch loop and the opcodes it commits inline.
 #![forbid(unsafe_code)]
+use super::dispatch::OpRun;
 use crate::activation_stack::{DispatchFrame, Transfer};
 use crate::arithmetic_dispatch::UnaryNumeric;
 use crate::binding_dispatch::BindingSite;
@@ -58,7 +59,7 @@ use crate::*;
 use otter_bytecode::opcode_schema::opcode_schema;
 
 /// Where the dispatch loop continues after one opcode.
-pub(crate) enum OpStep {
+pub(super) enum OpStep {
     /// The current frame remains active at the source PC, with no staged call.
     Next,
     /// The caller is already parked at its call PC.
@@ -67,36 +68,7 @@ pub(crate) enum OpStep {
     Return(Value),
 }
 
-/// The activation state an opcode reads, built once per activation run.
-pub(super) struct OpRun<'c, 's> {
-    pub(super) context: &'c ExecutionContext,
-    pub(super) activation: &'c mut DispatchFrame<'s>,
-    pub(super) top_idx: usize,
-    pub(super) function: &'c CodeBlock,
-    pub(super) function_id: u32,
-    pub(super) jit_installed: bool,
-}
-
 impl OpRun<'_, '_> {
-    /// Publish before hooks, guest calls, allocation, recovery or transfer.
-    /// Plain register operations use the driver's local PC.
-    #[inline]
-    pub(super) fn publish(&mut self, pc: u32) -> &mut Self {
-        self.activation.frame_mut().pc = pc;
-        self
-    }
-
-    /// Reborrow after any guest calls and publish the result before advancing.
-    #[inline]
-    pub(super) fn write_result(
-        &mut self,
-        dst: u16,
-        value: Value,
-    ) -> Result<OpStep, CommittedValueError> {
-        write_register(self.activation.frame_mut(), dst, value).map_err(Fatal)?;
-        Ok(OpStep::Next)
-    }
-
     /// The lookup can collect or invoke a proxy. Only reload the receiver
     /// if a getter actually needs it. Its successful delivery writes dst.
     pub(super) fn finish_get(
@@ -109,7 +81,9 @@ impl OpRun<'_, '_> {
         match outcome {
             LoadHit::Value(value) => self.write_result(dst, value),
             LoadHit::Getter(getter) => {
-                self.publish(pc);
+                // A miss published before lookup. A cached getter still
+                // needs to expose its call PC before staging.
+                self.ensure_pc(pc);
                 let receiver = read_register(self.activation.frame(), base).map_err(Fatal)?;
                 self.activation
                     .stage_call(
@@ -134,10 +108,9 @@ impl OpRun<'_, '_> {
     ) -> Result<OpStep, CommittedValueError> {
         let result = result?;
         if record
-            && self.jit_installed
             && let Some(cell) = self
-                .function
-                .feedback_recorder_at(instr.instruction_pc as usize)
+                .tier
+                .and_then(|body| body.feedback_recorder_at(instr.instruction_pc as usize))
         {
             cell.record_arith(result, result);
         }
@@ -175,124 +148,6 @@ impl Interpreter {
             .complete_activation(run.activation, value, Some(derived_this))
             .map_err(JavaScript)?;
         Ok(OpStep::Return(result))
-    }
-
-    /// Stage ordinary calls and constructors. Forwarding can materialize
-    /// arguments or invoke getters. Classify the resulting callee before
-    /// any further reentry and publish the same scalar feedback as a call.
-    #[inline(never)]
-    pub(super) fn op_call(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, CommittedValueError> {
-        let op = instr.op;
-        // A tail-call chain may never reach a back-edge.
-        if op == Op::TailCall && self.interrupt.is_set() {
-            return Err(JavaScript(VmError::Interrupted));
-        }
-        if run.jit_installed
-            && matches!(
-                op,
-                Op::Call | Op::CallWithThis | Op::TailCall | Op::New | Op::CallForwardArguments
-            )
-        {
-            self.record_call_attempt_feedback(run.function, instr.instruction_pc);
-        }
-        let (step, target) = if op == Op::CallForwardArguments {
-            let callee = self.stage_forward_arguments(
-                run.activation,
-                run.context,
-                run.function,
-                instr.forward_operands(),
-            )?;
-            let target = if run.jit_installed {
-                self.staged_bytecode_target(callee)
-                    .or_else(|| self.native_call_target(callee))
-            } else {
-                None
-            };
-            (OpStep::Call, target)
-        } else {
-            self.stage_opcode_call(
-                run.activation,
-                instr.call_operands(),
-                run.jit_installed.then_some(op),
-            )
-            .map_err(JavaScript)?
-        };
-        if let Some(target) = target {
-            let _ = self.record_ordinary_call_feedback(run.function, instr.instruction_pc, target);
-        }
-        Ok(step)
-    }
-
-    /// `Op::CallMethodValue`.
-    #[inline(never)]
-    pub(super) fn op_call_method_value(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, CommittedValueError> {
-        let context = run.context;
-        let function = run.function;
-        let function_id = run.function_id;
-        let operands = instr.method_operands();
-        if !run.jit_installed {
-            return self.do_call_method_value(run.activation, context, function, instr, operands);
-        }
-        self.record_call_attempt_feedback(function, instr.instruction_pc);
-        // Only the immutable proof and leaf id survive the call. The
-        // receiver can move both while migrating its shape and on entry.
-        let capture = instr
-            .property_ic_site()
-            .filter(|&site| !self.method_site_feedback_saturated(site))
-            .and_then(|site| {
-                let reg = operands.receiver;
-                let name = operands.name;
-                let mut receiver = run.activation.frame().registers.get(reg as usize)?;
-                receiver.as_object()?;
-                let argc = operands.args.len();
-                let slot = function.property_feedback_at(
-                    instr.instruction_pc as usize,
-                    crate::property_ic::PropertyIcKind::Load,
-                );
-                if self
-                    .recorded_method_call(site, slot, receiver, argc)
-                    .is_some()
-                {
-                    return None;
-                }
-                let Some(proof) =
-                    self.method_site_for_receiver(context, function_id, name, &mut receiver)
-                else {
-                    self.saturate_method_site_feedback(site);
-                    return None;
-                };
-                // Native leaves do not stage a bytecode frame.
-                let leaf = self.method_slot_native_leaf(context, function_id, name, argc, receiver);
-                Some((site, proof, leaf))
-            });
-        let step = self.do_call_method_value(run.activation, context, function, instr, operands)?;
-        // Resolved intrinsic shortcuts record their target before forwarding
-        // to the receiver. This late observation covers requests that still
-        // retain `%Function.prototype.call%` and its callable receiver.
-        let request = run.activation.stack().staged_target();
-        if let Some(target) = request
-            .and_then(|(callee, receiver)| self.function_prototype_call_target(callee, receiver))
-        {
-            let _ = self.record_ordinary_call_feedback(function, instr.instruction_pc, target);
-        } else if let Some((feedback_site, site, native_leaf)) = capture {
-            use crate::interp::MethodFeedbackTarget;
-            let target = request
-                .and_then(|(callee, _)| self.staged_callee_id(callee))
-                .map(MethodFeedbackTarget::Function)
-                .or_else(|| native_leaf.map(MethodFeedbackTarget::NativeLeaf));
-            if let Some(target) = target {
-                self.publish_method_target(function, feedback_site, site, target);
-            }
-        }
-        Ok(step)
     }
 
     /// `Op::Await`.
@@ -516,8 +371,7 @@ impl Interpreter {
             RecordCursor::Generic => None,
             RecordCursor::Fast(index) => {
                 let feedback = run
-                    .jit_installed
-                    .then_some(run.function)
+                    .tier
                     .and_then(|f| f.feedback_recorder_at(instr.instruction_pc as usize));
                 let receiver = registers[iter_reg as usize].get();
                 self.probe_array_step(receiver, index, feedback)

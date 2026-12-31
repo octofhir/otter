@@ -145,17 +145,15 @@ fn execute_test_method(
     let function = context.exec_function(context.function_base()).unwrap();
     let mut activation = crate::activation_stack::DispatchFrame::current(stack).unwrap();
     let instr = function.code.get(0).unwrap();
-    let step = interp.do_call_method_value(
-        &mut activation,
-        context,
-        function,
-        instr,
-        instr.method_operands(),
-    )?;
+    let top_idx = activation.depth() - 1;
+    let mut run = super::dispatch::OpRun::new(interp, context, function, &mut activation, top_idx);
+    let step = interp.op_call_method_value(&mut run, instr)?;
     match step {
-        super::OpStep::Next => Ok(()),
-        super::OpStep::Call => crate::test_support::complete_staged_call(interp, stack, context)
-            .map_err(crate::CommittedValueError::completed_call),
+        super::dispatch_ops::OpStep::Next => Ok(()),
+        super::dispatch_ops::OpStep::Call => {
+            crate::test_support::complete_staged_call(interp, stack, context)
+                .map_err(crate::CommittedValueError::completed_call)
+        }
         _ => panic!("method returned an invalid step"),
     }
 }
@@ -168,14 +166,11 @@ fn execute_test_call(
     let function = context.exec_function(context.function_base()).unwrap();
     with_test_runtime_turn(interp, stack, |interp, stack| {
         let instr = function.code.get(0).unwrap();
-        let staged = interp
-            .stage_opcode_call(
-                &mut crate::activation_stack::DispatchFrame::current(stack).unwrap(),
-                instr.call_operands(),
-                None,
-            )
-            .map(|_| ())
-            .map_err(crate::CommittedValueError::completed_call);
+        let mut activation = crate::activation_stack::DispatchFrame::current(stack).unwrap();
+        let top_idx = activation.depth() - 1;
+        let mut run =
+            super::dispatch::OpRun::new(interp, context, function, &mut activation, top_idx);
+        let staged = interp.op_call(&mut run, instr).map(|_| ());
         complete_staged(interp, stack, context, staged)
     })
 }
@@ -4950,10 +4945,10 @@ fn work_budget_stats_record_host_ops_and_external_bytes() {
         ..WorkBudget::default()
     });
 
-    interp.begin_work_budget_turn();
-    interp.record_runtime_host_op_enqueued();
-    let external = interp.gc_heap_mut().reserve_external(64).unwrap();
-    interp.finish_work_budget_turn();
+    let external = interp.with_work_budget_turn(|vm| {
+        vm.work_budget_stats.record_host_op_enqueued();
+        vm.gc_heap_mut().reserve_external(64).unwrap()
+    });
 
     let stats = interp.work_budget_stats();
     assert_eq!(stats.host_ops_enqueued, 1);

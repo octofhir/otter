@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - [`Transfer`] carries successful dispatch exits straight to the trampoline.
-//! - [`interpreter_turn`] executes one published activation. Restored frames
+//! - [`interpreter_turn`] admits one published activation. Restored frames
 //!   resume at their exact PC without a second logical entry.
 //! - Restored parents hand off to their children before opcode execution.
 //! - Resumption failures, explicit throws and opcode errors use the admitted
@@ -220,7 +220,7 @@ pub(crate) fn interpreter_turn(
         _ => return Err(VmError::InvalidOperand),
     };
     if invocation {
-        vm.record_runtime_bytecode_call();
+        vm.work_budget_stats.record_bytecode_calls(1);
         if vm.jit_hook.is_some() {
             body.note_interpreted_entry();
         }
@@ -259,10 +259,7 @@ pub(crate) fn interpreter_turn(
         }
         debug_assert!(active.is_current());
         vm.poll_dispatch(depth)?;
-        let mut work = 0;
-        let outcome = vm.dispatch_ticks(context, body, active, top_idx, &mut work);
-        vm.work_budget_stats.record_work(work);
-        match outcome {
+        match vm.dispatch_ticks(context, body, active, top_idx) {
             Ok(transfer) => return Ok(transfer),
             Err(error) => failure = Some(error),
         }

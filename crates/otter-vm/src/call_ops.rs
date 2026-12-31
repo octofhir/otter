@@ -1,14 +1,8 @@
-//! Call and construct opcode helpers.
-//!
-//! Call handlers consume verified argument locations, prepare
-//! frames, and may immediately invoke native/proxy/constructor paths. Keeping
-//! that machinery here lets `lib.rs` stay closer to a dispatch map.
+//! Shared invocation and receiver construction for published VM calls.
 //!
 //! # Contents
-//! - One noncollecting register/array staging path for ordinary, explicit
-//!   receiver, tail, base and derived constructor calls.
 //! - Direct register construction and family-owned receiver/prototype setup.
-//! - Spread, explicit-`this` and elided arguments forwarding through register calls.
+//! - Apply and elided arguments forwarding after resolving a callable.
 //! - Same-stack synchronous re-entry and reusable lean callback frames.
 //!
 //! # Invariants
@@ -51,16 +45,9 @@
 //! - [`crate::executable`]
 
 mod constructor;
-mod native;
 
 use crate::ValueWindow;
 use crate::activation_stack::DispatchFrame;
-use crate::feedback::OrdinaryCallTarget;
-use crate::interp::OpStep;
-use otter_bytecode::{
-    Op,
-    wordcode::{ArgumentRegisters, CallArguments, CallKind, CallOperands},
-};
 
 use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
@@ -68,7 +55,7 @@ use smallvec::SmallVec;
 
 use crate::{
     CodeBlock, ExecutionContext, Interpreter, NativeCallInfo, NativeCtx, NativeFunction, Value,
-    VmError, VmPropertyKey, argument_window::BytecodeArgumentWindow, read_register,
+    VmError, VmPropertyKey, read_register,
 };
 
 /// Run a native body for a published host frame. The frame traces its
@@ -260,175 +247,6 @@ impl Interpreter {
                 rooted_this
             })
         })
-    }
-
-    /// Only a resolved native can complete here. Every JS callee enters the
-    /// trampoline with its caller suspended at the original instruction.
-    pub(crate) fn dispatch_register_call(
-        &mut self,
-        activation: &mut DispatchFrame<'_>,
-        callee: Value,
-        kind: CallKind<Value>,
-        dst: u16,
-        args: ArgumentRegisters<'_>,
-    ) -> Result<OpStep, VmError> {
-        let receiver = match kind {
-            CallKind::Plain => Some(Value::UNDEFINED),
-            CallKind::Method(receiver) => Some(receiver),
-            CallKind::Construct | CallKind::Super => None,
-        };
-        if let Some(receiver) = receiver
-            && let Some(native) = callee.as_native_function()
-            && self.jit_hook.is_none()
-            && self.cpu_profiler.is_none()
-            && self.tracer.is_none()
-            && !self.work_budget.enforces_on_exceedance()
-            && !self.optimizing_tier_policy.has_retraining()
-        {
-            let depth = activation.depth();
-            if let Some(value) = native::probe(
-                self,
-                native,
-                receiver,
-                BytecodeArgumentWindow::new(activation.frame(), args),
-                depth,
-            )? {
-                self.record_runtime_native_call()?;
-                crate::write_register(activation.frame_mut(), dst, value)?;
-                return Ok(OpStep::Next);
-            }
-        }
-        activation.stage_call(callee, kind, dst, args)?;
-        Ok(OpStep::Call)
-    }
-
-    /// Resolve live values once. Only scalar target evidence can escape
-    /// staging. No code here interprets a variadic operand header.
-    #[inline]
-    pub(crate) fn stage_opcode_call(
-        &mut self,
-        activation: &mut DispatchFrame<'_>,
-        call: CallOperands<'_>,
-        feedback: Option<Op>,
-    ) -> Result<(OpStep, Option<OrdinaryCallTarget>), VmError> {
-        let frame = activation.frame();
-        let callee = read_register(frame, call.callee)?;
-        let kind = match call.kind {
-            CallKind::Plain => CallKind::Plain,
-            CallKind::Method(reg) => CallKind::Method(read_register(frame, reg)?),
-            CallKind::Construct => CallKind::Construct,
-            CallKind::Super => CallKind::Super,
-        };
-        let target = feedback.and_then(|op| self.opcode_call_target(op, callee, kind));
-        let dst = call.dst;
-        match call.args {
-            CallArguments::Spread(list) => {
-                let args = read_register(frame, list)?;
-                activation.stage_spread(callee, kind, dst, args, &self.gc_heap)?;
-            }
-            CallArguments::Tail(args) => {
-                if self.can_replace_caller(activation, callee) {
-                    activation.stage_tail_call(callee, args)?;
-                    self.finish_frame(activation.frame_mut());
-                } else {
-                    activation.stage_call(callee, CallKind::Plain, dst, args)?;
-                }
-            }
-            CallArguments::Registers(args) => {
-                if let CallKind::Method(receiver) = kind
-                    && self.stage_forwarding_intrinsic(activation, callee, receiver, args, dst)?
-                {
-                    return Ok((OpStep::Call, target));
-                }
-                return Ok((
-                    self.dispatch_register_call(activation, callee, kind, dst, args)?,
-                    target,
-                ));
-            }
-        }
-        Ok((OpStep::Call, target))
-    }
-
-    /// §15.10.3 PrepareForTailCall. Constructors and suspension owners must
-    /// process the result. A Proxy must also retain its calling realm.
-    fn can_replace_caller(&self, activation: &mut DispatchFrame<'_>, callee: Value) -> bool {
-        let frame = activation.frame();
-        if self.frame_has_suspension_owner(frame) || frame.is_construct() {
-            return false;
-        }
-        if callee.as_proxy().is_none() {
-            return true;
-        }
-        let realm = self.calling_realm(Some(frame));
-        let below = activation.depth().checked_sub(2);
-        realm == self.calling_realm(below.map(|index| &activation.stack()[index]))
-    }
-
-    /// Stage `target(...)` in place of `target.apply(thisArg, argArray)` or
-    /// `target.call(thisArg, ...args)` on the realm's intrinsics, when no step
-    /// of the intrinsic is observable: `target` is callable and, for `apply`,
-    /// `argArray` is nullish or a plain dense array, whose
-    /// CreateListFromArrayLike is its elements. The call then takes one
-    /// trampoline pass instead of a host frame and a second one. `false`
-    /// stages nothing.
-    fn stage_forwarding_intrinsic(
-        &mut self,
-        activation: &mut DispatchFrame<'_>,
-        callee: Value,
-        target: Value,
-        args: ArgumentRegisters<'_>,
-        dst: u16,
-    ) -> Result<bool, VmError> {
-        let Some(native) = callee.as_native_function() else {
-            return Ok(false);
-        };
-        let apply = native.is_vm_intrinsic(
-            &self.gc_heap,
-            crate::native_function::VmIntrinsicFunction::FunctionPrototypeApply,
-        );
-        let call = !apply
-            && native.is_vm_intrinsic(
-                &self.gc_heap,
-                crate::native_function::VmIntrinsicFunction::FunctionPrototypeCall,
-            );
-        if !(apply || call) || !self.is_callable_runtime(&target) {
-            return Ok(false);
-        }
-        let window = BytecodeArgumentWindow::new(activation.frame(), args);
-        let this_arg = window.argument(0)?;
-        if call {
-            activation.stage_call(
-                target,
-                CallKind::Method(this_arg),
-                dst,
-                args.without_receiver(),
-            )?;
-            return Ok(true);
-        }
-        if args.len() > 2 {
-            return Ok(false);
-        }
-        let array_like = window.argument(1)?;
-        if array_like.is_nullish() {
-            activation.stage_call(
-                target,
-                CallKind::Method(this_arg),
-                dst,
-                ArgumentRegisters::Words(&[]),
-            )?;
-            return Ok(true);
-        }
-        let Some(array) = array_like.as_array() else {
-            return Ok(false);
-        };
-        let staged = activation
-            .stack()
-            .stage_call_with(target, this_arg, None, Some(dst), |out| {
-                crate::array::copy_plain_dense(array, &self.gc_heap, out)
-                    .then_some(())
-                    .ok_or(())
-            });
-        Ok(staged.is_ok())
     }
 
     /// Synchronously invoke `callee(args)` with the given `this` and return

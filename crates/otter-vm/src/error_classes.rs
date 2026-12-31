@@ -107,7 +107,7 @@ fn alloc_registry_object(heap: &mut otter_gc::GcHeap) -> Result<JsObject, otter_
 /// - `<name>: <message>` otherwise.
 ///
 /// Used by both the user-facing `e.toString()` interception in
-/// `do_call_method_value` and the unwind-diagnostic path that
+/// `CallMethodValue` and the unwind-diagnostic path that
 /// renders uncaught throws.
 ///
 /// # See also

@@ -593,7 +593,7 @@ impl Interpreter {
                                 attr_type,
                             ) {
                                 Ok(()) => {
-                                    self.record_runtime_host_op_enqueued();
+                                    self.work_budget_stats.record_host_op_enqueued();
                                     pending
                                 }
                                 Err(error) => {

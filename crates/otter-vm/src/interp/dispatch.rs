@@ -6,13 +6,15 @@
 //! - Each JS invocation runs on its published activation until transfer or return.
 //! - One exhaustive opcode match serves ordinary execution, observation and OSR.
 //! - Literal arms select the allocator before borrowing its source registers.
-//! - [scalar] evaluates numeric operands and branches on the live register bank.
+//! - [OpRun] owns one activation run and its weighted charge.
+//! - [scalar] evaluates numeric operands and branch predicates on the live register bank.
+//! - [calls] consumes register arguments under the current run policy.
 //! - [properties] resolves each property probe through its remaining effects.
 //! - [registers] owns frame inputs, conversions and lexical slot access.
 //! - [super::dispatch_ops] owns reentrant operations and child continuations.
 //!
 //! # Invariants
-//! The source PC is visible before any hook or handler. Register hits and
+//! The source PC is visible before any observer or effect. Register hits and
 //! effectful instructions share the same work charge and branch policy.
 //! The trampoline turn supplies the owning chunk, admitted body and active
 //! frame index. Restored callers waiting for a child never enter this loop.
@@ -26,11 +28,11 @@
 //! - [super::jit_retraining] for deopt replacement admission.
 //! - [crate::arithmetic_dispatch] for primitive kernels and guest conversion.
 #![forbid(unsafe_code)]
+mod calls;
 mod properties;
 mod registers;
 mod scalar;
 use super::call_dispatch::Failure::{self, Operation};
-use super::dispatch_ops::OpRun;
 use super::dispatch_ops::OpStep;
 use crate::activation_stack::{DispatchFrame, Transfer};
 use crate::literal_allocation::{LiteralFields, LiteralRegisters};
@@ -39,17 +41,135 @@ use crate::runtime_activation::CommittedValueError::{Fatal, JavaScript};
 use crate::*;
 use otter_bytecode::wordcode::Instruction as WordInstruction;
 
-/// Apply the signed instruction offset relative to the next logical PC.
-/// Rejected branches must retain the source PC for error reporting.
-#[inline(always)]
-fn apply_branch(pc: &mut u32, offset: i32, interrupt: &InterruptFlag) -> Result<(), VmError> {
-    let target = i64::from(*pc) + 1 + i64::from(offset);
-    let target = u32::try_from(target).map_err(|_| VmError::InvalidOperand)?;
-    if offset < 0 && interrupt.is_set() {
-        return Err(VmError::Interrupted);
+/// The dispatch policy is fixed from entry to the next transfer or unwind.
+/// Unobserved instructions keep the PC local until an effect. Observation
+/// publishes it before the instruction. Enforcement also commits its weight
+/// before the operation so a rejected instruction has no guest effects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepMode {
+    Plain,
+    Observe,
+    Enforce,
+}
+
+/// A view of one admitted source and its executing activation. An optional
+/// tier consumer is the sole reason to collect compilation feedback.
+pub(super) struct OpRun<'c, 's> {
+    pub(super) context: &'c ExecutionContext,
+    pub(super) activation: &'c mut DispatchFrame<'s>,
+    pub(super) top_idx: usize,
+    pub(super) function: &'c CodeBlock,
+    pub(super) function_id: u32,
+    pub(super) tier: Option<&'c CodeBlock>,
+    mode: StepMode,
+    trace_name: Option<&'c str>,
+    work: u64,
+}
+
+impl<'c, 's> OpRun<'c, 's> {
+    pub(super) fn new(
+        vm: &Interpreter,
+        context: &'c ExecutionContext,
+        function: &'c CodeBlock,
+        activation: &'c mut DispatchFrame<'s>,
+        top_idx: usize,
+    ) -> Self {
+        let mode = if vm.work_budget.enforces_on_exceedance() {
+            StepMode::Enforce
+        } else if vm.cpu_profiler.is_some() || vm.tracer.is_some() {
+            StepMode::Observe
+        } else {
+            StepMode::Plain
+        };
+        let function_id = activation.frame().function_id;
+        let trace_name = vm
+            .tracer
+            .as_ref()
+            .and_then(|_| context.function(function_id))
+            .map(|source| source.name.as_str());
+        Self {
+            context,
+            activation,
+            top_idx,
+            function,
+            function_id,
+            mode,
+            trace_name,
+            tier: vm.jit_hook.as_ref().map(|_| function),
+            work: 0,
+        }
     }
-    *pc = target;
-    Ok(())
+
+    /// Both passive native calls and constructor prefixes require an
+    /// uninterrupted interpreter run with no individual step observers.
+    fn allows_unobserved_call(&self, vm: &Interpreter) -> bool {
+        self.tier.is_none()
+            && self.mode == StepMode::Plain
+            && !vm.optimizing_tier_policy.has_retraining()
+    }
+
+    /// A hook has already published this instruction. Only the plain run
+    /// can still owe its source PC to a collecting or reentrant operation.
+    pub(super) fn publish(&mut self, pc: u32) -> &mut Self {
+        if self.mode == StepMode::Plain {
+            self.activation.frame_mut().pc = pc;
+        }
+        self
+    }
+
+    /// Cold convergence of already published effects and register-only
+    /// failures. A pending getter can likewise come from a hit or a miss.
+    pub(super) fn ensure_pc(&mut self, pc: u32) {
+        if self.activation.frame().pc != pc {
+            self.activation.frame_mut().pc = pc;
+        }
+    }
+
+    /// Reborrow after any guest calls and commit before advancing.
+    pub(super) fn write_result(
+        &mut self,
+        dst: u16,
+        value: Value,
+    ) -> Result<OpStep, CommittedValueError> {
+        write_register(self.activation.frame_mut(), dst, value).map_err(Fatal)?;
+        Ok(OpStep::Next)
+    }
+
+    /// Budget enforcement precedes sampling and tracing. The tracer sees
+    /// the incoming register bank and canonical byte position.
+    fn observe(
+        &mut self,
+        vm: &mut Interpreter,
+        instr: CodeBlockInstruction<'_>,
+    ) -> Result<(), VmError> {
+        self.activation.frame_mut().pc = instr.instruction_pc;
+        if self.mode == StepMode::Enforce {
+            vm.work_budget_stats
+                .record_work(u64::from(instr.work_units()));
+            vm.check_enforced_slice()?;
+        } else {
+            self.work = self.work.wrapping_add(u64::from(instr.work_units()));
+        }
+        if let Some(mut profiler) = vm.cpu_profiler.take() {
+            profiler.maybe_sample_dispatch(vm, self.context);
+            vm.cpu_profiler = Some(profiler);
+        }
+        if let Some(tracer) = vm.tracer.as_deref_mut() {
+            tracer.on_step(&inspect::StepEvent {
+                frame_depth: self.top_idx + 1,
+                function_id: self.function_id,
+                function_name: self.trace_name.unwrap_or("<unknown>"),
+                byte_pc: self
+                    .function
+                    .instruction_byte_pc(instr.instruction_pc as usize)
+                    .ok_or(VmError::MissingReturn)?,
+                op: instr.op,
+                operands: self.function.operand_view(instr),
+                registers: self.activation.frame().registers.cells(),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Source opcodes an interpreter run entered but has not yet charged to its
@@ -109,87 +229,67 @@ impl Drop for PendingSourceWork<'_> {
     }
 }
 
-/// Charge a committed word to the caller's running total.
-fn charge_word(units: &mut u64, instruction: &WordInstruction) {
-    *units = units.wrapping_add(u64::from(instruction.work_units()));
-}
-
 impl Interpreter {
-    /// Borrow the physical activation for a run ending in a call, return or failure.
+    /// Own both normal and abrupt exits. A non-enforcing run hands off one
+    /// weight to the isolate, including the last attempted opcode on error.
     pub(super) fn dispatch_ticks(
         &mut self,
         context: &ExecutionContext,
         function: &CodeBlock,
         activation: &mut DispatchFrame<'_>,
         top_idx: usize,
-        work_units: &mut u64,
     ) -> Result<Transfer, Failure> {
-        let enforce_budget = self.work_budget.enforces_on_exceedance();
-        let jit_installed = self.jit_hook.is_some();
-        let has_hooks = enforce_budget || self.cpu_profiler.is_some() || self.tracer.is_some();
-        let function_id = activation.frame().function_id;
-        // Opcode work is metered in registers and published when the run
-        // leaves: the budget weight through `work_units`, which the caller
-        // records, and the tier policy's source work through this charge,
-        // which also publishes before every back-edge decision. Only a
-        // rejecting budget reads the ledger mid-run, and its checkpoint
-        // publishes first.
-        let mut source_work = PendingSourceWork::new(function.source_work());
-        let code = &function.code;
-        let instructions = code.wordcode().instructions();
-        let mut run = super::dispatch_ops::OpRun {
-            context,
-            activation,
-            top_idx,
-            function,
-            function_id,
-            jit_installed,
-        };
-        if !jit_installed
-            && !has_hooks
-            && run.activation.frame().is_construct()
-            && run.activation.frame().pc == 0
-            && !self.optimizing_tier_policy.has_retraining()
-        {
-            let terminal = if instructions
-                .first()
-                .is_some_and(|i| i.op == Op::ReturnUndefined)
-            {
-                Some((0, 0))
-            } else {
-                self.initialize_constructed_fields(run.activation.frame())
-            };
-            if let Some((pc, units)) = terminal {
-                let idx = pc as usize;
-                let ret = code.get(idx).ok_or(JavaScript(VmError::InvalidOperand))?;
-                debug_assert_eq!(ret.op, Op::ReturnUndefined);
-                *work_units = work_units.wrapping_add(units);
-                charge_word(work_units, &instructions[idx]);
-                run.activation.frame_mut().pc = pc;
-                return self
-                    .complete_activation(run.activation, Value::UNDEFINED, None)
-                    .map(|value| Transfer::Complete(NativeResultPair::success(value)))
-                    .map_err(|error| Operation(JavaScript(error)));
-            }
+        let mut run = OpRun::new(self, context, function, activation, top_idx);
+        let result = self.execute_words(&mut run);
+        if run.mode != StepMode::Enforce {
+            self.work_budget_stats.record_work(run.work);
         }
+        result
+    }
+
+    fn execute_words(&mut self, run: &mut OpRun<'_, '_>) -> Result<Transfer, Failure> {
         use BinaryOperator as B;
-        let tier = jit_installed.then_some(function);
+        let context = run.context;
+        let function_id = run.function_id;
+        let code = &run.function.code;
+        let tier = run.tier;
+        let mut source_work = tier.map(|body| PendingSourceWork::new(body.source_work()));
         let mut pc = run.activation.frame().pc;
+        // A proven constructor prefix accounts for its stores only. Its
+        // terminal ReturnUndefined enters the ordinary return arm once.
+        if pc == 0
+            && run.activation.frame().is_construct()
+            && run.allows_unobserved_call(self)
+            && !code
+                .wordcode()
+                .instructions()
+                .first()
+                .is_some_and(|word| word.op == Op::ReturnUndefined)
+            && let Some((terminal, units)) =
+                self.initialize_constructed_fields(run.activation.frame())
+        {
+            pc = terminal;
+            run.work = units;
+            debug_assert!(
+                code.get(pc as usize)
+                    .is_some_and(|word| word.op == Op::ReturnUndefined)
+            );
+        }
+
         loop {
             debug_assert!(run.activation.is_current());
             let index = pc as usize;
             let Some(view) = code.get(index) else {
-                run.publish(pc);
+                run.ensure_pc(pc);
                 return Err(Operation(JavaScript(VmError::MissingReturn)));
             };
-            charge_word(work_units, &view);
-            if jit_installed {
-                source_work.count();
+            if let Some(source) = &mut source_work {
+                source.count();
             }
-            if has_hooks {
-                let checkpoint = enforce_budget.then(|| std::mem::take(work_units));
-                self.run_step_hooks(run.publish(pc), view, checkpoint)
-                    .map_err(JavaScript)?;
+            if run.mode == StepMode::Plain {
+                run.work = run.work.wrapping_add(u64::from(view.work_units()));
+            } else {
+                run.observe(self, view).map_err(JavaScript)?;
             }
 
             // Direct operations borrow the bank only for this word. Every
@@ -211,9 +311,9 @@ impl Interpreter {
                     Value::from_abi_bits(u64::from(view.direct_word(1))),
                 ),
                 Op::ToNumber | Op::ToNumeric | Op::ToObject | Op::ToPropertyKey | Op::TypeOf => {
-                    self.convert_register(&mut run, view)
+                    self.convert_register(run, view)
                 }
-                Op::ToPrimitive => self.primitive_register(&mut run, view),
+                Op::ToPrimitive => self.primitive_register(run, view),
                 Op::Neg | Op::Increment | Op::BitwiseNot => {
                     match scalar::unary(&view, registers, index, tier) {
                         Ok(value) => run.write_result(view.first_register(), value),
@@ -222,26 +322,24 @@ impl Interpreter {
                         }
                     }
                 }
-                Op::Add | Op::AddImm => self.binary_registers(&mut run, view, B::Add),
-                Op::Sub | Op::SubImm => self.binary_registers(&mut run, view, B::Sub),
-                Op::Mul => self.binary_registers(&mut run, view, B::Mul),
-                Op::Div => self.binary_registers(&mut run, view, B::Div),
-                Op::Rem => self.binary_registers(&mut run, view, B::Rem),
-                Op::Pow => self.binary_registers(&mut run, view, B::Pow),
+                Op::Add | Op::AddImm => self.binary_registers(run, view, B::Add),
+                Op::Sub | Op::SubImm => self.binary_registers(run, view, B::Sub),
+                Op::Mul => self.binary_registers(run, view, B::Mul),
+                Op::Div => self.binary_registers(run, view, B::Div),
+                Op::Rem => self.binary_registers(run, view, B::Rem),
+                Op::Pow => self.binary_registers(run, view, B::Pow),
                 Op::BitwiseAnd | Op::BitwiseAndImm => {
-                    self.binary_registers(&mut run, view, B::BitwiseAnd)
+                    self.binary_registers(run, view, B::BitwiseAnd)
                 }
-                Op::BitwiseOr => self.binary_registers(&mut run, view, B::BitwiseOr),
-                Op::BitwiseXor => self.binary_registers(&mut run, view, B::BitwiseXor),
-                Op::Shl => self.binary_registers(&mut run, view, B::Shl),
-                Op::Shr => self.binary_registers(&mut run, view, B::Shr),
-                Op::Ushr => self.binary_registers(&mut run, view, B::Ushr),
-                Op::LessThan | Op::LessThanImm => {
-                    self.binary_registers(&mut run, view, B::LessThan)
-                }
-                Op::LessEq => self.binary_registers(&mut run, view, B::LessEq),
-                Op::GreaterThan => self.binary_registers(&mut run, view, B::GreaterThan),
-                Op::GreaterEq => self.binary_registers(&mut run, view, B::GreaterEq),
+                Op::BitwiseOr => self.binary_registers(run, view, B::BitwiseOr),
+                Op::BitwiseXor => self.binary_registers(run, view, B::BitwiseXor),
+                Op::Shl => self.binary_registers(run, view, B::Shl),
+                Op::Shr => self.binary_registers(run, view, B::Shr),
+                Op::Ushr => self.binary_registers(run, view, B::Ushr),
+                Op::LessThan | Op::LessThanImm => self.binary_registers(run, view, B::LessThan),
+                Op::LessEq => self.binary_registers(run, view, B::LessEq),
+                Op::GreaterThan => self.binary_registers(run, view, B::GreaterThan),
+                Op::GreaterEq => self.binary_registers(run, view, B::GreaterEq),
 
                 Op::Equal
                 | Op::NotEqual
@@ -255,50 +353,58 @@ impl Interpreter {
                     }
                 }
                 Op::Jump | Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => {
-                    let Some(offset) = scalar::branch(self, &view, registers, index, tier) else {
+                    if !scalar::branch_taken(self, &view, registers, index, tier) {
                         pc += 1;
                         continue;
-                    };
-                    if let Err(error) = apply_branch(&mut pc, offset, &self.interrupt) {
-                        run.publish(view.instruction_pc);
-                        return Err(Operation(JavaScript(error)));
                     }
-                    if jit_installed && offset < 0 && source_work.osr_due(pc, self) {
+                    let offset = view.direct_word(0) as i32;
+                    let target = i64::from(pc) + 1 + i64::from(offset);
+                    let Ok(target) = u32::try_from(target) else {
                         run.publish(pc);
-                        if let Some(entry) = self
-                            .note_backedge_and_maybe_osr(
-                                run.activation.stack(),
-                                context,
-                                top_idx,
-                                &mut source_work,
-                            )
-                            .map_err(JavaScript)?
+                        return Err(Operation(JavaScript(VmError::InvalidOperand)));
+                    };
+                    if offset < 0 {
+                        if self.interrupt.is_set() {
+                            run.publish(pc);
+                            return Err(Operation(JavaScript(VmError::Interrupted)));
+                        }
+                        if let Some(source) = &mut source_work
+                            && source.osr_due(target, self)
                         {
-                            return Ok(Transfer::Tier(entry));
+                            // OSR observes the destination, even with step hooks.
+                            run.activation.frame_mut().pc = target;
+                            if let Some(entry) = self
+                                .note_backedge_and_maybe_osr(
+                                    run.activation.stack(),
+                                    context,
+                                    run.top_idx,
+                                    source,
+                                )
+                                .map_err(JavaScript)?
+                            {
+                                return Ok(Transfer::Tier(entry));
+                            }
                         }
                     }
+                    pc = target;
                     continue;
                 }
-                Op::LoadElement => self.op_load_element(&mut run, view),
-                Op::StoreElement | Op::StoreElementStrict => self.op_store_element(&mut run, view),
-                Op::LoadProperty => self.op_load_property(&mut run, view),
-                Op::StoreProperty | Op::StorePropertyStrict => {
-                    self.op_store_property(&mut run, view)
-                }
-                Op::HasProperty | Op::HasNamedProperty => self.op_has_property(&mut run, view),
-                Op::LoadContextSlot | Op::LoadContextSlotChecked => self.read_slot(&mut run, view),
+                Op::LoadElement => self.op_load_element(run, view),
+                Op::StoreElement | Op::StoreElementStrict => self.op_store_element(run, view),
+                Op::LoadProperty => self.op_load_property(run, view),
+                Op::StoreProperty | Op::StorePropertyStrict => self.op_store_property(run, view),
+                Op::HasProperty | Op::HasNamedProperty => self.op_has_property(run, view),
+                Op::LoadContextSlot | Op::LoadContextSlotChecked => self.read_slot(run, view),
                 Op::StoreContextSlot | Op::StoreContextSlotChecked | Op::BindThisContextSlot => {
-                    self.write_slot(&mut run, view)
+                    self.write_slot(run, view)
                 }
-                Op::IteratorNext => self.op_iterator_next(&mut run, view),
+                Op::IteratorNext => self.op_iterator_next(run, view),
                 Op::LoadArgumentsLength | Op::LoadMappedArgument | Op::LoadArgumentsElement => {
-                    self.read_argument(&mut run, view)
+                    self.read_argument(run, view)
                 }
-                Op::LoadGlobalOrThrow | Op::LoadGlobalOrUndefined => {
-                    self.read_global(&mut run, view)
-                }
+                Op::LoadGlobalOrThrow | Op::LoadGlobalOrUndefined => self.read_global(run, view),
                 Op::GlobalBindingExists | Op::StoreGlobalBinding | Op::StoreGlobalChecked => {
-                    self.global_binding(&mut run, view)
+                    self.global_binding(run, view)
                 }
                 Op::CreateContext | Op::CopyContext => {
                     self.op_allocate_context(run.publish(pc), view)
@@ -339,7 +445,7 @@ impl Interpreter {
                         site,
                     )
                 }),
-                Op::LoadString | Op::LoadBigInt => self.read_literal(&mut run, view),
+                Op::LoadString | Op::LoadBigInt => self.read_literal(run, view),
                 Op::LogicalNot
                 | Op::IsEvalIntrinsic
                 | Op::LoadGlobalThis
@@ -349,7 +455,7 @@ impl Interpreter {
                 | Op::LoadNewTarget
                 | Op::LoadSelf
                 | Op::LoadClosureContext
-                | Op::SymbolLoad => self.load_value(&mut run, view),
+                | Op::SymbolLoad => self.load_value(run, view),
                 Op::Call
                 | Op::CallWithThis
                 | Op::New
@@ -467,53 +573,12 @@ impl Interpreter {
                 }
                 Err(error) => {
                     if run.activation.is_current() {
-                        run.publish(pc);
+                        run.ensure_pc(pc);
                     }
                     return Err(Operation(error));
                 }
             }
         }
-    }
-
-    /// Keep the budget checkpoint, CPU sampling and trace event preparation
-    /// outside the uninstrumented loop. The published activation owns the
-    /// frame and instruction identities for all three hooks.
-    #[cold]
-    #[inline(never)]
-    fn run_step_hooks(
-        &mut self,
-        run: &super::dispatch_ops::OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-        checkpoint: Option<u64>,
-    ) -> Result<(), VmError> {
-        if let Some(units) = checkpoint {
-            self.work_budget_stats.record_work(units);
-            self.enforce_work_budget_checkpoint()?;
-        }
-        if let Some(mut profiler) = self.cpu_profiler.take() {
-            profiler.maybe_sample_dispatch(self, run.context);
-            self.cpu_profiler = Some(profiler);
-        }
-        if let Some(tracer) = self.tracer.as_deref_mut() {
-            let function_name = run
-                .context
-                .function(run.function_id)
-                .map(|f| f.name.as_str())
-                .unwrap_or("<unknown>");
-            tracer.on_step(&inspect::StepEvent {
-                frame_depth: run.top_idx + 1,
-                function_id: run.function_id,
-                function_name,
-                byte_pc: run
-                    .function
-                    .instruction_byte_pc(instr.instruction_pc as usize)
-                    .ok_or(VmError::MissingReturn)?,
-                op: instr.op,
-                operands: run.function.operand_view(instr),
-                registers: run.activation.frame().registers.cells(),
-            });
-        }
-        Ok(())
     }
 }
 
@@ -1274,65 +1339,18 @@ mod tests {
             Double(f64::INFINITY),
         ] {
             let value = Value::number(number);
-            let action = scalar::branch(
+            let taken = scalar::branch_taken(
                 &vm,
                 &function.code.wordcode()[0],
                 &[std::cell::Cell::new(value)],
                 0,
                 Some(&function),
             );
-            assert_eq!(matches!(action, Some(1)), value.to_boolean_pure().unwrap());
+            assert_eq!(taken, value.to_boolean_pure().unwrap());
         }
         assert_eq!(function.feedback_epoch(), 2);
         assert_eq!(
             function.feedback_at(0).unwrap().branch_directions(),
-            (true, true)
-        );
-    }
-
-    #[test]
-    fn tiered_boolean_successors_charge_only_consumed_branches() {
-        let vm = Interpreter::new().unwrap();
-        use crate::jit::JitTestInstruction;
-        use Operand::{Imm32, Register};
-        let function = CodeBlock::jit_test_stub(
-            0,
-            0,
-            1,
-            &[
-                JitTestInstruction::new(Op::JumpIfFalse, 0, 0, vec![Imm32(1), Register(0)]),
-                JitTestInstruction::new(Op::JumpIfTrue, 1, 10, vec![Imm32(-2), Register(0)]),
-                JitTestInstruction::new(Op::ReturnUndefined, 2, 20, vec![]),
-            ],
-            &[],
-        );
-        let interrupt = InterruptFlag::new();
-        let mut source = PendingSourceWork::new(function.source_work());
-        let mut work = 0u64;
-        // Forward hit, forward miss, untaken and taken back-edge.
-        for (mut pc, result, expected_pc, count) in [
-            (0, false, 2, 1),
-            (0, true, 1, 2),
-            (1, false, 2, 3),
-            (1, true, 0, 4),
-        ] {
-            let inst = &function.code.wordcode()[pc as usize];
-            charge_word(&mut work, inst);
-            source.count();
-            let registers = [std::cell::Cell::new(Value::boolean(result))];
-            match scalar::branch(&vm, inst, &registers, pc as usize, Some(&function)) {
-                Some(offset) => apply_branch(&mut pc, offset, &interrupt).unwrap(),
-                None => pc += 1,
-            }
-            assert_eq!((pc, work, source.pending), (expected_pc, count, count));
-        }
-        assert_eq!(function.feedback_epoch(), 4);
-        assert_eq!(
-            function.feedback_at(0).unwrap().branch_directions(),
-            (true, true)
-        );
-        assert_eq!(
-            function.feedback_at(1).unwrap().branch_directions(),
             (true, true)
         );
     }

@@ -472,7 +472,7 @@ pub(crate) fn schedule_timer_entry(
             name: native_name,
             reason,
         })?;
-    interp.record_runtime_host_op_enqueued();
+    interp.work_budget_stats.record_host_op_enqueued();
     let realm_id = interp.active_host_realm_id();
     interp.cached_roots_mut().timer_callbacks.insert(
         token,

@@ -55,10 +55,7 @@ impl Interpreter {
                 | BinaryOperator::GreaterEq
         );
         let record = !comparison && !immediate;
-        let cell = run
-            .jit_installed
-            .then_some(run.function)
-            .and_then(|f| f.feedback_recorder_at(index));
+        let cell = run.tier.and_then(|f| f.feedback_recorder_at(index));
         let pair = if let Some((a, b)) = lhs.int32_pair(rhs) {
             Some((NumberValue::Smi(a), NumberValue::Smi(b)))
         } else {
@@ -176,15 +173,15 @@ pub(super) fn equality(
 }
 
 /// Test the branch at its own PC before any backedge poll.
-pub(super) fn branch(
+pub(super) fn branch_taken(
     vm: &Interpreter,
     word: &WordInstruction,
     registers: &[Cell<Value>],
     index: usize,
     tier: Option<&CodeBlock>,
-) -> Option<i32> {
+) -> bool {
     let value = || registers[word.direct_word(1) as usize].get();
-    let taken = match word.op {
+    match word.op {
         Op::Jump => true,
         Op::JumpIfNullish => value().is_nullish(),
         Op::JumpIfTrue | Op::JumpIfFalse => {
@@ -195,6 +192,5 @@ pub(super) fn branch(
             taken
         }
         _ => unreachable!("branch dispatch"),
-    };
-    taken.then(|| word.direct_word(0) as i32)
+    }
 }

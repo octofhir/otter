@@ -409,8 +409,6 @@ pub use upvalue::{
 pub use runtime_cx::{NativeCallInfo, NativeCtx, NativeScope};
 pub use work_budget::{WorkBudget, WorkBudgetExceededAction, WorkBudgetStats, WorkBudgetTelemetry};
 
-use work_budget::RuntimeHeapSnapshot;
-
 // ---------------------------------------------------------------------------
 // `!Send + !Sync` static assertions for the new-engine VM.
 //
@@ -972,15 +970,8 @@ pub struct Interpreter {
     work_budget_telemetry: WorkBudgetTelemetry,
     /// Command-local host admission. Never captured in an isolate image.
     work_slice_gate: Option<Box<dyn work_budget::WorkSliceGate>>,
-    /// Nested dispatch loops share one ECMAScript-turn accounting window.
-    work_budget_depth: u32,
-    work_budget_slice_started_at: Option<std::time::Instant>,
-    /// Turn work units at which a checkpoint next reads the clock; a slice
-    /// starts due at zero.
-    work_budget_clock_due: u64,
-    /// Slice time the last clock read observed, nanoseconds.
-    work_budget_elapsed_nanos: u64,
-    work_budget_heap_start: Option<RuntimeHeapSnapshot>,
+    /// Nested execution and microtasks share the active slice until the outer entry returns.
+    work_turn: work_budget::WorkTurn,
     /// Stable identity of the currently swapped-in realm. Realm zero is the
     /// default interpreter realm.
     active_realm_id: u32,

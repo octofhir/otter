@@ -1,7 +1,6 @@
 //! Unified work-slice budget and VM accounting snapshots.
 //!
-//! This module owns the VM-side data contract for BEAM-style runtime
-//! accounting: work units, turn latency, allocation pressure, host-op enqueue
+//! This module defines the isolate accounting contract for work units, turn latency, allocation pressure, host-op enqueue
 //! counts, and major call-shape counters. Observe mode records them without
 //! changing execution; Reject mode turns a crossing into a structural error;
 //! Yield rotates slices but rejects cumulative and external memory overruns.
@@ -12,7 +11,9 @@
 //! - [`WorkBudgetStats`] — aggregate counters exposed for diagnostics.
 //! - [`WorkBudgetTelemetry`] — the shareable cell an embedder reads the
 //!   counters from without owning the isolate.
-//! - Budget checks consume the static charge baked in canonical wordcode.
+//! - [slice] owns nested entry, heap deltas, checkpoints and cooperative rotation.
+//! - [charges] assigns work to native operations, GC and calls. Dispatch
+//!   consumes the static weight on each instruction.
 //!
 //! # Invariants
 //! - Budget DTOs are owned, copyable data; no VM handles cross the boundary.
@@ -35,8 +36,10 @@
 use otter_bytecode::Op;
 #[cfg(test)]
 use otter_bytecode::wordcode::work_units as opcode_work_units;
-use otter_gc::GcHeap;
+mod charges;
+mod slice;
 use serde::{Deserialize, Serialize};
+pub(crate) use slice::WorkTurn;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -246,8 +249,12 @@ impl WorkBudgetStats {
             .saturating_sub(self.turn_start_work_units)
     }
 
-    pub(crate) fn begin_turn(&mut self) {
+    fn begin_turn(&mut self) {
         self.turns_started = self.turns_started.saturating_add(1);
+        self.clear_slice();
+    }
+
+    fn clear_slice(&mut self) {
         self.turn_start_work_units = self.work_units_executed;
         self.current_turn_allocated_bytes = 0;
         self.current_turn_host_ops = 0;
@@ -255,7 +262,7 @@ impl WorkBudgetStats {
         self.current_turn_gc_work_units = 0;
     }
 
-    pub(crate) fn finish_turn(&mut self, elapsed: Duration, budget: WorkBudget) {
+    fn finish_turn(&mut self, elapsed: Duration, budget: WorkBudget) {
         self.turns_finished = self.turns_finished.saturating_add(1);
         let turn_work_units = self.current_turn_work_units();
         self.max_turn_work_units = self.max_turn_work_units.max(turn_work_units);
@@ -268,143 +275,7 @@ impl WorkBudgetStats {
         if self.limit_exceeded(nanos, budget).is_some() {
             self.budget_limit_observations = self.budget_limit_observations.saturating_add(1);
         }
-        self.turn_start_work_units = self.work_units_executed;
-        self.current_turn_allocated_bytes = 0;
-        self.current_turn_host_ops = 0;
-        self.current_external_bytes = 0;
-        self.current_turn_gc_work_units = 0;
-    }
-
-    pub(crate) fn record_turn_heap_delta(
-        &mut self,
-        start: RuntimeHeapSnapshot,
-        end: RuntimeHeapSnapshot,
-    ) {
-        self.observe_current_turn_heap_delta(start, end);
-        self.allocated_objects_observed = self.allocated_objects_observed.saturating_add(
-            end.allocated_objects_total
-                .saturating_sub(start.allocated_objects_total),
-        );
-        self.allocated_bytes_observed = self
-            .allocated_bytes_observed
-            .saturating_add(self.current_turn_allocated_bytes);
-    }
-
-    pub(crate) fn observe_current_turn_heap_delta(
-        &mut self,
-        start: RuntimeHeapSnapshot,
-        end: RuntimeHeapSnapshot,
-    ) {
-        let turn_gc_work = end.gc_work_total.saturating_sub(start.gc_work_total);
-        let additional_gc_work = turn_gc_work.saturating_sub(self.current_turn_gc_work_units);
-        self.current_turn_gc_work_units = turn_gc_work;
-        self.record_gc_work(additional_gc_work);
-        self.current_turn_allocated_bytes = end
-            .allocated_bytes_total
-            .saturating_sub(start.allocated_bytes_total);
-        self.max_live_heap_bytes = self.max_live_heap_bytes.max(end.live_bytes);
-        self.max_tracked_heap_bytes = self.max_tracked_heap_bytes.max(end.tracked_heap_bytes);
-        self.max_external_bytes_observed = self
-            .max_external_bytes_observed
-            .max(end.external_reserved_bytes);
-        self.current_external_bytes = end.external_reserved_bytes;
-    }
-
-    /// Meter one operation's work weight. Wrapping rather than
-    /// saturating: this runs on every dispatched instruction, and exhausting a
-    /// `u64` work count is unreachable, so the saturation test is pure hot
-    /// path cost.
-    #[inline]
-    pub(crate) fn record_work(&mut self, units: u64) {
-        self.work_units_executed = self.work_units_executed.wrapping_add(units);
-    }
-
-    /// Charge exact matcher work both to its diagnostic counter and to the
-    /// shared work ledger used by the isolate work budget.
-    pub(crate) fn record_regex_backtrack_steps(&mut self, steps: u64) {
-        self.regex_backtrack_steps = self.regex_backtrack_steps.saturating_add(steps);
-        self.record_work(steps);
-    }
-
-    pub(crate) fn record_bytecode_calls(&mut self, calls: u64) {
-        self.bytecode_calls = self.bytecode_calls.saturating_add(calls);
-    }
-
-    pub(crate) fn record_native_call(&mut self) {
-        self.record_native_calls(1);
-    }
-
-    pub(crate) fn record_native_calls(&mut self, count: u64) {
-        self.native_calls = self.native_calls.saturating_add(count);
-        self.record_work(count.wrapping_mul(8));
-    }
-
-    pub(crate) fn record_construct_call(&mut self) {
-        self.construct_calls = self.construct_calls.saturating_add(1);
-        self.record_work(8);
-    }
-
-    pub(crate) fn record_host_op_enqueued(&mut self) {
-        self.host_ops_enqueued = self.host_ops_enqueued.saturating_add(1);
-        self.current_turn_host_ops = self.current_turn_host_ops.saturating_add(1);
-    }
-
-    pub(crate) fn record_microtask_drain_started(&mut self) {
-        self.microtask_drains = self.microtask_drains.saturating_add(1);
-    }
-
-    pub(crate) fn record_microtask_executed(&mut self) {
-        self.microtasks_executed = self.microtasks_executed.saturating_add(1);
-        self.record_work(8);
-    }
-
-    pub(crate) fn record_budget_rejection(&mut self) {
-        self.budget_rejections = self.budget_rejections.saturating_add(1);
-    }
-
-    pub(crate) fn record_forced_yield(&mut self) {
-        self.forced_yields = self.forced_yields.saturating_add(1);
-    }
-
-    pub(crate) fn record_gc_work(&mut self, units: u64) {
-        self.gc_work_units = self.gc_work_units.saturating_add(units);
-        self.record_work(units);
-    }
-}
-
-/// Heap snapshot used for turn-boundary allocation deltas.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct RuntimeHeapSnapshot {
-    allocated_objects_total: u64,
-    allocated_bytes_total: u64,
-    live_bytes: u64,
-    tracked_heap_bytes: u64,
-    external_reserved_bytes: u64,
-    gc_work_total: u64,
-}
-
-impl RuntimeHeapSnapshot {
-    pub(crate) fn from_heap(heap: &mut GcHeap) -> Self {
-        // Counters only: a checkpoint runs every turn and must not complete
-        // a lazy sweep the way a full statistics read does.
-        let (tracked_heap_bytes, external_reserved_bytes) = heap.byte_counters();
-        let (allocated_objects_total, allocated_bytes_total, live_bytes) =
-            heap.allocation_counters();
-        let (gc_cycles, minor_gc_cycles, minor_slots_scanned) = heap.collection_counters();
-        Self {
-            allocated_objects_total,
-            allocated_bytes_total,
-            live_bytes: u64::try_from(live_bytes).unwrap_or(u64::MAX),
-            tracked_heap_bytes,
-            external_reserved_bytes,
-            // Full collections have no cumulative visited-slot counter yet;
-            // give each cycle a fixed base cost. Minor collections expose the
-            // exact slot walk, plus a fixed cycle cost for root processing.
-            gc_work_total: gc_cycles
-                .saturating_mul(1_024)
-                .saturating_add(minor_gc_cycles.saturating_mul(64))
-                .saturating_add(minor_slots_scanned),
-        }
+        self.clear_slice();
     }
 }
 
@@ -414,7 +285,7 @@ fn duration_nanos(duration: Duration) -> u64 {
 
 /// Only slice-local limits can be resolved by starting a new slice.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WorkLimit {
+enum WorkLimit {
     Slice,
     ExternalMemory,
     TotalWork,
@@ -429,7 +300,7 @@ impl WorkBudgetStats {
             .map(|limit| limit.saturating_sub(self.work_units_executed))
     }
 
-    pub(crate) fn limit_exceeded(&self, nanos: u64, budget: WorkBudget) -> Option<WorkLimit> {
+    fn limit_exceeded(&self, nanos: u64, budget: WorkBudget) -> Option<WorkLimit> {
         if budget
             .max_total_work_units
             .is_some_and(|limit| self.work_units_executed > limit)

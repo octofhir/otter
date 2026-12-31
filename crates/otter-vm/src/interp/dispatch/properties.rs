@@ -39,7 +39,7 @@ impl Interpreter {
                 .property_atom(name)
                 .ok_or(Fatal(VmError::InvalidOperand))
         };
-        let (hit, atom) = if run.jit_installed {
+        let (hit, atom) = if run.tier.is_some() {
             let atom = key()?;
             (
                 slot.probe_named_load(atom.name(), receiver, &self.gc_heap),
@@ -93,8 +93,7 @@ impl Interpreter {
         let receiver = registers[base as usize].get();
         let key = registers[key as usize].get();
         let feedback = run
-            .jit_installed
-            .then_some(run.function)
+            .tier
             .and_then(|f| f.feedback_recorder_at(view.instruction_pc as usize));
         let miss = match self.probe_element_load(feedback, receiver, key) {
             Ok(value) => return run.write_result(dst, value),
@@ -141,8 +140,7 @@ impl Interpreter {
         let key = registers[key as usize].get();
         let value = registers[src as usize].get();
         let feedback = run
-            .jit_installed
-            .then_some(run.function)
+            .tier
             .and_then(|f| f.feedback_recorder_at(view.instruction_pc as usize));
         if let Some(cell) = feedback {
             cell.record_arith(value, value);

@@ -6,7 +6,6 @@
 pub(crate) mod call_dispatch;
 mod dispatch;
 mod dispatch_ops;
-pub(crate) use dispatch_ops::OpStep;
 mod errors;
 mod exec;
 mod feedback;

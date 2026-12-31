@@ -274,25 +274,24 @@ fn call_method_stages_wide_actuals_only_after_validating_the_last_register() {
     frame.registers.set(1, Value::number_i32(71)).unwrap();
     stack.push(frame);
     let mut words = [0, 1, 0, 1, 0, 1, 0, 1, u32::from(u16::MAX)];
-    let stage = |vm: &mut Interpreter, stack: &mut ActivationStack, words: &[u32]| {
-        let mut activation = super::DispatchFrame::current(stack).unwrap();
+    let stage = |stack: &mut ActivationStack, words: &[u32]| {
+        let mut activation = crate::activation_stack::DispatchFrame::current(stack).unwrap();
         let receiver = activation.frame().registers.get(0).unwrap();
-        vm.dispatch_register_call(
-            &mut activation,
+        activation.stage_call(
             Value::function(0),
-            super::CallKind::Method(receiver),
+            otter_bytecode::wordcode::CallKind::Method(receiver),
             2,
             otter_bytecode::wordcode::ArgumentRegisters::Words(words),
         )
     };
     assert!(matches!(
-        stage(&mut vm, &mut stack, &words),
+        stage(&mut stack, &words),
         Err(crate::VmError::InvalidOperand)
     ));
     assert!(!stack.has_pending_call());
     assert_eq!(stack[0].pc, 0);
     words[8] = 0;
-    stage(&mut vm, &mut stack, &words).unwrap();
+    stage(&mut stack, &words).unwrap();
     assert_eq!(stack[0].pc, 0);
     assert!(stack.has_pending_call());
     vm.with_allocation_roots(&stack, |vm| vm.collect_minor_tracing_runtime_roots());

@@ -519,16 +519,16 @@ impl Interpreter {
         if !admitted {
             return Ok(false);
         }
-        self.begin_work_budget_turn();
-        let result = if single {
-            self.record_runtime_microtask_drain_started();
-            self.drain_in_flight(report)
-        } else {
-            self.drain_microtasks_inner(report)
-        };
-        self.microtasks_mut().end_drain();
-        self.finish_work_budget_turn();
-        result.map(|()| true)
+        self.with_work_budget_turn(|vm| {
+            let result = if single {
+                vm.work_budget_stats.record_microtask_drain_started();
+                vm.drain_in_flight(report)
+            } else {
+                vm.drain_microtasks_inner(report)
+            };
+            vm.microtasks_mut().end_drain();
+            result.map(|()| true)
+        })
     }
 
     pub(crate) fn drain_microtasks_inner(
@@ -549,7 +549,7 @@ impl Interpreter {
         &mut self,
         report: &mut impl FnMut(&mut NativeCtx<'_>, &RunError) -> Result<bool, NativeError>,
     ) -> Result<(), RunError> {
-        self.record_runtime_microtask_drain_started();
+        self.work_budget_stats.record_microtask_drain_started();
         loop {
             if !self.microtasks().has_in_flight() {
                 if !self.microtasks().has_pending_sync() {
@@ -587,7 +587,7 @@ impl Interpreter {
                 // and source lease. Disposed jobs do not settle or reenter.
                 continue;
             }
-            self.record_runtime_microtask_executed();
+            self.work_budget_stats.record_microtask_executed();
             let realm_id = task.realm_id;
             let outcome = self.with_handle_scope(|vm, scope| {
                 let ambient = vm.async_context();

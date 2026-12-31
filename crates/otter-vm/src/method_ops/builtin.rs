@@ -32,25 +32,29 @@ pub(crate) enum Builtin {
 
 impl Builtin {
     /// The receiver and builtin identity were checked before the leaf probe.
-    /// Reload operands from the published frame without probing again.
-    pub(crate) fn invoke_rooted(
+    /// Borrow arguments once. Only a collecting array method needs the stack.
+    pub(crate) fn invoke(
         self,
         vm: &mut Interpreter,
-        stack: &mut crate::ActivationStack,
+        activation: &mut crate::activation_stack::DispatchFrame<'_>,
         context: &crate::ExecutionContext,
         receiver: Value,
         registers: otter_bytecode::wordcode::ArgumentRegisters<'_>,
     ) -> Result<Value, crate::native_abi::CommittedValueError> {
         use crate::native_abi::CommittedValueError::{Fatal, JavaScript};
+        let args = BytecodeArgumentWindow::new(activation.frame(), registers);
+        if let Some(value) = self.probe(vm, receiver, &args).map_err(Fatal)? {
+            return Ok(value);
+        }
         match self {
-            Self::Array(tag) => {
-                vm.dispatch_array_builtin_rooted(stack, context, tag, receiver, registers)
-            }
+            Self::Array(tag) => vm.dispatch_array_builtin_rooted(
+                activation.stack(),
+                context,
+                tag,
+                receiver,
+                registers,
+            ),
             Self::Collection(op) => {
-                let args = crate::argument_window::BytecodeArgumentWindow::new(
-                    &stack[stack.len() - 1],
-                    registers,
-                );
                 let key = args.argument(0).map_err(Fatal)?;
                 let value = if matches!(op, CollectionFastOp::MapSet) {
                     args.argument(1).map_err(Fatal)?
@@ -157,7 +161,7 @@ impl Builtin {
 
 /// A validated holder is already the first object of the lookup. Replacing
 /// a builtin changes invocation, not the receiver or the starting point.
-pub(super) enum MethodTarget {
+pub(crate) enum MethodTarget {
     Builtin(Builtin, Value),
     Property(crate::LoadHit),
     Parent(Value),
@@ -184,7 +188,19 @@ impl Interpreter {
             .builtin()
     }
 
-    pub(super) fn lookup_builtin_holder(
+    /// Probe an interpreter method site once, retaining a shadowing property
+    /// or the first unexamined prototype when the intrinsic no longer matches.
+    pub(crate) fn builtin_method_target(
+        &mut self,
+        site: usize,
+        receiver: Value,
+        key: crate::property_atom::AtomizedPropertyKey<'_>,
+    ) -> Option<MethodTarget> {
+        self.cached_method_target(site, receiver)
+            .or_else(|| self.lookup_builtin_holder(site, receiver, key))
+    }
+
+    fn lookup_builtin_holder(
         &mut self,
         site: usize,
         receiver: Value,

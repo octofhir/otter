@@ -1,33 +1,18 @@
-//! Method-call opcode helpers.
-//!
-//! Property lookup supplies the target. This module handles invocation,
-//! including guarded intrinsics and feedback on the resolved callable.
+//! Method implementations and guarded builtin lookup.
 //!
 //! # Contents
-//! - `CallMethodValue` execution with prepared operands.
 //! - Callback-driven Array and TypedArray prototype methods.
 //! - One property load site for own and inherited data methods across
 //!   published frames and generated resolution.
 //! - [builtin] validates cached array and collection methods before [leaf] operations.
 //! - A checked builtin holder supplies a final property or its unchecked parent.
-//! - Getter invocation is shared by builtin replacements and ordinary methods.
-//! - Resolved intrinsic target feedback before forwarding to a callable receiver.
 //!
 //! # Invariants
-//! - A cacheable getter, an absent key and a non-callable result are final.
-//!   Only an unknown lookup needs ordinary `[[Get]]`.
-//! - The caller stays at its source PC through lookup and callbacks.
-//!   A completed method returns Next. Staged calls arm successful delivery
-//!   and return Call without advancing the frame.
 //! - Callback receivers, elements, accumulators, and results stay in traced
 //!   anchors across moving GC; nested calls share the current activation stack.
 //! - Generator and iterator methods dispatch through their installed natives.
 //! - Method arguments use the caller's register span or a rooted packet.
 //!   Resolution paths reload registers after observable callbacks.
-//! - Resolved function intrinsics publish their call target before forwarding
-//!   to the receiver; callee effects and collection cannot precede observation.
-//! - Native and bound callable receivers use ordinary `[[Get]]`; accessors
-//!   receive the original receiver, and their returned callable is used once.
 //! - Array and collection guards run before argument materialization. Only
 //!   allocating builtin paths publish owned receiver and argument cells.
 //!
@@ -38,16 +23,13 @@
 #![forbid(unsafe_code)]
 
 use crate::ValueWindow;
-use crate::activation_stack::{ActivationStack, DispatchFrame};
-use crate::interp::OpStep;
+use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
-use otter_bytecode::wordcode::{CallKind, MethodOperands};
 use smallvec::SmallVec;
 
-use crate::argument_window::BytecodeArgumentWindow;
 use crate::binary::dispatch::ViewRequest;
 use crate::{
-    CodeBlock, CodeBlockInstruction, ExecutionContext, Interpreter, NumberValue, Value, VmError,
+    ExecutionContext, Interpreter, NumberValue, Value, VmError,
     native_function::VmIntrinsicFunction, read_register, require_callable, write_register,
 };
 
@@ -65,7 +47,7 @@ fn prototype_override_is(override_value: Option<Value>, expected: crate::object:
 mod builtin;
 #[cfg(test)]
 mod callable_get_tests;
-pub(crate) use builtin::Builtin;
+pub(crate) use builtin::{Builtin, MethodTarget};
 mod ic;
 mod jit_snapshot;
 pub(crate) mod leaf;
@@ -97,217 +79,7 @@ pub(crate) fn is_function_prototype_intrinsic_value(
         .is_some_and(|native| native.is_vm_intrinsic(heap, intrinsic))
 }
 
-/// Keep only bytecode coordinates across resolution. Getters and cache
-/// preparation can collect, so the receiver and arguments must come from
-/// their traced registers after lookup.
-struct MethodSite<'code> {
-    args: otter_bytecode::wordcode::ArgumentRegisters<'code>,
-    function: &'code CodeBlock,
-    pc: u32,
-    dst: u16,
-}
-
-impl<'code> MethodSite<'code> {
-    #[inline]
-    fn arguments<'frame>(
-        &self,
-        frame: &'frame crate::Frame,
-    ) -> BytecodeArgumentWindow<'frame, 'code> {
-        BytecodeArgumentWindow::new(frame, self.args)
-    }
-
-    #[inline]
-    fn argument(&self, frame: &crate::Frame, index: usize) -> Result<Value, CommittedValueError> {
-        self.arguments(frame)
-            .argument(index)
-            .map_err(CommittedValueError::Fatal)
-    }
-
-    /// Publish a synchronous result after any reentry.
-    fn complete(
-        &self,
-        activation: &mut DispatchFrame<'_>,
-        value: Value,
-    ) -> Result<OpStep, CommittedValueError> {
-        write_register(activation.frame_mut(), self.dst, value)
-            .map_err(CommittedValueError::Fatal)?;
-        Ok(OpStep::Next)
-    }
-
-    /// Dispatch using the receiver refreshed after lookup.
-    fn invoke(
-        &self,
-        vm: &mut Interpreter,
-        activation: &mut DispatchFrame<'_>,
-        method: Value,
-        receiver: Value,
-    ) -> Result<OpStep, CommittedValueError> {
-        let step = vm
-            .dispatch_register_call(
-                activation,
-                method,
-                CallKind::Method(receiver),
-                self.dst,
-                self.args,
-            )
-            .map_err(CommittedValueError::Fatal)?;
-        if matches!(step, OpStep::Call) {
-            vm.record_method_native_call(self, method, receiver);
-        }
-        Ok(step)
-    }
-}
-
 impl Interpreter {
-    /// Observe the resolved native value at the existing source, without [[Get]]
-    /// replay or retaining a movable callback across invocation.
-    fn record_method_native_call(&mut self, site: &MethodSite<'_>, method: Value, receiver: Value) {
-        if self.jit_hook.is_none() || method.as_native_function().is_none() {
-            return;
-        }
-        self.record_resolved_call_feedback(site.function, site.pc, method, receiver);
-    }
-
-    /// Use the fetched method word for its operands and its property site.
-    pub(crate) fn do_call_method_value(
-        &mut self,
-        activation: &mut DispatchFrame<'_>,
-        context: &ExecutionContext,
-        function: &CodeBlock,
-        instruction: CodeBlockInstruction<'_>,
-        operands: MethodOperands<'_>,
-    ) -> Result<OpStep, CommittedValueError> {
-        let MethodOperands {
-            dst,
-            receiver: recv_reg,
-            name: name_idx,
-            args,
-        } = operands;
-        let site = MethodSite {
-            args,
-            function,
-            pc: instruction.instruction_pc,
-            dst,
-        };
-        let caller = activation.frame();
-        let recv_value = read_register(caller, recv_reg).map_err(CommittedValueError::Fatal)?;
-        let property_slot = instruction.property_slot();
-        if recv_value.is_nullish() {
-            let name = context
-                .string_constant_str_for_function(caller.function_id, name_idx)
-                .map(str::to_owned);
-            return Err(CommittedValueError::JavaScript(
-                self.nullish_read_error(&recv_value, name.as_deref()),
-            ));
-        }
-        let key = context
-            .property_atom(name_idx)
-            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-        let name = key.name();
-        let stack = activation.stack();
-        let top_idx = stack.len() - 1;
-        use builtin::MethodTarget;
-        let resolved = if (recv_value.is_array() || recv_value.is_map() || recv_value.is_set())
-            && let Some(id) = property_slot.and_then(|slot| slot.native().named_site())
-        {
-            self.cached_method_target(id, recv_value)
-                .or_else(|| self.lookup_builtin_holder(id, recv_value, key))
-        } else {
-            None
-        };
-        let hit = match resolved {
-            Some(MethodTarget::Builtin(target, _)) => {
-                let value = match target
-                    .probe(self, recv_value, &site.arguments(&stack[top_idx]))
-                    .map_err(CommittedValueError::Fatal)?
-                {
-                    Some(value) => value,
-                    None => target.invoke_rooted(self, stack, context, recv_value, site.args)?,
-                };
-                return site.complete(activation, value);
-            }
-            Some(MethodTarget::Property(hit)) => hit,
-            Some(MethodTarget::Parent(base)) => self.with_handle_scope(|vm, scope| {
-                let owner = vm.scoped_value(scope, recv_value);
-                vm.resolve_get(
-                    stack,
-                    Some(context),
-                    base,
-                    2,
-                    owner,
-                    &crate::VmPropertyKey::atom(key),
-                )
-            })?,
-            None => {
-                self.load_method_target(stack, context, recv_reg, recv_value, property_slot, key)?
-            }
-        };
-        let method = match hit {
-            crate::LoadHit::Value(value) => value,
-            crate::LoadHit::Getter(getter) => {
-                let receiver =
-                    read_register(&stack[top_idx], recv_reg).map_err(CommittedValueError::Fatal)?;
-                self.run_callable_sync_rooted(
-                    stack,
-                    Some(context),
-                    &getter,
-                    receiver,
-                    SmallVec::new(),
-                )
-                .map_err(CommittedValueError::completed_call)?
-            }
-        };
-        if !self.is_callable_runtime(&method) {
-            return Err(CommittedValueError::JavaScript(VmError::NotCallable));
-        }
-        // Intrinsic dispatch is authorized by the loaded function itself.
-        // A shadowing method, including a getter result, wins over its name.
-        let receiver =
-            read_register(&stack[top_idx], recv_reg).map_err(CommittedValueError::Fatal)?;
-        let mut resolved_intrinsic = |intrinsic| {
-            if !self.is_callable_runtime(&receiver)
-                || !is_function_prototype_intrinsic_value(method, &self.gc_heap, intrinsic)
-            {
-                return false;
-            }
-            self.record_method_native_call(&site, method, receiver);
-            true
-        };
-        match name {
-            "call" if resolved_intrinsic(VmIntrinsicFunction::FunctionPrototypeCall) => {
-                let this_value = site.argument(&stack[top_idx], 0)?;
-                activation
-                    .stage_call(
-                        receiver,
-                        CallKind::Method(this_value),
-                        dst,
-                        site.args.without_receiver(),
-                    )
-                    .map_err(CommittedValueError::Fatal)?;
-                Ok(OpStep::Call)
-            }
-            "apply" if resolved_intrinsic(VmIntrinsicFunction::FunctionPrototypeApply) => {
-                let this_value = site.argument(&stack[top_idx], 0)?;
-                let list = site.argument(&stack[top_idx], 1)?;
-                self.stage_apply(activation, context, receiver, this_value, list, dst)?;
-                Ok(OpStep::Call)
-            }
-            "bind" if resolved_intrinsic(VmIntrinsicFunction::FunctionPrototypeBind) => {
-                let result = self.with_register_args(
-                    stack,
-                    receiver,
-                    site.args,
-                    |vm, stack, target, args| vm.bind_function(stack, context, target, args),
-                )?;
-                site.complete(activation, result)
-            }
-            "toString" if resolved_intrinsic(VmIntrinsicFunction::FunctionPrototypeToString) => {
-                site.complete(activation, self.function_to_string(context, receiver)?)
-            }
-            _ => site.invoke(self, activation, method, receiver),
-        }
-    }
-
     /// Run the resolved Map/Set builtin with the receiver and arguments rooted
     /// (an inserting `set` / `add` can scavenge). Flattens a string key in place
     /// so the per-entry SameValueZero compare runs flat (see

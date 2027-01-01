@@ -2484,78 +2484,51 @@ fn iterator_zip_keyed_collect(
     padding_slot: usize,
 ) -> Result<(), crate::NativeError> {
     const NAME: &str = "Iterator.zipKeyed";
-    let iterables = zip_value(ctx, iterables_slot);
-    let all_keys = ctx
-        .with_turn_parts(|interp, stack| {
-            interp.own_property_keys_value(stack, exec_ctx, &iterables)
-        })
-        .map_err(|e| e.into_native(ctx.cx.interp, NAME))?;
-    let keys_slot = zip_value_push(ctx, Value::undefined());
-    // Every key rides the anchor stack before the first descriptor read:
-    // the loop's traps and getters allocate and move the pending ones.
-    let key_count = all_keys.len();
-    for key in all_keys {
-        zip_value_push(ctx, key);
-    }
-    for key_index in 0..key_count {
-        // Both the pending key and the receiver survive the descriptor
-        // and getter re-entry through the anchor stack.
-        let key = zip_value(ctx, keys_slot + 1 + key_index);
-        ctx.with_turn_parts(|interp, _| interp.set_iteration_anchor(keys_slot, key));
-        let key = zip_value(ctx, keys_slot);
-        let iterables = zip_value(ctx, iterables_slot);
-        let Some(vm_key) = zip_property_key(&key, ctx.heap()) else {
-            continue;
-        };
-        let descriptor = ctx.with_turn_parts(|interp, stack| {
-            interp.ordinary_get_own_property_descriptor_value(
-                stack,
-                Some(exec_ctx),
-                iterables,
-                &vm_key,
-                0,
-            )
-        });
-        let descriptor = match descriptor {
-            Ok(descriptor) => descriptor,
-            Err(err) => {
-                zip_close_collected(ctx, exec_ctx, slot)?;
-                return Err(err.into_native(ctx.cx.interp, NAME));
-            }
-        };
-        if !descriptor.as_ref().is_some_and(|d| d.enumerable()) {
-            continue;
-        }
-        let iterables = zip_value(ctx, iterables_slot);
-        let value = match ctx.get_key(iterables, &vm_key, NAME) {
-            Ok(v) => v,
-            Err(err) => {
-                zip_close_collected(ctx, exec_ctx, slot)?;
-                return Err(err);
-            }
-        };
-        if value.is_undefined() {
-            continue;
-        }
-        match zip_iterator_flattenable(ctx, exec_ctx, value, NAME) {
-            Ok(input) => {
-                let key = zip_value(ctx, keys_slot);
-                zip_append(ctx, slot, crate::iterator_ops::ZipList::Keys, key, NAME)?;
+    crate::handles::with_handle_range(
+        ctx,
+        |ctx| &mut ctx.cx.interp.handle_arena,
+        |ctx, scope| {
+            let iterables = zip_value(ctx, iterables_slot);
+            let keys = ctx
+                .with_turn_parts(|vm, stack| vm.scoped_own_keys(scope, stack, exec_ctx, iterables))
+                .map_err(|e| e.into_native(ctx.cx.interp, NAME))?;
+            let source = ctx
+                .cx
+                .interp
+                .scoped_value(scope, zip_value(ctx, iterables_slot));
+            for key in keys {
+                let value = ctx
+                    .with_turn_parts(|vm, stack| {
+                        vm.own_enumerable_value(stack, exec_ctx, source, key)
+                    })
+                    .map_err(|e| e.into_native(ctx.cx.interp, NAME))?;
+                let Some(value) = value.filter(|value| !value.is_undefined()) else {
+                    continue;
+                };
+                let input = zip_iterator_flattenable(ctx, exec_ctx, value, NAME)?;
+                let input = ctx.cx.interp.scoped_value(scope, Value::iterator(input));
+                zip_append(
+                    ctx,
+                    slot,
+                    crate::iterator_ops::ZipList::Keys,
+                    ctx.cx.interp.escape_scoped(key),
+                    NAME,
+                )?;
                 zip_append(
                     ctx,
                     slot,
                     crate::iterator_ops::ZipList::Inputs,
-                    Value::iterator(input),
+                    ctx.cx.interp.escape_scoped(input),
                     NAME,
                 )?;
             }
-            Err(err) => {
-                zip_close_collected(ctx, exec_ctx, slot)?;
-                return Err(err);
-            }
-        }
-    }
-    zip_anchor_pop(ctx, keys_slot);
+            Ok::<_, crate::NativeError>(())
+        },
+    )
+    .or_else(|err| {
+        zip_close_collected(ctx, exec_ctx, slot)?;
+        Err(err)
+    })?;
     if mode == crate::iterator_state::ZipMode::Longest
         && let Err(err) = zip_keyed_padding_list(ctx, exec_ctx, slot, padding_slot, NAME)
     {
@@ -2585,16 +2558,10 @@ fn zip_keyed_padding_list(
                 crate::iterator_ops::ZipList::Keys,
                 index,
             );
-            let Some(vm_key) = zip_property_key(&key, ctx.heap()) else {
-                zip_append(
-                    ctx,
-                    slot,
-                    crate::iterator_ops::ZipList::Padding,
-                    Value::undefined(),
-                    name,
-                )?;
-                continue;
-            };
+            let vm_key = crate::object_internal_ops::property_key_from_value(&key, ctx.heap())
+                .map_err(|err| {
+                    crate::native_function::vm_to_native_error(ctx.cx.interp, err, name)
+                })?;
             ctx.with_turn_parts(|vm, stack| {
                 vm.get_value(stack, Some(exec_ctx), padding_option, &vm_key)
                     .map_err(|e| e.into_native(vm, name))
@@ -2609,16 +2576,6 @@ fn zip_keyed_padding_list(
         )?;
     }
     Ok(())
-}
-
-/// String / Symbol property key from an own-keys entry.
-fn zip_property_key(key: &Value, heap: &otter_gc::GcHeap) -> Option<crate::VmPropertyKey<'static>> {
-    if let Some(text) = key.as_string(heap) {
-        return Some(crate::VmPropertyKey::OwnedString(
-            text.to_lossy_string(heap),
-        ));
-    }
-    key.as_symbol(heap).map(crate::VmPropertyKey::Symbol)
 }
 
 fn iterator_from_native(

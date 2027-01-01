@@ -67,6 +67,7 @@ mod for_in;
 mod get;
 pub(crate) use get::byte_view_expando;
 mod keys;
+pub(crate) use keys::OwnKeySet;
 mod prototype_set;
 mod set_delete;
 
@@ -279,7 +280,7 @@ impl Interpreter {
 
     /// A converted spelling needs no allocation or root across a call.
     /// Only a Symbol needs a handle when the key is not already a JS value.
-    fn scope_key_symbol<'s>(
+    pub(crate) fn scope_key_symbol<'s>(
         &mut self,
         scope: &'s crate::handles::HandleScope,
         key: &VmPropertyKey<'_>,

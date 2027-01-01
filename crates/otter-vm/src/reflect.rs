@@ -171,10 +171,12 @@ fn native_get_own_property_descriptor(
 
 fn native_own_keys(ctx: &mut NativeCtx<'_>, args: ValueWindow<'_>) -> Result<Value, NativeError> {
     reflect(ctx, |vm, stack, context| {
-        let keys = vm.own_property_keys_value(stack, context, &target(args)?)?;
-        vm.alloc_stack_array(stack, keys)
-            .map(Value::array)
-            .map_err(CommittedValueError::JavaScript)
+        vm.with_handle_scope(|vm, scope| {
+            let keys = vm.scoped_own_keys(scope, stack, context, target(args)?)?;
+            vm.scoped_array_from(scope, &keys)
+                .map(|array| vm.escape_scoped(array))
+                .map_err(CommittedValueError::JavaScript)
+        })
     })
 }
 

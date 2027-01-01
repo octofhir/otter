@@ -946,34 +946,10 @@ fn compile_class_declaration(
             span,
         })?
         .name
-        .as_str()
-        .to_string();
-    let class_reg = compile_class(cx, class, Some(&name))?;
-    // §16.1.7 step 15 — script top-level class bindings live
-    // on the realm's global declarative record.
-    if cx.stack.len() == 1
-        && cx.scopes.len() == 1
-        && cx.lookup_in_current_scope(&name).is_none()
-        && cx.script_global_lexicals.contains(&name)
-    {
-        let name_idx = cx.intern_string_constant(&name);
-        cx.emit(
-            Op::InitGlobalLex,
-            [Operand::Register(class_reg), Operand::ConstIndex(name_idx)],
-            span,
-        );
-        return Ok(());
-    }
-    // The lexical pre-pass may have already declared this
-    // class name (TDZ) so inner functions could capture it.
-    let storage = match cx.lookup_in_current_scope(&name) {
-        Some(info) => info.storage,
-        None => cx.declare_binding(&name, otter_bytecode::SlotKind::Let, span)?,
-    };
-    cx.emit_store_storage(class_reg, storage, span);
-    cx.mark_initialized(&name);
-    cx.emit_module_export_mirror(&name, class_reg, span);
-    Ok(())
+        .as_str();
+    let class_reg = compile_class(cx, class, Some(name))?;
+    let binding = cx.lookup_in_current_scope(name);
+    cx.initialize_declaration(name, binding, class_reg, span)
 }
 
 /// The scope owner has installed declarations before the statement runs.
@@ -982,11 +958,7 @@ pub(crate) fn compile_variable_declaration(
     cx: &mut Compiler,
     decl: &oxc_ast::ast::VariableDeclaration<'_>,
 ) -> Result<(), CompileError> {
-    let mode = if decl.kind.is_var() {
-        BindingMode::Var
-    } else {
-        BindingMode::Initialize
-    };
+    let mode = BindingMode::declaration(decl.kind);
     for declarator in &decl.declarations {
         let span = (declarator.span.start, declarator.span.end);
         let name = match &declarator.id {
@@ -1009,21 +981,7 @@ pub(crate) fn compile_variable_declaration(
                 continue;
             }
         }
-        bind_element(cx, &declarator.id, mode, span, |cx, destination| {
-            if let Some(init) = &declarator.init {
-                // A var initializer can read the previous value of its own
-                // binding even after a short-circuit subexpression.
-                let destination = destination.filter(|_| {
-                    mode != BindingMode::Var
-                        || name.is_none_or(|name| !cx.capture.references_in_range(name, span))
-                });
-                crate::expr::compile_expr_to(cx, init, name, destination, span)
-            } else {
-                let dst = destination.unwrap_or_else(|| cx.alloc_scratch());
-                cx.emit(Op::LoadUndefined, [Operand::Register(dst)], span);
-                Ok(dst)
-            }
-        })?;
+        Pattern::binding(&declarator.id, mode).initialize(cx, declarator.init.as_ref(), span)?;
     }
     Ok(())
 }

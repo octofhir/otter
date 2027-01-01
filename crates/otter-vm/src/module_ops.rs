@@ -402,32 +402,28 @@ impl Interpreter {
             // EnumerableOwnProperties(key+value): get all enumerable string
             // values in own-key order before validating any of them.
             let with_handle = interp.scoped_value(scope, with_value);
-            let keys = interp.own_property_keys_value(stack, context, &with_value)?;
-            let key_handles: Vec<_> = keys
-                .into_iter()
-                .map(|key| interp.scoped_value(scope, key))
-                .collect();
             let mut entries = Vec::new();
-            for key_handle in key_handles {
-                let key_value = interp.escape_scoped(key_handle);
-                let Some(key_string) = key_value.as_string(&interp.gc_heap) else {
-                    continue;
-                };
-                let key = key_string.to_key_spelling(&interp.gc_heap);
-                let descriptor = interp.ordinary_get_own_property_descriptor_value(
-                    stack,
-                    Some(context),
-                    interp.escape_scoped(with_handle),
-                    &crate::VmPropertyKey::String(&key),
-                    0,
-                )?;
-                if !descriptor.is_some_and(|descriptor| descriptor.enumerable()) {
-                    continue;
-                }
-                let value =
-                    interp.get_property(stack, context, interp.escape_scoped(with_handle), &key)?;
-                entries.push((key, interp.scoped_value(scope, value)));
-            }
+            interp.visit_own_descriptors(
+                scope,
+                context,
+                stack,
+                with_handle,
+                |_, key| key.string_name().is_some(),
+                |vm, stack, _, key, desc| {
+                    if desc.enumerable()
+                        && let crate::VmPropertyKey::OwnedString(name) = key
+                    {
+                        let value = vm.get_scoped(
+                            stack,
+                            Some(context),
+                            with_handle,
+                            &crate::VmPropertyKey::String(&name),
+                        )?;
+                        entries.push((name, vm.scoped_value(scope, value)));
+                    }
+                    Ok(())
+                },
+            )?;
             for (key, value) in &entries {
                 if interp
                     .escape_scoped(*value)

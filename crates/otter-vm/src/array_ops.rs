@@ -22,9 +22,7 @@ use crate::ValueWindow;
 use crate::runtime_activation::CommittedValueError;
 use smallvec::SmallVec;
 
-use crate::{
-    ExecutionContext, Interpreter, Value, VmError, VmPropertyKey, array, symbol, to_length,
-};
+use crate::{ExecutionContext, Interpreter, Value, VmError, VmPropertyKey, array};
 
 impl Interpreter {
     /// Allocate a guarded length array in the source function's realm.
@@ -72,328 +70,128 @@ impl Interpreter {
         constructor: Value,
         args: ValueWindow<'_>,
     ) -> Result<Value, CommittedValueError> {
-        let items = args.argument(0);
-        let map_fn = args.argument(1);
-        let this_arg = args.argument(2);
-        self.with_handle_scope(|interp, scope| {
-            let constructor_handle = interp.scoped_value(scope, constructor);
-            let items_handle = interp.scoped_value(scope, items);
-            let map_fn_handle = interp.scoped_value(scope, map_fn);
-            let this_arg_handle = interp.scoped_value(scope, this_arg);
-
-            let map_fn = interp.escape_scoped(map_fn_handle);
-            let has_map = !map_fn.is_undefined();
-            if has_map && !interp.is_callable_runtime(&map_fn) {
-                return Err(CommittedValueError::JavaScript(interp.err_type(
-                    ("Array.from mapFn must be callable".to_string()).into(),
-                )));
-            }
-            let constructor = interp.escape_scoped(constructor_handle);
-            let use_ctor = !constructor.is_undefined()
-                && crate::abstract_ops::is_constructor(&constructor, context, &interp.gc_heap);
-
-            let items = interp.escape_scoped(items_handle);
-            // An Array whose iteration is the built-in one yields [[Get]] of
-            // each index below its live length.
-            let fast_array = items.as_array().is_some() && interp.fast_array_iterable(items, false);
-            // Proving the iteration may allocate the chain's prototype roles.
-            let items = interp.escape_scoped(items_handle);
-            if !has_map
-                && !use_ctor
-                && fast_array
-                && let Some(arr) = items.as_array()
-            {
-                let len = crate::array::len(arr, &interp.gc_heap);
-                let result = interp
-                    .scoped_array(scope, len)
-                    .map_err(CommittedValueError::JavaScript)?;
-                let value_handle = interp.scoped_value(scope, Value::undefined());
-                for index in 0..len {
-                    let items = interp.escape_scoped(items_handle);
-                    let arr = items
-                        .as_array()
-                        .ok_or(VmError::InvalidOperand)
-                        .map_err(CommittedValueError::Fatal)?;
-                    let value = match crate::array::plain_dense_element(arr, &interp.gc_heap, index)
-                    {
-                        Some(value) => value,
-                        None => interp.get_property(stack, context, items, &index.to_string())?,
-                    };
-                    interp.set_scoped(value_handle, value);
-                    interp
-                        .scoped_set_index(scope, result, index, value_handle)
-                        .map_err(CommittedValueError::JavaScript)?;
-                }
-                return Ok(interp.escape_scoped(result));
-            }
-
-            if !has_map
-                && fast_array
-                && let Some(arr) = items.as_array()
-            {
-                let len = crate::array::len(arr, &interp.gc_heap);
-                let anchor_base = interp.push_iteration_anchor(items) - 1;
-                let result = (|interp: &mut Self| -> Result<Value, CommittedValueError> {
-                    let constructor = interp.escape_scoped(constructor_handle);
-                    let target = interp.array_from_make_target(
-                        stack,
-                        context,
-                        use_ctor,
-                        &constructor,
-                        None,
-                    )?;
-                    let target_anchor = interp.push_iteration_anchor(target) - 1;
-                    for index in 0..len {
-                        let items = interp.escape_scoped(items_handle);
-                        let arr = items
-                            .as_array()
-                            .ok_or(VmError::InvalidOperand)
-                            .map_err(CommittedValueError::Fatal)?;
-                        let value =
-                            match crate::array::plain_dense_element(arr, &interp.gc_heap, index) {
-                                Some(value) => value,
-                                None => interp.get_property(
-                                    stack,
-                                    context,
-                                    items,
-                                    &index.to_string(),
-                                )?,
-                            };
-                        let target = interp.iteration_anchor(target_anchor);
-                        interp.create_data_property_or_throw(
-                            stack,
-                            context,
-                            target,
-                            &index.to_string(),
-                            value,
-                        )?;
-                    }
-                    let target = interp.iteration_anchor(target_anchor);
-                    interp.array_set_property_throwing(
-                        stack,
-                        context,
-                        target,
-                        "length",
-                        Value::number_f64(len as f64),
-                    )?;
-                    Ok(target)
-                })(interp);
-                interp.pop_iteration_anchors_to(anchor_base);
-                return result;
-            }
-
-            // §23.1.2.1 step 4 — `usingIterator = GetMethod(items,
-            // @@iterator)`. Resolve `@@iterator` through the ordinary
-            // property ladder so a user-deleted or user-overridden iterator
-            // is honored: deleting `String.prototype[@@iterator]` makes a
-            // string array-like rather than forcing the (now absent)
-            // iterator path.
-            let items = interp.escape_scoped(items_handle);
-            let iterator_method = if items.is_undefined() || items.is_null() {
-                Value::undefined()
+        use CommittedValueError::JavaScript;
+        self.with_handle_scope(|vm, scope| {
+            let constructor = vm.scoped_value(scope, constructor);
+            let source = vm.scoped_value(scope, args.argument(0));
+            let mapper = args.argument(1);
+            let map = if mapper.is_undefined() {
+                None
             } else {
-                let iterator_sym = interp.well_known_symbols().get(symbol::WellKnown::Iterator);
-                interp.get_scoped(
-                    stack,
-                    Some(context),
-                    items_handle,
-                    &VmPropertyKey::Symbol(iterator_sym),
-                )?
-            };
-
-            if !iterator_method.is_undefined() && !iterator_method.is_null() {
-                if !interp.is_callable_runtime(&iterator_method) {
-                    return Err(CommittedValueError::JavaScript(
-                        interp.err_type(("iterator method is not callable".to_string()).into()),
+                if !vm.is_callable_runtime(&mapper) {
+                    return Err(JavaScript(
+                        vm.err_type("Array.from mapFn must be callable".into()),
                     ));
                 }
-                // Step 6 — iterator path. `A = Construct(C)` (no length
-                // forwarded; the count is unknown up front) or a fresh
-                // Array.
-                let anchor_base =
-                    interp.push_iteration_anchor(interp.escape_scoped(items_handle)) - 1;
-                interp.push_iteration_anchor(interp.escape_scoped(map_fn_handle));
-                interp.push_iteration_anchor(interp.escape_scoped(this_arg_handle));
-                // Constructing the target allocates: the iterator method rides
-                // an anchor across it.
-                interp.push_iteration_anchor(iterator_method);
-                let result = (|interp: &mut Self| -> Result<Value, CommittedValueError> {
-                    let constructor = interp.escape_scoped(constructor_handle);
-                    let target = interp.array_from_make_target(
-                        stack,
-                        context,
-                        use_ctor,
-                        &constructor,
-                        None,
-                    )?;
-                    let target_anchor = interp.push_iteration_anchor(target) - 1;
-                    let items = interp.iteration_anchor(anchor_base);
-                    let iterator_method = interp.iteration_anchor(anchor_base + 3);
-                    // §23.1.2.1 step 5.a — GetIteratorFromMethod with the
-                    // `usingIterator` GetMethod already performed above;
-                    // re-reading @@iterator would be a second observable
-                    // get on the source.
-                    let (iterator, next_method) = interp.get_iterator_from_method_sync(
-                        stack,
-                        context,
-                        &items,
-                        &iterator_method,
-                    )?;
-                    let iterator_anchor = interp.push_iteration_anchor(iterator) - 1;
-                    let next_method_anchor = interp.push_iteration_anchor(next_method) - 1;
-                    let mut k = 0usize;
-                    let result = loop {
-                        let iterator = interp.iteration_anchor(iterator_anchor);
-                        let next_method = interp.iteration_anchor(next_method_anchor);
-                        let value = match interp.iterator_step_sync(
-                            stack,
-                            context,
-                            &iterator,
-                            &next_method,
-                        ) {
-                            Ok(Some(value)) => value,
-                            Ok(None) => break Ok(()),
-                            // `next` completed abruptly: it is done, and no close follows.
-                            Err(error) => break Err(error),
-                        };
-                        let mapped = if has_map {
-                            let map_fn = interp.iteration_anchor(anchor_base + 1);
-                            let this_arg = interp.iteration_anchor(anchor_base + 2);
-                            let mut cb_args: SmallVec<[Value; 8]> = SmallVec::new();
-                            cb_args.push(value);
-                            cb_args.push(Value::number_f64(k as f64));
-                            match interp.run_callable_sync_rooted(
-                                stack,
-                                Some(context),
-                                &map_fn,
-                                this_arg,
-                                cb_args,
-                            ) {
-                                Ok(mapped) => mapped,
-                                Err(err) => {
-                                    let error = CommittedValueError::completed_call(err);
-                                    let CommittedValueError::JavaScript(err) = error else {
-                                        break Err(error);
-                                    };
-                                    let iterator = interp.iteration_anchor(iterator_anchor);
-                                    interp.iterator_close_discarding_completion(
-                                        stack,
-                                        Some(context),
-                                        &iterator,
-                                    )?;
-                                    break Err(CommittedValueError::JavaScript(err));
-                                }
-                            }
-                        } else {
-                            value
-                        };
-                        let iterator = interp.iteration_anchor(iterator_anchor);
-                        let target = interp.iteration_anchor(target_anchor);
-                        if let Err(err) = interp.create_data_property_or_throw(
-                            stack,
-                            context,
-                            target,
-                            &k.to_string(),
-                            mapped,
-                        ) {
-                            let CommittedValueError::JavaScript(err) = err else {
-                                break Err(err);
-                            };
-                            interp.iterator_close_discarding_completion(
-                                stack,
-                                Some(context),
-                                &iterator,
-                            )?;
-                            break Err(CommittedValueError::JavaScript(err));
-                        }
-                        k = k.saturating_add(1);
-                    };
-                    result?;
-                    let target = interp.iteration_anchor(target_anchor);
-                    interp.array_set_property_throwing(
-                        stack,
-                        context,
-                        target,
-                        "length",
-                        Value::number_f64(k as f64),
-                    )?;
-                    Ok(target)
-                })(interp);
-                interp.pop_iteration_anchors_to(anchor_base);
-                return result;
+                Some((
+                    vm.scoped_value(scope, mapper),
+                    vm.scoped_value(scope, args.argument(2)),
+                ))
+            };
+            if vm.escape_scoped(source).is_nullish() {
+                return Err(JavaScript(
+                    vm.err_type("Array.from requires an iterable or array-like".into()),
+                ));
             }
-
-            // Step 4 — array-like path.
-            let items = interp.escape_scoped(items_handle);
-            if items.is_undefined() || items.is_null() {
-                return Err(CommittedValueError::JavaScript(interp.err_type(
-                    ("Array.from requires an iterable or array-like".to_string()).into(),
-                )));
-            }
-            let length_value = interp.get_scoped(
-                stack,
-                Some(context),
-                items_handle,
-                &VmPropertyKey::String("length"),
-            )?;
-            let len = to_length(&length_value, &interp.gc_heap)
-                .map_err(CommittedValueError::JavaScript)?;
-            let constructor = interp.escape_scoped(constructor_handle);
+            // GetMethod precedes construction. Only array-like input takes a
+            // length snapshot. An iterator must observe later mutations.
+            let use_ctor = crate::abstract_ops::is_constructor(
+                &vm.escape_scoped(constructor),
+                context,
+                &vm.gc_heap,
+            );
+            let iterator = vm.select_iterator(scope, stack, context, source, use_ctor)?;
+            let length = if iterator.is_none() {
+                let length = vm.get_scoped(
+                    stack,
+                    Some(context),
+                    source,
+                    &VmPropertyKey::String("length"),
+                )?;
+                Some(crate::coerce::to_length_or_throw(
+                    vm, stack, context, &length,
+                )?)
+            } else {
+                None
+            };
+            let constructor = vm.escape_scoped(constructor);
             let target =
-                interp.array_from_make_target(stack, context, use_ctor, &constructor, Some(len))?;
-            const TARGET: usize = 0;
-            const ITEMS: usize = 1;
-            const MAP_FN: usize = 2;
-            const THIS_ARG: usize = 3;
-            let anchor_base = interp.push_iteration_anchor(target) - 1;
-            interp.push_iteration_anchor(interp.escape_scoped(items_handle));
-            interp.push_iteration_anchor(interp.escape_scoped(map_fn_handle));
-            interp.push_iteration_anchor(interp.escape_scoped(this_arg_handle));
-            let result = (|interp: &mut Self| -> Result<Value, CommittedValueError> {
-                for index in 0..len {
-                    let key = VmPropertyKey::OwnedString(index.to_string());
-                    let items = interp.iteration_anchor(anchor_base + ITEMS);
-                    let value = interp.get_value(stack, Some(context), items, &key)?;
-                    let mapped = if has_map {
-                        let map_fn = interp.iteration_anchor(anchor_base + MAP_FN);
-                        let this_arg = interp.iteration_anchor(anchor_base + THIS_ARG);
-                        let mut cb_args: SmallVec<[Value; 8]> = SmallVec::new();
-                        cb_args.push(value);
-                        cb_args.push(Value::number_f64(index as f64));
-                        interp
-                            .run_callable_sync_rooted(
-                                stack,
-                                Some(context),
-                                &map_fn,
-                                this_arg,
-                                cb_args,
-                            )
-                            .map_err(CommittedValueError::completed_call)?
-                    } else {
-                        value
-                    };
-                    let target = interp.iteration_anchor(anchor_base + TARGET);
-                    interp.create_data_property_or_throw(
+                vm.array_from_make_target(stack, context, use_ctor, &constructor, length)?;
+            let target = vm.scoped_value(scope, target);
+            let append = |vm: &mut Self,
+                          stack: &mut crate::ActivationStack,
+                          value: Value,
+                          index: usize,
+                          key: &str| {
+                let value = if let Some((mapper, receiver)) = map {
+                    vm.run_callable_sync_rooted(
                         stack,
-                        context,
-                        target,
-                        &index.to_string(),
-                        mapped,
-                    )?;
-                }
-                let target = interp.iteration_anchor(anchor_base + TARGET);
-                interp.array_set_property_throwing(
+                        Some(context),
+                        &vm.escape_scoped(mapper),
+                        vm.escape_scoped(receiver),
+                        smallvec::smallvec![value, Value::number_f64(index as f64)],
+                    )
+                    .map_err(CommittedValueError::completed_call)?
+                } else {
+                    value
+                };
+                vm.create_data_property_or_throw(
                     stack,
                     context,
-                    target,
-                    "length",
-                    Value::number_f64(len as f64),
-                )?;
-                Ok(target)
-            })(interp);
-            interp.pop_iteration_anchors_to(anchor_base);
-            result
+                    vm.escape_scoped(target),
+                    key,
+                    value,
+                )
+            };
+            let len = if let Some(len) = length {
+                for index in 0..len {
+                    let key = index.to_string();
+                    let value =
+                        vm.get_scoped(stack, Some(context), source, &VmPropertyKey::String(&key))?;
+                    append(vm, stack, value, index, &key)?;
+                }
+                len
+            } else {
+                vm.consume_iterator(
+                    stack,
+                    context,
+                    iterator.expect("iterable source"),
+                    |vm, stack, _, value, index| {
+                        if index as u64 >= 9_007_199_254_740_991 {
+                            return Err(JavaScript(
+                                vm.err_type("Array.from input too long".into()),
+                            ));
+                        }
+                        append(
+                            vm,
+                            stack,
+                            vm.escape_scoped(value),
+                            index,
+                            &index.to_string(),
+                        )
+                    },
+                )?
+            };
+            vm.finish_static_array(stack, context, target, len)
         })
+    }
+
+    /// Set can invoke a proxy trap or setter. Reload the target afterwards.
+    fn finish_static_array(
+        &mut self,
+        stack: &mut crate::ActivationStack,
+        context: &ExecutionContext,
+        target: crate::Local<'_>,
+        len: usize,
+    ) -> Result<Value, CommittedValueError> {
+        self.array_set_property_throwing(
+            stack,
+            context,
+            self.escape_scoped(target),
+            "length",
+            Value::number_f64(len as f64),
+        )?;
+        Ok(self.escape_scoped(target))
     }
 
     /// Allocate the Array.from result object: `Construct(C)` (optionally
@@ -463,14 +261,7 @@ impl Interpreter {
                     value,
                 )?;
             }
-            interp.array_set_property_throwing(
-                stack,
-                context,
-                interp.escape_scoped(target),
-                "length",
-                Value::number_f64(len as f64),
-            )?;
-            Ok(interp.escape_scoped(target))
+            interp.finish_static_array(stack, context, target, len)
         })
     }
 }
@@ -485,59 +276,7 @@ mod tests {
 
     fn empty_context() -> ExecutionContext {
         ExecutionContext::from_module(
-            BytecodeModule {
-                module: "array-ops-test.ts".to_string(),
-                template_sites: Vec::new(),
-                source_kind: BcSourceKind::TypeScript,
-                functions: vec![Function {
-                    id: 0,
-                    name: "<main>".into(),
-                    span: (0, 0),
-                    locals: 0,
-                    scratch: 0,
-                    param_count: 0,
-                    length: 0,
-                    scopes: Vec::new(),
-                    is_strict: false,
-                    is_arrow: false,
-                    is_method: false,
-                    has_rest: false,
-                    is_async: false,
-                    is_generator: false,
-                    is_async_generator: false,
-                    is_derived_constructor: false,
-                    is_module: false,
-                    needs_arguments: false,
-                    arguments_object_kind: crate::ArgumentsObjectKind::Unmapped,
-                    source_text_range: None,
-                    source_text_span: None,
-                    module_url: Default::default(),
-                    contains_direct_eval: false,
-                    primordial_iteration: false,
-                    ignores_this: false,
-                    asm_module: false,
-                    lazy: None,
-                    preparse: None,
-                    code: vec![Instruction {
-                        pc: 0,
-                        op: Op::ReturnUndefined,
-                        operands: vec![],
-                    }]
-                    .into(),
-                    spans: otter_bytecode::SpanTable::new(&[SpanEntry {
-                        pc: 0,
-                        span: (0, 0),
-                    }]),
-                    handlers: Vec::new(),
-                    number_hint_sites: Vec::new(),
-                    class_hint_sites: Vec::new(),
-                }],
-                constants: Vec::new(),
-                module_resolutions: Vec::new(),
-                module_inits: Vec::new(),
-                lazy_environments: Vec::new(),
-                function_source: None,
-            },
+            empty_module(),
             crate::source_registry::SourceRegistry::default(),
         )
         .expect("valid bytecode fixture")

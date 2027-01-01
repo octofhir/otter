@@ -674,12 +674,7 @@ impl Interpreter {
                     return Ok(false);
                 }
                 let live = interp.escape_scoped(target_handle);
-                let keys = interp.own_property_keys_value(stack, context, &live)?;
-                let keys = keys
-                    .into_iter()
-                    .map(|key| interp.scoped_value(scope, key))
-                    .collect::<Vec<_>>();
-                for key_handle in keys {
+                for key_handle in interp.scoped_own_keys(scope, stack, context, live)? {
                     let key_value = interp.escape_scoped(key_handle);
                     let key = property_key_from_value(&key_value, &interp.gc_heap)
                         .map_err(CommittedValueError::JavaScript)?;
@@ -718,6 +713,7 @@ impl Interpreter {
                     // non-configurable / non-writable, so
                     // `[[DefineOwnProperty]]` returns false.
                     let live = interp.escape_scoped(target_handle);
+                    let key = interp.property_key_after_call(&key, key_handle)?;
                     if !interp.define_own_property_value(stack, context, &live, &key, descriptor)? {
                         return Err(CommittedValueError::JavaScript(
                             interp.err_type(
@@ -754,12 +750,7 @@ impl Interpreter {
                 return Ok(false);
             }
             let live = interp.escape_scoped(target_handle);
-            let keys = interp.own_property_keys_value(stack, context, &live)?;
-            let keys = keys
-                .into_iter()
-                .map(|key| interp.scoped_value(scope, key))
-                .collect::<Vec<_>>();
-            for key_handle in keys {
+            for key_handle in interp.scoped_own_keys(scope, stack, context, live)? {
                 let key_value = interp.escape_scoped(key_handle);
                 let key = property_key_from_value(&key_value, &interp.gc_heap)
                     .map_err(CommittedValueError::JavaScript)?;

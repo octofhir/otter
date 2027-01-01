@@ -1,373 +1,441 @@
-//! Destructuring declaration and assignment lowering helpers.
+//! Source-ordered extraction for declarations, parameters and assignments.
 //!
 //! # Contents
-//! - default application
-//! - declaration initialization and prepared var references
-//! - array iterator destructuring
-//! - shared object key preparation, extraction and rest exclusions
+//! - [Pattern] borrows one source leaf or nested pattern and its default.
+//! - [Input] describes the operation that supplies the next value.
+//! - [array] and [object] emit one traversal for both Oxc pattern families.
 //!
 //! # Invariants
-//! - A var leaf selects its reference before extracting its value. A lexical
-//!   or parameter leaf initializes the binding declared in its own scope.
-//! - Nested patterns begin only after their source value and default are ready.
+//! - Computed keys precede target evaluation. A reference is selected before
+//!   the getter, iterator step or rest copy, and survives the default.
+//! - Nested targets start after extraction. Initialization never resolves a
+//!   dynamic environment. Assignment and var use the selected reference.
+//! - Each sibling releases its temporaries. Only the source, iterator record
+//!   and keys needed by an object rest outlive the current element.
 //!
 //! # See also
-//! - `assignment` for assignment targets
+//! - [crate::assignment] for reference preparation and PutValue.
+//! - [crate::control] for abrupt completion and iterator cleanup.
 
+use crate::control::IteratorExit;
 use crate::identifier_reference::{IdentifierReference, IdentifierUse};
-use crate::value_list::emit_array;
+use crate::value_list::{ValueList, emit_array};
 use crate::*;
-use oxc_ast::ast::BindingPattern;
+use oxc_ast::ast::{
+    AssignmentTargetMaybeDefault, AssignmentTargetProperty, BindingPattern, PropertyKey,
+};
+use oxc_span::GetSpan;
 
-/// Replace a private extraction or argument register only for strict undefined.
-/// Both assignment and binding defaults perform NamedEvaluation here.
-pub(crate) fn apply_default_into_with_name(
-    parent: &mut Compiler,
-    value_reg: u16,
-    default_expr: &Expression<'_>,
-    inferred_name: Option<&str>,
-    span: (u32, u32),
-) -> Result<(), CompileError> {
-    let undef_reg = parent.alloc_scratch();
-    parent.emit(Op::LoadUndefined, [Operand::Register(undef_reg)], span);
-    let cond_reg = parent.alloc_scratch();
-    parent.emit(
-        Op::Equal,
-        [
-            Operand::Register(cond_reg),
-            Operand::Register(value_reg),
-            Operand::Register(undef_reg),
-        ],
-        span,
-    );
-    // If the slot is **not** undefined, skip the default
-    // evaluation entirely so the user's expression doesn't fire on
-    // the common path.
-    let skip_default = parent.emit_branch_placeholder(Op::JumpIfFalse, Some(cond_reg), span);
-    crate::expr::compile_expr_to(parent, default_expr, inferred_name, Some(value_reg), span)?;
-    parent.patch_branch_to_here(skip_default);
-    Ok(())
-}
-
-pub(crate) fn emit_require_object_coercible(
-    parent: &mut Compiler,
-    value_reg: u16,
-    span: (u32, u32),
-) {
-    let jump_to_throw = parent.emit_branch_placeholder(Op::JumpIfNullish, Some(value_reg), span);
-    let jump_to_body = parent.emit_branch_placeholder(Op::Jump, None, span);
-    parent.patch_branch_to_here(jump_to_throw);
-    parent.emit_throw_error(
-        otter_bytecode::ErrorKind::TypeError,
-        "Cannot destructure null or undefined",
-        span,
-    );
-    parent.patch_branch_to_here(jump_to_body);
-}
-
-/// A var declaration performs PutValue. All other declarations, including
-/// parameters and catch bindings, initialize their own predeclared storage.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BindingMode {
     Var,
     Initialize,
 }
 
-/// Bind a value that has already been obtained, e.g. by a loop or a catch.
-pub(crate) fn bind_pattern(
-    cx: &mut Compiler,
-    pattern: &BindingPattern<'_>,
-    mode: BindingMode,
-    value: u16,
-    span: (u32, u32),
-) -> Result<(), CompileError> {
-    bind_element(cx, pattern, mode, span, |_, _| Ok(value))
+impl BindingMode {
+    pub(crate) fn declaration(kind: oxc_ast::ast::VariableDeclarationKind) -> Self {
+        if kind.is_var() {
+            Self::Var
+        } else {
+            Self::Initialize
+        }
+    }
 }
 
-/// Evaluate the source between ResolveBinding and PutValue (§14.3). Only a
-/// plain identifier has a reference at this point. For nested patterns the
-/// reference is prepared separately for each later extraction.
-pub(crate) fn bind_element(
-    cx: &mut Compiler,
-    pattern: &BindingPattern<'_>,
-    mode: BindingMode,
-    span: (u32, u32),
-    read: impl FnOnce(&mut Compiler, Option<u16>) -> Result<u16, CompileError>,
-) -> Result<(), CompileError> {
-    let (pattern, default) = match pattern {
-        BindingPattern::AssignmentPattern(d) => (&d.left, Some(d)),
-        _ => (pattern, None),
-    };
-    let name = match pattern {
-        BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
-        _ => None,
-    };
-    let target = match (mode, name) {
-        (BindingMode::Var, Some(name)) => Some(IdentifierReference::prepare(
-            cx,
-            name,
-            IdentifierUse::Var,
-            span,
-        )?),
-        _ => None,
-    };
-    let local = if mode == BindingMode::Initialize {
-        name.and_then(|name| cx.lookup_in_current_scope(name))
-    } else {
-        None
-    };
-    let destination = match (&target, local) {
-        (Some(target), _) if !cx.in_protected_range() => target.register(cx),
-        (
-            _,
-            Some(BindingInfo {
-                storage: BindingStorage::Register { reg },
-                ..
-            }),
-        ) => Some(reg),
-        _ => None,
-    };
-    let value = read(cx, destination)?;
-    if let Some(default) = default {
-        apply_default_into_with_name(
-            cx,
-            value,
-            &default.right,
-            name,
-            (default.span.start, default.span.end),
-        )?;
-    }
-    match pattern {
-        BindingPattern::BindingIdentifier(id) => {
-            let name = id.name.as_str();
-            if let Some(target) = target {
-                target.store(cx, value, span);
-            } else if let Some(info) = local {
-                cx.emit_store_storage(value, info.storage, span);
-                cx.mark_initialized(name);
-                cx.emit_module_export_mirror(name, value, span);
-            } else if cx.stack.len() == 1
-                && cx.scopes.len() == 1
-                && cx.script_global_lexicals.contains(name)
-            {
-                let index = cx.intern_string_constant(name);
+/// A borrowed AST node. Nested elements are decoded only as they are emitted.
+enum Target<'r, 'a> {
+    Binding(&'r BindingPattern<'a>, BindingMode),
+    Assignment(&'r AssignmentTarget<'a>),
+    Shorthand(&'r str),
+}
+
+pub(crate) struct Pattern<'r, 'a> {
+    target: Target<'r, 'a>,
+    default: Option<&'r Expression<'a>>,
+}
+
+enum Input<'r, 'a> {
+    Value(u16),
+    Initializer(Option<&'r Expression<'a>>),
+    Property(u16, MemberKey),
+    CopyRest(u16, Option<u16>),
+    Step(u16, u16),
+    Drain(u16, u16),
+}
+
+impl Input<'_, '_> {
+    fn read(
+        self,
+        cx: &mut Compiler,
+        name: Option<&str>,
+        destination: Option<u16>,
+        span: (u32, u32),
+    ) -> Result<u16, CompileError> {
+        let dst = |cx: &mut Compiler| destination.unwrap_or_else(|| cx.alloc_scratch());
+        Ok(match self {
+            Self::Value(value) => value,
+            Self::Initializer(Some(expr)) => {
+                crate::expr::compile_expr_to(cx, expr, name, destination, span)?
+            }
+            Self::Initializer(None) => {
+                let value = dst(cx);
+                cx.emit(Op::LoadUndefined, [Operand::Register(value)], span);
+                value
+            }
+            Self::Property(source, key) => {
+                let value = dst(cx);
+                MemberReference::Public(source, key).load(cx, value, span);
+                value
+            }
+            Self::CopyRest(source, excluded) => {
+                let value = dst(cx);
+                cx.emit(Op::NewObject, [Operand::Register(value)], span);
+                cx.emit_copy_data_properties(value, source, excluded, span);
+                value
+            }
+            Self::Step(iterator, done) => {
+                let value = dst(cx);
+                cx.emit_iterator_next(iterator, value, done, span);
+                value
+            }
+            Self::Drain(iterator, done) => {
+                let array = emit_array(cx, &Default::default(), span);
+                let value = cx.alloc_scratch();
+                let start = cx.next_pc();
+                cx.emit_iterator_next(iterator, value, done, span);
+                let exit = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(done), span);
                 cx.emit(
-                    Op::InitGlobalLex,
-                    [Operand::Register(value), Operand::ConstIndex(index)],
+                    Op::ArrayPush,
+                    [Operand::Register(array), Operand::Register(value)],
                     span,
                 );
-            } else {
-                return Err(CompileError::Unsupported {
-                    node: format!("missing declaration for `{name}`"),
+                let back = cx.emit_branch_placeholder(Op::Jump, None, span);
+                cx.patch_branch(back, start);
+                cx.patch_branch_to_here(exit);
+                array
+            }
+        })
+    }
+}
+
+impl<'r, 'a> Pattern<'r, 'a> {
+    pub(crate) fn binding(pattern: &'r BindingPattern<'a>, mode: BindingMode) -> Self {
+        match pattern {
+            BindingPattern::AssignmentPattern(d) => Self {
+                target: Target::Binding(&d.left, mode),
+                default: Some(&d.right),
+            },
+            _ => Self {
+                target: Target::Binding(pattern, mode),
+                default: None,
+            },
+        }
+    }
+
+    pub(crate) fn assignment(target: &'r AssignmentTarget<'a>) -> Self {
+        Self {
+            target: Target::Assignment(target),
+            default: None,
+        }
+    }
+
+    fn assignment_element(element: &'r AssignmentTargetMaybeDefault<'a>) -> Self {
+        match element {
+            AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => Self {
+                target: Target::Assignment(&d.binding),
+                default: Some(&d.init),
+            },
+            _ => Self::assignment(element.as_assignment_target().expect("assignment element")),
+        }
+    }
+
+    pub(crate) fn bind_value(
+        self,
+        cx: &mut Compiler,
+        value: u16,
+        span: (u32, u32),
+    ) -> Result<(), CompileError> {
+        self.emit(cx, Input::Value(value), span)
+    }
+
+    pub(crate) fn parameter(
+        mut self,
+        cx: &mut Compiler,
+        ordinal: u16,
+        default: Option<&'r Expression<'a>>,
+        span: (u32, u32),
+    ) -> Result<(), CompileError> {
+        self.default = default.or(self.default);
+        self.bind_value(cx, ordinal, span)
+    }
+
+    pub(crate) fn initialize(
+        self,
+        cx: &mut Compiler,
+        init: Option<&'r Expression<'a>>,
+        span: (u32, u32),
+    ) -> Result<(), CompileError> {
+        self.emit(cx, Input::Initializer(init), span)
+    }
+
+    fn emit(
+        self,
+        cx: &mut Compiler,
+        input: Input<'_, '_>,
+        span: (u32, u32),
+    ) -> Result<(), CompileError> {
+        let mark = cx.scratch;
+        let initializer = matches!(input, Input::Initializer(_));
+        let read = |cx: &mut Compiler, name: Option<&str>, destination: Option<u16>| {
+            let value = input.read(cx, name, destination, span)?;
+            if let Some(init) = self.default {
+                apply_default(cx, value, init, name)?;
+            }
+            Ok::<_, CompileError>(value)
+        };
+        let reference = match self.target {
+            Target::Binding(BindingPattern::BindingIdentifier(id), BindingMode::Initialize) => {
+                let name = id.name.as_str();
+                let binding = cx.lookup_in_current_scope(name);
+                let destination = match binding.map(|info| info.storage) {
+                    Some(BindingStorage::Register { reg }) => Some(reg),
+                    _ => None,
+                };
+                let value = read(cx, Some(name), destination)?;
+                cx.initialize_declaration(name, binding, value, span)?;
+                cx.reset_scratch(mark);
+                return Ok(());
+            }
+            Target::Binding(BindingPattern::BindingIdentifier(id), BindingMode::Var) => {
+                PreparedAssignmentTarget::Identifier(IdentifierReference::prepare(
+                    cx,
+                    id.name.as_str(),
+                    IdentifierUse::Var,
                     span,
-                });
+                )?)
             }
-            Ok(())
-        }
-        BindingPattern::ArrayPattern(array) => bind_array(cx, value, array, span, mode),
-        BindingPattern::ObjectPattern(object) => bind_object(cx, value, object, span, mode),
-        BindingPattern::AssignmentPattern(_) => unreachable!("defaults wrap a non-default binding"),
+            Target::Shorthand(name) => PreparedAssignmentTarget::Identifier(
+                IdentifierReference::prepare(cx, name, IdentifierUse::Assignment, span)?,
+            ),
+            Target::Assignment(target) if target.is_simple_assignment_target() => {
+                prepare_simple_target(
+                    cx,
+                    target.to_simple_assignment_target(),
+                    IdentifierUse::Assignment,
+                    None,
+                    span,
+                )?
+            }
+            nested => {
+                let source = read(cx, None, None)?;
+                nested.destructure(cx, source, span)?;
+                cx.reset_scratch(mark);
+                return Ok(());
+            }
+        };
+        let (name, destination) = match &reference {
+            PreparedAssignmentTarget::Identifier(id) => {
+                // A var initializer may need the previous value until its
+                // last instruction. An assignment always finishes extraction
+                // and the default before writing its selected destination.
+                let dst = if initializer
+                    && !cx.in_protected_range()
+                    && !cx.capture.references_in_range(id.name, span)
+                {
+                    id.register(cx)
+                } else {
+                    None
+                };
+                (Some(id.name), dst)
+            }
+            PreparedAssignmentTarget::Member(_) => (None, None),
+        };
+        let value = read(cx, name, destination)?;
+        assign_prepared_target(cx, reference, value, span);
+        cx.reset_scratch(mark);
+        Ok(())
     }
 }
 
-/// Arrays share one iterator lifetime for assignment and binding. An element
-/// prepares its target before the step. Elisions only step. A rest drains
-/// the iterator, otherwise a non-exhausted iterator must be closed.
-pub(crate) fn with_array_iterator<T>(
+impl Target<'_, '_> {
+    fn destructure(
+        self,
+        cx: &mut Compiler,
+        src: u16,
+        span: (u32, u32),
+    ) -> Result<(), CompileError> {
+        match self {
+            Self::Binding(BindingPattern::ArrayPattern(p), mode) => array(
+                cx,
+                src,
+                p.elements
+                    .iter()
+                    .map(|el| el.as_ref().map(|el| Pattern::binding(el, mode))),
+                p.rest.as_ref().map(|r| Pattern::binding(&r.argument, mode)),
+                span,
+            ),
+            Self::Assignment(AssignmentTarget::ArrayAssignmentTarget(p)) => array(
+                cx,
+                src,
+                p.elements
+                    .iter()
+                    .map(|el| el.as_ref().map(Pattern::assignment_element)),
+                p.rest.as_ref().map(|r| Pattern::assignment(&r.target)),
+                span,
+            ),
+            Self::Binding(BindingPattern::ObjectPattern(p), mode) => object(
+                cx,
+                src,
+                p.properties.iter().map(|prop| {
+                    Property::Key(
+                        &prop.key,
+                        prop.computed,
+                        Pattern::binding(&prop.value, mode),
+                    )
+                }),
+                p.rest.as_ref().map(|r| Pattern::binding(&r.argument, mode)),
+                span,
+            ),
+            Self::Assignment(AssignmentTarget::ObjectAssignmentTarget(p)) => object(
+                cx,
+                src,
+                p.properties.iter().map(|prop| match prop {
+                    AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
+                        Property::Shorthand(
+                            p.binding.name.as_str(),
+                            p.init.as_ref(),
+                            (p.span.start, p.span.end),
+                        )
+                    }
+                    AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
+                        Property::Key(&p.name, p.computed, Pattern::assignment_element(&p.binding))
+                    }
+                }),
+                p.rest.as_ref().map(|r| Pattern::assignment(&r.target)),
+                span,
+            ),
+            _ => unreachable!("leaf handled at reference selection"),
+        }
+    }
+}
+
+fn apply_default(
     cx: &mut Compiler,
-    source: u16,
-    elements: &[Option<T>],
-    span: (u32, u32),
-    element: impl Fn(&mut Compiler, &T, u16, u16) -> Result<(), CompileError>,
-    rest: impl FnOnce(&mut Compiler, u16) -> Result<bool, CompileError>,
+    value: u16,
+    init: &Expression<'_>,
+    name: Option<&str>,
 ) -> Result<(), CompileError> {
-    let iterator = cx.alloc_scratch_pair();
+    let span = (init.span().start, init.span().end);
+    let mark = cx.scratch;
+    let test = cx.alloc_scratch();
+    cx.emit(Op::LoadUndefined, [Operand::Register(test)], span);
     cx.emit(
-        Op::GetIterator,
-        [Operand::Register(iterator), Operand::Register(source)],
-        span,
-    );
-    let exc_reg = cx.alloc_scratch();
-    cx.enter_iterator_scope(iterator, false);
-    let start = cx.next_pc();
-    let done = cx.alloc_scratch();
-    let result = (|| {
-        for item in elements {
-            if let Some(item) = item {
-                element(cx, item, iterator, done)?;
-            } else {
-                pattern_next(cx, iterator, done, span);
-            }
-        }
-        rest(cx, iterator)
-    })();
-    let landing = cx.protect(start, exc_reg);
-    let drained = match result {
-        Ok(drained) => drained,
-        Err(error) => {
-            cx.control.pop();
-            return Err(error);
-        }
-    };
-    if !drained {
-        let skip_close = (!elements.is_empty())
-            .then(|| cx.emit_branch_placeholder(Op::JumpIfTrue, Some(done), span));
-        cx.emit_iterator_close(iterator, otter_bytecode::IteratorCloseMode::Normal, span);
-        if let Some(skip) = skip_close {
-            cx.patch_branch_to_here(skip);
-        }
-    }
-    let after = cx.emit_branch_placeholder(Op::Jump, None, span);
-    if let Some(landing) = landing {
-        cx.patch_handler_to_here(landing);
-        cx.emit_iterator_close(iterator, otter_bytecode::IteratorCloseMode::Throw, span);
-        cx.emit(Op::Throw, [Operand::Register(exc_reg)], span);
-    }
-    cx.leave_iterator_scope(span);
-    cx.patch_branch_to_here(after);
-    Ok(())
-}
-
-/// A single iterator step for a binding, assignment, elision or rest.
-pub(crate) fn pattern_next(cx: &mut Compiler, iterator: u16, done: u16, span: (u32, u32)) -> u16 {
-    let value = cx.alloc_scratch();
-    cx.emit(
-        Op::IteratorNext,
+        Op::Equal,
         [
+            Operand::Register(test),
             Operand::Register(value),
-            Operand::Register(done),
-            Operand::Register(iterator),
+            Operand::Register(test),
         ],
         span,
     );
-    value
+    let skip = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(test), span);
+    cx.reset_scratch(mark);
+    crate::expr::compile_expr_to(cx, init, name, Some(value), span)?;
+    cx.patch_branch_to_here(skip);
+    Ok(())
 }
 
-pub(crate) fn collect_array_rest(cx: &mut Compiler, iterator: u16, span: (u32, u32)) -> u16 {
-    let array = emit_array(cx, &Default::default(), span);
+fn array<'r, 'a: 'r>(
+    cx: &mut Compiler,
+    source: u16,
+    elements: impl ExactSizeIterator<Item = Option<Pattern<'r, 'a>>>,
+    rest: Option<Pattern<'r, 'a>>,
+    span: (u32, u32),
+) -> Result<(), CompileError> {
+    let iterator = cx.open_iterator(source, false, span);
+    if elements.len() == 0 && rest.is_none() {
+        cx.emit_iterator_close(iterator, otter_bytecode::IteratorCloseMode::Normal, span);
+        return Ok(());
+    }
     let done = cx.alloc_scratch();
+    cx.enter_iterator_scope(iterator, false);
     let start = cx.next_pc();
-    let value = pattern_next(cx, iterator, done, span);
-    let exit = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(done), span);
-    cx.emit(
-        Op::ArrayPush,
-        [Operand::Register(array), Operand::Register(value)],
+    for item in elements {
+        if let Some(item) = item {
+            item.emit(cx, Input::Step(iterator, done), span)?;
+        } else {
+            // IteratorStep only. The result object's value getter must not run.
+            cx.emit_iterator_next(iterator, done, done, span);
+        }
+    }
+    let drained = rest.is_some();
+    if let Some(rest) = rest {
+        rest.emit(cx, Input::Drain(iterator, done), span)?;
+    }
+    cx.finish_iterator_scope(
+        start,
+        IteratorExit::Pattern {
+            done: (!drained).then_some(done),
+        },
         span,
     );
-    let back = cx.emit_branch_placeholder(Op::Jump, None, span);
-    cx.patch_branch(back, start);
-    cx.patch_branch_to_here(exit);
-    array
+    Ok(())
 }
 
-fn bind_array(
+enum Property<'r, 'a> {
+    Key(&'r PropertyKey<'a>, bool, Pattern<'r, 'a>),
+    Shorthand(&'r str, Option<&'r Expression<'a>>, (u32, u32)),
+}
+
+fn object<'r, 'a: 'r>(
     cx: &mut Compiler,
     src: u16,
-    pattern: &oxc_ast::ast::ArrayPattern<'_>,
+    properties: impl ExactSizeIterator<Item = Property<'r, 'a>>,
+    rest: Option<Pattern<'r, 'a>>,
     span: (u32, u32),
-    mode: BindingMode,
 ) -> Result<(), CompileError> {
-    with_array_iterator(
-        cx,
-        src,
-        &pattern.elements,
+    let null = cx.emit_branch_placeholder(Op::JumpIfNullish, Some(src), span);
+    let body = cx.emit_branch_placeholder(Op::Jump, None, span);
+    cx.patch_branch_to_here(null);
+    cx.emit_throw_error(
+        otter_bytecode::ErrorKind::TypeError,
+        "Cannot destructure null or undefined",
         span,
-        |cx, element, iterator, done| {
-            bind_element(cx, element, mode, span, |cx, _| {
-                Ok(pattern_next(cx, iterator, done, span))
-            })
-        },
-        |cx, iterator| {
-            if let Some(rest) = &pattern.rest {
-                bind_element(cx, &rest.argument, mode, span, |cx, _| {
-                    Ok(collect_array_rest(cx, iterator, span))
-                })?;
+    );
+    cx.patch_branch_to_here(body);
+
+    let count = properties.len();
+    let mut keys = (rest.is_some() && count > 1).then(|| ValueList::new(cx, count, span));
+    let mut single = None;
+    for property in properties {
+        let mark = cx.scratch;
+        let (key, element, span) = match property {
+            Property::Key(key, computed, element) => {
+                let span = (key.span().start, key.span().end);
+                (MemberKey::prepare(cx, key, computed, span)?, element, span)
             }
-            Ok(pattern.rest.is_some())
-        },
-    )
-}
-
-/// Only rest patterns retain exclusions. One key travels in its own
-/// register. Multiple keys populate a private list in evaluation order.
-pub(crate) enum RestKeys {
-    Unused,
-    Empty,
-    One(u16),
-    List(u16),
-}
-
-impl RestKeys {
-    pub(crate) fn new(rest: bool) -> Self {
-        if rest { Self::Empty } else { Self::Unused }
-    }
-
-    pub(crate) fn read(
-        &mut self,
-        cx: &mut Compiler,
-        key: MemberKey,
-        src: u16,
-        dst: u16,
-        span: (u32, u32),
-    ) {
-        MemberReference::Public(src, key).load(cx, dst, span);
-        if matches!(self, Self::Unused) {
-            return;
-        }
-        let register = key.into_register(cx, span);
-        match *self {
-            Self::Empty => *self = Self::One(register),
-            Self::One(first) => {
-                *self = Self::List(emit_array(
-                    cx,
-                    &[first, register].into_iter().collect(),
-                    span,
-                ))
-            }
-            Self::List(list) => cx.emit(
-                Op::ArrayPush,
-                [Operand::Register(list), Operand::Register(register)],
+            Property::Shorthand(name, default, span) => (
+                MemberKey::Named(cx.intern_string_constant(name)),
+                Pattern {
+                    target: Target::Shorthand(name),
+                    default,
+                },
                 span,
             ),
-            Self::Unused => unreachable!(),
+        };
+        element.emit(cx, Input::Property(src, key), span)?;
+        if let Some(keys) = &mut keys {
+            let register = key.into_register(cx, span);
+            keys.push(cx, register, span);
+        } else if rest.is_some() {
+            single = Some(key.into_register(cx, span));
+        } else {
+            cx.reset_scratch(mark);
         }
     }
-
-    pub(crate) fn copy(self, cx: &mut Compiler, src: u16, span: (u32, u32)) -> u16 {
-        let target = cx.alloc_scratch();
-        cx.emit(Op::NewObject, [Operand::Register(target)], span);
-        let excluded = match self {
-            Self::Unused => unreachable!(),
-            Self::Empty => None,
-            Self::One(reg) | Self::List(reg) => Some(reg),
-        };
-        cx.emit_copy_data_properties(target, src, excluded, span);
-        target
-    }
-}
-
-fn bind_object(
-    cx: &mut Compiler,
-    src: u16,
-    pattern: &oxc_ast::ast::ObjectPattern<'_>,
-    span: (u32, u32),
-    mode: BindingMode,
-) -> Result<(), CompileError> {
-    emit_require_object_coercible(cx, src, span);
-    let mut keys = RestKeys::new(pattern.rest.is_some());
-    for prop in &pattern.properties {
-        let span = (prop.span.start, prop.span.end);
-        let key = MemberKey::prepare(cx, &prop.key, prop.computed, span)?;
-        bind_element(cx, &prop.value, mode, span, |cx, _| {
-            let value = cx.alloc_scratch();
-            keys.read(cx, key, src, value, span);
-            Ok(value)
-        })?;
-    }
-    if let Some(rest) = &pattern.rest {
-        bind_element(cx, &rest.argument, mode, span, |cx, _| {
-            Ok(keys.copy(cx, src, span))
-        })?;
+    if let Some(rest) = rest {
+        let excluded = keys.map(|keys| keys.materialize(cx, span)).or(single);
+        rest.emit(cx, Input::CopyRest(src, excluded), span)?;
     }
     Ok(())
 }

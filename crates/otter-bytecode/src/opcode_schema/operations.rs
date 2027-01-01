@@ -374,6 +374,8 @@ opcodes! {
     /// `done_dst` is `true` the value is `undefined` and further calls keep
     /// returning `done = true`. A fast-array record advances its cursor in
     /// place and holds `true` as its cursor once exhausted.
+    /// Equal destinations request IteratorStep only (an elision). The
+    /// iterator still advances, but a user result's value is never read.
     IteratorNext => "ITERATOR_NEXT", Fixed(&[W, W, ITER_RW]), Fallthrough;
     /// §7.4.11 Close a non-exhausted iterator. The completion mode
     /// determines whether a failed `return` replaces the incoming result.
@@ -386,8 +388,7 @@ opcodes! {
     /// `return` to call, in which case the caller skips the await and
     /// the result check.
     AsyncIteratorReturn => "ASYNC_ITERATOR_RETURN", Fixed(&[W, W, R]), Fallthrough;
-    /// §7.4.11 AsyncIteratorClose step 8: the awaited result of an
-    /// iterator's `return` must be an Object. Operands:
+    /// A result from an awaited `next` or `return` must be an Object. Operands:
     /// `Register(result)`.
     CheckIteratorResult => "CHECK_ITERATOR_RESULT", Fixed(&[R]), Fallthrough;
     /// Append `r<value>` to the array in `r<arr>`. Operands:

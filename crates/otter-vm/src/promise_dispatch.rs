@@ -1345,11 +1345,8 @@ fn static_all_keyed_generic(
                 }
             };
         let promises_raw = interp.escape_scoped(promises);
-        let all_keys = match interp.own_property_keys_value(stack, &exec, &promises_raw) {
-            Ok(keys) => keys
-                .into_iter()
-                .map(|key| interp.scoped_value(scope, key))
-                .collect::<Vec<_>>(),
+        let all_keys = match interp.scoped_own_keys(scope, stack, &exec, promises_raw) {
+            Ok(keys) => keys,
             Err(err) => {
                 let native = err.into_native(interp, name);
                 return reject_capability_error(interp, stack, &exec, cap_handles, native);
@@ -1364,35 +1361,14 @@ fn static_all_keyed_generic(
         })?;
 
         for key in all_keys {
-            let key_raw = interp.escape_scoped(key);
-            let Some(vm_key) = vm_property_key_from_value(&key_raw, interp.gc_heap()) else {
-                continue;
-            };
-            let promises_raw = interp.escape_scoped(promises);
-            let desc = match interp.ordinary_get_own_property_descriptor_value(
-                stack,
-                Some(&exec),
-                promises_raw,
-                &vm_key,
-                0,
-            ) {
-                Ok(desc) => desc,
+            let next_value = match interp.own_enumerable_value(stack, &exec, promises, key) {
+                Ok(Some(value)) => interp.scoped_value(scope, value),
+                Ok(None) => continue,
                 Err(err) => {
                     let native = err.into_native(interp, name);
                     return reject_capability_error(interp, stack, &exec, cap_handles, native);
                 }
             };
-            if !desc.as_ref().is_some_and(|desc| desc.enumerable()) {
-                continue;
-            }
-            let promises_raw = interp.escape_scoped(promises);
-            let next_value =
-                match keyed_get(interp, stack, Some(&exec), promises_raw, &vm_key, name) {
-                    Ok(value) => interp.scoped_value(scope, value),
-                    Err(err) => {
-                        return reject_capability_error(interp, stack, &exec, cap_handles, err);
-                    }
-                };
             let i = reserve_keyed_slot_scoped(&slots, interp, slots_handle, keys_handle, key)?;
             let promise_resolve_raw = interp.escape_scoped(promise_resolve);
             let constructor_raw = interp.escape_scoped(constructor);
@@ -1470,19 +1446,6 @@ fn static_all_keyed_generic(
         }
         Ok(interp.escape_scoped(cap_handles.promise))
     })
-}
-
-fn vm_property_key_from_value(
-    key: &Value,
-    heap: &otter_gc::GcHeap,
-) -> Option<crate::VmPropertyKey<'static>> {
-    if let Some(s) = key.as_string(heap) {
-        return Some(crate::VmPropertyKey::OwnedString(s.to_key_spelling(heap)));
-    }
-    if let Some(sym) = key.as_symbol(heap) {
-        return Some(crate::VmPropertyKey::Symbol(sym));
-    }
-    None
 }
 
 fn keyed_get(

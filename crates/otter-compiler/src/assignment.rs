@@ -3,7 +3,7 @@
 //! # Contents
 //! - plain and compound assignment
 //! - logical assignment with a single evaluation of the target reference
-//! - array and object pattern assignment using shared destructuring keys
+//! - pattern assignments pass their source to [Pattern] once
 //! - one reference for get and put across updates and assignments
 //!
 //! # Invariants
@@ -49,7 +49,7 @@ pub(crate) fn compile_assignment_with(
     let span = (a.span.start, a.span.end);
     let Some(left) = a.left.as_simple_assignment_target() else {
         let value = compile_expr(cx, &a.right, span)?;
-        assign_to_target(cx, &a.left, value, span)?;
+        Pattern::assignment(&a.left).bind_value(cx, value, span)?;
         return Ok(value);
     };
     if let SimpleAssignmentTarget::StaticMemberExpression(member) = left
@@ -166,51 +166,6 @@ pub(crate) fn compile_assignment_with(
     Ok(value)
 }
 
-/// A loop or a top-level destructuring assignment already has its source.
-pub(crate) fn assign_to_target(
-    cx: &mut Compiler,
-    target: &AssignmentTarget<'_>,
-    value: u16,
-    span: (u32, u32),
-) -> Result<(), CompileError> {
-    assign_extracted(cx, target, None, span, |_| value)
-}
-
-/// Prepare a simple target before extraction. A nested pattern starts after
-/// extraction and any default have produced its input.
-fn assign_extracted(
-    cx: &mut Compiler,
-    target: &AssignmentTarget<'_>,
-    default: Option<&Expression<'_>>,
-    span: (u32, u32),
-    read: impl FnOnce(&mut Compiler) -> u16,
-) -> Result<(), CompileError> {
-    let prepared = target
-        .as_simple_assignment_target()
-        .map(|simple| prepare_simple_target(cx, simple, IdentifierUse::Assignment, None, span))
-        .transpose()?;
-    let value = read(cx);
-    if let Some(init) = default {
-        let inferred = match &prepared {
-            Some(PreparedAssignmentTarget::Identifier(id)) => Some(id.name),
-            _ => None,
-        };
-        apply_default_into_with_name(cx, value, init, inferred, span)?;
-    }
-    match target {
-        AssignmentTarget::ArrayAssignmentTarget(array) => {
-            assign_array_pattern(cx, array, value, span)
-        }
-        AssignmentTarget::ObjectAssignmentTarget(object) => {
-            assign_object_pattern(cx, object, value, span)
-        }
-        _ => {
-            assign_prepared_target(cx, prepared.expect("simple target"), value, span);
-            Ok(())
-        }
-    }
-}
-
 /// Prepare a reference once. A pattern target survives an extraction of
 /// unknown extent, so only an explicit operand range permits borrowing.
 pub(crate) fn prepare_simple_target<'a>(
@@ -271,112 +226,6 @@ pub(crate) fn assign_prepared_target(
         PreparedAssignmentTarget::Identifier(id) => id.store(cx, value, span),
         PreparedAssignmentTarget::Member(reference) => reference.store(cx, value, span),
     }
-}
-
-fn assign_element(
-    cx: &mut Compiler,
-    target: &oxc_ast::ast::AssignmentTargetMaybeDefault<'_>,
-    span: (u32, u32),
-    read: impl FnOnce(&mut Compiler) -> u16,
-) -> Result<(), CompileError> {
-    use oxc_ast::ast::AssignmentTargetMaybeDefault;
-    match target {
-        AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
-            assign_extracted(cx, &d.binding, Some(&d.init), span, read)
-        }
-        other => assign_extracted(
-            cx,
-            other.as_assignment_target().expect("non-default target"),
-            None,
-            span,
-            read,
-        ),
-    }
-}
-
-fn assign_array_pattern(
-    cx: &mut Compiler,
-    arr: &oxc_ast::ast::ArrayAssignmentTarget<'_>,
-    value: u16,
-    span: (u32, u32),
-) -> Result<(), CompileError> {
-    with_array_iterator(
-        cx,
-        value,
-        &arr.elements,
-        span,
-        |cx, element, iterator, done| {
-            assign_element(cx, element, span, |cx| {
-                pattern_next(cx, iterator, done, span)
-            })
-        },
-        |cx, iterator| {
-            if let Some(rest) = &arr.rest {
-                assign_extracted(cx, &rest.target, None, span, |cx| {
-                    collect_array_rest(cx, iterator, span)
-                })?;
-            }
-            Ok(arr.rest.is_some())
-        },
-    )
-}
-
-/// Apply `value_reg` to an `ObjectAssignmentTarget`.
-fn assign_object_pattern(
-    cx: &mut Compiler,
-    obj: &oxc_ast::ast::ObjectAssignmentTarget<'_>,
-    value_reg: u16,
-    span: (u32, u32),
-) -> Result<(), CompileError> {
-    use crate::destructuring::RestKeys;
-    use oxc_ast::ast::AssignmentTargetProperty;
-    emit_require_object_coercible(cx, value_reg, span);
-
-    let mut rest_keys = RestKeys::new(obj.rest.is_some());
-    for prop in &obj.properties {
-        match prop {
-            AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
-                let pspan = span;
-                let name = p.binding.name.as_str();
-                let target =
-                    IdentifierReference::prepare(cx, name, IdentifierUse::Assignment, pspan)?;
-                let val = cx.alloc_scratch();
-                let key = MemberKey::Named(cx.intern_string_constant(name));
-                rest_keys.read(cx, key, value_reg, val, pspan);
-                // §13.15.5.5 — `{ x = anonymousFn }` applies
-                // NamedEvaluation so the default function/class is named
-                // after the bound identifier.
-                if let Some(default) = &p.init {
-                    apply_default_into_with_name(cx, val, default, Some(name), pspan)?;
-                }
-                target.store(cx, val, pspan);
-            }
-            AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
-                let pspan = span;
-                // §13.15.5.3 AssignmentProperty — the PropertyName
-                // (including ToPropertyKey on a computed key) evaluates
-                // FIRST, then §13.15.5.6 step 1 evaluates the target
-                // Reference (member bases, a derived-constructor `this`),
-                // and only then does GetV read the source property.
-                let key = MemberKey::prepare(cx, &p.name, p.computed, pspan)?;
-                assign_element(cx, &p.binding, pspan, |cx| {
-                    let value = cx.alloc_scratch();
-                    rest_keys.read(cx, key, value_reg, value, pspan);
-                    value
-                })?;
-            }
-        }
-    }
-    if let Some(rest) = obj.rest.as_ref() {
-        // §13.15.5 RestObjectAssignment — same shape as the
-        // BindingPattern variant: the previously-extracted keys are
-        // excluded inside the copy (§7.3.31), so a Proxy source never
-        // sees a [[GetOwnProperty]] trap for them.
-        assign_extracted(cx, &rest.target, None, span, |cx| {
-            rest_keys.copy(cx, value_reg, span)
-        })?;
-    }
-    Ok(())
 }
 
 /// §13.15.1 web-compat — a sloppy CallExpression assignment target

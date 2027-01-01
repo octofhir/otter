@@ -49,26 +49,12 @@ pub(crate) fn compile_for_of_statement(
     // the head's `let` / `const` names in their TDZ.
     let head_names = per_iteration_head_names(&s.left);
     let iterable_reg = compile_head_rhs(cx, &head_names, &s.right, span)?;
-    let iter_reg = if is_for_await {
-        cx.alloc_scratch()
-    } else {
-        cx.alloc_scratch_pair()
-    };
-    if is_for_await {
-        cx.emit(
-            Op::GetAsyncIterator,
-            [Operand::Register(iter_reg), Operand::Register(iterable_reg)],
-            span,
-        );
-    } else {
-        cx.emit(
-            Op::GetIterator,
-            [Operand::Register(iter_reg), Operand::Register(iterable_reg)],
-            span,
-        );
-    }
-    // The unwinder writes a throw out of the body here.
-    let exc_reg = cx.alloc_scratch();
+    let iter_reg = cx.open_iterator(iterable_reg, is_for_await, span);
+    let async_next = is_for_await.then(|| {
+        let next = cx.alloc_scratch();
+        cx.emit_load_property(next, iter_reg, "next", span);
+        next
+    });
     let value_reg = cx.alloc_scratch();
     let done_reg = cx.alloc_scratch();
 
@@ -85,42 +71,27 @@ pub(crate) fn compile_for_of_statement(
         frame.continue_depth = depth;
     }
     let loop_top = cx.next_pc();
-    if is_for_await {
-        let result_reg = cx.alloc_scratch();
-        let awaited_reg = cx.alloc_scratch();
-        let next_name = cx.intern_string_constant("next");
+    let exit_jmp = if let Some(next) = async_next {
+        let mark = cx.scratch;
+        let result = cx.alloc_scratch();
         cx.emit(
-            Op::CallMethodValue,
+            Op::CallWithThis,
             [
-                Operand::Register(result_reg),
+                Operand::Register(result),
+                Operand::Register(next),
                 Operand::Register(iter_reg),
-                Operand::ConstIndex(next_name),
                 Operand::ConstIndex(0),
             ],
             span,
         );
-        cx.emit(
-            Op::Await,
-            [
-                Operand::Register(awaited_reg),
-                Operand::Register(result_reg),
-            ],
-            span,
-        );
-        cx.emit_load_property(done_reg, awaited_reg, "done", span);
-        cx.emit_load_property(value_reg, awaited_reg, "value", span);
+        let exit = cx.branch_on_iterator_done(result, done_reg, true, span);
+        cx.emit_load_property(value_reg, result, "value", span);
+        cx.reset_scratch(mark);
+        exit
     } else {
-        cx.emit(
-            Op::IteratorNext,
-            [
-                Operand::Register(value_reg),
-                Operand::Register(done_reg),
-                Operand::Register(iter_reg),
-            ],
-            span,
-        );
-    }
-    let exit_jmp = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(done_reg), span);
+        cx.emit_iterator_next(iter_reg, value_reg, done_reg, span);
+        cx.emit_branch_placeholder(Op::JumpIfTrue, Some(done_reg), span)
+    };
 
     // §14.7.5.6 ForIn/OfBodyEvaluation: `let`/`const` re-bind per
     // iteration in a fresh lexical scope; `var` writes back into
@@ -139,29 +110,7 @@ pub(crate) fn compile_for_of_statement(
     cx.exit_scope();
     let back_jmp = cx.emit_branch_placeholder(Op::Jump, None, span);
     cx.patch_branch(back_jmp, loop_top);
-    let landing = cx.protect(body_start, exc_reg);
-
-    // §7.4.11 step 6 — a throw out of the body closes the iterator and
-    // answers with the original throw before anything the close produced
-    // is looked at.
-    if let Some(landing) = landing {
-        cx.patch_handler_to_here(landing);
-        if is_for_await {
-            // The close is an `await`, and whatever it raises is dropped.
-            let swallow_exc = cx.alloc_scratch();
-            let start = cx.next_pc();
-            emit_async_iterator_close(cx, iter_reg, false, span);
-            let closed = cx.emit_branch_placeholder(Op::Jump, None, span);
-            if let Some(swallow) = cx.protect(start, swallow_exc) {
-                cx.patch_handler_to_here(swallow);
-            }
-            cx.patch_branch_to_here(closed);
-        } else {
-            cx.emit_iterator_close(iter_reg, otter_bytecode::IteratorCloseMode::Throw, span);
-        }
-        cx.emit(Op::Throw, [Operand::Register(exc_reg)], span);
-    }
-    cx.leave_iterator_scope(span);
+    cx.finish_iterator_scope(body_start, crate::control::IteratorExit::Loop, span);
 
     let frame = cx.loops.pop().expect("for-of loop frame");
     // `continue` re-iterates without closing the iterator (§14.7.5.6 —
@@ -176,46 +125,6 @@ pub(crate) fn compile_for_of_statement(
     }
     cx.patch_branch_to_here(exit_jmp);
     Ok(completion_reg)
-}
-
-/// §7.4.11 AsyncIteratorClose — call the iterator's `return` and await its
-/// result. `check_result` requires that result to be an Object, which the spec
-/// asks for only when there is no throw completion already in flight.
-pub(crate) fn emit_async_iterator_close(
-    cx: &mut FunctionContext,
-    iter_reg: u16,
-    check_result: bool,
-    span: (u32, u32),
-) {
-    let result_reg = cx.alloc_scratch();
-    let called_reg = cx.alloc_scratch();
-    let awaited_reg = cx.alloc_scratch();
-    cx.emit(
-        Op::AsyncIteratorReturn,
-        [
-            Operand::Register(result_reg),
-            Operand::Register(called_reg),
-            Operand::Register(iter_reg),
-        ],
-        span,
-    );
-    let skip = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(called_reg), span);
-    cx.emit(
-        Op::Await,
-        [
-            Operand::Register(awaited_reg),
-            Operand::Register(result_reg),
-        ],
-        span,
-    );
-    if check_result {
-        cx.emit(
-            Op::CheckIteratorResult,
-            [Operand::Register(awaited_reg)],
-            span,
-        );
-    }
-    cx.patch_branch_to_here(skip);
 }
 
 /// The `(name, is_const)` leaves of a `for (let … of …)` /
@@ -417,12 +326,8 @@ fn bind_for_in_of_head(
                 span,
             });
         };
-        let mode = if decl.kind.is_var() {
-            BindingMode::Var
-        } else {
-            BindingMode::Initialize
-        };
-        return bind_pattern(cx, &declarator.id, mode, src, span);
+        let mode = BindingMode::declaration(decl.kind);
+        return Pattern::binding(&declarator.id, mode).bind_value(cx, src, span);
     }
     // Legacy call targets in a loop throw at evaluation, unlike a target
     // inside a destructuring pattern, which is an early error.
@@ -435,5 +340,5 @@ fn bind_for_in_of_head(
     let target = head
         .as_assignment_target()
         .expect("non-declaration iteration head");
-    assign_to_target(cx, target, src, span)
+    Pattern::assignment(target).bind_value(cx, src, span)
 }

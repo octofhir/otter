@@ -955,7 +955,7 @@ fn bytecode_store_property_function_bag_uses_young_allocation_with_frame_roots()
         .link_module(module, crate::source_registry::SourceRegistry::default())
         .expect("valid bytecode fixture");
     let completion = interp.run(&context).unwrap();
-    assert!(crate::is_callable(&completion));
+    assert!(crate::is_callable_value(&completion));
     let after = interp.gc_heap_mut().stats().new_allocated_bytes;
     assert!(
         after > before,
@@ -5054,12 +5054,12 @@ fn throw_reaches_its_handler_or_the_host_with_the_original_value() {
 
 #[test]
 fn is_callable_recognises_call_shapes() {
-    assert!(is_callable(&Value::function(7)));
+    assert!(is_callable_value(&Value::function(7)));
     let mut closure_heap = otter_gc::GcHeap::new().expect("closure heap");
     let closure_handle =
         crate::closure::alloc_closure(&mut closure_heap, 7, Value::undefined(), None, None)
             .expect("closure");
-    assert!(is_callable(&Value::closure(closure_handle)));
+    assert!(is_callable_value(&Value::closure(closure_handle)));
     let mut heap = crate::object::fixture_heap();
     let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
     let bound = crate::test_support::alloc_bound_function(
@@ -5069,9 +5069,9 @@ fn is_callable_recognises_call_shapes() {
         ValueWindow::from(&[]),
     )
     .expect("bound");
-    assert!(is_callable(&Value::bound_function(bound)));
-    assert!(!is_callable(&Value::number(NumberValue::Smi(1))));
-    assert!(!is_callable(&Value::object(
+    assert!(is_callable_value(&Value::bound_function(bound)));
+    assert!(!is_callable_value(&Value::number(NumberValue::Smi(1))));
+    assert!(!is_callable_value(&Value::object(
         crate::object::alloc_object_old_for_fixture(&mut heap).unwrap()
     )));
 }

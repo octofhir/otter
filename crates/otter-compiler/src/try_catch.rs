@@ -100,35 +100,27 @@ pub(crate) fn compile_catch_clause(
     cx.enter_scope(otter_bytecode::ScopeKind::Catch);
     let result = (|| {
         if let Some(param) = &handler.param {
-            match &param.pattern {
-                oxc_ast::ast::BindingPattern::BindingIdentifier(id) => {
-                    let pname = id.name.as_str().to_string();
-                    let storage = cx.declare_binding(
-                        &pname,
-                        otter_bytecode::SlotKind::CatchParam { simple: true },
-                        span,
-                    )?;
-                    cx.emit_store_storage(exc_reg, storage, span);
-                    cx.mark_initialized(&pname);
+            let simple = matches!(
+                param.pattern,
+                oxc_ast::ast::BindingPattern::BindingIdentifier(_)
+            );
+            let mut error = None;
+            for_each_bound_identifier(&param.pattern, &mut |name, _| {
+                if error.is_none() {
+                    error = cx
+                        .declare_binding(
+                            name,
+                            otter_bytecode::SlotKind::CatchParam { simple },
+                            span,
+                        )
+                        .err();
                 }
-                // §14.15 Catch — `catch (pattern) { … }` destructures the
-                // exception value into fresh bindings of the catch scope.
-                // <https://tc39.es/ecma262/#sec-runtime-semantics-catchclauseevaluation>
-                pattern => {
-                    let mut names = Vec::new();
-                    collect_pattern_var_names(pattern, &mut names);
-                    for name in &names {
-                        if cx.lookup_in_current_scope(name).is_none() {
-                            cx.declare_binding(
-                                name,
-                                otter_bytecode::SlotKind::CatchParam { simple: false },
-                                span,
-                            )?;
-                        }
-                    }
-                    bind_pattern(cx, pattern, BindingMode::Initialize, exc_reg, span)?;
-                }
+            });
+            if let Some(error) = error {
+                return Err(error);
             }
+            Pattern::binding(&param.pattern, BindingMode::Initialize)
+                .bind_value(cx, exc_reg, span)?;
         }
         // §14.2.3 BlockDeclarationInstantiation of the catch Block — its
         // lexical names and functions bind in the same scope as the

@@ -68,6 +68,13 @@ pub(crate) struct FinallyScope {
     pub(crate) commands: Vec<Command>,
 }
 
+/// Loop back-edges cannot fall through. A pattern with a rest has already
+/// drained its iterator, while a shorter pattern must close a live one.
+pub(crate) enum IteratorExit {
+    Loop,
+    Pattern { done: Option<u16> },
+}
+
 /// An iterator closed when control leaves its construct abruptly.
 #[derive(Debug)]
 pub(crate) struct IteratorScope {
@@ -75,7 +82,7 @@ pub(crate) struct IteratorScope {
     pub(crate) iterator: u16,
     /// `true` for an async iterator, whose close awaits.
     pub(crate) is_async: bool,
-    /// Register holding a returned value on the way out.
+    /// Register holding a return or a throw on mutually exclusive exits.
     pub(crate) value: u16,
     /// Jumps to the close-then-continue exit of each command.
     pub(crate) exits: Vec<(Command, Vec<u32>)>,
@@ -285,55 +292,5 @@ impl FunctionContext {
         // Every remaining token is a throw.
         self.emit(Op::Throw, [Operand::Register(scope.value)], span);
         self.patch_branch_to_here(normal);
-    }
-
-    pub(crate) fn emit_iterator_close(
-        &mut self,
-        iterator: u16,
-        mode: otter_bytecode::IteratorCloseMode,
-        span: (u32, u32),
-    ) {
-        self.emit(
-            Op::IteratorClose,
-            [Operand::Register(iterator), Operand::Imm32(mode as i32)],
-            span,
-        );
-    }
-
-    /// Open an iterator scope for `iterator`; abrupt completions crossing it
-    /// close the iterator first.
-    pub(crate) fn enter_iterator_scope(&mut self, iterator: u16, is_async: bool) {
-        let value = self.alloc_scratch();
-        self.control.push(ControlScope::Iterator(IteratorScope {
-            iterator,
-            is_async,
-            value,
-            exits: Vec::new(),
-        }));
-    }
-
-    /// Close the innermost iterator scope. Control must not fall into the
-    /// code emitted here: each routed command gets an exit that closes the
-    /// iterator and continues from outside the scope.
-    pub(crate) fn leave_iterator_scope(&mut self, span: (u32, u32)) {
-        let Some(ControlScope::Iterator(scope)) = self.control.pop() else {
-            unreachable!("iterator scope is innermost when its construct ends");
-        };
-        for (command, jumps) in scope.exits {
-            for jump in jumps {
-                self.patch_branch_to_here(jump);
-            }
-            if scope.is_async {
-                crate::for_loops::emit_async_iterator_close(self, scope.iterator, true, span);
-            } else {
-                self.emit_iterator_close(
-                    scope.iterator,
-                    otter_bytecode::IteratorCloseMode::Normal,
-                    span,
-                );
-            }
-            let value = (command == Command::Return).then_some(scope.value);
-            self.emit_abrupt(command, value, span);
-        }
     }
 }

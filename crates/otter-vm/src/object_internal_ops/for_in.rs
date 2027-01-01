@@ -62,8 +62,7 @@ impl Interpreter {
                 if current.is_nullish() {
                     break;
                 }
-                let keys = vm.own_property_keys_value(stack, context, &current)?;
-                for key in vm.scoped_values(scope, &keys) {
+                for key in vm.scoped_own_keys(scope, stack, context, current)? {
                     let Some(name) = vm.escape_scoped(key).as_string(&vm.gc_heap) else {
                         continue;
                     };

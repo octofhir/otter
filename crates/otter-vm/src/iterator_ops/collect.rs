@@ -4,6 +4,8 @@
 //! - [Interpreter::spread_append] copies a dense source into the final array.
 //! - [Interpreter::iterator_to_list_sync] returns owned values to built-ins.
 //! - Both consume one protocol proof and the same observable fallback.
+//! - [Interpreter::consume_iterator] scopes each item for Array.from and
+//!   Object static methods, closing only on failures after a successful step.
 //!
 //! # Invariants
 //! A bulk miss has no effects. Never repeat a proof or rescan a failed dense
@@ -21,7 +23,116 @@ use super::{
 };
 use CommittedValueError::{Fatal, JavaScript};
 
+/// A user constructor may mutate next, so only the selected method can
+/// cross construction. With no intervening code a proven record is ready.
+pub(crate) enum IteratorSource<'s> {
+    Record(crate::Local<'s>),
+    Method {
+        receiver: crate::Local<'s>,
+        method: crate::Local<'s>,
+    },
+}
+
 impl Interpreter {
+    pub(crate) fn select_iterator<'s>(
+        &mut self,
+        scope: &'s crate::handles::HandleScope,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        receiver: crate::Local<'s>,
+        construct: bool,
+    ) -> Result<Option<IteratorSource<'s>>, CommittedValueError> {
+        if !construct
+            && let Some(record) = self
+                .unobservable_iterator_record(stack, self.escape_scoped(receiver), false)
+                .map_err(JavaScript)?
+        {
+            return Ok(Some(IteratorSource::Record(
+                self.scoped_value(scope, record),
+            )));
+        }
+        let symbol = self
+            .well_known_symbols()
+            .get(crate::symbol::WellKnown::Iterator);
+        let method = self.get_scoped(
+            stack,
+            Some(context),
+            receiver,
+            &crate::VmPropertyKey::Symbol(symbol),
+        )?;
+        if method.is_nullish() {
+            return Ok(None);
+        }
+        if !self.is_callable_runtime(&method) {
+            return Err(JavaScript(
+                self.err_type("iterator method is not callable".into()),
+            ));
+        }
+        Ok(Some(IteratorSource::Method {
+            receiver,
+            method: self.scoped_value(scope, method),
+        }))
+    }
+
+    /// A source method selected before construction must survive construction.
+    /// IteratorStepValue failures propagate directly,
+    /// while an abrupt consumer closes exactly once with the original throw.
+    pub(crate) fn consume_iterator(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        source: IteratorSource<'_>,
+        mut visit: impl for<'s> FnMut(
+            &mut Self,
+            &mut ActivationStack,
+            &'s crate::handles::HandleScope,
+            crate::Local<'s>,
+            usize,
+        ) -> Result<(), CommittedValueError>,
+    ) -> Result<usize, CommittedValueError> {
+        self.with_handle_scope(|vm, scope| {
+            let iterator = match source {
+                IteratorSource::Record(record) => record,
+                IteratorSource::Method { receiver, method } => {
+                    let raw = vm.call_iterator_method(
+                        stack,
+                        Some(context),
+                        receiver,
+                        vm.escape_scoped(method),
+                    )?;
+                    let record = vm.wrap_iterator_method_result(context, stack, raw, false)?;
+                    vm.scoped_value(scope, record)
+                }
+            };
+            let mut index = 0;
+            loop {
+                let handle = vm
+                    .escape_scoped(iterator)
+                    .as_iterator()
+                    .ok_or(Fatal(VmError::InvalidOperand))?;
+                let (value, done) = vm.iterator_next_full(context, stack, &handle)?;
+                if done {
+                    return Ok(index);
+                }
+                let result = vm.with_handle_scope(|vm, item| {
+                    let value = vm.scoped_value(item, value);
+                    visit(vm, stack, item, value, index)
+                });
+                if let Err(error) = result {
+                    if matches!(error, JavaScript(_)) {
+                        vm.iterator_close_discarding_completion(
+                            stack,
+                            Some(context),
+                            &vm.escape_scoped(iterator),
+                        )?;
+                    }
+                    return Err(error);
+                }
+                index += 1;
+            }
+        })
+    }
+
     /// `Op::SpreadAppend` — §13.2.4.1 ArrayAccumulation for one
     /// SpreadElement: append IteratorToList(GetIterator(iterable)) to the
     /// array in `array_reg`. A spread never closes its iterator.

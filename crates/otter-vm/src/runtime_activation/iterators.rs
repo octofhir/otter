@@ -107,7 +107,13 @@ impl RuntimeCall<'_> {
                         vm.record_jit_runtime_stub_class(Reentrant);
                         vm.execute_iterator_step(context, active.stack(), &handle, step)
                             .and_then(|step| {
-                                vm.complete_iterator_step(context, active.stack(), handle, step)
+                                vm.complete_iterator_step(
+                                    context,
+                                    active.stack(),
+                                    handle,
+                                    step,
+                                    a != b,
+                                )
                             })
                             .inspect_err(|_| vm.iterator_mark_done(Value::iterator(handle)))?
                     }

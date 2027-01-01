@@ -73,7 +73,6 @@ use crate::{
     CommittedValueError, ExecutionContext, GeneratorResumeKind, Interpreter, IteratorHandle,
     IteratorState, JsString, Value, VmError, VmPropertyKey, array,
     generator::{AsyncGeneratorState, GeneratorExit},
-    is_callable,
     iterator_state::ArrayIterKind,
     read_register, symbol,
 };
@@ -208,53 +207,24 @@ impl Interpreter {
         stack: &mut ActivationStack,
         value: Value,
     ) -> Result<Value, CommittedValueError> {
-        let iterator = if value
-            .as_generator()
-            .is_some_and(|g| g.is_async(&self.gc_heap))
-        {
-            value
-        } else {
-            self.with_handle_scope(|vm, scope| {
-                let receiver = vm.scoped_value(scope, value);
-                let can_have_method = value.as_object().is_some()
-                    || value.as_array().is_some()
-                    || value.as_map().is_some()
-                    || value.as_set().is_some()
-                    || value.is_proxy();
-                if can_have_method {
-                    let method = vm.iterator_method(
-                        stack,
-                        context,
-                        receiver,
-                        symbol::WellKnown::AsyncIterator,
-                    )?;
-                    if !method.is_nullish() {
-                        let produced =
-                            vm.call_iterator_method(stack, Some(context), receiver, method)?;
-                        if produced.as_object().is_none()
-                            && produced.as_generator().is_none()
-                            && produced.as_iterator().is_none()
-                            && produced.as_array().is_none()
-                            && !produced.is_proxy()
-                        {
-                            return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-                        }
-                        return Ok(produced);
-                    }
-                }
-
-                // §27.1.4: a missing async method uses a sync iterator whose
-                // yielded values must each be awaited by the adapter.
-                let method =
-                    vm.iterator_method(stack, context, receiver, symbol::WellKnown::Iterator)?;
-                let iterator = vm.call_iterator_method(stack, Some(context), receiver, method)?;
-                if !iterator.is_object_type() && !iterator.is_proxy() {
-                    return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
-                }
+        self.with_handle_scope(|vm, scope| {
+            let receiver = vm.scoped_value(scope, value);
+            let method =
+                vm.iterator_method(stack, context, receiver, symbol::WellKnown::AsyncIterator)?;
+            let from_sync = method.is_nullish();
+            let method = if from_sync {
+                vm.iterator_method(stack, context, receiver, symbol::WellKnown::Iterator)?
+            } else {
+                method
+            };
+            let iterator = vm.call_iterator_method(stack, Some(context), receiver, method)?;
+            vm.check_iterator_result(iterator)?;
+            if from_sync {
                 vm.create_async_from_sync_iterator(stack, context, iterator)
-            })?
-        };
-        Ok(iterator)
+            } else {
+                Ok(iterator)
+            }
+        })
     }
 
     /// §7.4.2 GetIteratorDirect — wrap the object returned by
@@ -373,7 +343,7 @@ impl Interpreter {
         let key = VmPropertyKey::Symbol(self.well_known_symbols().get(symbol));
         let method = self.get_scoped(stack, Some(context), receiver, &key)?;
         let missing_async = symbol == symbol::WellKnown::AsyncIterator && method.is_nullish();
-        if !(missing_async || is_callable(&method)) {
+        if !(missing_async || self.is_callable_runtime(&method)) {
             return Err(CommittedValueError::JavaScript(VmError::TypeMismatch));
         }
         Ok(method)
@@ -584,7 +554,7 @@ impl Interpreter {
         iter: &IteratorHandle,
     ) -> Result<(Value, bool), CommittedValueError> {
         let step = self.iterator_step(context, stack, iter)?;
-        self.complete_iterator_step(context, stack, *iter, step)
+        self.complete_iterator_step(context, stack, *iter, step, true)
     }
 
     pub(crate) fn complete_iterator_step(
@@ -593,6 +563,7 @@ impl Interpreter {
         stack: &mut ActivationStack,
         iter: IteratorHandle,
         step: IteratorStep,
+        read_value: bool,
     ) -> Result<(Value, bool), CommittedValueError> {
         match step {
             IteratorStep::Complete(value, done) => Ok((value, done)),
@@ -606,7 +577,7 @@ impl Interpreter {
                         SmallVec::new(),
                     )
                     .map_err(CommittedValueError::completed_call)?;
-                self.finish_iterator_step(stack, context, iter, result)
+                self.finish_iterator_step(stack, context, iter, result, read_value)
             }
         }
     }
@@ -1415,55 +1386,15 @@ impl Interpreter {
     ) -> Result<(Value, Value), CommittedValueError> {
         self.with_handle_scope(|interp, scope| {
             let iterable_root = interp.scoped_value(scope, *iterable);
-            let iterator_sym = interp.well_known_symbols().get(symbol::WellKnown::Iterator);
-            let method = interp.get_scoped(
-                stack,
-                Some(context),
-                iterable_root,
-                &VmPropertyKey::Symbol(iterator_sym),
-            )?;
-            interp.get_iterator_from_method_sync(
+            let method = interp.iterator_method(
                 stack,
                 context,
-                &interp.escape_scoped(iterable_root),
-                &method,
-            )
-        })
-    }
-
-    /// §7.4.3 GetIteratorFromMethod — the caller already performed
-    /// `GetMethod(obj, @@iterator)`, which the spec runs exactly once.
-    pub(crate) fn get_iterator_from_method_sync(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &ExecutionContext,
-        iterable: &Value,
-        method: &Value,
-    ) -> Result<(Value, Value), CommittedValueError> {
-        self.with_handle_scope(|interp, scope| {
-            let iterable_root = interp.scoped_value(scope, *iterable);
-            let method = *method;
-            if method.is_undefined() || method.is_null() || !interp.is_callable_runtime(&method) {
-                return Err(CommittedValueError::JavaScript(
-                    interp.err_type(("iterator method is not callable".to_string()).into()),
-                ));
-            }
-            let iterable = interp.escape_scoped(iterable_root);
-            let iterator = interp
-                .run_callable_sync_rooted(stack, Some(context), &method, iterable, SmallVec::new())
-                .map_err(CommittedValueError::completed_call)?;
-            if !(iterator.is_object()
-                || iterator.is_proxy()
-                || iterator.is_array()
-                || iterator.is_iterator()
-                || iterator.is_map()
-                || iterator.is_set()
-                || iterator.is_generator())
-            {
-                return Err(CommittedValueError::JavaScript(interp.err_type(
-                    ("iterator method did not return an object".to_string()).into(),
-                )));
-            }
+                iterable_root,
+                symbol::WellKnown::Iterator,
+            )?;
+            let iterator =
+                interp.call_iterator_method(stack, Some(context), iterable_root, method)?;
+            interp.check_iterator_result(iterator)?;
             let iterator_root = interp.scoped_value(scope, iterator);
             let next_method = interp.get_scoped(
                 stack,
@@ -1502,12 +1433,7 @@ impl Interpreter {
                 SmallVec::new(),
             )
             .map_err(CommittedValueError::completed_call)?;
-        if !result.is_object() && !result.is_proxy() {
-            return Err(CommittedValueError::JavaScript(
-                self.err_type(("iterator result is not an object".to_string()).into()),
-            ));
-        }
-        iterator_step_read(self, stack, context, &result)
+        iterator_step_read(self, stack, context, result, true)
     }
 
     /// IteratorClose while preserving an incoming abrupt completion.
@@ -1577,13 +1503,8 @@ impl Interpreter {
         context: Option<&ExecutionContext>,
         iterator: &Value,
     ) -> Result<(), CommittedValueError> {
-        if let Some(result) = self.iterator_return_call(stack, context, *iterator)?
-            && !result.is_object()
-            && !result.is_proxy()
-        {
-            return Err(CommittedValueError::JavaScript(self.err_type(
-                ("iterator `return` did not yield an object".to_string()).into(),
-            )));
+        if let Some(result) = self.iterator_return_call(stack, context, *iterator)? {
+            self.check_iterator_result(result)?;
         }
         Ok(())
     }
@@ -2547,6 +2468,16 @@ impl Interpreter {
         }
     }
 
+    pub(crate) fn check_iterator_result(&self, result: Value) -> Result<(), CommittedValueError> {
+        if result.is_object_type() {
+            Ok(())
+        } else {
+            Err(CommittedValueError::JavaScript(
+                self.err_type("iterator result is not an object".into()),
+            ))
+        }
+    }
+
     /// Both synchronous and resumed next calls use the same result protocol.
     pub(crate) fn finish_iterator_step(
         &mut self,
@@ -2554,13 +2485,9 @@ impl Interpreter {
         context: &ExecutionContext,
         iter: IteratorHandle,
         result: Value,
+        read_value: bool,
     ) -> Result<(Value, bool), CommittedValueError> {
-        if !result.is_object_type() {
-            return Err(CommittedValueError::JavaScript(
-                self.err_type("iterator result is not an object".into()),
-            ));
-        }
-        if let Some(value) = iterator_step_read(self, stack, context, &result)? {
+        if let Some(value) = iterator_step_read(self, stack, context, result, read_value)? {
             return Ok((value, false));
         }
         exhaust(&mut self.gc_heap, iter);
@@ -2568,14 +2495,16 @@ impl Interpreter {
     }
 }
 
-/// IteratorComplete followed by IteratorValue. A plain record with own data
+/// IteratorComplete, then IteratorValue unless the compiler requested an elision. A plain record with own data
 /// fields completes without publishing a handle or calling JavaScript.
 fn iterator_step_read(
     interp: &mut Interpreter,
     stack: &mut ActivationStack,
     context: &ExecutionContext,
-    result: &Value,
+    result: Value,
+    read_value: bool,
 ) -> Result<Option<Value>, CommittedValueError> {
+    interp.check_iterator_result(result)?;
     if let Some(object) = result.as_object()
         && !crate::object::state(object, interp.gc_heap()).is_opaque()
         && let crate::object::PropertyLookup::Data { value: done, .. } =
@@ -2584,18 +2513,33 @@ fn iterator_step_read(
         if done.to_boolean(interp.gc_heap()) {
             return Ok(None);
         }
+        if !read_value {
+            return Ok(Some(Value::undefined()));
+        }
         if let crate::object::PropertyLookup::Data { value, .. } =
             interp.lookup_own_vm_property_key(object, &VmPropertyKey::String("value"))
         {
             return Ok(Some(value));
         }
+        // The data-property read already established done == false.
+        return interp
+            .get_value(
+                stack,
+                Some(context),
+                result,
+                &VmPropertyKey::String("value"),
+            )
+            .map(Some);
     }
     interp.with_handle_scope(|interp, scope| {
-        let result = interp.scoped_value(scope, *result);
+        let result = interp.scoped_value(scope, result);
         let done =
             interp.get_scoped(stack, Some(context), result, &VmPropertyKey::String("done"))?;
         if done.to_boolean(interp.gc_heap()) {
             return Ok(None);
+        }
+        if !read_value {
+            return Ok(Some(Value::undefined()));
         }
         let value = interp.get_scoped(
             stack,

@@ -365,6 +365,38 @@ impl Compiler<'_> {
     // Module export mirroring
     // ------------------------------------------------------------------
 
+    /// Consume the binding selected before its initializer. Declarations
+    /// never fall through to with objects or the global object.
+    pub(crate) fn initialize_declaration(
+        &mut self,
+        name: &str,
+        binding: Option<BindingInfo>,
+        value: u16,
+        span: (u32, u32),
+    ) -> Result<(), CompileError> {
+        if let Some(info) = binding {
+            self.emit_store_storage(value, info.storage, span);
+            self.mark_initialized(name);
+            self.emit_module_export_mirror(name, value, span);
+        } else if self.stack.len() == 1
+            && self.scopes.len() == 1
+            && self.script_global_lexicals.contains(name)
+        {
+            let index = self.intern_string_constant(name);
+            self.emit(
+                Op::InitGlobalLex,
+                [Operand::Register(value), Operand::ConstIndex(index)],
+                span,
+            );
+        } else {
+            return Err(CompileError::Unsupported {
+                node: format!("missing declaration for `{name}`"),
+                span,
+            });
+        }
+        Ok(())
+    }
+
     /// Declaration initialization owns a binding in the current scope.
     pub(crate) fn emit_module_export_mirror(&mut self, name: &str, value: u16, span: (u32, u32)) {
         if self.scopes.len() == 1

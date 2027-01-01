@@ -238,6 +238,8 @@ pub(crate) fn write_iterator_result(
     value: Value,
     flag: bool,
 ) -> Result<(), CommittedValueError> {
-    write_register(frame, dst, value).map_err(Fatal)?;
+    if dst != flag_dst {
+        write_register(frame, dst, value).map_err(Fatal)?;
+    }
     write_register(frame, flag_dst, Value::boolean(flag)).map_err(Fatal)
 }

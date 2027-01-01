@@ -165,35 +165,21 @@ impl<'r> Formals<'r> {
                         });
                 }
             } else {
-                // Top-level defaults live on the formal. Nested defaults are
-                // part of the pattern. Only an actual direct eval can conflict
-                // with the parameter environment during declaration instantiation.
-                if let Some(init) = &param.initializer {
-                    let name = match &param.pattern {
-                        BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
-                        _ => None,
-                    };
-                    apply_default_into_with_name(parent, ordinal, init, name, span)?;
-                }
-                bind_pattern(
+                Pattern::binding(&param.pattern, BindingMode::Initialize).parameter(
                     parent,
-                    &param.pattern,
-                    BindingMode::Initialize,
                     ordinal,
+                    param.initializer.as_deref(),
                     span,
                 )?;
             }
         }
         if let Some(rest) = &params.rest {
+            let mark = parent.scratch;
             let value = parent.alloc_scratch();
             parent.emit(Op::CollectRest, [Operand::Register(value)], span);
-            bind_pattern(
-                parent,
-                &rest.rest.argument,
-                BindingMode::Initialize,
-                value,
-                span,
-            )?;
+            Pattern::binding(&rest.rest.argument, BindingMode::Initialize)
+                .bind_value(parent, value, span)?;
+            parent.reset_scratch(mark);
         }
         Ok(source)
     }

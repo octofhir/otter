@@ -289,7 +289,7 @@ impl Interpreter {
                     .as_iterator()
                     .ok_or(Fatal(VmError::InvalidOperand))?;
                 let (value, done) = self
-                    .finish_iterator_step(active.stack(), context, iter, result)
+                    .finish_iterator_step(active.stack(), context, iter, result, dst != done_dst)
                     .inspect_err(|_| self.iterator_mark_done(iterator))?;
                 write_iterator_result(active.frame_mut(), dst, done_dst, value, done)?;
             }
@@ -428,11 +428,7 @@ impl Interpreter {
             Op::CheckIteratorResult => {
                 let value =
                     read_register(run.activation.frame(), instr.reg(0)).map_err(JavaScript)?;
-                if !value.is_object() && !value.is_proxy() {
-                    return Err(JavaScript(
-                        self.err_type("iterator `return` did not yield an object".into()),
-                    ));
-                }
+                self.check_iterator_result(value)?;
                 Ok(OpStep::Next)
             }
             Op::AsyncIteratorReturn => {

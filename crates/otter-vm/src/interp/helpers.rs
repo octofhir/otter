@@ -382,19 +382,8 @@ pub(crate) fn is_restricted_function_property(name: &str) -> bool {
     matches!(name, "caller" | "arguments")
 }
 
-/// `true` when `value` is one of the call-site shapes the dispatcher
-/// can invoke. Thin wrapper over [`abstract_ops::is_callable`]
-/// (ECMA-262 §7.2.3) — kept under the same name so existing call
-/// sites do not change.
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-iscallable>
-pub(crate) fn is_callable(value: &Value) -> bool {
-    abstract_ops::is_callable(value)
-}
-
-/// Public re-export of [`is_callable`] for crate-external dispatch
-/// helpers (e.g. [`crate::promise_dispatch`]).
+/// Test whether a value has a callable representation. Proxy-sensitive
+/// dispatch checks the active receiver through the interpreter.
 ///
 /// # See also
 /// - <https://tc39.es/ecma262/#sec-iscallable>

@@ -11,6 +11,7 @@
 //!   Get/Has owners. Native callbacks require no fabricated dispatch context;
 //!   bytecode callbacks resolve their own admitted FunctionID.
 //! - Key enumeration evaluates a pending namespace before reading its exports.
+//! - The caller owns the key handles from snapshot through the last consumer.
 //! - Snapshot names and symbols before allocating key strings. No receiver
 //!   or expando is read back after a collecting allocation.
 //! - Array keys consist of sorted present indices, length, then the shaped
@@ -138,24 +139,23 @@ impl Interpreter {
 
     /// Root the symbols once and each new string once. No prefix needs to be
     /// copied back while the next key is allocated.
-    fn materialize_own_keys(
+    fn materialize_own_keys<'s>(
         &mut self,
+        scope: &'s HandleScope,
         names: impl IntoIterator<Item = String>,
         symbols: Vec<Value>,
-    ) -> Result<Vec<Value>, CommittedValueError> {
-        self.with_handle_scope(|vm, scope| {
-            let symbols = vm.scoped_values(scope, &symbols);
-            let strings = names
-                .into_iter()
-                .map(|name| vm.scoped_key_string(scope, &name))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(CommittedValueError::JavaScript)?;
-            Ok(strings
-                .into_iter()
-                .chain(symbols)
-                .map(|key| vm.escape_scoped(key))
-                .collect())
-        })
+    ) -> Result<Vec<Local<'s>>, CommittedValueError> {
+        let symbols = self.scoped_values(scope, &symbols);
+        let names = names.into_iter();
+        let mut keys = Vec::with_capacity(names.size_hint().0.saturating_add(symbols.len()));
+        for name in names {
+            keys.push(
+                self.scoped_key_string(scope, &name)
+                    .map_err(CommittedValueError::JavaScript)?,
+            );
+        }
+        keys.extend(symbols);
+        Ok(keys)
     }
 
     /// Enumerable own string names for JSON, modules and Object.keys. Only
@@ -221,7 +221,7 @@ impl Interpreter {
                     context,
                     stack,
                     holder,
-                    |_, key| key.is_string(),
+                    |_, key| key.string_name().is_some(),
                     |_, _, _, key, desc| {
                         if desc.enumerable()
                             && let VmPropertyKey::OwnedString(name) = key
@@ -253,7 +253,7 @@ impl Interpreter {
         context: &ExecutionContext,
         stack: &mut ActivationStack,
         target: Local<'_>,
-        include: impl Fn(&Self, Value) -> bool,
+        include: impl Fn(&Self, &VmPropertyKey<'_>) -> bool,
         mut visit: impl FnMut(
             &mut Self,
             &mut ActivationStack,
@@ -266,16 +266,12 @@ impl Interpreter {
         if !source.is_object_type() {
             return Ok(());
         }
-        let keys = self.own_property_keys_value(stack, context, &source)?;
-        let roots = self.scoped_values(scope, &keys);
-        drop(keys);
-        for handle in roots {
-            let key = self.escape_scoped(handle);
-            if !include(self, key) {
+        for handle in self.scoped_own_keys(scope, stack, context, source)? {
+            let mut property = property_key_from_value(&self.escape_scoped(handle), self.gc_heap())
+                .map_err(CommittedValueError::Fatal)?;
+            if !include(self, &property) {
                 continue;
             }
-            let mut property = property_key_from_value(&key, self.gc_heap())
-                .map_err(CommittedValueError::Fatal)?;
             let Some(desc) = self.ordinary_get_own_property_descriptor_value(
                 stack,
                 Some(context),
@@ -295,30 +291,49 @@ impl Interpreter {
         Ok(())
     }
 
-    /// [[OwnPropertyKeys]] snapshots one receiver. Proxy traps supply their own
-    /// order. Non-proxy receivers finish all reads before materializing keys.
-    pub(crate) fn own_property_keys_value(
+    /// Read an enumerable entry using the original receiver. A descriptor
+    /// trap can move both the receiver and a symbol key before Get.
+    pub(crate) fn own_enumerable_value(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        target: &Value,
-    ) -> Result<Vec<Value>, CommittedValueError> {
-        let target = *target;
+        source: Local<'_>,
+        key: Local<'_>,
+    ) -> Result<Option<Value>, CommittedValueError> {
+        let property = property_key_from_value(&self.escape_scoped(key), self.gc_heap())
+            .map_err(CommittedValueError::Fatal)?;
+        let descriptor = self.ordinary_get_own_property_descriptor_value(
+            stack,
+            Some(context),
+            self.escape_scoped(source),
+            &property,
+            0,
+        )?;
+        if !descriptor.is_some_and(|d| d.enumerable()) {
+            return Ok(None);
+        }
+        let property = self.property_key_after_call(&property, key)?;
+        self.get_scoped(stack, Some(context), source, &property)
+            .map(Some)
+    }
+
+    /// [[OwnPropertyKeys]] snapshots one receiver directly into the caller's
+    /// arena. No raw list crosses a collecting call or needs to be re-rooted.
+    pub(crate) fn scoped_own_keys<'s>(
+        &mut self,
+        scope: &'s HandleScope,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        target: Value,
+    ) -> Result<Vec<Local<'s>>, CommittedValueError> {
         if let Some(proxy) = target.as_proxy() {
-            return self.with_handle_scope(|interp, scope| {
-                let (target, method) =
-                    interp.proxy_method(stack, Some(context), scope, proxy, "ownKeys")?;
-                let Some(method) = method else {
-                    return interp.own_property_keys_value(
-                        stack,
-                        context,
-                        &interp.escape_scoped(target),
-                    );
-                };
-                let trap_result =
-                    interp.call_proxy_method(stack, Some(context), method, &[target])?;
-                interp.validate_proxy_own_keys(stack, context, scope, target, trap_result)
-            });
+            let (target, method) =
+                self.proxy_method(stack, Some(context), scope, proxy, "ownKeys")?;
+            let Some(method) = method else {
+                return self.scoped_own_keys(scope, stack, context, self.escape_scoped(target));
+            };
+            let result = self.call_proxy_method(stack, Some(context), method, &[target])?;
+            return self.validate_proxy_own_keys(stack, context, scope, target, result);
         }
         if let Some(obj) = target.as_object() {
             if let Some((url, deferred)) = object::module_namespace(obj, &self.gc_heap) {
@@ -334,6 +349,7 @@ impl Interpreter {
                     obj
                 };
                 return self.materialize_own_keys(
+                    scope,
                     self.module_namespace_export_names(&url, deferred),
                     object::own_symbol_key_values(obj, &self.gc_heap),
                 );
@@ -350,20 +366,24 @@ impl Interpreter {
                 let first_name =
                     names.partition_point(|k| object::array_index_property_name(k).is_some());
                 names.insert(first_name, "length".into());
-                return self
-                    .materialize_own_keys((0..len).map(|i| i.to_string()).chain(names), symbols);
+                return self.materialize_own_keys(
+                    scope,
+                    (0..len).map(|i| i.to_string()).chain(names),
+                    symbols,
+                );
             }
             if let Some(mut keys) = object::shaped_string_key_values(obj, &self.gc_heap) {
                 keys.extend(object::own_symbol_key_values(obj, &self.gc_heap));
-                return Ok(keys);
+                return Ok(self.scoped_values(scope, &keys).collect());
             }
             let (names, symbols) = self.bag_keys(Some(obj));
-            return self.materialize_own_keys(names, symbols);
+            return self.materialize_own_keys(scope, names, symbols);
         }
         if let Some(array) = target.as_array() {
             let (names, symbols) = self.bag_keys(array::expando_object(array, &self.gc_heap));
             let indices = array::own_indices(array, &self.gc_heap);
             return self.materialize_own_keys(
+                scope,
                 indices
                     .into_iter()
                     .map(|i| i.to_string())
@@ -379,8 +399,11 @@ impl Interpreter {
                 typed.length(&self.gc_heap)
             };
             let (names, symbols) = self.bag_keys(typed.expando(&self.gc_heap));
-            return self
-                .materialize_own_keys((0..len).map(|i| i.to_string()).chain(names), symbols);
+            return self.materialize_own_keys(
+                scope,
+                (0..len).map(|i| i.to_string()).chain(names),
+                symbols,
+            );
         }
 
         let closure = target.as_closure(&self.gc_heap);
@@ -421,12 +444,12 @@ impl Interpreter {
                     names.partition_point(|k| object::array_index_property_name(k).is_some());
                 names.insert(first_name, "lastIndex".into());
             }
-            return self.materialize_own_keys(names, symbols);
+            return self.materialize_own_keys(scope, names, symbols);
         };
         let symbols = bag.map_or_else(Vec::new, |obj| {
             object::own_symbol_key_values(obj, &self.gc_heap)
         });
-        self.materialize_own_keys(names, symbols)
+        self.materialize_own_keys(scope, names, symbols)
     }
 
     /// §10.5.11 Proxy [[OwnPropertyKeys]]. Index the result during
@@ -440,7 +463,7 @@ impl Interpreter {
         scope: &'s HandleScope,
         target: Local<'s>,
         result: Value,
-    ) -> Result<Vec<Value>, CommittedValueError> {
+    ) -> Result<Vec<Local<'s>>, CommittedValueError> {
         if !result.is_object_type() {
             return Err(CommittedValueError::JavaScript(
                 self.err_type("Proxy ownKeys trap result is not an Object".into()),
@@ -451,8 +474,7 @@ impl Interpreter {
         let len = crate::coerce::to_length_or_throw(self, stack, context, &len)?;
         // length is user-controlled. Grow only as valid elements arrive.
         let mut keys = Vec::new();
-        let mut names = HashSet::new();
-        let mut symbols = HashSet::new();
+        let mut pending = OwnKeySet::default();
         let mut duplicate = false;
         for index in 0..len {
             let key = self.get_scoped(
@@ -461,11 +483,7 @@ impl Interpreter {
                 list,
                 &VmPropertyKey::String(&index.to_string()),
             )?;
-            let fresh = if let Some(name) = key.as_string(&self.gc_heap) {
-                names.insert(name.to_key_spelling(&self.gc_heap))
-            } else if let Some(symbol) = key.as_symbol(&self.gc_heap) {
-                symbols.insert(symbol.property_atom(&mut self.gc_heap))
-            } else {
+            let Some(fresh) = pending.insert(self, key) else {
                 return Err(CommittedValueError::JavaScript(self.err_type(
                     "Proxy ownKeys trap result contains a non-property-key entry".into(),
                 )));
@@ -481,17 +499,19 @@ impl Interpreter {
 
         let extensible =
             self.is_extensible_value(stack, Some(context), &self.escape_scoped(target))?;
-        let own = self.own_property_keys_value(stack, context, &self.escape_scoped(target))?;
+        let own = self.scoped_own_keys(scope, stack, context, self.escape_scoped(target))?;
         let mut missing_fixed = false;
         let mut missing = false;
-        for handle in self.scoped_values(scope, &own) {
+        for handle in own {
             let key = property_key_from_value(&self.escape_scoped(handle), &self.gc_heap)
                 .map_err(CommittedValueError::Fatal)?;
             let present = match &key {
                 VmPropertyKey::Symbol(symbol) => symbol
                     .minted_atom(&self.gc_heap)
-                    .is_some_and(|atom| symbols.remove(&atom)),
-                _ => names.remove(key.string_name().expect("non-symbol own key")),
+                    .is_some_and(|atom| pending.symbols.remove(&atom)),
+                _ => pending
+                    .names
+                    .remove(key.string_name().expect("non-symbol own key")),
             };
             let desc = self.ordinary_get_own_property_descriptor_value(
                 stack,
@@ -510,16 +530,69 @@ impl Interpreter {
             "Proxy ownKeys trap result omits a non-configurable target own key"
         } else if !extensible && missing {
             "Proxy ownKeys trap result omits a target own key while target is non-extensible"
-        } else if !extensible && !(names.is_empty() && symbols.is_empty()) {
+        } else if !extensible && !(pending.names.is_empty() && pending.symbols.is_empty()) {
             "Proxy ownKeys trap result includes extra keys while target is non-extensible"
         } else {
-            return Ok(keys
-                .into_iter()
-                .map(|key| self.escape_scoped(key))
-                .collect());
+            return Ok(keys);
         };
         Err(CommittedValueError::JavaScript(
             self.err_type(message.into()),
         ))
+    }
+}
+
+/// Stable key identities across proxy callbacks. Order comes from the
+/// snapshot, never from this membership index.
+#[derive(Default)]
+pub(crate) struct OwnKeySet {
+    names: HashSet<String>,
+    symbols: HashSet<crate::property_atom::AtomId>,
+}
+
+impl OwnKeySet {
+    fn insert(&mut self, vm: &mut Interpreter, key: Value) -> Option<bool> {
+        if let Some(text) = key.as_string(&vm.gc_heap) {
+            Some(self.names.insert(text.to_key_spelling(&vm.gc_heap)))
+        } else {
+            let sym = key.as_symbol(&vm.gc_heap)?;
+            Some(self.symbols.insert(sym.property_atom(&mut vm.gc_heap)))
+        }
+    }
+
+    /// The compiler supplies canonical keys. No ToPropertyKey, iterator
+    /// or indexed getter is permitted while reading its private array.
+    pub(crate) fn exclusions(
+        vm: &mut Interpreter,
+        operand: Value,
+    ) -> Result<Self, CommittedValueError> {
+        let mut set = Self::default();
+        let mut add = |vm: &mut Interpreter, key: Value| {
+            if let Some(n) = key.as_number() {
+                set.names.insert(n.to_display_string());
+            } else {
+                set.insert(vm, key)
+                    .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+            }
+            Ok::<_, CommittedValueError>(())
+        };
+        if let Some(array) = operand.as_array() {
+            for index in 0..array::len(array, &vm.gc_heap) {
+                add(vm, array::get(array, &vm.gc_heap, index))?;
+            }
+        } else if !operand.is_undefined() {
+            add(vm, operand)?;
+        }
+        Ok(set)
+    }
+
+    pub(crate) fn contains(&self, vm: &Interpreter, key: &VmPropertyKey<'_>) -> bool {
+        match key {
+            VmPropertyKey::Symbol(sym) => sym
+                .minted_atom(&vm.gc_heap)
+                .is_some_and(|atom| self.symbols.contains(&atom)),
+            _ => self
+                .names
+                .contains(key.string_name().expect("non-symbol key")),
+        }
     }
 }

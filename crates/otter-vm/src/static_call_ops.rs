@@ -26,6 +26,7 @@ mod define_properties;
 
 use crate::ValueWindow;
 use crate::activation_stack::ActivationStack;
+use crate::object_internal_ops::OwnKeySet;
 use crate::runtime_activation::CommittedValueError;
 
 use crate::{
@@ -47,15 +48,10 @@ impl Interpreter {
         src: Value,
         excluded_value: Value,
     ) -> Result<(), CommittedValueError> {
+        let excluded = OwnKeySet::exclusions(self, excluded_value)?;
         self.with_handle_scope(|vm, scope| {
             let target = vm.scoped_value(scope, target);
-            vm.copy_enumerable_properties(
-                stack,
-                context,
-                target,
-                src,
-                CopyMode::Create(excluded_value),
-            )
+            vm.copy_enumerable_properties(stack, context, target, src, CopyMode::Create(excluded))
         })
     }
 
@@ -242,10 +238,6 @@ impl Interpreter {
             return Ok(());
         }
         self.with_handle_scope(|vm, scope| {
-            let excluded = match mode {
-                CopyMode::Assign => None,
-                CopyMode::Create(keys) => Some(vm.scoped_value(scope, keys)),
-            };
             let source = if source.is_string() {
                 vm.box_primitive(source)
                     .map_err(CommittedValueError::JavaScript)?
@@ -258,15 +250,16 @@ impl Interpreter {
                 context,
                 stack,
                 source,
-                |vm, key| {
-                    excluded.is_none_or(|keys| !excluded_key(vm, vm.escape_scoped(keys), key))
+                |vm, key| match &mode {
+                    CopyMode::Assign => true,
+                    CopyMode::Create(excluded) => !excluded.contains(vm, key),
                 },
                 |vm, stack, handle, property, desc| {
                     if !desc.enumerable() {
                         return Ok(());
                     }
                     let value = vm.get_scoped(stack, Some(context), source, &property)?;
-                    if excluded.is_none() {
+                    if matches!(mode, CopyMode::Assign) {
                         let key = vm.property_key_after_call(&property, handle)?;
                         return vm.assign_property(
                             context,
@@ -352,7 +345,7 @@ impl Interpreter {
                 context,
                 stack,
                 target,
-                |_, key| key.is_string(),
+                |_, key| key.string_name().is_some(),
                 |vm, stack, key, property, desc| {
                     if !desc.enumerable() {
                         return Ok(());
@@ -435,29 +428,50 @@ impl Interpreter {
                 .scoped_key_strings(&names)
                 .map_err(CommittedValueError::JavaScript);
         }
-        let keys = if !target.is_object_type() {
-            Vec::new()
-        } else if symbols
-            && let Some(bag) = crate::object_internal_ops::byte_view_expando(&target, &self.gc_heap)
-        {
-            // Element indices of byte views cannot be symbols.
-            match bag {
-                Some(bag) => object::with_properties(bag, &self.gc_heap, |p| {
-                    p.symbol_keys()
-                        .filter(|s| !s.is_private_name())
-                        .map(Value::symbol)
-                        .collect()
-                }),
-                None => Vec::new(),
-            }
+        self.with_handle_scope(|vm, scope| {
+            let keys = if !target.is_object_type() {
+                Vec::new()
+            } else if symbols
+                && let Some(bag) =
+                    crate::object_internal_ops::byte_view_expando(&target, &vm.gc_heap)
+            {
+                let values = bag.map_or_else(Vec::new, |bag| {
+                    object::own_symbol_key_values(bag, &vm.gc_heap)
+                });
+                vm.scoped_values(scope, &values).collect()
+            } else {
+                let mut keys = vm.scoped_own_keys(scope, stack, context, target)?;
+                keys.retain(|key| vm.escape_scoped(*key).is_symbol() == symbols);
+                keys
+            };
+            vm.scoped_array_from(scope, &keys)
+                .map(|array| vm.escape_scoped(array))
+                .map_err(CommittedValueError::JavaScript)
+        })
+    }
+
+    /// Create a data property on the ordinary result of an iterator consumer.
+    fn define_collected_property(
+        &mut self,
+        scope: &crate::handles::HandleScope,
+        target: Local<'_>,
+        key: &VmPropertyKey<'_>,
+        symbol: Option<Local<'_>>,
+        value: Local<'_>,
+    ) -> Result<(), CommittedValueError> {
+        let flags = object::PropertyFlags::data_default();
+        if let Some(symbol) = symbol {
+            self.scoped_define_symbol(scope, target, symbol, value, flags)
         } else {
-            let mut keys = self.own_property_keys_value(stack, context, &target)?;
-            keys.retain(|key| key.is_symbol() == symbols);
-            keys
-        };
-        self.alloc_stack_array(stack, keys)
-            .map(Value::array)
-            .map_err(CommittedValueError::JavaScript)
+            self.scoped_define_data(
+                scope,
+                target,
+                key.string_name().expect("string key"),
+                value,
+                flags,
+            )
+        }
+        .map_err(CommittedValueError::JavaScript)
     }
 
     pub(crate) fn object_from_entries(
@@ -481,123 +495,25 @@ impl Interpreter {
             let result = interp
                 .scoped_object(scope)
                 .map_err(CommittedValueError::JavaScript)?;
-            let (iterator, next_method) =
-                interp.get_iterator_sync(stack, context, &interp.escape_scoped(iterable))?;
-            let iterator = interp.scoped_value(scope, iterator);
-            let next_method = interp.scoped_value(scope, next_method);
-
-            loop {
-                let has_entry = interp.with_handle_scope(
-                    |interp, item_scope| -> Result<bool, CommittedValueError> {
-                        // IteratorStepValue abrupt completions propagate directly:
-                        // IteratorClose is reserved for abrupt work performed after a
-                        // successful step by AddEntriesFromIterable.
-                        let stepped = interp.iterator_step_sync(
-                            stack,
-                            context,
-                            &interp.escape_scoped(iterator),
-                            &interp.escape_scoped(next_method),
-                        )?;
-                        let Some(entry) = stepped else {
-                            return Ok(false);
-                        };
-                        let entry = interp.scoped_value(item_scope, entry);
-
-                        if !interp.escape_scoped(entry).is_object_type() {
-                            let err = interp.err_type(
-                                ("Object.fromEntries: iterator value is not an entry object"
-                                    .to_string())
-                                .into(),
-                            );
-                            return close_scoped_iterator_preserving_abrupt(
-                                interp,
-                                item_scope,
-                                stack,
-                                context,
-                                iterator,
-                                CommittedValueError::JavaScript(err),
-                            );
-                        }
-
-                        let key = match interp.get_scoped(
-                            stack,
-                            Some(context),
-                            entry,
-                            &VmPropertyKey::String("0"),
-                        ) {
-                            Ok(key) => interp.scoped_value(item_scope, key),
-                            Err(err) => {
-                                return close_scoped_iterator_preserving_abrupt(
-                                    interp, item_scope, stack, context, iterator, err,
-                                );
-                            }
-                        };
-                        let value = match interp.get_scoped(
-                            stack,
-                            Some(context),
-                            entry,
-                            &VmPropertyKey::String("1"),
-                        ) {
-                            Ok(value) => interp.scoped_value(item_scope, value),
-                            Err(err) => {
-                                return close_scoped_iterator_preserving_abrupt(
-                                    interp, item_scope, stack, context, iterator, err,
-                                );
-                            }
-                        };
-
-                        let key = match interp.to_property_key_sync(
-                            stack,
-                            context,
-                            interp.escape_scoped(key),
-                        ) {
-                            Ok(key) => key,
-                            Err(err) => {
-                                return close_scoped_iterator_preserving_abrupt(
-                                    interp, item_scope, stack, context, iterator, err,
-                                );
-                            }
-                        };
-                        let define = match key {
-                            VmPropertyKey::Symbol(symbol) => {
-                                // The symbol itself is GC-managed; park it before the
-                                // descriptor write can allocate or collect.
-                                let key = interp.scoped_value(item_scope, Value::symbol(symbol));
-                                interp.scoped_define_symbol(
-                                    item_scope,
-                                    result,
-                                    key,
-                                    value,
-                                    object::PropertyFlags::data_default(),
-                                )
-                            }
-                            key => interp.scoped_define_data(
-                                item_scope,
-                                result,
-                                key.string_name()
-                                    .expect("non-symbol property key has string spelling"),
-                                value,
-                                object::PropertyFlags::data_default(),
-                            ),
-                        };
-                        if let Err(err) = define {
-                            return close_scoped_iterator_preserving_abrupt(
-                                interp,
-                                item_scope,
-                                stack,
-                                context,
-                                iterator,
-                                CommittedValueError::JavaScript(err),
-                            );
-                        }
-                        Ok(true)
-                    },
-                )?;
-                if !has_entry {
-                    break;
+            let source = interp
+                .select_iterator(scope, stack, context, iterable, false)?
+                .ok_or(CommittedValueError::JavaScript(VmError::TypeMismatch))?;
+            interp.consume_iterator(stack, context, source, |vm, stack, scope, entry, _| {
+                if !vm.escape_scoped(entry).is_object_type() {
+                    return Err(CommittedValueError::JavaScript(vm.err_type(
+                        "Object.fromEntries: iterator value is not an entry object".into(),
+                    )));
                 }
-            }
-
+                let key =
+                    vm.get_scoped(stack, Some(context), entry, &VmPropertyKey::String("0"))?;
+                let key = vm.scoped_value(scope, key);
+                let value =
+                    vm.get_scoped(stack, Some(context), entry, &VmPropertyKey::String("1"))?;
+                let value = vm.scoped_value(scope, value);
+                let key = vm.to_property_key_sync(stack, context, vm.escape_scoped(key))?;
+                let symbol = vm.scope_key_symbol(scope, &key);
+                vm.define_collected_property(scope, result, &key, symbol, value)
+            })?;
             Ok(interp.escape_scoped(result))
         })
     }
@@ -623,201 +539,49 @@ impl Interpreter {
         self.with_handle_scope(|interp, scope| {
             let items = interp.scoped_value(scope, items);
             let callback = interp.scoped_value(scope, callback);
-            let (iterator, next_method) =
-                interp.get_iterator_sync(stack, context, &interp.escape_scoped(items))?;
-            let iterator = interp.scoped_value(scope, iterator);
-            let next_method = interp.scoped_value(scope, next_method);
             let result = interp
                 .scoped_object_bare(scope)
                 .map_err(CommittedValueError::JavaScript)?;
-            let mut index = 0_u64;
-
-            loop {
-                let has_item = interp.with_handle_scope(
-                    |interp, item_scope| -> Result<bool, CommittedValueError> {
-                        // A failure produced by IteratorStepValue itself does not run
-                        // IteratorClose. Once an item exists, every abrupt callback,
-                        // coercion, or result mutation closes the iterator exactly once.
-                        let stepped = interp.iterator_step_sync(
-                            stack,
-                            context,
-                            &interp.escape_scoped(iterator),
-                            &interp.escape_scoped(next_method),
-                        )?;
-                        let Some(item) = stepped else {
-                            return Ok(false);
-                        };
-                        let item = interp.scoped_value(item_scope, item);
-                        if index >= 9_007_199_254_740_991 {
-                            let err = interp.err_type(
-                                ("Object.groupBy: iterable contains too many values".to_string())
-                                    .into(),
-                            );
-                            return close_scoped_iterator_preserving_abrupt(
-                                interp,
-                                item_scope,
-                                stack,
-                                context,
-                                iterator,
-                                CommittedValueError::JavaScript(err),
-                            );
-                        }
-                        let callback_args = smallvec::smallvec![
-                            interp.escape_scoped(item),
-                            Value::number(crate::number::NumberValue::from_f64(index as f64)),
-                        ];
-                        let key = match interp.run_callable_sync_rooted(
-                            stack,
-                            Some(context),
-                            &interp.escape_scoped(callback),
-                            Value::undefined(),
-                            callback_args,
-                        ) {
-                            Ok(key) => interp.scoped_value(item_scope, key),
-                            Err(err) => {
-                                let error = CommittedValueError::completed_call(err);
-                                return close_scoped_iterator_preserving_abrupt(
-                                    interp, item_scope, stack, context, iterator, error,
-                                );
-                            }
-                        };
-                        let key = match interp.to_property_key_sync(
-                            stack,
-                            context,
-                            interp.escape_scoped(key),
-                        ) {
-                            Ok(key) => key,
-                            Err(err) => {
-                                return close_scoped_iterator_preserving_abrupt(
-                                    interp, item_scope, stack, context, iterator, err,
-                                );
-                            }
-                        };
-
-                        let group = match key {
-                            VmPropertyKey::Symbol(symbol) => {
-                                let symbol = interp.scoped_value(item_scope, Value::symbol(symbol));
-                                let existing =
-                                    interp.escape_scoped(result).as_object().and_then(|result| {
-                                        let symbol = interp
-                                            .escape_scoped(symbol)
-                                            .as_symbol(interp.gc_heap())?;
-                                        object::get_symbol(result, interp.gc_heap(), symbol)
-                                    });
-                                if let Some(group) = existing.filter(|value| value.is_array()) {
-                                    interp.scoped_value(item_scope, group)
-                                } else {
-                                    let group = match interp.scoped_array(item_scope, 0) {
-                                        Ok(group) => group,
-                                        Err(err) => {
-                                            return close_scoped_iterator_preserving_abrupt(
-                                                interp,
-                                                item_scope,
-                                                stack,
-                                                context,
-                                                iterator,
-                                                CommittedValueError::JavaScript(err),
-                                            );
-                                        }
-                                    };
-                                    if let Err(err) = interp.scoped_define_symbol(
-                                        item_scope,
-                                        result,
-                                        symbol,
-                                        group,
-                                        object::PropertyFlags::data_default(),
-                                    ) {
-                                        return close_scoped_iterator_preserving_abrupt(
-                                            interp,
-                                            item_scope,
-                                            stack,
-                                            context,
-                                            iterator,
-                                            CommittedValueError::JavaScript(err),
-                                        );
-                                    }
-                                    group
-                                }
-                            }
-                            key => {
-                                let name = key
-                                    .string_name()
-                                    .expect("non-symbol property key has string spelling");
-                                let existing = interp
-                                    .escape_scoped(result)
-                                    .as_object()
-                                    .and_then(|result| object::get(result, interp.gc_heap(), name));
-                                if let Some(group) = existing.filter(|value| value.is_array()) {
-                                    interp.scoped_value(item_scope, group)
-                                } else {
-                                    let group = match interp.scoped_array(item_scope, 0) {
-                                        Ok(group) => group,
-                                        Err(err) => {
-                                            return close_scoped_iterator_preserving_abrupt(
-                                                interp,
-                                                item_scope,
-                                                stack,
-                                                context,
-                                                iterator,
-                                                CommittedValueError::JavaScript(err),
-                                            );
-                                        }
-                                    };
-                                    if let Err(err) = interp.scoped_define_data(
-                                        item_scope,
-                                        result,
-                                        name,
-                                        group,
-                                        object::PropertyFlags::data_default(),
-                                    ) {
-                                        return close_scoped_iterator_preserving_abrupt(
-                                            interp,
-                                            item_scope,
-                                            stack,
-                                            context,
-                                            iterator,
-                                            CommittedValueError::JavaScript(err),
-                                        );
-                                    }
-                                    group
-                                }
-                            }
-                        };
-
-                        let group_len = match interp.scoped_array_length(group) {
-                            Ok(len) => len,
-                            Err(err) => {
-                                return close_scoped_iterator_preserving_abrupt(
-                                    interp,
-                                    item_scope,
-                                    stack,
-                                    context,
-                                    iterator,
-                                    CommittedValueError::Fatal(err),
-                                );
-                            }
-                        };
-                        if let Err(err) =
-                            interp.scoped_set_index(item_scope, group, group_len, item)
-                        {
-                            return close_scoped_iterator_preserving_abrupt(
-                                interp,
-                                item_scope,
-                                stack,
-                                context,
-                                iterator,
-                                CommittedValueError::JavaScript(err),
-                            );
-                        }
-                        Ok(true)
-                    },
-                )?;
-                if !has_item {
-                    break;
+            let source = interp
+                .select_iterator(scope, stack, context, items, false)?
+                .ok_or(CommittedValueError::JavaScript(VmError::TypeMismatch))?;
+            interp.consume_iterator(stack, context, source, |vm, stack, scope, item, index| {
+                use CommittedValueError::{Fatal, JavaScript};
+                if index as u64 >= 9_007_199_254_740_991 {
+                    return Err(JavaScript(vm.err_type(
+                        "Object.groupBy: iterable contains too many values".into(),
+                    )));
                 }
-                index += 1;
-            }
-
+                let key = vm
+                    .run_callable_sync_rooted(
+                        stack,
+                        Some(context),
+                        &vm.escape_scoped(callback),
+                        Value::undefined(),
+                        smallvec::smallvec![
+                            vm.escape_scoped(item),
+                            Value::number_f64(index as f64)
+                        ],
+                    )
+                    .map_err(CommittedValueError::completed_call)?;
+                let key = vm.to_property_key_sync(stack, context, key)?;
+                let object = vm
+                    .escape_scoped(result)
+                    .as_object()
+                    .ok_or(Fatal(VmError::InvalidOperand))?;
+                let group = match vm.lookup_own_vm_property_key(object, &key) {
+                    object::PropertyLookup::Data { value, .. } => vm.scoped_value(scope, value),
+                    _ => {
+                        let symbol = vm.scope_key_symbol(scope, &key);
+                        let group = vm.scoped_array(scope, 0).map_err(JavaScript)?;
+                        vm.define_collected_property(scope, result, &key, symbol, group)?;
+                        group
+                    }
+                };
+                let len = vm.scoped_array_length(group).map_err(Fatal)?;
+                vm.scoped_set_index(scope, group, len, item)
+                    .map_err(JavaScript)
+            })?;
             Ok(interp.escape_scoped(result))
         })
     }
@@ -835,48 +599,5 @@ fn property_key_label(key: &VmPropertyKey<'_>, heap: &otter_gc::GcHeap) -> Strin
 
 enum CopyMode {
     Assign,
-    Create(Value),
-}
-
-/// Computed keys were already coerced by the compiler. A canonical index
-/// can still be represented as a number in a property-key register.
-fn excluded_key(vm: &Interpreter, excluded: Value, key: Value) -> bool {
-    let heap = vm.gc_heap();
-    let matches = |candidate: Value| {
-        if let Some(index) = candidate.as_number() {
-            return key
-                .as_string(heap)
-                .is_some_and(|s| s.to_key_spelling(heap) == index.to_display_string());
-        }
-        crate::abstract_ops::same_value(&candidate, &key, heap)
-    };
-    if let Some(keys) = excluded.as_array() {
-        crate::array::with_elements(keys, heap, |items| items.iter().any(matches))
-    } else {
-        !excluded.is_undefined() && matches(excluded)
-    }
-}
-
-/// Close a successfully-stepped iterator after later JavaScript work completes
-/// abruptly, keeping the original throw canonical and dominant over `return`.
-/// Completed terminal failures bypass observable close and retain their origin.
-fn close_scoped_iterator_preserving_abrupt<T>(
-    interp: &mut Interpreter,
-    _scope: &crate::handles::HandleScope,
-    stack: &mut ActivationStack,
-    context: &ExecutionContext,
-    iterator: Local<'_>,
-    err: CommittedValueError,
-) -> Result<T, CommittedValueError> {
-    match err {
-        CommittedValueError::Fatal(error) => Err(CommittedValueError::Fatal(error)),
-        CommittedValueError::JavaScript(error) => {
-            interp.iterator_close_discarding_completion(
-                stack,
-                Some(context),
-                &interp.escape_scoped(iterator),
-            )?;
-            Err(CommittedValueError::JavaScript(error))
-        }
-    }
+    Create(OwnKeySet),
 }

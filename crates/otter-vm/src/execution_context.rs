@@ -50,6 +50,8 @@ use crate::property_atom::AtomizedPropertyKey;
 /// Resolution selects a chunk and its local slot together, including for
 /// aliases. Reading immutable source metadata never admits executable code.
 pub(crate) struct ResolvedFunction<'a> {
+    /// Identity used by the caller, including a lazy record's original id.
+    pub(crate) id: u32,
     pub(crate) owner: Cow<'a, ExecutionContext>,
     local: u32,
 }
@@ -57,6 +59,31 @@ pub(crate) struct ResolvedFunction<'a> {
 impl ResolvedFunction<'_> {
     pub(crate) fn source(&self) -> &Function {
         &self.owner.payload.module.functions[self.local as usize]
+    }
+
+    /// Ordinary bytecode calls and IsConstructor share the entry-cell policy.
+    pub(crate) fn is_constructor(&self) -> bool {
+        crate::executable::bytecode_call_flags(self.source())
+            & crate::native_abi::FUNCTION_CALL_CONSTRUCTIBLE
+            != 0
+    }
+
+    /// Generator methods own a prototype even though they lack [[Construct]].
+    pub(crate) fn has_prototype_property(&self) -> bool {
+        self.source().is_generator || self.is_constructor()
+    }
+
+    pub(crate) fn exposes_legacy_arguments(&self) -> bool {
+        !self.source().is_strict && self.is_constructor()
+    }
+
+    pub(crate) fn module_url(&self) -> &str {
+        let url = self.source().module_url.as_str();
+        if url.is_empty() {
+            self.owner.module_name()
+        } else {
+            url
+        }
     }
 
     pub(crate) fn source_text(&self) -> Option<&str> {
@@ -231,6 +258,7 @@ impl ExecutionContext {
             return Err(body);
         }
         Ok(ResolvedFunction {
+            id,
             owner: Cow::Borrowed(self),
             local,
         })
@@ -274,20 +302,21 @@ impl ExecutionContext {
         id: u32,
     ) -> Result<ResolvedFunction<'_>, FunctionResolutionError> {
         self.local_entry(id)
-            .or_else(|target| Self::resolve_in(&self.space, target))
+            .or_else(|target| Self::resolve_in(&self.space, id, target))
     }
 
     pub(crate) fn for_function_in(
         space: &Arc<CodeSpace>,
         function_id: u32,
     ) -> Result<Self, FunctionResolutionError> {
-        Self::resolve_in(space, function_id).map(|entry| entry.owner.into_owned())
+        Self::resolve_in(space, function_id, function_id).map(|entry| entry.owner.into_owned())
     }
 
     /// Follow lazy links in the selected namespace. The destination's
     /// local slot is independent of the id used to call the original record.
     fn resolve_in<'a>(
         space: &Arc<CodeSpace>,
+        id: u32,
         mut function_id: u32,
     ) -> Result<ResolvedFunction<'a>, FunctionResolutionError> {
         loop {
@@ -302,6 +331,7 @@ impl ExecutionContext {
                         continue;
                     }
                     return Ok(ResolvedFunction {
+                        id,
                         owner: Cow::Owned(Self::from_chunk_payload(
                             payload,
                             function_base,
@@ -589,25 +619,6 @@ impl ExecutionContext {
             .property_feedback_at(pc as usize, kind)
     }
 
-    /// `true` when the function id points at an arrow function.
-    #[must_use]
-    pub fn function_is_arrow(&self, function_id: u32) -> bool {
-        self.function(function_id).is_some_and(|f| f.is_arrow)
-    }
-
-    /// `true` when this function id carries an implicit `prototype`
-    /// own property: normal function declarations / expressions
-    /// (§10.2.5 MakeConstructor), and every generator / async
-    /// generator including generator *methods* (§15.5.5 / §15.6.5
-    /// give each one a fresh `.prototype` for its instances).
-    /// Arrows, non-generator methods, and plain async functions
-    /// never receive one.
-    #[must_use]
-    pub fn function_has_prototype_property(&self, function_id: u32) -> bool {
-        self.function(function_id)
-            .is_none_or(|f| f.is_generator || (!f.is_arrow && !f.is_method && !f.is_async))
-    }
-
     /// `true` when the function id points at a strict function.
     #[must_use]
     pub fn function_is_strict(&self, function_id: u32) -> bool {
@@ -741,24 +752,6 @@ impl ExecutionContext {
             }
             _ => None,
         }
-    }
-
-    /// Resolve a RegExp literal constant in the chunk that owns
-    /// `function_id`.
-    ///
-    /// A frame can run under an ambient caller context rather than its own:
-    /// a builtin re-entering a callback keeps the caller's context for every
-    /// frame it drives, and JIT runtime helpers do the same. Constant indices
-    /// are local to the owning chunk, so a literal in a sibling chunk (a
-    /// vendored module, an eval chunk) must be read from that chunk's pool.
-    #[must_use]
-    pub(crate) fn regexp_constant_for_function(
-        &self,
-        function_id: u32,
-        idx: u32,
-    ) -> Option<(&[u16], &str)> {
-        self.local_function_index(function_id)?;
-        self.regexp_constant(idx)
     }
 
     /// Resolve a module import edge from the bytecode resolution table.

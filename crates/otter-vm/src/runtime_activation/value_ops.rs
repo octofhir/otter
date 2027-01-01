@@ -474,7 +474,8 @@ impl RuntimeCall<'_> {
     /// `function_id`'s chunk, as a value.
     pub fn regexp_literal_value(&mut self, function_id: u32, index: u32) -> Result<Value, VmError> {
         let vm = self.vm.get_mut();
-        vm.load_regexp_literal_value(&self.source.context, function_id, index)
+        let entry = vm.entry_function(Some(&self.source.context), function_id)?;
+        vm.load_regexp_literal_value(&entry.owner, entry.module_url(), index)
     }
 
     /// Materialize a regular-expression literal.

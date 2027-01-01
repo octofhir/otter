@@ -220,12 +220,12 @@ impl Interpreter {
     ) -> Result<Value, CommittedValueError> {
         self.with_handle_scope(|vm, scope| {
             let root = vm.scoped_value(scope, Value::generator(generator));
-            let owner = vm
-                .entry_owner(Some(context), function_id)
+            let entry = vm
+                .entry_function(Some(context), function_id)
                 .map_err(CommittedValueError::Fatal)?;
             let closure = callee.as_closure(&vm.gc_heap);
             let (proto, _) = vm
-                .materialized_function_prototype(stack, &owner, closure, function_id)
+                .materialized_function_prototype(stack, &entry, closure)
                 .map_err(CommittedValueError::JavaScript)?;
             let generator = vm
                 .escape_scoped(root)

@@ -477,20 +477,14 @@ impl Interpreter {
             .frames_from_top()
             .find_map(|frame| {
                 let function_id = frame.function_id;
-                let owner = context.for_function(function_id).ok()?;
-                // Per-function URL first (module fragments); the linker's
-                // synthesized `<entry>` driver and script fragments carry
-                // none, so fall back to the owning chunk's module
-                // specifier — the script URL the host compiled it under.
-                let function_url = owner
-                    .exec_function(function_id)
-                    .map(|f| f.module_url())
-                    .filter(|url| !url.is_empty() && !url.starts_with('<'))
-                    .map(str::to_string);
-                function_url.or_else(|| {
-                    Some(owner.module_name().to_string())
-                        .filter(|name| !name.is_empty() && !name.starts_with('<'))
-                })
+                let entry = self.entry_function(Some(context), function_id).ok()?;
+                [
+                    entry.source().module_url.as_str(),
+                    entry.owner.module_name(),
+                ]
+                .into_iter()
+                .find(|url| !url.is_empty() && !url.starts_with('<'))
+                .map(str::to_owned)
             })
             .unwrap_or_default();
         // A lazily compiled body runs in a chunk of its own; the module's

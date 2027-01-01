@@ -70,7 +70,6 @@ fn link_asm_module(
     vm: &mut Interpreter,
     stack: &mut ActivationStack,
     entry: &crate::execution_context::ResolvedFunction<'_>,
-    function_id: u32,
 ) -> Result<Option<Value>, VmError> {
     let Some(linker) = crate::object::get(vm.global_this(), &vm.gc_heap, ASM_LINKER_GLOBAL)
         .filter(|linker| linker.is_callable())
@@ -89,7 +88,7 @@ fn link_asm_module(
             crate::ActiveFrameRef::from_frame(stack.last().ok_or(VmError::InvalidOperand)?);
         let mut args: smallvec::SmallVec<[Value; 8]> = smallvec::SmallVec::new();
         args.push(Value::string(source));
-        args.push(Value::number_i32(function_id as i32));
+        args.push(Value::number_i32(entry.id as i32));
         for register in 0..3u16 {
             args.push(active.read(register).unwrap_or(Value::undefined()));
         }
@@ -227,7 +226,7 @@ pub(crate) fn interpreter_turn(
             vm.begin_interpreted_retraining_activation(active.frame_mut());
         }
         if failure.is_none() && body.asm_module {
-            match link_asm_module(vm, active.stack(), &entry, function_id) {
+            match link_asm_module(vm, active.stack(), &entry) {
                 Ok(Some(exports)) => {
                     vm.frame_release_cold(active.frame_mut());
                     return Ok(Transfer::Complete(NativeResultPair::success(exports)));

@@ -487,7 +487,6 @@ pub(crate) fn native_get_prototype_of(
             name: "Object.getPrototypeOf",
             reason: "missing execution context".to_string(),
         })?;
-    let closure_id = target.as_closure(ctx.heap()).map(|c| c.cached_function_id);
     let primitive_proto_name = if target.is_boolean() {
         Some("Boolean")
     } else if target.is_number() {
@@ -505,14 +504,6 @@ pub(crate) fn native_get_prototype_of(
         let proto_result = ctx.interp_mut().constructor_prototype_value(name);
         return proto_result
             .map_err(|err| object_native_error(ctx.cx.interp, "Object.getPrototypeOf", err));
-    }
-    let function_id = target.as_function().or(closure_id);
-    if let Some(function_id) = function_id
-        && let Some(proto) = ctx
-            .interp_mut()
-            .function_kind_prototype_for(&exec_ctx, function_id)
-    {
-        return Ok(Value::object(proto));
     }
     let ordinary_result = ctx.with_turn_parts(|interp, stack| {
         interp.ordinary_get_prototype_value(stack, &exec_ctx, target, 0)

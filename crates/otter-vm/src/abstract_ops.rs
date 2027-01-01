@@ -379,9 +379,8 @@ pub(crate) fn constructor_target(mut value: Value, heap: &otter_gc::GcHeap) -> O
 /// # Algorithm
 /// 1. `Value::ClassConstructor` always has `[[Construct]]`.
 /// 2. `Value::Function { function_id }` and `Value::Closure { ... }`
-///    have `[[Construct]]` iff the underlying bytecode `Function`
-///    is **not** an arrow. The check needs the loaded
-///    [`ExecutionContext`] for the function-table lookup.
+///    follow the same constructibility flags as call entry. Methods,
+///    arrows and suspendable functions cannot construct.
 /// 3. `Value::BoundFunction` inherits its target's status.
 /// 4. Native functions and objects with native constructor slots use the
 ///    backing native function's constructability flag.
@@ -401,27 +400,15 @@ pub fn is_constructor(value: &Value, context: &ExecutionContext, heap: &otter_gc
     if let Some(native) = value.native_for_construct(heap) {
         return native.is_constructable(heap);
     }
-    // §10.2.5 — only ordinary functions carry [[Construct]]:
-    // arrows, generators, async functions and async generators are
-    // not constructors.
-    let ordinary_fn_is_ctor = |fid: u32| -> bool {
-        let Ok(owner) = context.for_function(fid) else {
-            return false;
-        };
-        if owner.function_is_arrow(fid) {
-            return false;
-        }
-        owner
-            .function(fid)
-            .is_some_and(|f| !f.is_generator && !f.is_async)
-    };
-    if let Some(fid) = value.as_function() {
-        return ordinary_fn_is_ctor(fid);
-    }
-    if let Some(closure) = value.as_closure(heap) {
-        return ordinary_fn_is_ctor(closure.cached_function_id);
-    }
-    false
+    value
+        .as_function()
+        .or_else(|| {
+            value
+                .as_closure(heap)
+                .map(|closure| closure.cached_function_id)
+        })
+        .and_then(|id| context.resolve_function(id).ok())
+        .is_some_and(|entry| entry.is_constructor())
 }
 
 /// Outcome of ECMA-262 §7.2.14 `AbstractRelationalComparison`.

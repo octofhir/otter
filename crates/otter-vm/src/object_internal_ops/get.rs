@@ -119,18 +119,12 @@ impl Interpreter {
                     .as_function()
                     .or_else(|| owner.map(|c| c.cached_function_id))
                     .ok_or(Fatal(VmError::InvalidOperand))?;
-                let source = self.function_context(context, id).map_err(Fatal)?;
+                let entry = self.entry_function(context, id).map_err(Fatal)?;
                 if let Some(name) = key.string_name() {
-                    if name == "prototype" && source.function_has_prototype_property(id) {
-                        return self
-                            .materialized_function_prototype(stack, &source, owner, id)
-                            .map(|(value, _)| Found(value))
-                            .map_err(JavaScript);
-                    }
                     // Metadata can allocate only on a hit. Never use the
                     // pre-allocation callable again on that branch.
                     if let Some(own) = self
-                        .ordinary_function_own_property_descriptor(Some(&source), owner, id, name)
+                        .ordinary_function_own_property_descriptor(stack, &entry, owner, name)
                         .map_err(JavaScript)?
                     {
                         return Ok(own.into());
@@ -138,7 +132,7 @@ impl Interpreter {
                     if hops == 0
                         && crate::is_restricted_function_property(name)
                         && let Some(value) = self
-                            .legacy_restricted_property(stack, &source, base, name)
+                            .legacy_restricted_property(stack, &entry, base, name)
                             .map_err(JavaScript)?
                     {
                         return Ok(Found(value));
@@ -149,17 +143,8 @@ impl Interpreter {
                     return Ok(hit);
                 }
                 base = self
-                    .ordinary_function_prototype_override(owner, id)
-                    .or_else(|| {
-                        self.function_kind_prototype_for(&source, id)
-                            .map(Value::object)
-                    })
-                    .or_else(|| {
-                        self.realm_intrinsics()
-                            .function_prototype()
-                            .map(Value::object)
-                    })
-                    .unwrap_or_else(Value::null);
+                    .ordinary_function_parent(owner, id, Some(entry.source()))
+                    .map_err(JavaScript)?;
             } else if hops == 0
                 && let Some(t) = base.as_temporal(&self.gc_heap)
                 && let Some(name) = key.string_name()
@@ -412,18 +397,9 @@ impl Interpreter {
                 .as_function()
                 .or_else(|| owner.map(|c| c.cached_function_id))
             {
-                let source = self
-                    .function_context(context, id)
-                    .map_err(CommittedValueError::Fatal)?;
-                if let Some(name) = key.string_name() {
-                    if self
-                        .ordinary_function_own_property_descriptor(Some(&source), owner, id, name)
-                        .map_err(CommittedValueError::JavaScript)?
-                        .is_some()
-                    {
-                        return Ok(true);
-                    }
-                } else if let Some(bag) = self.callable_bag_read(owner, id)
+                // HasProperty needs neither a descriptor nor a materialized
+                // name, prototype or getter result.
+                if let Some(bag) = self.callable_bag_read(owner, id)
                     && !matches!(
                         self.lookup_own_vm_property_key(bag, key),
                         object::PropertyLookup::Absent
@@ -431,15 +407,33 @@ impl Interpreter {
                 {
                     return Ok(true);
                 }
-            } else if self
-                .ordinary_get_own_property_descriptor_value(stack, context, base, key, hops)?
-                .is_some()
-            {
-                return Ok(true);
+                let name = key.string_name();
+                if let Some(metadata) =
+                    name.and_then(crate::function_metadata::ordinary_function_metadata_key)
+                    && !self.ordinary_metadata_deleted(owner, id, metadata)
+                {
+                    return Ok(true);
+                }
+                let entry = self
+                    .entry_function(context, id)
+                    .map_err(CommittedValueError::Fatal)?;
+                if name == Some("prototype") && entry.has_prototype_property() {
+                    return Ok(true);
+                }
+                base = self
+                    .ordinary_function_parent(owner, id, Some(entry.source()))
+                    .map_err(CommittedValueError::JavaScript)?;
+            } else {
+                if self
+                    .ordinary_get_own_property_descriptor_value(stack, context, base, key, hops)?
+                    .is_some()
+                {
+                    return Ok(true);
+                }
+                base = self
+                    .get_prototype_for_op(&base)
+                    .map_err(CommittedValueError::JavaScript)?;
             }
-            base = self
-                .get_prototype_for_op(&base)
-                .map_err(CommittedValueError::JavaScript)?;
             if base.is_nullish() {
                 break;
             }

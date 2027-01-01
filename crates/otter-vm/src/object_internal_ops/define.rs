@@ -164,8 +164,11 @@ impl Interpreter {
     ) -> Result<bool, VmError> {
         let owner = target.as_closure(&self.gc_heap);
         if key.string_name() == Some("prototype")
-            && let Some(slot) = self.function_prototype_slot(context, owner, function_id)
+            && self
+                .entry_function(Some(context), function_id)?
+                .has_prototype_property()
         {
+            let slot = self.function_prototype_slot(owner, function_id);
             return self.define_function_prototype(stack, owner, function_id, slot, &descriptor);
         }
         let extensible = self.ordinary_function_is_extensible(owner, function_id);
@@ -231,9 +234,8 @@ impl Interpreter {
                     let root = vm.scoped_value(scope, Value::object(bag));
                     descriptor.value =
                         Some(function_metadata::ordinary_function_intrinsic_property(
-                            context,
+                            vm.entry_function(Some(context), function_id)?.source(),
                             &mut vm.gc_heap,
-                            function_id,
                             name,
                         )?);
                     bag = vm

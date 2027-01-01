@@ -429,32 +429,20 @@ impl Interpreter {
                 .as_function()
                 .or_else(|| owner.map(|c| c.cached_function_id))
             {
-                if let Some(over) = self.ordinary_function_prototype_override(owner, function_id) {
-                    return Ok(over);
-                }
-                // A closure records whether its kind is the ordinary one.
-                if owner.is_some_and(|closure| {
+                let ordinary = owner.is_some_and(|closure| {
                     closure.named_lookup(&self.gc_heap) & crate::closure::CLOSURE_LOOKUP_ORDINARY
                         != 0
-                }) {
-                    return Ok(Value::object(self.function_prototype_object()?));
-                }
-                if let crate::code_space::ChunkResolution::Live {
-                    function_base,
-                    payload,
-                } = self.code_space().resolve_chunk(function_id)
-                    && let Some(local) = function_id.checked_sub(function_base)
-                    && let Some(function) = payload.module.functions.get(local as usize)
-                    && let Some(proto) = self
-                        .cached_roots()
-                        .function_kind_prototypes
-                        .kind_prototype_for_flags(
-                            function.is_generator,
-                            function.is_async || function.is_async_generator,
-                        )
-                {
-                    return Ok(Value::object(proto));
-                }
+                });
+                let entry = if ordinary {
+                    None
+                } else {
+                    self.entry_function(None, function_id).ok()
+                };
+                return self.ordinary_function_parent(
+                    owner,
+                    function_id,
+                    entry.as_ref().map(|entry| entry.source()),
+                );
             }
             return Ok(Value::object(self.function_prototype_object()?));
         }
@@ -536,13 +524,6 @@ impl Interpreter {
         abstract_ops::is_callable_in_heap(value, &self.gc_heap)
     }
 
-    /// Resolve property read on function / closure. Honours user
-    /// props via `function_user_props`, lazily allocates
-    /// `function_user_props` side table, lazily allocates
-    /// `Function.prototype` on first access (§9.2.10
-    /// MakeConstructor), and falls back to `name` / `length`
-    /// intrinsics. Unknown names return `undefined` per §10.1.8
-    /// OrdinaryGet step 4.
     /// Borrow the per-interpreter table of well-known symbol
     /// singletons. The table is constant across the interpreter's
     /// lifetime.

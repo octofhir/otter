@@ -91,7 +91,7 @@ impl Interpreter {
                 Err(target) => target,
             };
             if !Arc::ptr_eq(context.space(), space) {
-                return ExecutionContext::resolve_in(context.space(), target)
+                return ExecutionContext::resolve_in(context.space(), id, target)
                     .map_err(|_| VmError::InvalidOperand);
             }
             target
@@ -100,6 +100,7 @@ impl Interpreter {
         };
         if let Some(entry) = self.owner_cache.borrow().slot(id) {
             return Ok(ResolvedFunction {
+                id,
                 owner: Cow::Owned(ExecutionContext::from_chunk_payload(
                     Arc::clone(&entry.payload),
                     entry.base,
@@ -109,7 +110,7 @@ impl Interpreter {
             });
         }
         let entry =
-            ExecutionContext::resolve_in(space, target).map_err(|_| VmError::InvalidOperand)?;
+            ExecutionContext::resolve_in(space, id, target).map_err(|_| VmError::InvalidOperand)?;
         self.owner_cache.borrow_mut().insert(id, &entry);
         Ok(entry)
     }

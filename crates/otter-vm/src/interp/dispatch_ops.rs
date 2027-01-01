@@ -657,7 +657,9 @@ impl Interpreter {
             Op::EvaluateModule => {
                 self.evaluate_module_constant(context, run.activation.stack(), function_id, idx)
             }
-            Op::LoadRegExp => self.load_regexp_literal_value(context, function_id, idx),
+            Op::LoadRegExp => {
+                self.load_regexp_literal_value(context, run.function.module_url(), idx)
+            }
             Op::MakeFunction => self.make_function_value(context, idx),
             _ => Err(VmError::InvalidOperand),
         }

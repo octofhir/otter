@@ -32,6 +32,7 @@
 //! - [`crate::Frame`]
 
 use crate::activation_stack::ActivationStack;
+use crate::execution_context::ResolvedFunction;
 use crate::runtime_activation::CommittedValueError;
 use smallvec::SmallVec;
 
@@ -661,9 +662,9 @@ impl Interpreter {
         function_id: u32,
     ) -> Vec<String> {
         let mut keys = Vec::new();
-        let has_prototype = self
-            .function_prototype_slot(context, owner, function_id)
-            .is_some();
+        let has_prototype = context
+            .resolve_function(function_id)
+            .is_ok_and(|entry| entry.has_prototype_property());
         let deleted = |key: &'static str| self.ordinary_metadata_deleted(owner, function_id, key);
         if !deleted("length") {
             keys.push("length".to_string());
@@ -771,29 +772,26 @@ impl Interpreter {
         Ok(ordered)
     }
 
+    /// Own descriptors return observable values. Existence checks never
+    /// enter this path because even an implicit name can allocate a string.
     pub(crate) fn ordinary_function_own_property_descriptor(
         &mut self,
-        context: Option<&ExecutionContext>,
+        stack: &mut ActivationStack,
+        entry: &ResolvedFunction<'_>,
         owner: Option<crate::closure::JsClosure>,
-        function_id: u32,
         key: &str,
     ) -> Result<Option<object::PropertyDescriptor>, VmError> {
+        let function_id = entry.id;
+        if key == "prototype" && entry.has_prototype_property() {
+            let (value, writable) = self.materialized_function_prototype(stack, entry, owner)?;
+            return Ok(Some(object::PropertyDescriptor::data(
+                value, writable, false, false,
+            )));
+        }
         if let Some(bag) = self.callable_bag_read(owner, function_id)
             && let Some(desc) = crate::object::get_own_descriptor(bag, &self.gc_heap, key)
         {
             return Ok(Some(desc));
-        }
-        // The implicit `prototype` slot. Its value is the hole until the
-        // default object is allocated: callers that expose the value read it
-        // through `materialized_function_prototype` first.
-        if key == "prototype"
-            && let Some(context) = context
-            && let Some((value, writable)) =
-                self.function_prototype_slot(context, owner, function_id)
-        {
-            return Ok(Some(object::PropertyDescriptor::data(
-                value, writable, false, false,
-            )));
         }
         let Some(metadata_key) = function_metadata::ordinary_function_metadata_key(key) else {
             return Ok(None);
@@ -801,13 +799,9 @@ impl Interpreter {
         if self.ordinary_metadata_deleted(owner, function_id, metadata_key) {
             return Ok(None);
         }
-        let Some(context) = context else {
-            return Ok(None);
-        };
         let value = function_metadata::ordinary_function_intrinsic_property(
-            context,
+            entry.source(),
             &mut self.gc_heap,
-            function_id,
             key,
         )?;
         Ok(Some(object::PropertyDescriptor::data(
@@ -855,25 +849,14 @@ impl Interpreter {
     pub(crate) fn legacy_restricted_property(
         &mut self,
         stack: &mut ActivationStack,
-        context: &ExecutionContext,
+        entry: &ResolvedFunction<'_>,
         receiver: Value,
         name: &str,
     ) -> Result<Option<Value>, VmError> {
-        let fid = receiver.as_function().or_else(|| {
-            receiver
-                .as_closure(&self.gc_heap)
-                .map(|c| c.cached_function_id)
-        });
-        let Some(fid) = fid else {
-            return Ok(None);
-        };
-        let owner = context
-            .for_function(fid)
-            .map_err(|_| VmError::InvalidOperand)?;
-        let context = &*owner;
-        if !self.legacy_function_metadata_eligible(context, fid) {
+        if !entry.exposes_legacy_arguments() {
             return Ok(None);
         }
+        let context = &*entry.owner;
         match name {
             "caller" => Ok(Some(self.legacy_caller_value(context, receiver))),
             "arguments" => self
@@ -881,23 +864,6 @@ impl Interpreter {
                 .map(Some),
             _ => Ok(None),
         }
-    }
-
-    /// Legacy `fn.caller` / `fn.arguments` eligibility:
-    /// only sloppy ordinary functions (not arrows, methods,
-    /// generators, async functions) get the magic values; every other
-    /// shape falls through to the poisoned %ThrowTypeError%
-    /// accessors on %Function.prototype%.
-    fn legacy_function_metadata_eligible(
-        &self,
-        context: &ExecutionContext,
-        function_id: u32,
-    ) -> bool {
-        !context.function_is_strict(function_id)
-            && !context.function_is_arrow(function_id)
-            && context
-                .function(function_id)
-                .is_some_and(|f| !f.is_generator && !f.is_async && !f.is_method)
     }
 
     /// Legacy `fn.caller`: the function value of the
@@ -914,24 +880,14 @@ impl Interpreter {
                 found = activation.callee == callee;
                 continue;
             }
-            let function_id = activation.function_id;
-            let Ok(owner) = context.for_function(function_id) else {
+            let Ok(entry) = context.resolve_function(activation.function_id) else {
                 continue;
             };
-            let Some(function) = owner.exec_function(function_id) else {
-                continue;
-            };
-            let is_main = owner
-                .function(function_id)
-                .is_none_or(|f| f.name == "<main>");
-            if function.is_module || is_main {
+            let function = entry.source();
+            if function.is_module || function.name == "<main>" {
                 continue;
             }
-            if owner.function_is_strict(function_id)
-                || owner
-                    .function(function_id)
-                    .is_none_or(|f| f.is_generator || f.is_async)
-            {
+            if function.is_strict || function.is_generator || function.is_async {
                 return Value::null();
             }
             return activation.callee;
@@ -1008,8 +964,7 @@ impl Interpreter {
 
     pub(crate) fn finish_generator_function_prototype(
         &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
+        is_async: bool,
         proto: JsObject,
         parent: JsObject,
     ) -> Result<(), VmError> {
@@ -1021,9 +976,10 @@ impl Interpreter {
                 let iterator = interp.scoped_value(scope, iterator);
                 interp.scoped_set_prototype(scope, parent, Some(iterator))?;
             }
-            let tag_name = match context.function(function_id) {
-                Some(function) if function.is_async_generator => "AsyncGenerator",
-                _ => "Generator",
+            let tag_name = if is_async {
+                "AsyncGenerator"
+            } else {
+                "Generator"
             };
             interp
                 .define_to_string_tag(interp.escape_scoped(parent), tag_name)

@@ -40,8 +40,8 @@ impl RuntimeCall<'_> {
         let id = active.frame().function_id;
         let primordial = || {
             context
-                .exec_function(id)
-                .is_some_and(|code| code.primordial_iteration)
+                .function(id)
+                .is_some_and(|source| source.primordial_iteration)
         };
         use crate::native_abi::RuntimeStubClass::Reentrant;
         match op {

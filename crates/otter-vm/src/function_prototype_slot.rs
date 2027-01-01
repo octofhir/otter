@@ -14,7 +14,7 @@
 //!   `F.prototype` gives a closure no bag, so its named lookups stay ordinary
 //!   and generated `F.call`, construct and `instanceof` proofs read one slot.
 //! - The property exists from creation for every kind
-//!   [`crate::ExecutionContext::function_has_prototype_property`] admits:
+//!   [`crate::execution_context::ResolvedFunction::has_prototype_property`] admits:
 //!   `{writable: true, enumerable: false, configurable: false}`. The value is
 //!   the hole until the default object is allocated, exactly once. Only the
 //!   writable attribute changes, and only from true to false.
@@ -27,23 +27,17 @@
 
 #![forbid(unsafe_code)]
 
-use crate::{ActivationStack, ExecutionContext, Interpreter, JsObject, Value, VmError, object};
+use crate::execution_context::ResolvedFunction;
+use crate::{ActivationStack, Interpreter, JsObject, Value, VmError, object};
 
 impl Interpreter {
-    /// The `prototype` slot of a function whose kind owns one: its value (the
-    /// hole until the default object is allocated) and whether it is
-    /// writable. `None` for a kind with no `prototype` property.
+    /// Read the slot after the source has established that it exists.
     pub(crate) fn function_prototype_slot(
         &self,
-        context: &ExecutionContext,
         owner: Option<crate::closure::JsClosure>,
         function_id: u32,
-    ) -> Option<(Value, bool)> {
-        let owner_context = context.for_function(function_id).ok()?;
-        if !owner_context.function_has_prototype_property(function_id) {
-            return None;
-        }
-        Some(match owner {
+    ) -> (Value, bool) {
+        match owner {
             Some(closure) => closure
                 .prototype_slot(&self.gc_heap)
                 .unwrap_or((Value::hole(), true)),
@@ -53,7 +47,7 @@ impl Interpreter {
                 .get(&function_id)
                 .map(|(value, writable)| (value.get(), *writable))
                 .unwrap_or((Value::hole(), true)),
-        })
+        }
     }
 
     /// The hole denotes the unique default object, which cannot compare
@@ -126,13 +120,11 @@ impl Interpreter {
     pub(crate) fn materialized_function_prototype(
         &mut self,
         stack: &mut ActivationStack,
-        context: &ExecutionContext,
+        entry: &ResolvedFunction<'_>,
         owner: Option<crate::closure::JsClosure>,
-        function_id: u32,
     ) -> Result<(Value, bool), VmError> {
-        let (value, writable) = self
-            .function_prototype_slot(context, owner, function_id)
-            .ok_or(VmError::InvalidOperand)?;
+        let function_id = entry.id;
+        let (value, writable) = self.function_prototype_slot(owner, function_id);
         if !value.is_hole() {
             return Ok((value, writable));
         }
@@ -162,13 +154,9 @@ impl Interpreter {
                     .as_object()
                     .expect("rooted prototype")
             };
-            let is_generator = context
-                .function(function_id)
-                .is_some_and(|function| function.is_generator);
-            if is_generator {
-                let is_async = context
-                    .function(function_id)
-                    .is_some_and(|function| function.is_async_generator);
+            let function = entry.source();
+            if function.is_generator {
+                let is_async = function.is_async_generator;
                 if let Some(shared) = interp.shared_generator_object_prototype(is_async) {
                     // §27.5.1 / §27.6.1 — generator-function `.prototype`
                     // objects inherit from the one shared
@@ -180,12 +168,7 @@ impl Interpreter {
                 } else {
                     let parent = interp.with_allocation_roots(stack, Self::alloc_bare_object)?;
                     let proto = proto_now(interp);
-                    interp.finish_generator_function_prototype(
-                        context,
-                        function_id,
-                        proto,
-                        parent,
-                    )?;
+                    interp.finish_generator_function_prototype(is_async, proto, parent)?;
                 }
             }
             // §27.5.1 — a generator function's `.prototype` object has NO own
@@ -193,7 +176,7 @@ impl Interpreter {
             // get the §10.2.5 MakeConstructor pair. The install advances the
             // hidden class, so the prototype keeps a fast shape and
             // prototype-style method definitions land in shape slots.
-            if !is_generator {
+            if !function.is_generator {
                 let constructor_desc = object::PartialPropertyDescriptor {
                     value: Some(interp.escape_scoped(constructor_handle)),
                     writable: Some(true),

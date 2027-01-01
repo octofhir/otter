@@ -239,15 +239,10 @@ impl<'a> FunctionMetadataContext<'a> {
 /// The caller has ruled out deletion and a stored override. Read the
 /// source metadata directly without another lookup in the function bag.
 pub(crate) fn ordinary_function_intrinsic_property(
-    context: &ExecutionContext,
+    function: &otter_bytecode::Function,
     heap: &mut otter_gc::GcHeap,
-    function_id: u32,
     key: &str,
 ) -> Result<Value, VmError> {
-    let owner = context
-        .for_function(function_id)
-        .map_err(|_| VmError::InvalidOperand)?;
-    let function = owner.function(function_id).ok_or(VmError::InvalidOperand)?;
     match key {
         "name" => Ok(Value::string(JsString::from_str(
             intrinsic_name(&function.name),
@@ -462,10 +457,10 @@ pub(crate) fn callable_to_string(
         resolved
             .as_closure(ctx.heap())
             .map(|c| c.cached_function_id)
-    }) && let Ok(owner) = ctx.context.for_function(fid)
-        && let Some(source) = owner.function_source_text(fid)
+    }) && let Ok(entry) = ctx.context.resolve_function(fid)
+        && let Some(source) = entry.source_text()
     {
-        return if owner.sources().is_escaped() {
+        return if entry.owner.sources().is_escaped() {
             JsString::from_key_spelling(source, ctx.gc_heap)
         } else {
             JsString::from_str(source, ctx.gc_heap)
@@ -536,8 +531,8 @@ pub(crate) fn intrinsic_closure_bind_metadata<'a>(
     let (name, length): (std::borrow::Cow<'a, str>, u32) = match context.function(function_id) {
         Some(function) => (function.name.as_str().into(), u32::from(function.length)),
         None => {
-            let owner = context.for_function(function_id).ok()?;
-            let function = owner.function(function_id)?;
+            let entry = context.resolve_function(function_id).ok()?;
+            let function = entry.source();
             (function.name.clone().into(), u32::from(function.length))
         }
     };
@@ -567,11 +562,11 @@ fn callable_name(ctx: &mut FunctionMetadataContext<'_>, callee: &Value) -> Resul
         if ordinary_function_metadata_deleted(ctx, fid, "name") {
             return Ok(String::new());
         }
-        let owner = ctx
+        let entry = ctx
             .context
-            .for_function(fid)
+            .resolve_function(fid)
             .map_err(|_| VmError::InvalidOperand)?;
-        let function = owner.function(fid).ok_or(VmError::InvalidOperand)?;
+        let function = entry.source();
         // §15.2.5 / §15.4.5 — an anonymous function / arrow / class with
         // no NamedEvaluation context has a `name` of `""`. The compiler
         // records an internal `<…>` placeholder for diagnostics; surface

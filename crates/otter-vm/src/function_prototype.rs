@@ -116,24 +116,17 @@ fn throw_restricted_function_property(
     ctx: &mut NativeCtx<'_>,
     _: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    // ES legacy `caller` is normative-optional. Otter does not expose
-    // a stack-sensitive caller object yet; return `undefined` for
-    // unsupported non-strict ordinary functions while strict
-    // functions, bound functions and natives keep the %ThrowTypeError%
-    // poisoning.
+    // The direct legacy read inspects the stack in function_ops. The
+    // inherited accessor only needs the receiver's eligibility.
     let receiver = ctx.this_value().get();
     let fid = receiver.as_function().or_else(|| {
         receiver
             .as_closure(ctx.heap())
             .map(|c| c.cached_function_id)
     });
-    if let (Some(fid), Some(exec)) = (fid, ctx.execution_context().cloned())
-        && let Ok(owner) = exec.for_function(fid)
-        && !owner.function_is_strict(fid)
-        && !owner.function_is_arrow(fid)
-        && owner
-            .function(fid)
-            .is_some_and(|f| !f.is_generator && !f.is_async && !f.is_method)
+    if let (Some(fid), Some(exec)) = (fid, ctx.execution_context())
+        && let Ok(entry) = exec.resolve_function(fid)
+        && entry.exposes_legacy_arguments()
     {
         return Ok(Value::undefined());
     }

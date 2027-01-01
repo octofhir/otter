@@ -9,7 +9,7 @@
 //! # Contents
 //! - [`FunctionKindPrototypes`] — cached constructor/prototype pairs.
 //! - Post-bootstrap allocation of the prototype objects.
-//! - Lookup helpers keyed by bytecode function metadata.
+//! - Ordinary function prototype selection for property walks and reflection.
 //! - Allocation-free snapshot capture and restore of the cached roots.
 //!
 //! # Invariants
@@ -32,8 +32,8 @@
 use crate::heap_read::RootCurrent as _;
 use crate::js_surface::{Attr, ObjectBuilder};
 use crate::{
-    ExecutionContext, Interpreter, JsObject, JsString, Value, gc_trace::RootCell,
-    js_surface::JsSurfaceError, native_function::NativeFunction, object, symbol::WellKnown,
+    Interpreter, JsObject, JsString, Value, gc_trace::RootCell, js_surface::JsSurfaceError,
+    native_function::NativeFunction, object, symbol::WellKnown,
 };
 use otter_gc::HandleScope;
 use otter_gc::ImageOffset;
@@ -193,38 +193,17 @@ impl FunctionKindPrototypes {
         })
     }
 
-    pub(crate) fn prototype_for(
-        &self,
-        context: &ExecutionContext,
-        function_id: u32,
-    ) -> Option<JsObject> {
-        let owner = context.for_function(function_id).ok()?;
-        match owner.function(function_id) {
-            Some(function) if function.is_async_generator => {
-                self.async_generator_prototype.get_handle()
-            }
-            Some(function) if function.is_async => self.async_prototype.get_handle(),
-            Some(function) if function.is_generator => self.generator_prototype.get_handle(),
-            _ => None,
+    fn prototype_for(&self, function: &otter_bytecode::Function) -> Option<JsObject> {
+        if function.is_async_generator {
+            self.async_generator_prototype.get_handle()
+        } else if function.is_generator {
+            self.generator_prototype.get_handle()
+        } else if function.is_async {
+            self.async_prototype.get_handle()
+        } else {
+            None
         }
     }
-
-    /// Flag-based variant of [`Self::prototype_for`] for callers
-    /// resolving function metadata through the code space rather than
-    /// an [`ExecutionContext`].
-    pub(crate) fn kind_prototype_for_flags(
-        &self,
-        is_generator: bool,
-        is_async: bool,
-    ) -> Option<JsObject> {
-        match (is_generator, is_async) {
-            (true, true) => self.async_generator_prototype.get_handle(),
-            (true, false) => self.generator_prototype.get_handle(),
-            (false, true) => self.async_prototype.get_handle(),
-            (false, false) => None,
-        }
-    }
-
     pub(crate) fn trace_roots(&self, visitor: &mut otter_gc::RootTrace<'_>) {
         for slot in self.slots() {
             if !slot.get().is_null() {
@@ -386,14 +365,26 @@ impl Interpreter {
         }
     }
 
-    pub(crate) fn function_kind_prototype_for(
+    /// The internal [[Prototype]] is independent of the own "prototype"
+    /// property. Explicit links (including null) win over the kind default.
+    pub(crate) fn ordinary_function_parent(
         &self,
-        context: &ExecutionContext,
-        function_id: u32,
-    ) -> Option<JsObject> {
-        self.cached_roots()
-            .function_kind_prototypes
-            .prototype_for(context, function_id)
+        owner: Option<crate::closure::JsClosure>,
+        id: u32,
+        source: Option<&otter_bytecode::Function>,
+    ) -> Result<Value, crate::VmError> {
+        if let Some(parent) = self.ordinary_function_prototype_override(owner, id) {
+            return Ok(parent);
+        }
+        if let Some(function) = source
+            && let Some(parent) = self
+                .cached_roots()
+                .function_kind_prototypes
+                .prototype_for(function)
+        {
+            return Ok(Value::object(parent));
+        }
+        self.function_prototype_object().map(Value::object)
     }
 
     /// Trace function-kind constructor/prototype caches.

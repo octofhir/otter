@@ -222,8 +222,8 @@ impl Interpreter {
         {
             if name == Some("prototype")
                 && self
-                    .function_context(Some(context), id)?
-                    .function_has_prototype_property(id)
+                    .entry_function(Some(context), id)?
+                    .has_prototype_property()
             {
                 return Ok(false);
             }

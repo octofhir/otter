@@ -165,7 +165,7 @@ pub(in crate::snapshot::data) fn install<'s>(
         callee,
         super::Op::Yield,
         environments,
-        |vm, context, site, mut frame| {
+        |vm, entry, site, mut frame| {
             let iterator = vm
                 .escape_scoped(owner)
                 .as_generator()
@@ -190,9 +190,8 @@ pub(in crate::snapshot::data) fn install<'s>(
             let (prototype, _) = vm
                 .materialized_function_prototype(
                     &mut crate::ActivationStack::new(),
-                    &context,
+                    &entry,
                     function.as_closure(vm.gc_heap()),
-                    site.header.function_id,
                 )
                 .map_err(|error| {
                     crate::native_function::vm_to_native_error(vm, error, "generator checkpoint")

@@ -237,12 +237,8 @@ impl Interpreter {
         stack: &crate::ActivationStack,
     ) -> bool {
         stack.last().is_some_and(|frame| {
-            let id = frame.function_id;
-            context.for_function(id).is_ok_and(|owner| {
-                owner
-                    .exec_function(id)
-                    .is_some_and(|function| function.primordial_iteration)
-            })
+            self.entry_function(Some(context), frame.function_id)
+                .is_ok_and(|entry| entry.source().primordial_iteration)
         })
     }
 

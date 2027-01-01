@@ -7,7 +7,7 @@
 //! - [`Interpreter::capture_active_sites`] — scalar walk of the published
 //!   chain, innermost first, with no source resolution.
 //! - [`resolve_frame_sites`] — owned snapshots from previously captured sites.
-//! - Physical frame traversal and exact compiled source positions.
+//! - Physical and inline locations use the same frozen source coordinates.
 //! - Virtual inline parents from code-owned safepoint recipes.
 //!
 //! # Invariants
@@ -40,23 +40,23 @@ pub(crate) enum FrameSite {
 }
 
 impl FrameSite {
-    /// The `(function_id, instruction)` pair this site names, or `None` when
-    /// an inline recipe's byte PC no longer lands on an instruction start.
-    fn instruction(self, context: &ExecutionContext) -> Option<(u32, u32)> {
+    fn function_id(self) -> u32 {
         match self {
-            Self::Instruction { function_id, pc } => Some((function_id, pc)),
-            Self::Inline {
-                function_id,
-                byte_pc,
-            } => {
-                let owner = context.for_function(function_id).ok()?;
-                let function = owner.exec_function(function_id)?;
-                function
-                    .instruction_at_byte_pc(byte_pc)
-                    .and_then(|index| u32::try_from(index).ok())
-                    .map(|pc| (function_id, pc))
-            }
+            Self::Instruction { function_id, .. } | Self::Inline { function_id, .. } => function_id,
         }
+    }
+
+    /// Inline byte offsets must identify an instruction boundary. The
+    /// frozen coordinate table suffices even when no CodeBlock exists.
+    fn view<'a>(
+        self,
+        entry: &'a crate::execution_context::ResolvedFunction<'_>,
+    ) -> Option<StackFrameSnapshotView<'a>> {
+        let pc = match self {
+            Self::Instruction { pc, .. } => pc as usize,
+            Self::Inline { byte_pc, .. } => entry.source().code.instruction_at_byte_pc(byte_pc)?,
+        };
+        Some(StackFrameSnapshotView::at(entry, pc))
     }
 }
 
@@ -140,19 +140,13 @@ impl Interpreter {
     /// Resolve sites through the VM's code space, each against the exact live
     /// chunk that owns its function; a site whose chunk is gone is skipped.
     fn resolve_sites_in_code_space(&self, sites: &[FrameSite]) -> Vec<StackFrameSnapshot> {
-        let mut frames = Vec::with_capacity(sites.len());
-        for site in sites {
-            let function_id = match *site {
-                FrameSite::Instruction { function_id, .. }
-                | FrameSite::Inline { function_id, .. } => function_id,
-            };
-            let Ok(owner) = ExecutionContext::for_function_in(self.code_space(), function_id)
-            else {
-                continue;
-            };
-            frames.extend(resolve_frame_sites(&owner, std::slice::from_ref(site), 1));
-        }
-        frames
+        sites
+            .iter()
+            .filter_map(|site| {
+                let entry = self.entry_function(None, site.function_id()).ok()?;
+                Some(site.view(&entry)?.into_snapshot())
+            })
+            .collect()
     }
 
     pub(crate) fn snapshot_active_frames(
@@ -246,21 +240,7 @@ pub(crate) fn resolve_frame_sites(
 ) -> Vec<StackFrameSnapshot> {
     let mut result = Vec::new();
     visit_frame_sites(context, sites, limit, |frame| {
-        result.push(StackFrameSnapshot {
-            function_id: frame.function_id,
-            function_name: frame.function_name.to_owned(),
-            module: frame.module.to_owned(),
-            span: frame.span,
-            source_position: frame.source.and_then(|source| {
-                let (line, column) = source.line_col(frame.span.0);
-                Some(crate::ErrorSourcePosition {
-                    script_name: frame.module.to_owned(),
-                    line_number: line,
-                    start_column: column.saturating_sub(1),
-                    source_line: source.line_source(line)?,
-                })
-            }),
-        });
+        result.push(frame.into_snapshot());
         true
     });
     result
@@ -272,11 +252,31 @@ fn visit_frame_sites(
     limit: usize,
     mut visit: impl FnMut(StackFrameSnapshotView<'_>) -> bool,
 ) {
-    let resolved = sites.iter().filter_map(|site| site.instruction(context));
-    for (function, pc) in resolved.take(limit) {
-        if !crate::stack_snapshot::visit_frame_snapshot(context, function, pc as usize, &mut visit)
-        {
+    let mut remaining = limit;
+    for &site in sites {
+        if remaining == 0 {
             break;
         }
+        let entry = context.resolve_function(site.function_id()).ok();
+        let view = match entry.as_ref() {
+            Some(entry) => {
+                let Some(view) = site.view(entry) else {
+                    continue;
+                };
+                view
+            }
+            None if matches!(site, FrameSite::Instruction { .. }) => StackFrameSnapshotView {
+                function_id: site.function_id(),
+                function_name: "<unknown>",
+                module: context.module_name(),
+                span: (0, 0),
+                source: None,
+            },
+            None => continue,
+        };
+        if !visit(view) {
+            break;
+        }
+        remaining -= 1;
     }
 }

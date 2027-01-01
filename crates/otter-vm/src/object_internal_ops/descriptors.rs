@@ -202,17 +202,11 @@ impl Interpreter {
                 false,
             )));
         }
-        let function_id = target.as_function().or_else(|| {
-            target
-                .as_closure(&self.gc_heap)
-                .map(|c| c.cached_function_id)
-        });
-        if let Some(function_id) = function_id {
-            let owner_context = self
-                .function_context(context, function_id)
-                .map_err(CommittedValueError::Fatal)?;
-            let context = &owner_context;
-            let owner = target.as_closure(&self.gc_heap);
+        let owner = target.as_closure(&self.gc_heap);
+        if let Some(function_id) = target
+            .as_function()
+            .or_else(|| owner.map(|c| c.cached_function_id))
+        {
             if let VmPropertyKey::Symbol(sym) = key {
                 let Some(bag) = self.callable_bag_read(owner, function_id) else {
                     return Ok(None);
@@ -222,16 +216,11 @@ impl Interpreter {
             let key = key
                 .string_name()
                 .expect("non-symbol key has string spelling");
-            if key == "prototype" && context.function_has_prototype_property(function_id) {
-                let (value, writable) = self
-                    .materialized_function_prototype(stack, context, owner, function_id)
-                    .map_err(CommittedValueError::JavaScript)?;
-                return Ok(Some(object::PropertyDescriptor::data(
-                    value, writable, false, false,
-                )));
-            }
+            let entry = self
+                .entry_function(context, function_id)
+                .map_err(CommittedValueError::Fatal)?;
             return self
-                .ordinary_function_own_property_descriptor(Some(context), owner, function_id, key)
+                .ordinary_function_own_property_descriptor(stack, &entry, owner, key)
                 .map_err(CommittedValueError::JavaScript);
         }
         if let Some(bound) = target.as_bound_function() {
@@ -291,8 +280,11 @@ impl Interpreter {
                 .or_else(|| ctor.as_closure(&self.gc_heap).map(|c| c.cached_function_id))
             {
                 let owner = ctor.as_closure(&self.gc_heap);
+                let entry = self
+                    .entry_function(context, function_id)
+                    .map_err(CommittedValueError::Fatal)?;
                 return self
-                    .ordinary_function_own_property_descriptor(context, owner, function_id, key)
+                    .ordinary_function_own_property_descriptor(stack, &entry, owner, key)
                     .map_err(CommittedValueError::JavaScript);
             }
             if let Some(native) = ctor.as_native_function() {
@@ -362,6 +354,18 @@ impl Interpreter {
                 }
                 Ok(vm.escape_scoped(result))
             });
+        }
+        let owner = value.as_closure(&self.gc_heap);
+        if let Some(id) = value
+            .as_function()
+            .or_else(|| owner.map(|c| c.cached_function_id))
+        {
+            let entry = self
+                .entry_function(Some(context), id)
+                .map_err(CommittedValueError::Fatal)?;
+            return self
+                .ordinary_function_parent(owner, id, Some(entry.source()))
+                .map_err(CommittedValueError::JavaScript);
         }
         // §B.2.2.1.1 step 1 — ToObject(this value): a primitive
         // receiver reports its wrapper's [[Prototype]] without

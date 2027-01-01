@@ -577,6 +577,7 @@ impl<'rt> NativeCtx<'rt> {
     /// The activation borrow comes from this context's [`RuntimeTurn`], so the
     /// operation is safe during inline native execution and needs no ambient
     /// pointer back into the interpreter.
+    #[cfg(test)]
     pub(crate) fn capture_active_frames(
         &self,
         context: &ExecutionContext,
@@ -615,49 +616,18 @@ impl<'rt> NativeCtx<'rt> {
         skip: usize,
         count: usize,
     ) -> String {
-        let mut frames = self.capture_active_frames(context, skip.saturating_add(count));
-        frames.drain(0..skip.min(frames.len()));
-        let sites: Vec<crate::CallSiteInfo> = frames
-            .into_iter()
-            .map(|frame| {
-                let owner = context.for_function(frame.function_id).ok();
-                let source = owner
-                    .as_deref()
-                    .and_then(|owner| owner.source(&frame.module));
-                let (line, column) = frame.source_position.as_ref().map_or((0, 0), |position| {
-                    (position.line_number, position.start_column + 1)
-                });
-                let source_line = frame
-                    .source_position
-                    .as_ref()
-                    .map(|position| position.source_line.to_string());
-                let source_line_before = line
-                    .checked_sub(1)
-                    .and_then(|line| source.and_then(|source| source.line_text(line)))
-                    .map(ToOwned::to_owned);
-                let source_line_after = source
-                    .and_then(|source| source.line_text(line.saturating_add(1)))
-                    .map(ToOwned::to_owned);
-                let source_lines_after = (1..=8)
-                    .filter_map(|offset| {
-                        source
-                            .and_then(|source| source.line_text(line.saturating_add(offset)))
-                            .map(ToOwned::to_owned)
-                    })
-                    .collect::<Vec<_>>();
-                crate::CallSiteInfo {
-                    function_name: frame.function_name,
-                    script_name: frame.module,
-                    line_number: line,
-                    column_number: column,
-                    column,
-                    source_line,
-                    source_line_before,
-                    source_line_after,
-                    source_lines_after,
+        let mut sites = Vec::new();
+        let mut remaining = skip;
+        self.cx
+            .interp
+            .visit_active_frame_snapshots(context, skip.saturating_add(count), |frame| {
+                if remaining == 0 {
+                    sites.push(frame.into_call_site());
+                } else {
+                    remaining -= 1;
                 }
-            })
-            .collect();
+                true
+            });
         serde_json::to_string(&sites).unwrap_or_else(|_| "[]".to_string())
     }
 

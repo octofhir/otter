@@ -998,16 +998,11 @@ impl CodeBlock {
 
     /// Whether legacy `fn.arguments` reads an activation of this body: an
     /// ordinary sloppy function (not arrow, method, generator or async), as
-    /// `Interpreter::legacy_function_metadata_eligible` admits. An inlined
+    /// `ResolvedFunction::exposes_legacy_arguments` admits. An inlined
     /// frame of such a body records its actual arguments for deopt.
     #[must_use]
     pub fn exposes_legacy_arguments(&self) -> bool {
-        !self.is_strict
-            && !self.is_arrow
-            && !self.is_method
-            && !self.is_generator
-            && !self.is_async
-            && !self.is_async_generator
+        !self.is_strict && self.call_flags() & crate::native_abi::FUNCTION_CALL_CONSTRUCTIBLE != 0
     }
 
     /// Last logical backedge PC for a loop header.

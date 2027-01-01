@@ -66,7 +66,7 @@ impl Interpreter {
             .ok_or_else(|| self.err_syntax("lazy function body without a compiler".into()))?;
         let context = &*entry.owner;
         let record = entry.source();
-        let function_id = record.id;
+        let function_id = entry.id;
         let chain = self.eval_caller_chain(context, closure_context)?;
         let module = context.linked_module();
         let url = if record.module_url.is_empty() {

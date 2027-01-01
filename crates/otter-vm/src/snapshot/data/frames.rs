@@ -20,8 +20,9 @@ use super::{
     Encoder, Field, INVALID, Interpreter, LIMIT, Local, NativeError, NativeScope, Reader, Value,
 };
 use crate::{
-    ExecutionContext, JsPromiseHandle, PreparedCall,
+    JsPromiseHandle, PreparedCall,
     cold_frame::ColdFrame,
+    execution_context::ResolvedFunction,
     frame_state::SuspensionOwner,
     microtask::{Microtask, MicrotaskKind},
     native_abi::VmFrameHeader,
@@ -67,12 +68,13 @@ fn function_id(vm: &Interpreter, callee: Value) -> Option<u32> {
 fn site(
     vm: &Interpreter,
     callee: Value,
-    id: u32,
-    f: &otter_bytecode::Function,
+    entry: &ResolvedFunction<'_>,
     code: &crate::CodeBlock,
     selector: Selector,
     suspension: Op,
 ) -> Option<Site> {
+    let id = entry.id;
+    let f = entry.source();
     if vm.function_realm_id(id) != 0 {
         return None;
     }
@@ -260,8 +262,7 @@ fn capture_frame(
     let target = site(
         vm,
         frame.self_value,
-        id,
-        entry.source(),
+        &entry,
         code,
         Selector::ResumePc(frame.header.pc),
         if kind_dst.is_some() {
@@ -429,7 +430,8 @@ impl Resume<'_> {
             callee,
             Op::Await,
             environments,
-            |vm, context, target, mut frame| {
+            |vm, entry, target, mut frame| {
+                let context = entry.owner.into_owned();
                 frame.cold = Some(ColdFrame {
                     suspension: Some(SuspensionOwner::Async(
                         vm.escape_scoped(result).as_promise().ok_or_else(mismatch)?,
@@ -474,7 +476,7 @@ impl Resume<'_> {
         environments: &mut bindings::Environments<'_, 's>,
         install: impl FnOnce(
             &mut Interpreter,
-            ExecutionContext,
+            ResolvedFunction<'_>,
             Site,
             Box<PreparedCall>,
         ) -> Result<(), NativeError>,
@@ -485,7 +487,7 @@ impl Resume<'_> {
         };
         // A fresh template can still hold a lazy record. Compile only the
         // receiver's own matching source without entering the function.
-        let (context, target) = scope.with_turn_parts(|vm, _| {
+        let (entry, target) = scope.with_turn_parts(|vm, _| {
             let value = vm.escape_scoped(callee);
             let id = function_id(vm, value).ok_or_else(mismatch)?;
             let mut entry = vm.entry_function(None, id).map_err(|_| mismatch())?;
@@ -511,14 +513,13 @@ impl Resume<'_> {
             let target = site(
                 vm,
                 vm.escape_scoped(callee),
-                id,
-                entry.source(),
+                &entry,
                 code,
                 Selector::Ordinal(self.ordinal),
                 suspension,
             )
             .ok_or_else(mismatch)?;
-            Ok((entry.owner.into_owned(), target))
+            Ok((entry, target))
         })?;
         if target.layout != self.layout || self.regs.len() != target.header.register_count as usize
         {
@@ -566,7 +567,7 @@ impl Resume<'_> {
                 registers,
                 args.into_iter().map(|v| vm.escape_scoped(v)).collect(),
             );
-            install(vm, context, target, frame)
+            install(vm, entry, target, frame)
         })
     }
 }

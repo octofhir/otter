@@ -965,7 +965,12 @@ fn bytecode_store_property_function_bag_uses_young_allocation_with_frame_roots()
         .as_closure(interp.gc_heap())
         .expect("MakeFunction result is a per-instance closure");
     let desc = interp
-        .ordinary_function_own_property_descriptor(Some(&context), Some(owner), 1, "custom")
+        .ordinary_function_own_property_descriptor(
+            &mut crate::ActivationStack::new(),
+            &context.resolve_function(1).unwrap(),
+            Some(owner),
+            "custom",
+        )
         .unwrap()
         .expect("custom property descriptor");
     assert_eq!(
@@ -1163,7 +1168,12 @@ fn bytecode_instanceof_function_prototype_uses_stack_roots() {
     );
     assert_eq!(result, Value::boolean(false));
     let desc = interp
-        .ordinary_function_own_property_descriptor(Some(&context), None, 0, "prototype")
+        .ordinary_function_own_property_descriptor(
+            &mut stack,
+            &context.resolve_function(0).unwrap(),
+            None,
+            "prototype",
+        )
         .unwrap()
         .expect("prototype descriptor");
     assert!(descriptor_value(&desc).is_object());

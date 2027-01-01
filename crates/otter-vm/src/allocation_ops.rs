@@ -497,27 +497,21 @@ impl Interpreter {
     }
 
     /// A fresh RegExp of the literal at constant `idx` of the chunk owning
-    /// `function_id`, a representation-neutral value operation shared by
+    /// the admitted source, a representation-neutral value operation shared by
     /// interpreter and compiled tiers: the site resolves its program once
     /// ([`Self::resolve_regexp_literal_site`]), then every evaluation is one
     /// young birth.
     pub(crate) fn load_regexp_literal_value(
         &mut self,
         context: &ExecutionContext,
-        function_id: u32,
+        module_url: &str,
         idx: u32,
     ) -> Result<Value, VmError> {
-        // The literal lives in the pool of the chunk that owns the function,
-        // which keys its site: an inlined body, a lazily compiled body or a
-        // builtin-driven frame may run under another chunk's context.
-        let owner = context
-            .for_function(function_id)
-            .map_err(|_| VmError::InvalidOperand)?;
-        let key = owner.constant_cache_key(idx);
+        let key = context.constant_cache_key(idx);
         let site = match self.regexp_literals().get(&key) {
             Some(site) => *site,
             None => {
-                let site = self.resolve_regexp_literal_site(&owner, function_id, idx)?;
+                let site = self.resolve_regexp_literal_site(context, module_url, idx)?;
                 self.regexp_literals_mut().insert(key, site);
                 site
             }
@@ -536,18 +530,15 @@ impl Interpreter {
     /// Resolve a regex literal site once: compile its pattern through the
     /// per-isolate cache and decide its legacy statics.
     ///
-    /// The pattern is read from the pool of the chunk that owns
-    /// `function_id`, not from the ambient context: a frame driven by a
-    /// builtin (an `Array.prototype` callback, say) runs under its caller's
-    /// context, and a literal in another chunk indexes a different pool.
-    pub(crate) fn resolve_regexp_literal_site(
+    /// The caller supplies the exact pool and module of the emitting body.
+    fn resolve_regexp_literal_site(
         &mut self,
         context: &ExecutionContext,
-        function_id: u32,
+        module_url: &str,
         idx: u32,
     ) -> Result<regexp::RegExpLiteralSite, VmError> {
         let (pattern_utf16, flag_str) = context
-            .regexp_constant_for_function(function_id, idx)
+            .regexp_constant(idx)
             .ok_or(VmError::InvalidOperand)?;
         let flags = regexp::RegExpFlags::parse(flag_str)
             .map_err(|e| self.err_invalid_regexp((e.to_string()).into()))?;
@@ -558,9 +549,7 @@ impl Interpreter {
         // publish into the realm's `RegExp.lastMatch` and friends, the
         // same exemption a self-hosted builtin gets elsewhere. Without
         // it every `console.log` overwrites what user code just matched.
-        let engine_hosted = context
-            .exec_function(function_id)
-            .is_some_and(|block| module_is_engine_hosted(block.module_url()));
+        let engine_hosted = module_is_engine_hosted(module_url);
         Ok(regexp::RegExpLiteralSite {
             pattern,
             flags,
@@ -583,7 +572,8 @@ impl Interpreter {
         idx: u32,
     ) -> Result<(), VmError> {
         let function_id = frame.function_id();
-        let value = self.load_regexp_literal_value(context, function_id, idx)?;
+        let entry = self.entry_function(Some(context), function_id)?;
+        let value = self.load_regexp_literal_value(&entry.owner, entry.module_url(), idx)?;
         frame.write(dst, value)
     }
 

@@ -82,8 +82,8 @@ impl Interpreter {
         let (fid, pc) = crate::runtime_activation::semantic_source::frame_semantic_source_at(
             self, context, caller, anchor,
         )?;
-        let owner = self.entry_owner(Some(context), fid)?;
-        let function = owner.exec_function(fid).ok_or(VmError::InvalidOperand)?;
+        let entry = self.entry_function(Some(context), fid)?;
+        let function = entry.body().ok().flatten().ok_or(VmError::InvalidOperand)?;
         let instruction = function
             .instr_at_index(pc as usize)
             .ok_or(VmError::InvalidOperand)?;

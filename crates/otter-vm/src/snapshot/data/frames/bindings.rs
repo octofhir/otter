@@ -133,8 +133,8 @@ impl Level {
                 .then(|| (body.scope_function_id, body.scope_index()))
             })
         })?;
-        let code = vm.function_context(None, owner).ok()?;
-        let scope = code.function(owner)?.scopes.get(usize::from(index))?;
+        let entry = vm.entry_function(None, owner).ok()?;
+        let scope = entry.scope(index).ok()?;
         if scope.slots.len() != self.count {
             return None;
         }

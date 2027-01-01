@@ -3,7 +3,7 @@
 //! # Contents
 //! - [SiteKind] defines which instructions own each family of payloads.
 //! - [SiteCounts] numbers each family once and supplies shared page prefixes.
-//! - [BodyFacts] counts sites and argument uses, and locates control-flow tables.
+//! - [BodyFacts] records site counts, argument and closure usage, and control flow.
 //! - [PropertySite] orders property and method slots without linked identities.
 //! - [prepare] derives these facts from the final words.
 //! - Each dispatched family resolves its own ordinal without classifying again.
@@ -123,6 +123,9 @@ pub struct BodyFacts {
     pub(crate) may_reach_end: bool,
     /// A function or closure can be created in this body.
     pub makes_function: bool,
+    /// Both a closure context and a context slot are loaded. The slot
+    /// may belong to another context, so this is a conservative filter.
+    pub may_read_captured_slots: bool,
     /// The body reads this and contains at least one named store.
     pub(crate) constructor_candidate: bool,
     /// A call uses the physical argument list.
@@ -221,6 +224,8 @@ pub(super) fn prepare(body: &mut Storage) {
     let mut properties = Vec::new();
     let mut prefixes = Vec::new();
     let mut facts = BodyFacts::default();
+    let mut loads_closure = false;
+    let mut reads_slot = false;
     let mut loads_this = false;
     let mut stores_named = false;
     for (page_index, page) in instructions.chunks_mut(SITE_PAGE).enumerate() {
@@ -230,6 +235,8 @@ pub(super) fn prepare(body: &mut Storage) {
             coordinates.record(inst, overflow, pc, &mut facts);
             match inst.op {
                 Op::MakeFunction | Op::MakeClosure => facts.makes_function = true,
+                Op::LoadClosureContext => loads_closure = true,
+                Op::LoadContextSlot | Op::LoadContextSlotChecked => reads_slot = true,
                 Op::LoadThis => loads_this = true,
                 Op::CollectArguments => {
                     facts.collects_arguments = true;
@@ -262,6 +269,7 @@ pub(super) fn prepare(body: &mut Storage) {
             facts.sites.allocations += counts.allocations;
         }
     }
+    facts.may_read_captured_slots = loads_closure && reads_slot;
     facts.constructor_candidate = loads_this && stores_named;
     body.coordinates = coordinates.finish(&mut facts, &body.handlers);
     body.facts = facts;

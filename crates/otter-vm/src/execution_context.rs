@@ -8,6 +8,7 @@
 //! # Contents
 //!
 //! - [`ExecutionContext`] — cloneable VM-owned dispatch context.
+//! - [`ResolvedFunction`] — owning chunk and validated index for one lookup.
 //! - [`OwnerCache`] — bounded foreign chunk lookup.
 //! - [`CallFeedbackStats`] — owned diagnostic summary of retained call sites.
 //!
@@ -46,6 +47,41 @@ use crate::code_space::{ChunkPayload, ChunkResolution, CodeSpace};
 use crate::executable::{CodeBlock, ExecutableModule};
 use crate::property_atom::AtomizedPropertyKey;
 
+/// Resolution selects a chunk and its local slot together, including for
+/// aliases. Reading immutable source metadata never admits executable code.
+pub(crate) struct ResolvedFunction<'a> {
+    pub(crate) owner: Cow<'a, ExecutionContext>,
+    local: u32,
+}
+
+impl ResolvedFunction<'_> {
+    pub(crate) fn source(&self) -> &Function {
+        &self.owner.payload.module.functions[self.local as usize]
+    }
+
+    pub(crate) fn source_text(&self) -> Option<&str> {
+        self.owner.source_text(self.source())
+    }
+
+    pub(crate) fn scope(
+        &self,
+        index: u16,
+    ) -> Result<&Arc<otter_bytecode::SharedScope>, crate::VmError> {
+        self.source()
+            .scopes
+            .get(usize::from(index))
+            .ok_or(crate::VmError::InvalidOperand)
+    }
+
+    pub(crate) fn body(&self) -> Result<Option<&CodeBlock>, otter_resource::ResourceError> {
+        Ok(self.owner.body_at(self.local)?.map(Arc::as_ref))
+    }
+
+    pub(crate) fn publish_lazy_body(&self, base: u32) {
+        self.owner.payload.executable.set_forward(self.local, base);
+    }
+}
+
 /// Owned snapshot of bounded ordinary-call feedback in one execution context.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CallFeedbackStats {
@@ -73,6 +109,7 @@ pub(crate) enum FunctionResolutionError {
 }
 
 /// Cloneable dispatch context for VM-owned JS jobs.
+#[derive(Clone)]
 pub struct ExecutionContext {
     payload: Arc<ChunkPayload>,
     /// First global function id owned by this chunk. Function-table
@@ -91,16 +128,6 @@ impl std::fmt::Debug for ExecutionContext {
             .field("module", &self.payload.module.module)
             .field("function_base", &self.function_base())
             .finish_non_exhaustive()
-    }
-}
-
-impl Clone for ExecutionContext {
-    fn clone(&self) -> Self {
-        Self {
-            payload: Arc::clone(&self.payload),
-            function_base: self.function_base,
-            space: Arc::clone(&self.space),
-        }
     }
 }
 
@@ -195,13 +222,22 @@ impl ExecutionContext {
         &self.space
     }
 
-    /// `true` when `function_id` runs in this chunk: it belongs here and is
-    /// not a lazy record forwarded to the chunk of its compiled body.
+    /// On a miss, continue with the forwarded id when this chunk already
+    /// knows it. The defining chunk need not be woken a second time.
     #[inline]
-    #[must_use]
+    fn local_entry(&self, id: u32) -> Result<ResolvedFunction<'_>, u32> {
+        let local = self.local_function_index(id).ok_or(id)?;
+        if let Some(body) = self.payload.executable.forward(local) {
+            return Err(body);
+        }
+        Ok(ResolvedFunction {
+            owner: Cow::Borrowed(self),
+            local,
+        })
+    }
+
     pub(crate) fn resolves_locally(&self, function_id: u32) -> bool {
-        self.local_function_index(function_id)
-            .is_some_and(|local| self.payload.executable.forward(local).is_none())
+        self.local_entry(function_id).is_ok()
     }
 
     /// Ordinary chunks already own their tables. A lazy body reaches the
@@ -230,46 +266,64 @@ impl ExecutionContext {
         &self,
         function_id: u32,
     ) -> Result<Cow<'_, ExecutionContext>, FunctionResolutionError> {
-        if let Some(local) = self.local_function_index(function_id) {
-            return match self.payload.executable.forward(local) {
-                None => Ok(Cow::Borrowed(self)),
-                Some(body) => Self::for_function_in(&self.space, body).map(Cow::Owned),
-            };
-        }
-        Self::for_function_in(&self.space, function_id).map(Cow::Owned)
+        self.resolve_function(function_id).map(|entry| entry.owner)
     }
 
-    /// Resolve a bytecode callable admitted without a source context through
-    /// its exact live code-space owner. No ambient realm chunk participates.
+    pub(crate) fn resolve_function(
+        &self,
+        id: u32,
+    ) -> Result<ResolvedFunction<'_>, FunctionResolutionError> {
+        self.local_entry(id)
+            .or_else(|target| Self::resolve_in(&self.space, target))
+    }
+
     pub(crate) fn for_function_in(
         space: &Arc<CodeSpace>,
         function_id: u32,
     ) -> Result<Self, FunctionResolutionError> {
-        match space.resolve_chunk(function_id) {
-            ChunkResolution::Live {
-                function_base,
-                payload,
-            } => {
-                // A lazy record whose body is compiled runs in the body's
-                // chunk, which answers to the record's id.
-                if let Some(body) = payload.executable.forward(function_id - function_base) {
-                    return Self::for_function_in(space, body);
-                }
-                Ok(Self::from_chunk_payload(
-                    payload,
+        Self::resolve_in(space, function_id).map(|entry| entry.owner.into_owned())
+    }
+
+    /// Follow lazy links in the selected namespace. The destination's
+    /// local slot is independent of the id used to call the original record.
+    fn resolve_in<'a>(
+        space: &Arc<CodeSpace>,
+        mut function_id: u32,
+    ) -> Result<ResolvedFunction<'a>, FunctionResolutionError> {
+        loop {
+            match space.resolve_chunk(function_id) {
+                ChunkResolution::Live {
                     function_base,
-                    Arc::clone(space),
-                ))
+                    payload,
+                } => {
+                    let local = function_id - function_base;
+                    if let Some(body) = payload.executable.forward(local) {
+                        function_id = body;
+                        continue;
+                    }
+                    return Ok(ResolvedFunction {
+                        owner: Cow::Owned(Self::from_chunk_payload(
+                            payload,
+                            function_base,
+                            Arc::clone(space),
+                        )),
+                        local,
+                    });
+                }
+                ChunkResolution::Evicted {
+                    function_base,
+                    function_count,
+                } => {
+                    return Err(FunctionResolutionError::Evicted {
+                        function_id,
+                        function_base,
+                        function_count,
+                    });
+                }
+                ChunkResolution::Unlinked => {
+                    return Err(FunctionResolutionError::Unlinked { function_id });
+                }
             }
-            ChunkResolution::Evicted {
-                function_base,
-                function_count,
-            } => Err(FunctionResolutionError::Evicted {
-                function_id,
-                function_base,
-                function_count,
-            }),
-            ChunkResolution::Unlinked => Err(FunctionResolutionError::Unlinked { function_id }),
         }
     }
 
@@ -289,23 +343,6 @@ impl ExecutionContext {
     /// A frame reserved before that publication may still have the old size.
     pub(crate) fn is_linked_lazy_body(&self, function_id: u32) -> bool {
         self.payload.executable.alias() == Some(function_id)
-    }
-
-    /// Whether `function_id` is a lazy record of this chunk whose body has
-    /// not been compiled.
-    #[must_use]
-    pub(crate) fn lazy_pending(&self, function_id: u32) -> bool {
-        function_id
-            .checked_sub(self.function_base)
-            .is_some_and(|local| self.payload.executable.lazy_pending(local))
-    }
-
-    /// Forward lazy record `function_id` to the chunk at `body_base` that
-    /// holds its compiled body.
-    pub(crate) fn set_lazy_forward(&self, function_id: u32, body_base: u32) {
-        if let Some(local) = function_id.checked_sub(self.function_base) {
-            self.payload.executable.set_forward(local, body_base);
-        }
     }
 
     /// Source texts of this chunk.
@@ -404,9 +441,11 @@ impl ExecutionContext {
     /// sliced from this chunk's shared source snapshot.
     #[must_use]
     pub fn function_source_text(&self, function_id: u32) -> Option<&str> {
-        let local = self.local_function_index(function_id)? as usize;
+        self.source_text(self.function(function_id)?)
+    }
+
+    fn source_text(&self, function: &Function) -> Option<&str> {
         let module = &self.payload.module;
-        let function = module.functions.get(local)?;
         let (start, end) = function.source_text_range?;
         let source = module.function_source.as_deref().or_else(|| {
             let url = if function.module_url.is_empty() {
@@ -427,18 +466,6 @@ impl ExecutionContext {
         self.payload.executable.function(local)
     }
 
-    /// Resolve a required executable while keeping resource refusals distinct
-    /// from absent metadata. Failed construction leaves the slot uninitialized.
-    pub(crate) fn try_exec_function(
-        &self,
-        function_id: u32,
-    ) -> Result<Option<&CodeBlock>, otter_resource::ResourceError> {
-        let Some(local) = self.local_function_index(function_id) else {
-            return Ok(None);
-        };
-        self.payload.executable.try_function(local)
-    }
-
     /// Whether `function_id` resolves here to a lazy record, whose slot
     /// holds the placeholder body: a compiler thread meets one when call
     /// feedback named the target before the mutator linked its body.
@@ -457,6 +484,13 @@ impl ExecutionContext {
         let Some(local) = self.local_function_index(function_id) else {
             return Ok(None);
         };
+        self.body_at(local)
+    }
+
+    fn body_at(
+        &self,
+        local: u32,
+    ) -> Result<Option<&Arc<CodeBlock>>, otter_resource::ResourceError> {
         let executable = &self.payload.executable;
         if executable.is_lazy_record(local) {
             return Ok(None);

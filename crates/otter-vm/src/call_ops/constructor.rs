@@ -229,11 +229,13 @@ impl Interpreter {
 
     /// An unlinked lazy placeholder contributes no fields.
     fn constructor_field_count(&self, context: &ExecutionContext, function_id: u32) -> usize {
-        let Ok(owner) = self.entry_owner(Some(context), function_id) else {
+        let Ok(entry) = self.entry_function(Some(context), function_id) else {
             return 0;
         };
-        owner
-            .compiled_function(function_id)
+        entry
+            .body()
+            .ok()
+            .flatten()
             .map_or(0, |f| f.constructor.names().len())
     }
 
@@ -460,10 +462,10 @@ impl Interpreter {
         let mut shape = root;
         let mut slot = 0u16;
         'functions: for function_id in std::iter::once(base_function_id).chain(derived) {
-            let Ok(owner) = self.entry_owner(Some(context), function_id) else {
+            let Ok(entry) = self.entry_function(Some(context), function_id) else {
                 return Ok(usize::from(slot));
             };
-            let Some(function) = owner.compiled_function(function_id) else {
+            let Ok(Some(function)) = entry.body() else {
                 return Ok(usize::from(slot));
             };
             let base = function_id == base_function_id;
@@ -471,7 +473,7 @@ impl Interpreter {
                 break;
             }
             for index in function.constructor.names() {
-                let Some(key) = owner.property_atom(index) else {
+                let Some(key) = entry.owner.property_atom(index) else {
                     return Ok(usize::from(slot));
                 };
                 let name = key.name();
@@ -518,7 +520,7 @@ impl Interpreter {
             }
             if base && let ConstructorSource::Initialize(init) = &function.constructor {
                 self.publish_constructor_plan(function_id, root, shape, init, |i| {
-                    Some(owner.property_atom(i)?.atom().id())
+                    Some(entry.owner.property_atom(i)?.atom().id())
                 });
             }
         }

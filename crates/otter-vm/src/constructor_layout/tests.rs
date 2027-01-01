@@ -578,7 +578,7 @@ fn own_derived_context_root_moves_and_survives_park_tier_and_exact_recursion_mat
         vm.jit_push_native_frame(&mut outer).unwrap();
     }
     vm.frame_create_context(
-        &source,
+        &source.function(0).unwrap().scopes,
         &mut crate::ActiveFrameMut::from_frame(&mut outer),
         0,
         1,
@@ -632,7 +632,7 @@ fn own_derived_context_root_moves_and_survives_park_tier_and_exact_recursion_mat
         vm.jit_push_native_frame(&mut recursive).unwrap();
     }
     vm.frame_create_context(
-        &source,
+        &source.function(0).unwrap().scopes,
         &mut crate::ActiveFrameMut::from_frame(&mut recursive),
         1,
         1,

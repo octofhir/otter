@@ -153,20 +153,6 @@ impl ExecutableModule {
         self.lazy_link.map(|link| link.record)
     }
 
-    /// Whether function `local_index` is a lazy record whose body has not
-    /// been compiled.
-    #[must_use]
-    pub(crate) fn lazy_pending(&self, local_index: u32) -> bool {
-        self.forwards
-            .get(local_index as usize)
-            .is_some_and(|forward| forward.get().is_none())
-            && self
-                .bytecode
-                .functions
-                .get(local_index as usize)
-                .is_some_and(|function| function.lazy.is_some())
-    }
-
     /// Whether function `local_index` is a lazy record: its slot holds the
     /// placeholder body whatever its forward says, and the compiled body
     /// lives in the forwarded chunk.
@@ -202,17 +188,10 @@ impl ExecutableModule {
     #[inline]
     #[must_use]
     pub(crate) fn function(&self, local_index: u32) -> Option<&CodeBlock> {
-        self.try_function(local_index).ok().flatten()
-    }
-
-    /// Preserve first-use allocation failures for callers that must report
-    /// an admission refusal to the host.
-    #[inline]
-    pub(crate) fn try_function(
-        &self,
-        local_index: u32,
-    ) -> Result<Option<&CodeBlock>, ResourceError> {
-        Ok(self.function_slot(local_index)?.map(Arc::as_ref))
+        self.function_slot(local_index)
+            .ok()
+            .flatten()
+            .map(Arc::as_ref)
     }
 
     /// Shared immutable CodeBlock handle for native compilation.
@@ -1158,9 +1137,8 @@ pub struct CodeBlock {
     /// Source module URL carried by frames for module resolution.
     pub(crate) module_url: otter_bytecode::CompactString,
     /// Scope descriptors of every context this function creates, indexed by
-    /// `Op::CreateContext`'s scope operand. A live context names one entry by
-    /// `(id, scope index)`; run-time TDZ messages and direct eval read slot
-    /// names and kinds from here.
+    /// `Op::CreateContext`'s scope operand. Direct eval and TDZ diagnostics
+    /// read the same descriptors from the linked source by scope identity.
     pub(crate) scopes: otter_bytecode::ScopeTable,
     /// `true` when this function's own code contains a direct eval call
     /// site, so its activation stays materialized.

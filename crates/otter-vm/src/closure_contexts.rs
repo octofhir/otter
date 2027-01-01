@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - [`ClosureContexts`] owns permanent cells and generation subscriptions.
+//! - Frozen bytecode facts classify compiled bodies without an instruction walk.
 //! - A single group lookup for source classification, birth and first publication.
 //! - A live mask for weak collector-rewritten first-context words.
 //!
@@ -217,24 +218,9 @@ impl ClosureContexts {
 }
 
 fn eligible(source: &crate::ExecutionContext, id: u32) -> Option<bool> {
-    use otter_bytecode::Op;
-    if source.lazy_pending(id) {
-        return Some(true);
-    }
-    let owner = source.for_function(id).ok()?;
-    let function = owner.function(id)?;
-    let (mut closure, mut slot) = (false, false);
-    for instruction in function.code.iter() {
-        closure |= instruction.op == Op::LoadClosureContext;
-        slot |= matches!(
-            instruction.op,
-            Op::LoadContextSlot | Op::LoadContextSlotChecked
-        );
-        if closure && slot {
-            return Some(true);
-        }
-    }
-    Some(false)
+    let entry = source.resolve_function(id).ok()?;
+    let function = entry.source();
+    Some(function.lazy.is_some() || function.code.facts().may_read_captured_slots)
 }
 
 impl crate::Interpreter {

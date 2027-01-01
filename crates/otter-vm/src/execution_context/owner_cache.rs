@@ -1,7 +1,7 @@
 //! Source lookup for published activations.
 //!
 //! # Contents
-//! - [Interpreter::entry_owner] borrows a local source or resolves its owning chunk.
+//! - [Interpreter::entry_function] borrows a local source or resolves its owning chunk.
 //! - [OwnerCache] keeps a bounded index of foreign chunks in the current code space.
 //!
 //! # Invariants
@@ -15,7 +15,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::{ChunkPayload, ExecutionContext};
+use super::{ChunkPayload, ExecutionContext, ResolvedFunction};
 use crate::{Interpreter, VmError};
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -23,6 +23,7 @@ use std::sync::Arc;
 struct Entry {
     id: u32,
     base: u32,
+    local: u32,
     payload: Arc<ChunkPayload>,
 }
 
@@ -41,14 +42,15 @@ impl OwnerCache {
             .filter(|entry| entry.id == id)
     }
 
-    fn insert(&mut self, id: u32, context: &ExecutionContext) {
+    fn insert(&mut self, id: u32, entry: &ResolvedFunction<'_>) {
         if self.entries.is_empty() {
             self.entries = std::iter::repeat_with(|| None).take(Self::SIZE).collect();
         }
         self.entries[id as usize % Self::SIZE] = Some(Entry {
             id,
-            base: context.function_base,
-            payload: Arc::clone(&context.payload),
+            base: entry.owner.function_base,
+            local: entry.local,
+            payload: Arc::clone(&entry.owner.payload),
         });
     }
 
@@ -77,33 +79,47 @@ impl Interpreter {
 
     /// Resolve a function within its admitted namespace. A standalone restored
     /// activation may have the same numeric id as an unrelated resident body.
+    pub(crate) fn entry_function<'a>(
+        &self,
+        admitted: Option<&'a ExecutionContext>,
+        id: u32,
+    ) -> Result<ResolvedFunction<'a>, VmError> {
+        let space = self.code_space();
+        let target = if let Some(context) = admitted {
+            let target = match context.local_entry(id) {
+                Ok(entry) => return Ok(entry),
+                Err(target) => target,
+            };
+            if !Arc::ptr_eq(context.space(), space) {
+                return ExecutionContext::resolve_in(context.space(), target)
+                    .map_err(|_| VmError::InvalidOperand);
+            }
+            target
+        } else {
+            id
+        };
+        if let Some(entry) = self.owner_cache.borrow().slot(id) {
+            return Ok(ResolvedFunction {
+                owner: Cow::Owned(ExecutionContext::from_chunk_payload(
+                    Arc::clone(&entry.payload),
+                    entry.base,
+                    Arc::clone(space),
+                )),
+                local: entry.local,
+            });
+        }
+        let entry =
+            ExecutionContext::resolve_in(space, target).map_err(|_| VmError::InvalidOperand)?;
+        self.owner_cache.borrow_mut().insert(id, &entry);
+        Ok(entry)
+    }
+
     pub(crate) fn entry_owner<'a>(
         &self,
         admitted: Option<&'a ExecutionContext>,
         id: u32,
     ) -> Result<Cow<'a, ExecutionContext>, VmError> {
-        if let Some(context) = admitted {
-            if context.resolves_locally(id) {
-                return Ok(Cow::Borrowed(context));
-            }
-            if !Arc::ptr_eq(context.space(), self.code_space()) {
-                return context
-                    .for_function(id)
-                    .map_err(|_| VmError::InvalidOperand);
-            }
-        }
-        let space = self.code_space();
-        if let Some(entry) = self.owner_cache.borrow().slot(id) {
-            return Ok(Cow::Owned(ExecutionContext::from_chunk_payload(
-                Arc::clone(&entry.payload),
-                entry.base,
-                Arc::clone(space),
-            )));
-        }
-        let context =
-            ExecutionContext::for_function_in(space, id).map_err(|_| VmError::InvalidOperand)?;
-        self.owner_cache.borrow_mut().insert(id, &context);
-        Ok(Cow::Owned(context))
+        self.entry_function(admitted, id).map(|entry| entry.owner)
     }
 
     /// An escaping job requires ownership even on a local hit.
@@ -152,7 +168,17 @@ mod tests {
         let active = vm.entry_owner(None, id).unwrap();
         let body = active.exec_function(id).unwrap();
         let users = Arc::strong_count(&active.payload);
-        let other = vm.entry_owner(None, collision).unwrap();
+        let other = vm.entry_function(None, collision).unwrap();
+        assert_eq!(other.source().id, collision);
+        assert_eq!(
+            vm.entry_function(None, collision)
+                .unwrap()
+                .body()
+                .unwrap()
+                .unwrap()
+                .id,
+            collision
+        );
         vm.owner_cache.borrow_mut().forget(id);
         assert!(vm.owner_cache.borrow().slot(collision).is_some());
         assert!(vm.owner_cache.borrow().slot(id).is_none());

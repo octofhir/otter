@@ -41,7 +41,6 @@ use crate::{
     activation_stack::{Delivery, DispatchFrame, Transfer},
     frame_state::SuspensionOwner,
     native_abi::{NativeFrameKind, NativeResultDomain, NativeResultPair, NativeResultStatus},
-    prepared_call::ResumeInput,
     runtime_activation::CommittedValueError,
 };
 use Failure::Operation;
@@ -70,7 +69,7 @@ const ASM_LINKER_GLOBAL: &str = "__otterAsmLink";
 fn link_asm_module(
     vm: &mut Interpreter,
     stack: &mut ActivationStack,
-    context: &ExecutionContext,
+    entry: &crate::execution_context::ResolvedFunction<'_>,
     function_id: u32,
 ) -> Result<Option<Value>, VmError> {
     let Some(linker) = crate::object::get(vm.global_this(), &vm.gc_heap, ASM_LINKER_GLOBAL)
@@ -78,7 +77,7 @@ fn link_asm_module(
     else {
         return Ok(None);
     };
-    let Some(source) = context.function_source_text(function_id) else {
+    let Some(source) = entry.source_text() else {
         return Ok(None);
     };
     vm.with_handle_scope(|vm, scope| {
@@ -95,58 +94,49 @@ fn link_asm_module(
             args.push(active.read(register).unwrap_or(Value::undefined()));
         }
         let linker = vm.escape_scoped(linker);
-        let exports =
-            vm.run_callable_sync_rooted(stack, Some(context), &linker, Value::undefined(), args)?;
+        let exports = vm.run_callable_sync_rooted(
+            stack,
+            Some(&entry.owner),
+            &linker,
+            Value::undefined(),
+            args,
+        )?;
         Ok((!exports.is_undefined()).then_some(exports))
     })
 }
 
-/// Consume one event while the machine owns the frame and actuals. A new
-/// physical record alone can claim an input packet. A resumed outer frame
-/// can already have a queued child, including at the first instruction.
+/// Consume one event after the trampoline has claimed any entry image.
+/// Only an invocation performs entry effects, even when a resume PC is zero.
 pub(crate) fn interpreter_turn(
     vm: &mut Interpreter,
     active: &mut DispatchFrame<'_>,
     admitted: Option<&ExecutionContext>,
     delivery: Delivery,
-    limit: u64,
+    depth: usize,
 ) -> Result<Transfer, VmError> {
-    let depth = active.depth();
     let top_idx = depth.checked_sub(1).ok_or(VmError::InvalidOperand)?;
-    let entering = matches!(delivery, Delivery::New);
-    let (input, cold, waiting) = active.stack().enter_frame(&delivery);
-    if entering && depth as u64 > limit {
-        return Ok(Transfer::DepthLimit);
-    }
-    if let Some(cold) = cold {
-        debug_assert!(active.frame().cold.is_none());
-        active.frame_mut().cold = Some(vm.cold_frames_mut().attach(cold));
-    }
-    if waiting {
-        // Reconstruction validated the chain before publication. The caller
-        // needs its body only when the child actually returns or throws.
+    let function_id = active.frame().header.function_id;
+    if matches!(delivery, Delivery::Resume { waiting: true }) {
         vm.poll_dispatch(depth)?;
         return Ok(Transfer::Call);
     }
-    let function_id = active.frame().header.function_id;
-    let invocation = entering && matches!(input, None | Some(ResumeInput::Call { .. }));
-    let owner = vm.entry_owner(admitted, function_id)?;
-    let context = &*owner;
+    let invocation = matches!(delivery, Delivery::Invoke);
+    let entry = vm.entry_function(admitted, function_id)?;
+    let context = &*entry.owner;
     let mut failure = match delivery {
-        Delivery::New => match input {
-            // Await and yield park the successor. The throw belongs to the
-            // suspension instruction, even at a handler boundary.
-            Some(ResumeInput::Throw(value)) => Some(Failure::Throw {
-                value,
-                pc: active
-                    .frame()
-                    .pc
-                    .checked_sub(1)
-                    .ok_or(VmError::InvalidOperand)?,
-            }),
-            None | Some(ResumeInput::Call { .. } | ResumeInput::Restored) => None,
-        },
-        Delivery::Resume => None,
+        Delivery::Fatal(result) => return Ok(terminal_failure(vm, active, result)),
+        Delivery::Invalid => return Err(VmError::InvalidOperand),
+        Delivery::Invoke | Delivery::Resume { .. } => None,
+        // Await and yield park the successor. The throw belongs to the
+        // suspension instruction, even at a handler boundary.
+        Delivery::SuspendedThrow(value) => Some(Failure::Throw {
+            value,
+            pc: active
+                .frame()
+                .pc
+                .checked_sub(1)
+                .ok_or(VmError::InvalidOperand)?,
+        }),
         Delivery::Tier { result, generation } => {
             if let Some(status) = result.validate(NativeResultDomain::Compiled) {
                 vm.jit_code_registry
@@ -193,26 +183,21 @@ pub(crate) fn interpreter_turn(
             vm.abandon_child(active.frame_mut());
             Some(Operation(JavaScript(error)))
         }
-        Delivery::Fatal(result) => return Ok(terminal_failure(vm, active, result)),
-        Delivery::Invalid => return Err(VmError::InvalidOperand),
     };
     // Completed turns need no body. A tier fallback still owns this frame.
     // Get(new.target, "prototype") may have linked a lazy body after its
     // window was reserved. Transfer the existing receiver without replay.
     let frame = active.frame();
-    let body = match context
-        .body_slot(function_id)
-        .map_err(|error| vm.err_resource(error))?
-    {
-        Some(body) if usize::from(body.register_count) <= frame.registers.len() => body.as_ref(),
+    let body = match entry.body().map_err(|error| vm.err_resource(error))? {
+        Some(body) if usize::from(body.register_count) <= frame.registers.len() => body,
         _ if !invocation || frame.header.pc != 0 => return Err(VmError::InvalidOperand),
         Some(_) if context.is_linked_lazy_body(function_id) => return Ok(Transfer::LazyTail),
-        None if context.lazy_pending(function_id) => {
+        None if entry.source().lazy.is_some() => {
             let closure_context = frame
                 .self_value()
                 .as_closure(&vm.gc_heap)
                 .map_or(Value::undefined(), |closure| closure.context(&vm.gc_heap));
-            return match vm.compile_lazy_body(context, function_id, closure_context) {
+            return match vm.compile_lazy_body(&entry, closure_context) {
                 Ok(()) => Ok(Transfer::LazyTail),
                 Err(VmError::Uncaught) => {
                     vm.frame_release_cold(active.frame_mut());
@@ -242,7 +227,7 @@ pub(crate) fn interpreter_turn(
             vm.begin_interpreted_retraining_activation(active.frame_mut());
         }
         if failure.is_none() && body.asm_module {
-            match link_asm_module(vm, active.stack(), context, function_id) {
+            match link_asm_module(vm, active.stack(), &entry, function_id) {
                 Ok(Some(exports)) => {
                     vm.frame_release_cold(active.frame_mut());
                     return Ok(Transfer::Complete(NativeResultPair::success(exports)));

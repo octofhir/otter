@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! Verify the selected await or yield site and handler layout, retain registers live
-//! on resume, and restore the frame to its job or generator.
+//! on resume, and restore the frame to its job or generator. One admitted
+//! body supplies both the layout and the register liveness analysis.
 //!
 //! # Invariants
 //! The receiver derives the function ID, PC and destination from its verified
@@ -45,19 +46,12 @@ enum Selector {
 
 struct Site {
     ordinal: u32,
-    context: ExecutionContext,
     header: VmFrameHeader,
     dst: u16,
     kind_dst: Option<u16>,
     delegate: Option<generators::Delegate>,
     layout: String,
     bindings: Option<bindings::Layout>,
-}
-
-impl Site {
-    fn source(&self) -> Option<&str> {
-        self.context.function_source_text(self.header.function_id)
-    }
 }
 
 fn function_id(vm: &Interpreter, callee: Value) -> Option<u32> {
@@ -70,13 +64,18 @@ fn function_id(vm: &Interpreter, callee: Value) -> Option<u32> {
 
 // Branch and handler destinations always come from local code.
 // Only a direct, compiler-owned closure register can name context slots.
-fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> Option<Site> {
-    let id = function_id(vm, callee)?;
+fn site(
+    vm: &Interpreter,
+    callee: Value,
+    id: u32,
+    f: &otter_bytecode::Function,
+    code: &crate::CodeBlock,
+    selector: Selector,
+    suspension: Op,
+) -> Option<Site> {
     if vm.function_realm_id(id) != 0 {
         return None;
     }
-    let context = vm.function_context(None, id).ok()?;
-    let f = context.function(id)?;
     if f.is_async != (suspension == Op::Await)
         || f.is_generator != (suspension == Op::Yield)
         || f.is_async_generator
@@ -86,14 +85,12 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
         || f.has_rest
         || f.code.handlers().len() > 512
         || f.contains_direct_eval
-        || f.lazy.is_some()
         || !f.scopes.is_empty()
         || f.is_module
     {
         return None;
     }
-    let code = context.exec_function(id)?;
-    let mut header = VmFrameHeader::interpreter(id, f.register_count()?);
+    let mut header = VmFrameHeader::interpreter(id, code.register_count);
     if header.register_count as usize > MAX_SLOTS || code.instruction_count() > MAX_INSTRUCTIONS {
         return None;
     }
@@ -209,7 +206,6 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
     let (ordinal, dst, kind_dst, delegate) = selected?;
     Some(Site {
         ordinal,
-        context,
         header,
         dst,
         kind_dst,
@@ -255,9 +251,18 @@ fn capture_frame(
     {
         return Err(UNSUPPORTED);
     }
+    let id = function_id(vm, frame.self_value).ok_or(UNSUPPORTED)?;
+    if id != frame.header.function_id {
+        return Err(UNSUPPORTED);
+    }
+    let entry = vm.entry_function(None, id).map_err(|_| UNSUPPORTED)?;
+    let code = entry.body().ok().flatten().ok_or(UNSUPPORTED)?;
     let target = site(
         vm,
         frame.self_value,
+        id,
+        entry.source(),
+        code,
         Selector::ResumePc(frame.header.pc),
         if kind_dst.is_some() {
             Op::Yield
@@ -270,15 +275,14 @@ fn capture_frame(
         frame.initial_registers.as_slice(),
         frame.arguments.as_slice(),
     );
-    if frame.header.function_id != target.header.function_id
-        || kind_dst != target.kind_dst
+    if kind_dst != target.kind_dst
         || dst != target.dst
         || regs.len() != target.header.register_count as usize
         || args.len() > MAX_SLOTS
     {
         return Err(UNSUPPORTED);
     }
-    encoder.string(target.source().ok_or("frame source unavailable")?)?;
+    encoder.string(entry.source_text().ok_or("frame source unavailable")?)?;
     encoder.string(&target.layout)?;
     encoder.output.u32(target.ordinal);
     // A pending frame still needs its registers for possible fulfillment.
@@ -291,7 +295,7 @@ fn capture_frame(
     }
     encoder.output.u8(u8::from(global));
     encoder.count(regs.len())?;
-    let live = live::on_resume(&target, fulfilled).ok_or(UNSUPPORTED)?;
+    let live = live::on_resume(code, &target, fulfilled).ok_or(UNSUPPORTED)?;
     if let Some(delegate) = &target.delegate {
         delegate.validate(vm, regs, live)?;
     }
@@ -425,7 +429,7 @@ impl Resume<'_> {
             callee,
             Op::Await,
             environments,
-            |vm, target, mut frame| {
+            |vm, context, target, mut frame| {
                 frame.cold = Some(ColdFrame {
                     suspension: Some(SuspensionOwner::Async(
                         vm.escape_scoped(result).as_promise().ok_or_else(mismatch)?,
@@ -438,7 +442,7 @@ impl Resume<'_> {
                         vm.gc_heap_mut(),
                         frame,
                         target.dst,
-                        Some(target.context),
+                        Some(context),
                         Value::undefined(),
                         0,
                     );
@@ -447,7 +451,7 @@ impl Resume<'_> {
                 };
                 let value = vm.escape_scoped(input);
                 vm.microtasks_mut().enqueue(Microtask {
-                    context: Some(target.context),
+                    context: Some(context),
                     realm_id: 0,
                     async_context: Value::undefined(),
                     kind: MicrotaskKind::AsyncResume {
@@ -468,7 +472,12 @@ impl Resume<'_> {
         callee: Local<'s>,
         suspension: Op,
         environments: &mut bindings::Environments<'_, 's>,
-        install: impl FnOnce(&mut Interpreter, Site, Box<PreparedCall>) -> Result<(), NativeError>,
+        install: impl FnOnce(
+            &mut Interpreter,
+            ExecutionContext,
+            Site,
+            Box<PreparedCall>,
+        ) -> Result<(), NativeError>,
     ) -> Result<(), NativeError> {
         let mismatch = || NativeError::TypeError {
             name: "frame checkpoint",
@@ -476,42 +485,42 @@ impl Resume<'_> {
         };
         // A fresh template can still hold a lazy record. Compile only the
         // receiver's own matching source without entering the function.
-        scope.with_turn_parts(|vm, _| {
+        let (context, target) = scope.with_turn_parts(|vm, _| {
             let value = vm.escape_scoped(callee);
             let id = function_id(vm, value).ok_or_else(mismatch)?;
-            let code = vm.function_context(None, id).map_err(|_| mismatch())?;
-            if code.function(id).ok_or_else(mismatch)?.lazy.is_some() {
-                if code.function_source_text(id) != Some(self.source) {
+            let mut entry = vm.entry_function(None, id).map_err(|_| mismatch())?;
+            if entry.source().lazy.is_some() {
+                if entry.source_text() != Some(self.source) {
                     return Err(mismatch());
                 }
                 let outer = bindings::context(vm, value).unwrap_or_else(Value::undefined);
-                vm.compile_lazy_body(&code, id, outer).map_err(|error| {
+                vm.compile_lazy_body(&entry, outer).map_err(|error| {
                     crate::native_function::vm_to_native_error(vm, error, "frame checkpoint")
                 })?;
+                entry = vm.entry_function(None, id).map_err(|_| mismatch())?;
             }
-            // Linking may have forwarded the record to a new chunk. Admit
-            // its body before the structural site check so a quota error
-            // cannot be reported as an incompatible checkpoint.
-            vm.function_context(None, id)
-                .map_err(|_| mismatch())?
-                .try_exec_function(id)
+            // Preserve an admission failure even for a structurally invalid site.
+            let code = entry
+                .body()
                 .map_err(|error| NativeError::Resource { error })?
                 .ok_or_else(mismatch)?;
-            Ok(())
-        })?;
-        let target = scope
-            .with_turn_parts(|vm, _| {
-                site(
-                    vm,
-                    vm.escape_scoped(callee),
-                    Selector::Ordinal(self.ordinal),
-                    suspension,
-                )
-            })
+            if entry.source_text() != Some(self.source) {
+                return Err(mismatch());
+            }
+            // Linking can move the callable. Read the handle again.
+            let target = site(
+                vm,
+                vm.escape_scoped(callee),
+                id,
+                entry.source(),
+                code,
+                Selector::Ordinal(self.ordinal),
+                suspension,
+            )
             .ok_or_else(mismatch)?;
-        if target.source() != Some(self.source)
-            || target.layout != self.layout
-            || self.regs.len() != target.header.register_count as usize
+            Ok((entry.owner.into_owned(), target))
+        })?;
+        if target.layout != self.layout || self.regs.len() != target.header.register_count as usize
         {
             return Err(mismatch());
         }
@@ -557,7 +566,7 @@ impl Resume<'_> {
                 registers,
                 args.into_iter().map(|v| vm.escape_scoped(v)).collect(),
             );
-            install(vm, target, frame)
+            install(vm, context, target, frame)
         })
     }
 }

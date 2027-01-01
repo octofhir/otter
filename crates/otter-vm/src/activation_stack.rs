@@ -353,6 +353,13 @@ struct QueuedInputs {
 }
 
 impl QueuedInputs {
+    /// Release copied actuals while keeping any request still awaiting handoff.
+    fn release_arguments(&mut self) {
+        if self.call.is_none() {
+            self.staged.clear();
+        }
+    }
+
     fn begin_call(&mut self) -> &mut smallvec::SmallVec<[Value; 8]> {
         assert!(
             self.call.is_none() && self.pending.is_empty(),
@@ -581,41 +588,6 @@ impl ActivationStack {
             }
             inputs.call = None;
             Some(request)
-        })
-    }
-
-    /// A new physical frame consumes its own image. A restored caller
-    /// with another image behind it must enter that child first. A rejected
-    /// call can still own unclaimed inputs, which its caller releases.
-    pub(crate) fn enter_frame(
-        &mut self,
-        delivery: &Delivery,
-    ) -> (
-        Option<crate::prepared_call::ResumeInput>,
-        Option<crate::cold_frame::ColdFrame>,
-        bool,
-    ) {
-        self.inputs.update(|inputs| {
-            if inputs.call.is_none() {
-                inputs.staged.clear();
-            }
-            let (input, cold) = match delivery {
-                Delivery::New => match inputs.pending.pop_front() {
-                    Some(call) => (Some(call.resume), call.cold),
-                    None => (None, None),
-                },
-                Delivery::Resume => (None, None),
-                _ => return (None, None, false),
-            };
-            let waiting = !inputs.pending.is_empty();
-            debug_assert!(
-                !waiting
-                    || matches!(
-                        input,
-                        None | Some(crate::prepared_call::ResumeInput::Restored)
-                    )
-            );
-            (input, cold, waiting)
         })
     }
 
@@ -935,19 +907,19 @@ mod tests {
         for count in [0, 1, 12, 0] {
             stack.stage_call(value, value, None, std::iter::repeat_n(value, count), None);
             assert!(stack.has_pending_call());
-            stack.enter_frame(&super::Delivery::Resume);
+            stack.inputs.update(super::QueuedInputs::release_arguments);
             let packet = stack.take_call().unwrap();
             assert!(stack.take_call().is_none());
             assert_eq!(packet.argument_count as usize, count);
             assert!(!stack.has_pending_call());
             assert_eq!(stack.inputs.read(|q| q.staged.len()), count);
-            stack.enter_frame(&super::Delivery::Resume);
+            stack.inputs.update(super::QueuedInputs::release_arguments);
             assert!(stack.inputs.read(|q| q.staged.is_empty()));
             stack
                 .stage_arguments(std::iter::repeat_n(value, count))
                 .unwrap();
             assert!(!stack.has_pending_call());
-            stack.enter_frame(&super::Delivery::Resume);
+            stack.inputs.update(super::QueuedInputs::release_arguments);
             assert!(stack.inputs.read(|q| q.staged.is_empty()));
         }
     }

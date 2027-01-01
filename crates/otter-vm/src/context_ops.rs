@@ -18,6 +18,8 @@
 //! # Invariants
 //! - A context operand holds a context value or `undefined`; anything else is
 //!   an invalid (unverified) operand.
+//! - Running frames use the admitted scope table. Foreign descriptors come
+//!   from the linked bytecode without creating executable bodies.
 //! - Eval extension allocation keeps the selected owner in a traced handle.
 //! - Every allocating kernel re-reads each context it still needs from a
 //!   traced location after the allocation: a pending body field, a traced
@@ -32,7 +34,7 @@
 mod slot;
 pub(crate) use slot::SlotWrite;
 
-use otter_bytecode::{EvalCallerChain, EvalCallerScope, ScopeDescriptor, SharedScope};
+use otter_bytecode::{EvalCallerChain, EvalCallerScope, ScopeDescriptor, ScopeTable};
 
 use crate::context::{self, ContextHandle, ContextShape};
 use crate::eval_env;
@@ -58,45 +60,10 @@ fn required_context(value: Value) -> Result<ContextHandle, VmError> {
     value.as_context().ok_or(VmError::InvalidOperand)
 }
 
-/// Run `f` over the descriptor of `(function_id, scope_index)`, resolving the
-/// owning chunk through `context`'s code space.
-pub(crate) fn with_scope<R>(
-    context: &ExecutionContext,
-    function_id: u32,
-    scope_index: u16,
-    f: impl FnOnce(&SharedScope) -> R,
-) -> Result<R, VmError> {
-    let owner = context
-        .for_function(function_id)
-        .map_err(|_| VmError::InvalidOperand)?;
-    let function = owner
-        .exec_function(function_id)
-        .ok_or(VmError::InvalidOperand)?;
-    let scope = function
-        .scopes
-        .get(scope_index as usize)
-        .ok_or(VmError::InvalidOperand)?;
-    Ok(f(scope))
-}
-
-/// The shared descriptor of scope `scope_index` of `function_id`.
-fn shared_scope(
-    vm: &Interpreter,
-    owner: &ExecutionContext,
-    function_id: u32,
-    scope_index: u16,
-) -> Result<std::sync::Arc<otter_bytecode::SharedScope>, VmError> {
-    owner
-        .try_exec_function(function_id)
-        .map_err(|error| vm.err_resource(error))?
-        .and_then(|function| function.scopes.get(scope_index as usize))
-        .cloned()
-        .ok_or(VmError::InvalidOperand)
-}
-
 impl Interpreter {
     /// Allocate a context of `function_id`'s scope `scope_index` under
     /// `parent` (a context or `undefined`).
+    #[cfg(test)]
     pub(crate) fn create_context_value(
         &mut self,
         context: &ExecutionContext,
@@ -117,19 +84,31 @@ impl Interpreter {
         scope_index: u32,
         parent: Value,
     ) -> Result<(ContextHandle, bool), VmError> {
+        let entry = self.entry_function(Some(context), function_id)?;
+        self.alloc_scope_context(&entry.source().scopes, function_id, scope_index, parent)
+    }
+
+    fn alloc_scope_context(
+        &mut self,
+        scopes: &ScopeTable,
+        function_id: u32,
+        scope_index: u32,
+        parent: Value,
+    ) -> Result<(ContextHandle, bool), VmError> {
         let scope_index = u16::try_from(scope_index).map_err(|_| VmError::InvalidOperand)?;
-        with_scope(context, function_id, scope_index, |descriptor| {
-            let shape = Self::context_shape(function_id, scope_index, descriptor, parent)?;
-            let created = context::alloc_context_with_roots(
-                &mut self.gc_heap,
-                shape,
-                parent,
-                |index| descriptor.initial_hole(index),
-                &mut |_| {},
-            )
-            .map_err(crate::oom_to_vm)?;
-            Ok((created, descriptor.derived_this_slot().is_some()))
-        })?
+        let descriptor = scopes
+            .get(usize::from(scope_index))
+            .ok_or(VmError::InvalidOperand)?;
+        let shape = Self::context_shape(function_id, scope_index, descriptor, parent)?;
+        let created = context::alloc_context_with_roots(
+            &mut self.gc_heap,
+            shape,
+            parent,
+            |index| descriptor.initial_hole(index),
+            &mut |_| {},
+        )
+        .map_err(crate::oom_to_vm)?;
+        Ok((created, descriptor.derived_this_slot().is_some()))
     }
 
     fn context_shape(
@@ -152,7 +131,7 @@ impl Interpreter {
     /// table.
     pub(crate) fn frame_create_context(
         &mut self,
-        context: &ExecutionContext,
+        scopes: &ScopeTable,
         frame: &mut ActiveFrameMut<'_>,
         dst: u16,
         parent_reg: u16,
@@ -161,7 +140,7 @@ impl Interpreter {
         let parent = frame.read(parent_reg)?;
         let function_id = frame.function_id();
         let (created, owns_this) =
-            self.create_context_cell(context, function_id, scope_index, parent)?;
+            self.alloc_scope_context(scopes, function_id, scope_index, parent)?;
         frame.write(dst, Value::context(created))?;
         if owns_this {
             frame.publish_derived_this_context(function_id, created);
@@ -201,7 +180,9 @@ impl Interpreter {
         let module_context = if function.scopes.is_empty() {
             Value::undefined()
         } else {
-            self.create_context_value(context, function.id, 0, Value::undefined())?
+            let (handle, _) =
+                self.alloc_scope_context(&function.scopes, function.id, 0, Value::undefined())?;
+            Value::context(handle)
         };
         // The context rides in the pending closure body.
         let closure = crate::closure::alloc_closure(
@@ -267,8 +248,8 @@ impl Interpreter {
         let mut current = context_operand(ctx)?;
         while let Some(handle) = current {
             let (function_id, scope_index) = context::scope_identity(&self.gc_heap, handle);
-            let owner = self.function_context(Some(context), function_id)?;
-            let descriptor = shared_scope(self, &owner, function_id, scope_index)?;
+            let entry = self.entry_function(Some(context), function_id)?;
+            let descriptor = entry.scope(scope_index)?;
             if chain.var_depth.is_none() && descriptor.flags.var_scope {
                 chain.var_depth =
                     Some(u32::try_from(chain.scopes.len()).map_err(|_| VmError::InvalidOperand)?);
@@ -277,7 +258,7 @@ impl Interpreter {
                 .map(|extension| eval_env::extension_names(&self.gc_heap, extension))
                 .unwrap_or_default();
             chain.scopes.push(EvalCallerScope {
-                descriptor,
+                descriptor: std::sync::Arc::clone(descriptor),
                 extension_names,
             });
             current = context::parent(&self.gc_heap, handle);

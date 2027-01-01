@@ -15,7 +15,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::{DERIVED_THIS_UNINITIALIZED, SUPER_CALLED_TWICE, with_scope};
+use super::{DERIVED_THIS_UNINITIALIZED, SUPER_CALLED_TWICE};
 use crate::context::{self, ContextHandle};
 use crate::{ExecutionContext, Interpreter, Value, VmError};
 use otter_bytecode::{ContextCoord, SlotKind};
@@ -72,19 +72,18 @@ impl SlotFault {
                 slot,
             } => (function_id, scope_index, slot),
         };
-        let described = with_scope(context, function_id, scope_index, |scope| {
-            scope
-                .slots
-                .get(slot as usize)
-                .map(|descriptor| (descriptor.kind, descriptor.name.clone()))
-        });
+        let entry = vm.entry_function(Some(context), function_id).ok();
+        let described = entry
+            .as_ref()
+            .and_then(|entry| entry.scope(scope_index).ok())
+            .and_then(|scope| scope.slots.get(usize::from(slot)));
         match described {
-            Ok(Some((SlotKind::DerivedThis, _))) => {
+            Some(slot) if slot.kind == SlotKind::DerivedThis => {
                 vm.err_this_uninit(DERIVED_THIS_UNINITIALIZED.into())
             }
-            Ok(Some((_, name))) => {
-                vm.err_this_uninit(format!("Cannot access '{name}' before initialization").into())
-            }
+            Some(slot) => vm.err_this_uninit(
+                format!("Cannot access '{}' before initialization", slot.name).into(),
+            ),
             _ => VmError::TemporalDeadZone {
                 local_index: u32::from(slot),
             },

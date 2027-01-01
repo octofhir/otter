@@ -677,7 +677,7 @@ impl Interpreter {
         match instr.op {
             Op::CreateContext => self
                 .frame_create_context(
-                    run.context,
+                    &run.function.scopes,
                     &mut frame,
                     dst,
                     instr.reg(1),

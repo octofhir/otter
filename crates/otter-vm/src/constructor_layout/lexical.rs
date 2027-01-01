@@ -24,12 +24,10 @@ fn derived_slot(
     handle: ContextHandle,
 ) -> Result<Option<u16>, VmError> {
     let (fid, index) = crate::context::scope_identity(&vm.gc_heap, handle);
-    crate::context_ops::with_scope(
-        context,
-        fid,
-        index,
-        otter_bytecode::SharedScope::derived_this_slot,
-    )
+    Ok(vm
+        .entry_function(Some(context), fid)?
+        .scope(index)?
+        .derived_this_slot())
 }
 
 /// An own constructor may keep this in its frame when no capture exists. When

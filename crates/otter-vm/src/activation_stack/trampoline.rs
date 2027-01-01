@@ -4,6 +4,8 @@
 //! [Delivery] names the event that starts this turn. [Transfer] describes
 //! what assembly must do after interpreter borrows have ended.
 //! Child completions are decoded here, including the side slot for overflow.
+//! Only a new physical frame can claim an image from the restoration queue.
+//! A restored parent enters its queued child before sourcing its own body.
 //!
 //! # Invariants
 //! The physical record remains published until the trampoline returns,
@@ -19,18 +21,22 @@
 
 use super::DispatchFrame;
 use crate::{
-    Value, VmError,
+    Interpreter, Value, VmError,
     native_abi::{
         CallRequest, JitCtx, NEW_FRAME_DESTINATION, NativeFrameFlags, NativeResultDomain,
         NativeResultPair, NativeResultStatus, RESUME_FRAME_DESTINATION,
         TIER_COMPLETION_DESTINATION,
     },
+    prepared_call::ResumeInput,
 };
 use std::ptr::NonNull;
 
 pub(crate) enum Delivery {
-    New,
-    Resume,
+    Invoke,
+    Resume {
+        waiting: bool,
+    },
+    SuspendedThrow(Value),
     Returned {
         destination: u16,
         value: Value,
@@ -54,37 +60,48 @@ pub(crate) enum Transfer {
 }
 
 impl Delivery {
-    fn take(ctx: &mut JitCtx) -> Option<Self> {
-        let tag = std::mem::replace(&mut ctx.completion_destination, u32::MAX);
-        let result = std::mem::replace(
-            &mut ctx.completion,
-            NativeResultPair::success(Value::UNDEFINED),
-        );
-        let generation = std::mem::take(&mut ctx.completion_generation);
-        Some(match tag {
-            NEW_FRAME_DESTINATION => Self::New,
-            RESUME_FRAME_DESTINATION => Self::Resume,
-            TIER_COMPLETION_DESTINATION => Self::Tier { generation, result },
-            _ => {
-                match result.validate(NativeResultDomain::Execution) {
-                    Some(NativeResultStatus::Success) => Self::Returned {
-                        destination: u16::try_from(tag).ok()?,
-                        value: result.payload_value(),
-                    },
-                    Some(NativeResultStatus::Throw) => Self::Thrown(result.payload_value()),
-                    Some(NativeResultStatus::Fatal) => Self::Fatal(result),
-                    Some(NativeResultStatus::StackOverflow) => {
-                        // SAFETY: the trampoline retains the optional error slot until return.
-                        Self::Overflow(
-                            unsafe { ctx.error.as_mut() }
-                                .and_then(Option::take)
-                                .unwrap_or(VmError::InvalidOperand),
-                        )
-                    }
-                    _ => Self::Invalid,
-                }
-            }
-        })
+    fn child(tag: u32, result: NativeResultPair, overflow: impl FnOnce() -> VmError) -> Self {
+        match result.validate(NativeResultDomain::Execution) {
+            Some(NativeResultStatus::Success) => match u16::try_from(tag) {
+                Ok(destination) => Self::Returned {
+                    destination,
+                    value: result.payload_value(),
+                },
+                Err(_) => Self::Invalid,
+            },
+            Some(NativeResultStatus::Throw) => Self::Thrown(result.payload_value()),
+            Some(NativeResultStatus::Fatal) => Self::Fatal(result),
+            Some(NativeResultStatus::StackOverflow) => Self::Overflow(overflow()),
+            _ => Self::Invalid,
+        }
+    }
+}
+
+impl DispatchFrame<'_> {
+    /// Claim only the current image. The machine has copied its register
+    /// window and actuals. No collecting operation separates removal from
+    /// publication of the cold record or delivery of a suspended throw.
+    fn claim_image(&mut self, vm: &mut Interpreter) -> Delivery {
+        let (cold, delivery) = self.stack.inputs.update(|inputs| {
+            inputs.release_arguments();
+            let Some(call) = inputs.pending.pop_front() else {
+                return (None, Delivery::Invoke);
+            };
+            let delivery = match call.resume {
+                ResumeInput::Restored => Delivery::Resume {
+                    waiting: !inputs.pending.is_empty(),
+                },
+                ResumeInput::Call { .. } => Delivery::Invoke,
+                ResumeInput::Throw(value) => Delivery::SuspendedThrow(value),
+            };
+            debug_assert!(inputs.pending.is_empty() || matches!(delivery, Delivery::Resume { .. }));
+            (call.cold, delivery)
+        });
+        if let Some(cold) = cold {
+            debug_assert!(self.frame().cold.is_none());
+            self.frame_mut().cold = Some(vm.cold_frames_mut().attach(cold));
+        }
+        delivery
     }
 }
 
@@ -92,19 +109,23 @@ impl Delivery {
 pub(crate) extern "C" fn interpreter_entry(ptr: *mut JitCtx) -> NativeResultPair {
     // SAFETY: the context and entry services are stationary for this turn.
     // Release the context borrow before reborrowing either service.
-    let (activation, record, delivery, limit) = {
-        let Some(ctx) = (unsafe { ptr.as_mut() }) else {
-            return NativeResultPair::fatal_internal();
-        };
-        let (Some(activation), Some(record), Some(delivery)) = (
-            ctx.checked_activation().copied(),
-            NonNull::new(ctx.native_frame),
-            Delivery::take(ctx),
-        ) else {
-            return NativeResultPair::fatal_internal();
-        };
-        (activation, record, delivery, ctx.generated_depth_limit)
+    let Some(ctx) = (unsafe { ptr.as_mut() }) else {
+        return NativeResultPair::fatal_internal();
     };
+    let (Some(activation), Some(record)) = (
+        ctx.checked_activation().copied(),
+        NonNull::new(ctx.native_frame),
+    ) else {
+        return NativeResultPair::fatal_internal();
+    };
+    let tag = std::mem::replace(&mut ctx.completion_destination, u32::MAX);
+    let result = std::mem::replace(
+        &mut ctx.completion,
+        NativeResultPair::success(Value::UNDEFINED),
+    );
+    let generation = std::mem::take(&mut ctx.completion_generation);
+    let limit = ctx.generated_depth_limit;
+    let error_slot = ctx.error;
     // SAFETY: the activation lends exclusive VM and stack access and an
     // independent immutable source context until this entry returns.
     let (Some(vm), Some(stack), admitted) = (unsafe {
@@ -120,8 +141,34 @@ pub(crate) extern "C" fn interpreter_entry(ptr: *mut JitCtx) -> NativeResultPair
         return NativeResultPair::fatal_internal();
     }
     let mut active = DispatchFrame { stack, record };
-    let outcome =
-        crate::interp::call_dispatch::interpreter_turn(vm, &mut active, admitted, delivery, limit);
+    let depth = active.depth();
+    let outcome = if tag == NEW_FRAME_DESTINATION && depth as u64 > limit {
+        active
+            .stack
+            .inputs
+            .update(super::QueuedInputs::release_arguments);
+        Ok(Transfer::DepthLimit)
+    } else {
+        let delivery = if tag == NEW_FRAME_DESTINATION {
+            active.claim_image(vm)
+        } else {
+            let waiting = active.stack.inputs.update(|inputs| {
+                inputs.release_arguments();
+                tag == RESUME_FRAME_DESTINATION && !inputs.pending.is_empty()
+            });
+            match tag {
+                RESUME_FRAME_DESTINATION => Delivery::Resume { waiting },
+                TIER_COMPLETION_DESTINATION => Delivery::Tier { generation, result },
+                _ => Delivery::child(tag, result, || {
+                    // SAFETY: the trampoline retains the optional error slot until return.
+                    unsafe { error_slot.as_mut() }
+                        .and_then(Option::take)
+                        .unwrap_or(VmError::InvalidOperand)
+                }),
+            }
+        };
+        crate::interp::call_dispatch::interpreter_turn(vm, &mut active, admitted, delivery, depth)
+    };
 
     // Resolve the caller and arguments before taking mailbox access.
     let publish = |packet: Option<CallRequest>| {

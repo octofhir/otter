@@ -40,8 +40,7 @@ impl Live {
     }
 }
 
-pub(super) fn on_resume(site: &Site, fulfilled: Option<bool>) -> Option<Live> {
-    let code = site.context.exec_function(site.header.function_id)?;
+pub(super) fn on_resume(code: &CodeBlock, site: &Site, fulfilled: Option<bool>) -> Option<Live> {
     let start = site.header.pc as usize - 1;
     let end = code.instruction_count() as usize;
     let flow = code.control_flow();

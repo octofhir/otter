@@ -30,7 +30,8 @@
 
 use otter_bytecode::{BytecodeModule, LazyCompileRequest};
 
-use crate::{ExecutionContext, Interpreter, Value, VmError};
+use crate::execution_context::ResolvedFunction;
+use crate::{Interpreter, Value, VmError};
 
 /// Host compile of one lazy body; `Err` carries the SyntaxError message.
 pub type LazyCompileHook =
@@ -48,7 +49,7 @@ impl Interpreter {
         self.lazy_bodies_compiled
     }
 
-    /// Compile the body of lazy record `function_id`, created over the
+    /// Compile the body of lazy record `entry`, created over the
     /// context `closure_context`, link it and forward the record to it.
     ///
     /// # Errors
@@ -56,17 +57,16 @@ impl Interpreter {
     /// as its VM error.
     pub(crate) fn compile_lazy_body(
         &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
+        entry: &ResolvedFunction<'_>,
         closure_context: Value,
     ) -> Result<(), VmError> {
         let hook = self
             .lazy_compile_hook
             .clone()
             .ok_or_else(|| self.err_syntax("lazy function body without a compiler".into()))?;
-        let record = context
-            .function(function_id)
-            .ok_or(VmError::InvalidOperand)?;
+        let context = &*entry.owner;
+        let record = entry.source();
+        let function_id = record.id;
         let chain = self.eval_caller_chain(context, closure_context)?;
         let module = context.linked_module();
         let url = if record.module_url.is_empty() {
@@ -153,7 +153,7 @@ impl Interpreter {
             )
             .map_err(|error| self.err_link(error))?;
         let linked = self.finish_linked_module(linked);
-        context.set_lazy_forward(function_id, linked.function_base());
+        entry.publish_lazy_body(linked.function_base());
         self.owner_cache.get_mut().forget(function_id);
         Ok(())
     }

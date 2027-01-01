@@ -144,9 +144,11 @@ impl Interpreter {
                 let (fid, pc) = crate::runtime_activation::semantic_source::frame_semantic_source(
                     self, context, caller,
                 )?;
-                let source = self.entry_owner(Some(context), fid)?;
+                let source = self.entry_function(Some(context), fid)?;
                 let function = source
-                    .exec_function(fid)
+                    .body()
+                    .ok()
+                    .flatten()
                     .ok_or(crate::VmError::InvalidOperand)?;
                 let instruction = function
                     .instr_at_index(pc as usize)

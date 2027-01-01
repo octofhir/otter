@@ -150,8 +150,8 @@ impl Interpreter {
         parent: u16,
         scope_index: u32,
     ) -> Result<(), VmError> {
-        let resolved = self.entry_owner(Some(context), frame.function_id())?;
-        self.frame_create_context(&resolved, frame, dst, parent, scope_index)
+        let entry = self.entry_function(Some(context), frame.function_id())?;
+        self.frame_create_context(&entry.source().scopes, frame, dst, parent, scope_index)
     }
 
     /// `CopyContext dst, src` over the published activation.

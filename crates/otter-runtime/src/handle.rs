@@ -643,19 +643,24 @@ fn discover_remote_requests(
         if !visited.insert(source.url.clone()) {
             continue;
         }
-        let requests = match crate::module_graph::scan_module_requests(source.text, source.kind) {
-            Ok(requests) => requests,
-            // Graph preparation owns syntax/request failures and knows whether
-            // this source is a required module or an optional import() target.
-            // Rejecting here would turn a catchable import() into an entry error.
-            Err(crate::module_graph::GraphError::Parse { .. }) => continue,
-            Err(error) => return Err(error),
+        // Only the graph knows whether a syntax failure belongs to the entry
+        // or a catchable dynamic import. Prefetch is best effort.
+        let Ok(Ok(analysis)) =
+            otter_syntax::with_program(&source.text, source.kind, otter_compiler::analyze_module)
+        else {
+            continue;
         };
-        for request in requests {
+        for request in analysis.requests {
+            if request.kind == otter_bytecode::ModuleRequestKind::Dynamic
+                && !crate::module_graph::dynamic_literal_should_preload(&request.specifier)
+            {
+                continue;
+            }
+            let data = request.attr_type.is_some();
             let target = loader.resolve(&request.specifier, Some(&source.url))?;
             if crate::module_loader::is_http_url(&target) {
-                remote.push((target, request.data));
-            } else if !request.data && !loader.is_hosted_url(&target) {
+                remote.push((target, data));
+            } else if !data && !loader.is_hosted_url(&target) {
                 queue.push(loader.load_resolved(target)?);
             }
         }

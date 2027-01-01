@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use otter_compiler::{CompileOptions, ModuleHostInfo, compile_module_program};
+use otter_compiler::{CompileOptions, compile_module_program};
 use otter_runtime::{CallArgument, Runtime, SourceInput};
 use otter_syntax::{SourceGoal, SourceKind};
 
@@ -170,14 +170,16 @@ fn compile_once(
                 |program| {
                     parsed = started.elapsed();
                     let url = format!("https://bench.invalid/{}", script.name);
-                    let host = ModuleHostInfo {
-                        module_url: url,
-                        resolved_imports: Default::default(),
-                    };
-                    let Ok(analysis) = otter_compiler::analyze_module(program) else {
+                    let Ok(mut analysis) = otter_compiler::analyze_module(program) else {
                         return false;
                     };
-                    compile_module_program(program, SourceKind::JavaScript, analysis, host, options)
+                    // This compile-only harness has no module loader.
+                    for request in &mut analysis.requests {
+                        if request.kind != otter_bytecode::ModuleRequestKind::Dynamic {
+                            request.target = Some(request.specifier.to_string());
+                        }
+                    }
+                    compile_module_program(program, SourceKind::JavaScript, analysis, &url, options)
                         .is_ok()
                 },
             )

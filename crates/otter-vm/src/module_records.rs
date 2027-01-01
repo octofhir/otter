@@ -200,21 +200,10 @@ impl ModuleRecordState {
 
     /// Literal dynamic imports are preloaded for resolution only.
     pub(crate) fn static_requests(&self) -> impl DoubleEndedIterator<Item = (&str, bool)> {
-        use otter_bytecode::ModuleRequestKind;
-        let edges = match self.request_index {
-            Some(index) => self.context.linked_module().module_resolutions[index]
-                .edges
-                .as_slice(),
-            None => &[],
-        };
-        edges.iter().filter_map(|edge| {
-            let deferred = match edge.kind {
-                ModuleRequestKind::Eager => false,
-                ModuleRequestKind::Deferred => true,
-                ModuleRequestKind::Dynamic => return None,
-            };
-            Some((edge.target.as_str(), deferred))
-        })
+        self.request_index
+            .into_iter()
+            .flat_map(|index| &self.context.linked_module().module_resolutions[index].edges)
+            .filter_map(otter_bytecode::ModuleResolution::static_target)
     }
 
     pub(crate) fn trace(&self, pass: &mut otter_gc::RootTrace<'_>) {

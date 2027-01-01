@@ -880,17 +880,18 @@ fn seed_modules() -> BytecodeModule {
         ],
         module_resolutions: vec![ModuleRequests {
             referrer: "file:///entry.js".to_string(),
+            bindings: Vec::new(),
             edges: vec![
                 ModuleResolution {
-                    specifier: "./dep.js".to_string(),
+                    specifier: "./dep.js".into(),
                     attr_type: None,
-                    target: "file:///dep.js".to_string(),
+                    target: Some("file:///dep.js".to_string()),
                     kind: ModuleRequestKind::Eager,
                 },
                 ModuleResolution {
-                    specifier: "./dep.js".to_string(),
+                    specifier: "./dep.js".into(),
                     attr_type: Some("json".to_string()),
-                    target: "file:///dep.js".to_string(),
+                    target: Some("file:///dep.js".to_string()),
                     kind: ModuleRequestKind::Dynamic,
                 },
             ],

@@ -66,34 +66,3 @@ pub(super) fn lower_identifier(
 #[cfg(test)]
 #[path = "identifier_tests.rs"]
 mod tests;
-
-/// Read a live module import after excluding shadowing lexical bindings.
-pub(crate) fn emit_import_read(
-    cx: &mut Compiler,
-    dst: u16,
-    binding: &ImportBinding,
-    span: (u32, u32),
-) {
-    let (op, target, operand) = match binding {
-        ImportBinding::Named { target, name } => (
-            Op::LoadImportBinding,
-            target,
-            Operand::ConstIndex(cx.module.intern_name(name)),
-        ),
-        ImportBinding::Namespace { target, deferred } => {
-            use otter_bytecode::NamespaceMode;
-            let mode = if *deferred {
-                NamespaceMode::Deferred
-            } else {
-                NamespaceMode::Namespace
-            };
-            (Op::ImportNamespace, target, Operand::Imm32(mode as i32))
-        }
-    };
-    let url = cx.module.intern_name(target);
-    cx.emit(
-        op,
-        [Operand::Register(dst), Operand::ConstIndex(url), operand],
-        span,
-    );
-}

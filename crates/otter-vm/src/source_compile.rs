@@ -141,8 +141,8 @@ impl Interpreter {
             module_url: url,
             function: record,
             chain: &chain,
-            environment: module.lazy_environment_for(url),
-            resolutions: module.resolutions_for(url),
+            script_lexicals: module.script_lexicals(),
+            requests: module.requests_for(url),
         }))?;
         let linked = context
             .space()

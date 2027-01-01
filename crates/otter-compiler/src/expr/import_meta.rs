@@ -66,8 +66,9 @@ pub(crate) fn compile_import(
         && imp.options.is_none()
         && let Expression::StringLiteral(lit) = unwrap_ts_expr(&imp.source)
         && let Some(specifier) = cx.module.literal_name(lit)
-        && let Some(target) =
-            otter_bytecode::ModuleResolution::target_for(cx.resolutions, specifier, None)
+        && let Some(target) = cx
+            .requests
+            .and_then(|requests| requests.target_for(specifier, None))
     {
         let target_const = cx.module.intern_name(target);
         let promise_dst = cx.alloc_scratch();

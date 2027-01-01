@@ -47,10 +47,8 @@ use otter_bytecode::{EvalCallerChain, SlotKind};
 #[derive(Debug)]
 pub(crate) struct Compiler<'unit> {
     pub(crate) module: ModuleBuilder<'unit>,
-    /// Source bindings are independent of the current function frame.
-    pub(crate) environment: Option<&'unit otter_bytecode::LazyEnvironment>,
-    /// Preloaded targets available to literal deferred imports.
-    pub(crate) resolutions: &'unit [otter_bytecode::ModuleResolution],
+    /// One source-local request group shared by every lowering frame.
+    pub(crate) requests: Option<&'unit otter_bytecode::ModuleRequests>,
     pub(crate) stack: Vec<FunctionContext>,
     /// A bare call may need an object receiver. The scope chain owns the objects.
     pub(crate) has_with: bool,
@@ -195,8 +193,7 @@ impl<'unit> Compiler<'unit> {
             module,
             stack: vec![top],
             has_with: false,
-            environment: None,
-            resolutions: &[],
+            requests: None,
             eval_chain: None,
             dynamic_function: false,
             lazy_unit: None,

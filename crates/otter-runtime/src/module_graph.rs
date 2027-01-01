@@ -42,10 +42,9 @@ use std::time::{Duration, Instant};
 
 pub use exports::LinkedExports;
 use indexmap::IndexMap;
-use otter_bytecode::{BytecodeModule, BytecodeRebaseError};
+use otter_bytecode::{BytecodeModule, BytecodeRebaseError, ModuleRequestKind, ModuleResolution};
 use otter_compiler::{
-    CompileError, CompiledImport, CompiledImportKind, CompiledModule, CompiledModuleMetadata,
-    ImportRequest, ModuleHostInfo, analyze_module, compile_module_program,
+    CompileError, CompiledModule, CompiledModuleMetadata, analyze_module, compile_module_program,
 };
 use otter_syntax::{SourceKind, SyntaxError, with_program};
 use oxc_ast::ast::Program;
@@ -131,21 +130,44 @@ struct PendingSource {
 struct ResolvedRequests {
     /// Existing compiled targets still agree with this loader.
     unchanged: bool,
-    /// The import map the module compiles against.
-    imports: HashMap<ImportRequest, String>,
     queued: IndexMap<String, (PendingSource, bool)>,
+}
+
+/// A single request can occur in different phases. The phase affects
+/// evaluation order but never the host lookup key. The first occurrence
+/// owns the lookup and the rest borrow its result while filling their edge.
+pub(crate) fn resolve_edges<E>(
+    edges: &mut [ModuleResolution],
+    mut resolve: impl FnMut(&ModuleResolution) -> Result<Option<String>, E>,
+) -> Result<bool, E> {
+    use std::collections::hash_map::Entry;
+    let mut seen: HashMap<(&str, Option<&str>), Option<&str>> = HashMap::new();
+    let mut unchanged = true;
+    for edge in edges {
+        let key = (edge.specifier.as_ref(), edge.attr_type.as_deref());
+        match seen.entry(key) {
+            Entry::Vacant(slot) => {
+                let target = resolve(edge)?;
+                unchanged &= edge.target == target;
+                edge.target = target;
+                slot.insert(edge.target.as_deref());
+            }
+            Entry::Occupied(slot) => {
+                let target = *slot.get();
+                if edge.target.as_deref() != target {
+                    unchanged = false;
+                    edge.target = target.map(str::to_owned);
+                }
+            }
+        }
+    }
+    Ok(unchanged)
 }
 
 /// Disk and web entries share a single unlinked module payload. Spans,
 /// source identity and source kind are already present in the bytecode.
 fn encode_cached_module(compiled: &CompiledModule, prefix: &[&[u8]]) -> Option<Vec<u8>> {
-    let metadata = &compiled.metadata;
-    let aux = serde_json::to_vec(&(
-        &metadata.imports,
-        &metadata.exports,
-        &metadata.named_imports,
-    ))
-    .ok()?;
+    let aux = serde_json::to_vec(&compiled.metadata.exports).ok()?;
     let limit = crate::compile_cache::MAX_COMPILE_CACHE_ENTRY_BYTES;
     let overhead = prefix.iter().map(|part| part.len()).sum::<usize>() + 8 + aux.len();
     let module = otter_bytecode::binary::encode_module_bounded(
@@ -174,34 +196,20 @@ fn decode_cached_module<'a>(mut bytes: &'a [u8], url: &str) -> Option<(CompiledM
     }
     let bytecode = otter_bytecode::binary::decode_fragment(module, url)?;
     let mut compiled = CompiledModule::from_bytecode(bytecode).ok()?;
-    let metadata = &mut compiled.metadata;
-    (metadata.imports, metadata.exports, metadata.named_imports) =
-        serde_json::from_slice(aux).ok()?;
-
-    // Verify the two sections agree before using the requests for prefetch.
-    let mut edges = match compiled.bytecode.module_resolutions.as_slice() {
-        [] => [].iter(),
-        [group] if group.referrer == url => group.edges.iter(),
-        _ => return None,
-    };
-    for request in &metadata.imports {
-        let dynamic = request.kind == CompiledImportKind::DynamicLiteral;
-        let Some(target) = &request.target else {
-            if dynamic {
-                continue;
+    compiled.metadata.exports = serde_json::from_slice(aux).ok()?;
+    // The bytecode verifier checked local bindings and phases. Only the
+    // references from the separate export declarations still need admission.
+    let group = compiled.bytecode.module_resolutions.first();
+    for export in &compiled.metadata.exports {
+        if let Some(index) = export.from {
+            if group?.edges.get(index as usize)?.kind != ModuleRequestKind::Eager {
+                return None;
             }
-            return None;
-        };
-        let edge = edges.next()?;
-        if edge.specifier != request.specifier
-            || edge.attr_type != request.attr_type
-            || edge.target != *target
-            || edge.kind != request.kind.request_kind()
-        {
+        } else if export.name.is_none() {
             return None;
         }
     }
-    edges.next().is_none().then_some((compiled, rest))
+    Some((compiled, rest))
 }
 
 /// Owns the scheduling queues, fragments and source handles until they
@@ -535,9 +543,14 @@ impl<'a> ModuleGraphBuilder<'a> {
                 rest.is_empty().then_some((compiled, None))
             })
             .or_else(|| self.loader.web_modules()?.take_compiled(url, text));
-        let prior = if let Some((compiled, kept)) = cached {
-            let resolved =
-                self.resolve_requests(url, &compiled.metadata.imports, is_web, optional_dynamic)?;
+        let prior = if let Some((mut compiled, kept)) = cached {
+            let requests = compiled.bytecode.module_resolutions.first_mut();
+            let resolved = self.resolve_requests(
+                url,
+                requests.map_or(&mut [], |group| group.edges.as_mut_slice()),
+                is_web,
+                optional_dynamic,
+            )?;
             if resolved.unchanged {
                 if let Some(script) = kept {
                     self.kept.push((url.to_owned(), script));
@@ -546,42 +559,43 @@ impl<'a> ModuleGraphBuilder<'a> {
                 self.nodes.insert(url.to_owned(), compiled);
                 return Ok(());
             }
-            // Targets changed. Reuse the sources already loaded for the same requests.
-            Some((compiled.metadata.imports, resolved))
+            // Bytecode embeds the old targets. Keep only the newly resolved
+            // edges and pending sources while lowering the exact source again.
+            compiled
+                .bytecode
+                .module_resolutions
+                .pop()
+                .map(|group| (group.edges, resolved.queued))
         } else {
             None
         };
         let loader = self.loader;
         let timing_enabled = self.timings.is_some();
         let compile_program = |program: &Program<'_>| {
-            let analysis = analyze_module(program).map_err(|error| GraphError::Parse {
+            let mut analysis = analyze_module(program).map_err(|error| GraphError::Parse {
                 url: url.to_owned(),
                 error,
             })?;
-            let ResolvedRequests {
-                imports: resolved_imports,
-                queued,
-                ..
-            } = match prior {
-                Some((old, resolved))
-                    if old.len() == analysis.imports.len()
-                        && old.iter().zip(&analysis.imports).all(|(a, b)| {
+            let queued = match prior {
+                Some((edges, queued))
+                    if edges.len() == analysis.requests.len()
+                        && edges.iter().zip(&analysis.requests).all(|(a, b)| {
                             a.specifier == b.specifier
                                 && a.attr_type == b.attr_type
                                 && a.kind == b.kind
                         }) =>
                 {
-                    resolved
+                    analysis.requests = edges;
+                    queued
                 }
-                _ => self.resolve_requests(url, &analysis.imports, is_web, optional_dynamic)?,
-            };
-            let host = ModuleHostInfo {
-                module_url: url.to_owned(),
-                resolved_imports,
+                _ => {
+                    self.resolve_requests(url, &mut analysis.requests, is_web, optional_dynamic)?
+                        .queued
+                }
             };
             let compile_started = timing_enabled.then(Instant::now);
             let compiled =
-                compile_module_program(program, kind, analysis, host, crate::LAZY_FUNCTIONS);
+                compile_module_program(program, kind, analysis, url, crate::LAZY_FUNCTIONS);
             if let Some(started) = compile_started {
                 self.add_compile_time(started.elapsed());
             }
@@ -639,31 +653,20 @@ impl<'a> ModuleGraphBuilder<'a> {
         false
     }
 
-    /// Resolve one module's requests: the import map it compiles against,
-    /// and the sources still to load.
+    /// Resolve in place, once per specifier and type even across phases.
+    /// Borrowed keys live only until this module's targets are complete.
     fn resolve_requests(
         &mut self,
         url: &str,
-        requests: &[CompiledImport],
+        requests: &mut [ModuleResolution],
         is_web: bool,
         optional_dynamic: bool,
     ) -> Result<ResolvedRequests, GraphError> {
-        let mut resolved_imports: HashMap<ImportRequest, String> = HashMap::new();
         let mut queued = IndexMap::new();
-        let mut unchanged = true;
-        for request in requests {
-            let dynamic = request.kind == CompiledImportKind::DynamicLiteral;
-            let key = ImportRequest::new(request.specifier.clone(), request.attr_type.clone());
-            let slot = match resolved_imports.entry(key) {
-                std::collections::hash_map::Entry::Occupied(slot) => {
-                    unchanged &= request.target.as_ref() == Some(slot.get());
-                    continue;
-                }
-                std::collections::hash_map::Entry::Vacant(slot) => slot,
-            };
+        let unchanged = resolve_edges(requests, |request| -> Result<_, GraphError> {
+            let dynamic = request.kind == ModuleRequestKind::Dynamic;
             if dynamic && (is_web || !dynamic_literal_should_preload(&request.specifier)) {
-                unchanged &= request.target.is_none();
-                continue;
+                return Ok(None);
             }
             self.check_interrupted()?;
             let optional = optional_dynamic || dynamic;
@@ -689,7 +692,7 @@ impl<'a> ModuleGraphBuilder<'a> {
                     Err(_) => {
                         resolve_plain_relative_file(&request.specifier, url).ok_or_else(|| {
                             GraphError::Loader(LoaderError::Resolve {
-                                specifier: request.specifier.clone(),
+                                specifier: request.specifier.to_string(),
                                 referrer: url.to_string(),
                                 message: "data module not found".to_string(),
                             })
@@ -697,8 +700,6 @@ impl<'a> ModuleGraphBuilder<'a> {
                     }
                 };
                 let target = format!("{base}{MODULE_TYPE_MARKER}{kind}");
-                unchanged &= request.target.as_ref() == Some(&target);
-                slot.insert(target.clone());
                 if target != url
                     && !queued.contains_key(&target)
                     && !self.discovered(&target, optional)
@@ -718,7 +719,7 @@ impl<'a> ModuleGraphBuilder<'a> {
                     )
                     .map_err(GraphError::Loader)?;
                     queued.insert(
-                        target,
+                        target.clone(),
                         (
                             PendingSource {
                                 kind: SourceKind::JavaScript,
@@ -728,7 +729,7 @@ impl<'a> ModuleGraphBuilder<'a> {
                         ),
                     );
                 }
-                continue;
+                return Ok(Some(target));
             }
             let requested_target = match self.resolve(&request.specifier, Some(url)) {
                 Ok(target) => target,
@@ -737,8 +738,7 @@ impl<'a> ModuleGraphBuilder<'a> {
                     | LoaderError::UnknownBuiltin { .. }
                     | LoaderError::PackageNotFound { .. },
                 ) if dynamic => {
-                    unchanged &= request.target.is_none();
-                    continue;
+                    return Ok(None);
                 }
                 Err(error) => return Err(error.into()),
             };
@@ -769,14 +769,9 @@ impl<'a> ModuleGraphBuilder<'a> {
                 }
                 target
             };
-            unchanged &= request.target.as_ref() == Some(&target);
-            slot.insert(target);
-        }
-        Ok(ResolvedRequests {
-            unchanged,
-            imports: resolved_imports,
-            queued,
-        })
+            Ok(Some(target))
+        })?;
+        Ok(ResolvedRequests { unchanged, queued })
     }
 
     fn insert_dynamic_failure_node(
@@ -859,10 +854,6 @@ fn dynamic_failure_fragment(
     };
     let _input = reserve_compilation(account, &source)?;
     with_program(&source, SourceKind::JavaScript, |program| {
-        let host = ModuleHostInfo {
-            module_url: url.to_string(),
-            resolved_imports: HashMap::new(),
-        };
         compile_module_program(
             program,
             SourceKind::JavaScript,
@@ -870,7 +861,7 @@ fn dynamic_failure_fragment(
                 url: url.to_owned(),
                 error,
             })?,
-            host,
+            url,
             otter_compiler::CompileOptions::default(),
         )
         .map_err(|error| GraphError::Compile {
@@ -910,42 +901,6 @@ impl From<BytecodeRebaseError> for GraphError {
     }
 }
 
-/// Owned dependency request used by the async remote prefetch phase.
-#[derive(Debug, Clone)]
-pub(crate) struct PrefetchRequest {
-    pub(crate) specifier: String,
-    /// A literal `import("…")` target rather than a static request.
-    pub(crate) dynamic: bool,
-    /// Whether an import attribute made this a data file, which has no
-    /// imports of its own to follow.
-    pub(crate) data: bool,
-}
-
-fn prefetch_requests(imports: &[CompiledImport]) -> Vec<PrefetchRequest> {
-    imports
-        .iter()
-        .filter_map(|request| {
-            let dynamic = request.kind == CompiledImportKind::DynamicLiteral;
-            if dynamic && !dynamic_literal_should_preload(&request.specifier) {
-                return None;
-            }
-            Some(PrefetchRequest {
-                specifier: request.specifier.clone(),
-                dynamic,
-                data: request.attr_type.is_some(),
-            })
-        })
-        .collect()
-}
-
-/// What one parse of a delivered web module yields: the requests the walk
-/// follows and, when every static import resolved and the module compiled,
-/// the compile its graph takes instead of parsing again.
-pub(crate) struct WebModuleScan {
-    pub(crate) requests: Vec<PrefetchRequest>,
-    pub(crate) compiled: Option<CompiledModule>,
-}
-
 /// First bytes of every web-module code cache.
 const WEB_MODULE_CACHE_MAGIC: &[u8; 8] = b"ottermc\0";
 
@@ -973,91 +928,14 @@ pub(crate) fn decode_web_module_cache(
     bytes: &[u8],
     text: &str,
     url: &str,
-) -> Option<(WebModuleScan, crate::lazy_body_cache::KeptScript)> {
+) -> Option<(CompiledModule, crate::lazy_body_cache::KeptScript)> {
     let key = web_module_cache_key(text, url);
     let rest = bytes.strip_prefix(WEB_MODULE_CACHE_MAGIC.as_slice())?;
     let rest = rest.strip_prefix(key.as_str().as_bytes())?;
     let (compiled, rest) = decode_cached_module(rest, url)?;
     let kept =
         crate::lazy_body_cache::KeptScript::decode(&bytes[..bytes.len() - rest.len()], rest)?;
-    Some((
-        WebModuleScan {
-            requests: prefetch_requests(&compiled.metadata.imports),
-            compiled: Some(compiled),
-        },
-        kept,
-    ))
-}
-
-/// Parse the web module `url` once: collect its requests and compile it
-/// against the targets `resolve` gives its static imports.
-///
-/// A request with an import attribute, an unresolved specifier or a compile
-/// error leaves the module uncompiled; the graph then compiles it itself and
-/// reports what went wrong.
-pub(crate) fn scan_web_module(
-    text: &str,
-    url: &str,
-    resolve: impl Fn(&str) -> Option<String>,
-) -> Result<WebModuleScan, String> {
-    with_program(text, SourceKind::JavaScript, |program| {
-        let analysis = analyze_module(program)?;
-        let prefetch = prefetch_requests(&analysis.imports);
-        let compiled = (|| {
-            let mut resolved_imports = HashMap::new();
-            for request in &analysis.imports {
-                if request.kind == CompiledImportKind::DynamicLiteral {
-                    continue;
-                }
-                if request.attr_type.is_some() {
-                    return None;
-                }
-                let key = ImportRequest::plain(&request.specifier);
-                if let std::collections::hash_map::Entry::Vacant(slot) = resolved_imports.entry(key)
-                {
-                    slot.insert(resolve(&request.specifier)?);
-                }
-            }
-            let host = ModuleHostInfo {
-                module_url: url.to_owned(),
-                resolved_imports,
-            };
-            compile_module_program(
-                program,
-                SourceKind::JavaScript,
-                analysis,
-                host,
-                crate::LAZY_FUNCTIONS,
-            )
-            .ok()
-        })();
-        Ok(WebModuleScan {
-            requests: prefetch,
-            compiled,
-        })
-    })
-    .and_then(|result| result)
-    .map_err(|error| error.to_string())
-}
-
-/// Parse one module off the async executor and return its literal dependency
-/// requests. Resolution and host I/O remain separate phases.
-pub(crate) fn scan_module_requests(
-    text: otter_resource::SharedSource,
-    kind: SourceKind,
-) -> Result<Vec<PrefetchRequest>, GraphError> {
-    with_program(&text, kind, |program| {
-        analyze_module(program)
-            .map(|analysis| prefetch_requests(&analysis.imports))
-            .map_err(|error| GraphError::Parse {
-                url: "<module-prefetch>".to_owned(),
-                error,
-            })
-    })
-    .map_err(|error| GraphError::Parse {
-        url: "<module-prefetch>".to_string(),
-        error,
-    })?
+    Some((compiled, kept))
 }
 
 /// Module-map key prefix distinguishing a `with { type: "…" }` variant of a
@@ -1077,7 +955,7 @@ fn resolve_plain_relative_file(specifier: &str, referrer_url: &str) -> Option<St
     Some(format!("file://{}", canonical.display()))
 }
 
-fn dynamic_literal_should_preload(specifier: &str) -> bool {
+pub(crate) fn dynamic_literal_should_preload(specifier: &str) -> bool {
     specifier.starts_with("./")
         || specifier.starts_with("../")
         || specifier.starts_with('/')
@@ -1551,9 +1429,19 @@ mod tests {
             let targets: Vec<String> = graph
                 .module
                 .module()
-                .resolutions_for(&entry_url)
+                .requests_for(&entry_url)
+                .unwrap()
+                .edges
                 .iter()
-                .map(|edge| edge.target.rsplit('/').next().unwrap().to_owned())
+                .map(|edge| {
+                    edge.target
+                        .as_deref()
+                        .unwrap()
+                        .rsplit('/')
+                        .next()
+                        .unwrap()
+                        .to_owned()
+                })
                 .collect();
             (targets, timings.expect("profiled"))
         };

@@ -87,8 +87,8 @@ mod value_list;
 mod with_statement;
 
 pub use compiled_module::{
-    CompiledExport, CompiledImport, CompiledImportKind, CompiledModule, CompiledModuleMetadata,
-    MAX_COMPILED_METADATA_BYTES, ModuleAnalysis, NamedImport, analyze_module,
+    CompiledExport, CompiledModule, CompiledModuleMetadata, MAX_COMPILED_METADATA_BYTES,
+    ModuleAnalysis, analyze_module,
 };
 pub use entry::{
     compile_eval_source, compile_module_program, compile_script_program, compile_script_source,
@@ -100,7 +100,6 @@ pub use lazy::{CompileOptions, compile_lazy_function};
 pub use otter_resource::CompileSource;
 mod prepared_eval;
 pub use module_link::link_modules;
-pub use module_state::{ImportRequest, ModuleHostInfo};
 pub use ts_erasure::unwrap_ts_expr;
 
 /// The compiler's maps and sets hash with FxHash: keys are names and node
@@ -120,10 +119,7 @@ pub(crate) use for_loops::*;
 pub(crate) use function_context::FunctionContext;
 pub(crate) use functions::*;
 pub(crate) use hoist::*;
-pub(crate) use module_state::{
-    ModuleBuilder, ModuleState, find_module_import_binding, module_export_name_to_str,
-};
-pub(crate) use otter_bytecode::ImportBinding;
+pub(crate) use module_state::{ModuleBuilder, ModuleState, module_export_name_to_str};
 pub(crate) use params::*;
 pub(crate) use property_emit::{MemberKey, MemberReference};
 pub(crate) use scope::{BindingInfo, BindingStorage, Scope};
@@ -143,8 +139,7 @@ pub(crate) use otter_bytecode::{
     SpanEntry,
 };
 pub(crate) use otter_syntax::{
-    SourceKind as SyntaxSourceKind, SyntaxDiagnostic, SyntaxError, module_attribute_type,
-    with_program,
+    SourceKind as SyntaxSourceKind, SyntaxDiagnostic, SyntaxError, with_program,
 };
 pub(crate) use oxc_ast::ast::{
     AssignmentOperator, AssignmentTarget, BinaryOperator, Expression, LogicalOperator, Program,
@@ -159,51 +154,29 @@ mod tests {
     use super::*;
     use otter_syntax::with_program;
 
-    fn host_info(specifiers: &[(&str, &str)]) -> ModuleHostInfo {
-        ModuleHostInfo {
-            module_url: "file:///test/main.ts".to_string(),
-            resolved_imports: specifiers
-                .iter()
-                .map(|(s, t)| (ImportRequest::plain(*s), t.to_string()))
-                .collect(),
-        }
-    }
-
-    fn compile_module_src(src: &str, host: &ModuleHostInfo) -> BytecodeModule {
-        let module = with_program(src, SyntaxSourceKind::TypeScript, |program| {
+    fn lower_module(src: &str) -> Result<CompiledModule, CompileError> {
+        with_program(src, SyntaxSourceKind::TypeScript, |program| {
+            let mut analysis = analyze_module(program)?;
+            for edge in &mut analysis.requests {
+                edge.target = Some(format!(
+                    "file:///test/{}",
+                    edge.specifier.trim_start_matches("./")
+                ));
+            }
             compile_module_program(
                 program,
                 SyntaxSourceKind::TypeScript,
-                analyze_module(program)?,
-                host.clone(),
+                analysis,
+                "file:///test/main.ts",
                 CompileOptions::default(),
             )
-        })
-        .unwrap()
-        .unwrap()
-        .bytecode;
+        })?
+    }
+
+    fn compile_module_src(src: &str) -> BytecodeModule {
+        let module = lower_module(src).unwrap().bytecode;
         crate::context_tests::assert_verified(&module);
         module
-    }
-
-    fn compile_module_src_err(src: &str, host: &ModuleHostInfo) -> CompileError {
-        // A module early error can surface either at parse time (`with_program`
-        // returns a `SyntaxError`, e.g. a top-level `new.target`) or during
-        // lowering (`compile_module_program` returns a `CompileError`). Fold the
-        // parse-level case into `CompileError::Syntax` so both are reported the
-        // same way, matching the script entry points.
-        match with_program(src, SyntaxSourceKind::TypeScript, |program| {
-            compile_module_program(
-                program,
-                SyntaxSourceKind::TypeScript,
-                analyze_module(program)?,
-                host.clone(),
-                CompileOptions::default(),
-            )
-        }) {
-            Ok(result) => result.unwrap_err(),
-            Err(syntax) => CompileError::from(syntax),
-        }
     }
 
     fn compile_script_src(src: &str) -> BytecodeModule {
@@ -456,7 +429,7 @@ mod tests {
 
     #[test]
     fn module_fragment_marks_module_init() {
-        let module = compile_module_src("export let x = 7;", &host_info(&[]));
+        let module = compile_module_src("export let x = 7;");
         let init = &module.functions[0];
         assert!(init.is_module);
         assert_eq!(init.name, "<module-init>");
@@ -489,10 +462,7 @@ mod tests {
 
     #[test]
     fn module_export_mirrors_assignment() {
-        let module = compile_module_src(
-            "export let counter = 0; counter = counter + 1;",
-            &host_info(&[]),
-        );
+        let module = compile_module_src("export let counter = 0; counter = counter + 1;");
         let init = &module.functions[0];
         // Two StoreProperty ops expected: initial declaration
         // mirror + assignment mirror.
@@ -510,18 +480,17 @@ mod tests {
     #[test]
     fn module_import_lowers_to_load_import_binding() {
         let src = "import { value } from \"./other.ts\"; let y = value;";
-        let host = host_info(&[("./other.ts", "file:///test/other.ts")]);
-        let module = compile_module_src(src, &host);
+        let module = compile_module_src(src);
         let init = &module.functions[0];
         // Named imports do not allocate or initialize namespace slots.
         assert!(!init.code.iter().any(|i| i.op == Op::ImportNamespace));
         // §9.1.1.5 GetBindingValue — the read of `value` resolves through
         // the source module's ResolveExport table via LoadImportBinding.
         assert!(init.code.iter().any(|i| i.op == Op::LoadImportBinding));
-        let edges = module.resolutions_for(&host.module_url);
+        let edges = &module.requests_for(&module.module).unwrap().edges;
         assert_eq!(edges.len(), 1);
-        assert_eq!(edges[0].specifier, "./other.ts");
-        assert_eq!(edges[0].target, "file:///test/other.ts");
+        assert_eq!(edges[0].specifier.as_ref(), "./other.ts");
+        assert_eq!(edges[0].target.as_deref(), Some("file:///test/other.ts"));
     }
 
     #[test]
@@ -541,7 +510,7 @@ mod tests {
         // `Op::ImportNamespaceDynamic`. The runtime resolves the
         // string against the active module's resolution table.
         let src = "let s = \"./x.ts\"; import(s);";
-        let module = compile_module_src(src, &host_info(&[]));
+        let module = compile_module_src(src);
         let init = &module.functions[0];
         let dyn_count = init
             .code
@@ -569,7 +538,6 @@ mod tests {
     fn module_import_defer_literal_uses_deferred_namespace_path() {
         let module = compile_module_src(
             "import.defer('./empty.js'); function load() {return import.defer('./empty.js')}",
-            &host_info(&[("./empty.js", "file:///test/empty.js")]),
         );
         assert_eq!(module.functions.len(), 2);
         for function in &module.functions {
@@ -584,7 +552,7 @@ mod tests {
     #[test]
     fn class_heritage_await_marks_module_init_async() {
         let src = "let foo = 1; function fn() { return function() {}; } export class C extends fn(await foo) {}";
-        let module = compile_module_src(src, &host_info(&[]));
+        let module = compile_module_src(src);
         assert!(
             module.functions[0].is_async,
             "await in class heritage is module top-level await"
@@ -594,7 +562,7 @@ mod tests {
     #[test]
     fn export_var_destructuring_with_await_compiles() {
         let src = "let foo = 1; export var name1 = await foo; export var { x = await foo } = {};";
-        let module = compile_module_src(src, &host_info(&[]));
+        let module = compile_module_src(src);
         assert!(
             module.functions[0].is_async,
             "await in export var destructuring is module top-level await"
@@ -611,10 +579,7 @@ mod tests {
             "new.target;",
         ] {
             assert!(
-                matches!(
-                    compile_module_src_err(src, &host_info(&[])),
-                    CompileError::Syntax { .. }
-                ),
+                matches!(lower_module(src).unwrap_err(), CompileError::Syntax { .. }),
                 "expected module early SyntaxError for {src}"
             );
         }
@@ -628,7 +593,7 @@ mod tests {
             "export default class {};",
             "export default (class {});",
         ] {
-            let module = compile_module_src(src, &host_info(&[]));
+            let module = compile_module_src(src);
             assert!(
                 module.functions.iter().any(|f| f.name == "default"),
                 "expected default function/class name in {src}"
@@ -639,7 +604,7 @@ mod tests {
     #[test]
     fn import_meta_lowers_to_module_slot_read() {
         let src = "let u = import.meta.url;";
-        let module = compile_module_src(src, &host_info(&[]));
+        let module = compile_module_src(src);
         let init = &module.functions[0];
         assert!(
             init.code.iter().any(|i| i.op == Op::LoadContextSlot),

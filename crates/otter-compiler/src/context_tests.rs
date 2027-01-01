@@ -804,10 +804,6 @@ fn try_block_functions_are_hoisted() {
 
 #[test]
 fn module_exports_mirror_only_the_module_binding() {
-    let host = ModuleHostInfo {
-        module_url: "file:///test/m.js".to_string(),
-        resolved_imports: Default::default(),
-    };
     let module = with_program(
         "export let x = 1; export function f() { let x = 2; x = 3; return x; } \
          export function g() { x = 5; }",
@@ -817,7 +813,7 @@ fn module_exports_mirror_only_the_module_binding() {
                 program,
                 SyntaxSourceKind::JavaScript,
                 crate::analyze_module(program)?,
-                host,
+                "file:///test/m.js",
                 crate::CompileOptions::default(),
             )
         },

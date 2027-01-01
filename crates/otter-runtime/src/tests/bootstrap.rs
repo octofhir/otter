@@ -383,11 +383,13 @@ fn dump_file_uses_module_graph_and_preserves_metadata() {
     let dep_url = format!("file://{}", std::fs::canonicalize(&dep).unwrap().display());
     assert_eq!(compiled.entry_url.as_deref(), Some(entry_url.as_str()));
     assert_eq!(compiled.metadata.len(), 2);
+    let requests = compiled.bytecode.requests_for(&entry_url).unwrap();
+    assert_eq!(
+        requests.target_for("./dep.ts", None),
+        Some(dep_url.as_str())
+    );
     assert!(compiled.metadata.iter().any(|metadata| {
         metadata.source_url == entry_url
-            && metadata.imports.iter().any(|import| {
-                import.specifier == "./dep.ts" && import.target.as_deref() == Some(dep_url.as_str())
-            })
             && metadata
                 .exports
                 .iter()

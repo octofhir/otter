@@ -660,6 +660,7 @@ fn compile_program_parts(
             program.directives,
             program.body,
             strict_validation::EarlyErrorContext {
+                module_imports: None,
                 source_strict: force_strict || program.strict_directive,
                 new_target_restriction: (!new_target_allowed)
                     .then_some(otter_syntax::SourceGoal::Script),
@@ -861,13 +862,9 @@ fn compile_program_parts(
     cx.emit(Op::Return, [Operand::Register(completion_reg)], span);
 
     let lazy_environments = if cx.lazy_unit.is_some() && !cx.script_global_lexicals.is_empty() {
-        let mut script_lexicals: Vec<String> = cx.script_global_lexicals.iter().cloned().collect();
+        let mut script_lexicals: Vec<String> = cx.script_global_lexicals.drain().collect();
         script_lexicals.sort();
-        vec![otter_bytecode::LazyEnvironment {
-            module_url: function_url.to_owned(),
-            script_lexicals,
-            ..Default::default()
-        }]
+        script_lexicals
     } else {
         Vec::new()
     };
@@ -893,8 +890,8 @@ fn compile_program_parts(
 pub fn compile_module_program(
     program: &Program<'_>,
     source_kind: SyntaxSourceKind,
-    mut analysis: ModuleAnalysis,
-    host: ModuleHostInfo,
+    analysis: ModuleAnalysis,
+    module_url: &str,
     options: CompileOptions,
 ) -> Result<CompiledModule, CompileError> {
     // One walk of the body gathers its capture facts and runs the
@@ -908,6 +905,7 @@ pub fn compile_module_program(
             &program.directives,
             &program.body,
             strict_validation::EarlyErrorContext {
+                module_imports: Some(&analysis.bindings),
                 source_strict: true,
                 new_target_restriction: Some(otter_syntax::SourceGoal::Module),
                 private_names: Some(crate::HashSet::default()),
@@ -917,15 +915,7 @@ pub fn compile_module_program(
     );
     early.strict_result()?;
     early.block_result()?;
-    strict_validation::validate_module_early_errors(program)?;
-    // §16.2.1 Static Semantics: Early Errors — `ImportDeclaration`
-    // and `ExportDeclaration` are `ModuleItem` productions, not
-    // statements; they may appear only directly under `ModuleBody`.
-    // Nested occurrences (inside a `Block`, `IfStatement`, loop
-    // body, etc.) are early `SyntaxError`s.
-    // <https://tc39.es/ecma262/#sec-module-semantics-static-semantics-early-errors>
-    validate_module_item_positions(program)?;
-    let mut module = ModuleBuilder::new(program.source_text, &host.module_url, true, None);
+    let mut module = ModuleBuilder::new(program.source_text, module_url, true, None);
     let init_is_async = unit_capture.top_level_await;
     module.push_function(Function {
         name: "<module-init>".into(),
@@ -951,59 +941,19 @@ pub fn compile_module_program(
         .extend(declarations.functions.names().map(str::to_owned));
     top.contains_direct_eval = unit_capture.unit_contains_eval();
 
-    let mut edges = Vec::with_capacity(host.resolved_imports.len());
-    for import in &mut analysis.imports {
-        let request = ImportRequest::new(import.specifier.clone(), import.attr_type.clone());
-        let Some(target) = host.resolved_imports.get(&request) else {
-            continue;
-        };
-        import.target = Some(target.clone());
-        edges.push(otter_bytecode::ModuleResolution {
-            specifier: request.specifier,
-            attr_type: request.attr_type,
-            target: target.clone(),
-            kind: import.kind.request_kind(),
-        });
-    }
-    let mut state = ModuleState {
-        pre_resolved_imports: host.resolved_imports,
-        ..ModuleState::default()
+    let requests = otter_bytecode::ModuleRequests {
+        referrer: module_url.to_owned(),
+        edges: analysis.requests,
+        bindings: analysis.bindings,
     };
-    // The metadata visitor has already validated the phase and extracted
-    // the source names. Resolve each alias once for eager and lazy lowering.
-    let mut imports = Vec::with_capacity(analysis.named_imports.len());
-    for import in &analysis.named_imports {
-        let request = ImportRequest::new(&import.specifier, import.attr_type.clone());
-        let target = state
-            .pre_resolved_imports
-            .get(&request)
-            .unwrap_or(&import.specifier)
-            .clone();
-        let binding = if import.is_namespace {
-            ImportBinding::Namespace {
-                target,
-                deferred: import.is_deferred,
-            }
-        } else {
-            ImportBinding::Named {
-                target,
-                name: import.name.clone(),
-            }
-        };
-        imports.push((import.local.clone(), binding));
-    }
-    imports.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let environment = otter_bytecode::LazyEnvironment {
-        module_url: host.module_url.clone(),
-        imports,
-        script_lexicals: Vec::new(),
-    };
-    // Only definitions in this module own slots. Forwarded names, including
-    // imports exported under a local alias, belong to the linker.
+    let mut state = ModuleState::default();
     for export in &analysis.exports {
-        if export.from.is_none()
-            && let Some(local) = export.local.as_ref()
-            && environment.import(local).is_none()
+        if let Some(index) = export.from {
+            if export.name.is_none() {
+                state.stars.push_back(index);
+            }
+        } else if let Some(local) = export.local.as_ref()
+            && requests.binding(local).is_none()
         {
             state.exported_names.insert(local.clone());
         }
@@ -1011,8 +961,7 @@ pub fn compile_module_program(
     top.module_state = Some(state);
 
     let mut cx = Compiler::new(module, top, unit_capture);
-    cx.environment = Some(&environment);
-    cx.resolutions = &edges;
+    cx.requests = Some(&requests);
     cx.lazy_unit = lazy_unit(options, source_kind, true);
     // The module scope's context (descriptor 0) is allocated by the runtime
     // once per module and handed to both `<module-init>` invocations (link
@@ -1063,104 +1012,13 @@ pub fn compile_module_program(
 
     cx.emit(Op::ReturnUndefined, [], span0);
 
-    let lazy = cx.lazy_unit.is_some();
     let mut bytecode = cx
         .finish_entry("module")?
-        .finish(host.module_url.clone(), source_kind);
-    if !edges.is_empty() {
-        bytecode
-            .module_resolutions
-            .push(otter_bytecode::ModuleRequests {
-                referrer: host.module_url.clone(),
-                edges,
-            });
-    }
-    if lazy && !environment.imports.is_empty() {
-        bytecode.lazy_environments.push(environment);
+        .finish(module_url.to_owned(), source_kind);
+    if !requests.edges.is_empty() {
+        bytecode.module_resolutions.push(requests);
     }
     let mut metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)?;
-    metadata.imports = analysis.imports;
     metadata.exports = analysis.exports;
-    metadata.named_imports = analysis.named_imports;
     Ok(CompiledModule::new(bytecode, metadata))
-}
-
-/// §16.2.1 — reject `ImportDeclaration` / `ExportDeclaration` in any
-/// position other than directly under `ModuleBody`. Top-level
-/// occurrences are kept; nested ones (inside a `Block`, `IfStatement`,
-/// loop body, switch case, labeled statement, try/catch/finally,
-/// function or class body, …) produce a `SyntaxError`.
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#prod-ModuleItem>
-/// - <https://tc39.es/ecma262/#sec-module-semantics-static-semantics-early-errors>
-fn validate_module_item_positions(program: &Program<'_>) -> Result<(), CompileError> {
-    use oxc_ast_visit::Visit;
-
-    struct ModuleItemFinder {
-        found: Option<(u32, u32, &'static str)>,
-    }
-    impl<'a> Visit<'a> for ModuleItemFinder {
-        fn visit_import_declaration(&mut self, it: &oxc_ast::ast::ImportDeclaration<'a>) {
-            if self.found.is_none() {
-                self.found = Some((it.span.start, it.span.end, "import"));
-            }
-        }
-        fn visit_export_named_declaration(
-            &mut self,
-            it: &oxc_ast::ast::ExportNamedDeclaration<'a>,
-        ) {
-            if self.found.is_none() {
-                self.found = Some((it.span.start, it.span.end, "export"));
-            }
-        }
-        fn visit_export_declaration(&mut self, it: &oxc_ast::ast::ExportDeclaration<'a>) {
-            if self.found.is_none() {
-                self.found = Some((it.span.start, it.span.end, "export"));
-            }
-        }
-        fn visit_export_from_declaration(&mut self, it: &oxc_ast::ast::ExportFromDeclaration<'a>) {
-            if self.found.is_none() {
-                self.found = Some((it.span.start, it.span.end, "export"));
-            }
-        }
-        fn visit_export_default_declaration(
-            &mut self,
-            it: &oxc_ast::ast::ExportDefaultDeclaration<'a>,
-        ) {
-            if self.found.is_none() {
-                self.found = Some((it.span.start, it.span.end, "export"));
-            }
-        }
-        fn visit_export_all_declaration(&mut self, it: &oxc_ast::ast::ExportAllDeclaration<'a>) {
-            if self.found.is_none() {
-                self.found = Some((it.span.start, it.span.end, "export"));
-            }
-        }
-    }
-
-    for stmt in &program.body {
-        if matches!(
-            stmt,
-            Statement::ImportDeclaration(_)
-                | Statement::ExportDeclaration(_)
-                | Statement::ExportNamedDeclaration(_)
-                | Statement::ExportFromDeclaration(_)
-                | Statement::ExportDefaultDeclaration(_)
-                | Statement::ExportAllDeclaration(_)
-        ) {
-            continue;
-        }
-        let mut finder = ModuleItemFinder { found: None };
-        finder.visit_statement(stmt);
-        if let Some((_, _, kind)) = finder.found {
-            return Err(CompileError::Syntax {
-                messages: vec![format!(
-                    "SyntaxError: `{kind}` declarations may only appear at the top level of a module"
-                )],
-                diagnostics: Vec::new(),
-            });
-        }
-    }
-    Ok(())
 }

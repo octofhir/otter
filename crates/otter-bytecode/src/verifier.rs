@@ -745,14 +745,16 @@ pub enum BytecodeVerifyError {
         /// Register the function's first context-held mapped formal names.
         expected: u16,
     },
-    /// Source environments or their local import names are not strictly ordered.
-    LazyEnvironmentOrder {
-        /// Index of the source environment.
-        index: usize,
-    },
+    /// Invalid global lexical environment for a standalone script.
+    InvalidScriptLexicals,
     /// An empty, duplicate or unordered module request list.
     ModuleRequestOrder {
         /// Index of the invalid group.
+        index: usize,
+    },
+    /// Missing static target, invalid phase, or invalid local binding.
+    ModuleBinding {
+        /// Index of the invalid request group.
         index: usize,
     },
     /// A module-init record points outside this module's function range.
@@ -1016,9 +1018,12 @@ impl std::fmt::Display for BytecodeVerifyError {
                 f,
                 "function {function_index} mapped formals name context registers r{expected} and r{register}"
             ),
-            Self::LazyEnvironmentOrder { index } => write!(
+            Self::InvalidScriptLexicals => {
+                f.write_str("invalid script lexical names or script lexicals in a module")
+            }
+            Self::ModuleBinding { index } => write!(
                 f,
-                "unordered or duplicate source or local name at environment {index}"
+                "invalid request phase, target or binding in module group {index}"
             ),
             Self::ModuleRequestOrder { index } => {
                 write!(f, "module request group {index} is empty or out of order")
@@ -1208,15 +1213,16 @@ pub(crate) fn admit_module(
             return Err(BytecodeVerifyError::ModuleRequestOrder { index });
         }
         previous = Some(group.referrer.as_str());
-    }
-    let mut previous = None;
-    for (index, env) in module.lazy_environments.iter().enumerate() {
-        if previous.is_some_and(|url| url >= env.module_url.as_str())
-            || !env.imports.is_sorted_by(|a, b| a.0 < b.0)
-        {
-            return Err(BytecodeVerifyError::LazyEnvironmentOrder { index });
+        if !group.valid_layout() {
+            return Err(BytecodeVerifyError::ModuleBinding { index });
         }
-        previous = Some(env.module_url.as_str());
+    }
+    if !module.script_lexicals().is_empty()
+        && (!module.module_inits.is_empty()
+            || !module.module_resolutions.is_empty()
+            || !module.script_lexicals().is_sorted_by(|a, b| a < b))
+    {
+        return Err(BytecodeVerifyError::InvalidScriptLexicals);
     }
     for (init_index, init) in module.module_inits.iter().enumerate() {
         verify_function_id(init.function_id, expected_base, function_end).map_err(|()| {

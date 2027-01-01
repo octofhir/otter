@@ -330,7 +330,10 @@ fn compile_statement_body(cx: &mut Compiler, stmt: &Statement<'_>) -> Result<(),
             if !decl.export_kind.is_type() {
                 for spec in &decl.specifiers {
                     let local = module_export_name_to_str(&spec.local);
-                    if find_module_import_binding(cx, &local).is_none()
+                    if cx
+                        .requests
+                        .and_then(|requests| requests.binding(&local))
+                        .is_none()
                         && cx.lookup_binding(&local).is_none()
                     {
                         return Err(CompileError::Syntax {
@@ -395,23 +398,23 @@ fn compile_statement_body(cx: &mut Compiler, stmt: &Statement<'_>) -> Result<(),
             // The linker handles source names. Only host-defined names need
             // the installed source namespace at execution time.
             let span = (decl.span.start, decl.span.end);
-            let Some(state) = &cx.module_state else {
+            let Some(state) = &mut cx.module_state else {
                 return Err(CompileError::Unsupported {
                     node: "ExportAllDeclaration outside ES-module fragment".to_string(),
                     span,
                 });
             };
             if decl.exported.is_none() && !decl.export_kind.is_type() {
-                let source = ImportRequest::new(
-                    otter_syntax::module_literal_text(&decl.source)?,
-                    module_attribute_type(decl.with_clause.as_deref())?,
-                );
                 let target = state
-                    .pre_resolved_imports
-                    .get(&source)
-                    .unwrap_or(&source.specifier)
-                    .clone();
-                let target_const = cx.module.intern_name(&target);
+                    .stars
+                    .pop_front()
+                    .and_then(|index| cx.requests?.edges.get(index as usize))
+                    .and_then(|edge| edge.target.as_deref())
+                    .ok_or_else(|| CompileError::Unsupported {
+                        node: "unresolved export-star request".into(),
+                        span,
+                    })?;
+                let target_const = cx.module.intern_name(target);
                 let src = cx.alloc_scratch();
                 cx.emit(
                     Op::ImportNamespace,

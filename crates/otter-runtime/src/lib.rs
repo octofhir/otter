@@ -226,9 +226,7 @@ pub use hooks::{
     default_compile_source,
 };
 pub use ipc::{CarriedHandles, IpcChannel, IpcEvent, IpcSendError};
-pub use otter_compiler::{
-    CompiledExport, CompiledImport, CompiledImportKind, CompiledModule, CompiledModuleMetadata,
-};
+pub use otter_compiler::{CompiledExport, CompiledModule, CompiledModuleMetadata};
 pub use otter_resource::{
     QueuedMessageLease, ResourceAccount, ResourceClass, ResourceError, ResourceLease,
     ResourceLeaseSet, ResourceLimits, ResourceLimitsBuilder, ResourceReservation, ResourceSnapshot,

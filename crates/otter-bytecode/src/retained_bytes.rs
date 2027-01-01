@@ -14,7 +14,7 @@
 
 use crate::{
     BoilerplateElement, BytecodeModule, ClassHintSite, Constant, Function, ImportBinding,
-    LazyEnvironment, ModuleInit, ModuleRequests, ModuleResolution, TemplatePart, text_heap_bytes,
+    ModuleInit, ModuleRequests, ModuleResolution, TemplatePart, text_heap_bytes,
 };
 use rustc_hash::FxHashSet;
 
@@ -117,13 +117,27 @@ impl BytecodeModule {
                 );
             for edge in &group.edges {
                 total = total
-                    .saturating_add(edge.specifier.capacity() as u64)
+                    .saturating_add(edge.specifier.len() as u64 + 2 * size_of::<usize>() as u64)
                     .saturating_add(
                         edge.attr_type
                             .as_ref()
                             .map_or(0, |attr| attr.capacity() as u64),
                     )
-                    .saturating_add(edge.target.capacity() as u64);
+                    .saturating_add(edge.target.as_ref().map_or(0, |url| url.capacity() as u64));
+            }
+            total = total.saturating_add(
+                (group.bindings.capacity() as u64)
+                    .saturating_mul(std::mem::size_of::<ImportBinding>() as u64),
+            );
+            for binding in &group.bindings {
+                total = total
+                    .saturating_add(binding.local.capacity() as u64)
+                    .saturating_add(
+                        binding
+                            .name
+                            .as_ref()
+                            .map_or(0, |name| name.capacity() as u64),
+                    );
             }
         }
         total = total.saturating_add(
@@ -135,33 +149,10 @@ impl BytecodeModule {
         }
         total = total.saturating_add(
             (self.lazy_environments.capacity() as u64)
-                .saturating_mul(std::mem::size_of::<LazyEnvironment>() as u64),
+                .saturating_mul(std::mem::size_of::<String>() as u64),
         );
-        for env in &self.lazy_environments {
-            total = total
-                .saturating_add(env.module_url.capacity() as u64)
-                .saturating_add(
-                    (env.imports.capacity() as u64)
-                        .saturating_mul(std::mem::size_of::<(String, ImportBinding)>() as u64),
-                )
-                .saturating_add(
-                    (env.script_lexicals.capacity() as u64)
-                        .saturating_mul(std::mem::size_of::<String>() as u64),
-                );
-            for (local, binding) in &env.imports {
-                total = total.saturating_add(local.capacity() as u64);
-                let target = match binding {
-                    ImportBinding::Named { target, name } => {
-                        total = total.saturating_add(name.capacity() as u64);
-                        target
-                    }
-                    ImportBinding::Namespace { target, .. } => target,
-                };
-                total = total.saturating_add(target.capacity() as u64);
-            }
-            for name in &env.script_lexicals {
-                total = total.saturating_add(name.capacity() as u64);
-            }
+        for name in self.script_lexicals() {
+            total = total.saturating_add(name.capacity() as u64);
         }
         total
     }

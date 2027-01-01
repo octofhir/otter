@@ -97,7 +97,10 @@ impl BytecodeModule {
         mut fragment: Self,
     ) -> Result<(), BytecodeRebaseError> {
         use BytecodeRebaseError as Error;
-        if fragment.functions.is_empty() || !fragment.module_inits.is_empty() {
+        if fragment.functions.is_empty()
+            || !fragment.module_inits.is_empty()
+            || !fragment.lazy_environments.is_empty()
+        {
             return Err(Error::InvalidFragment);
         }
         let base =
@@ -124,8 +127,6 @@ impl BytecodeModule {
         self.functions.append(&mut fragment.functions);
         self.module_resolutions
             .append(&mut fragment.module_resolutions);
-        self.lazy_environments
-            .append(&mut fragment.lazy_environments);
         self.module_inits.push(ModuleInit {
             url,
             function_id: base,

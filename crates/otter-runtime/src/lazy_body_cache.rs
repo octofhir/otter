@@ -243,10 +243,10 @@ fn fingerprint(input: LazyCompileRequest<'_>) -> u64 {
     let mut hasher = DefaultHasher::new();
     input.escaped.hash(&mut hasher);
     input.chain.fingerprint().hash(&mut hasher);
-    if let Some(environment) = input.environment {
-        environment.imports.hash(&mut hasher);
-        environment.script_lexicals.hash(&mut hasher);
+    input.script_lexicals.hash(&mut hasher);
+    if let Some(requests) = input.requests {
+        requests.bindings.hash(&mut hasher);
+        requests.edges.hash(&mut hasher);
     }
-    input.resolutions.hash(&mut hasher);
     hasher.finish()
 }

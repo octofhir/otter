@@ -45,7 +45,7 @@ struct Dynamic {
 
 enum Target {
     Lexical(Resolved),
-    Import(ImportBinding),
+    Import { op: Op, url: u32, operand: Operand },
     Global { key: u32, store: GlobalStore },
     // A single read can consume the matching entry during the walk.
     LookupGlobal { key: u32, site: LookupSite },
@@ -77,7 +77,8 @@ impl<'a> IdentifierReference<'a> {
         let read = usage == IdentifierUse::Read;
         let global = resolution.binding.is_none();
         let import = if global {
-            cx.environment.and_then(|env| env.import(name))
+            cx.requests
+                .and_then(|requests| Some((requests, requests.binding(name)?)))
         } else {
             None
         };
@@ -107,8 +108,30 @@ impl<'a> IdentifierReference<'a> {
         }
         let target = if let Some(binding) = resolution.binding {
             Target::Lexical(binding)
-        } else if let Some(import) = import {
-            Target::Import(import.clone())
+        } else if let Some((requests, binding)) = import {
+            use otter_bytecode::NamespaceMode;
+            let (target, deferred) =
+                requests
+                    .binding_target(binding)
+                    .ok_or_else(|| CompileError::Unsupported {
+                        node: "invalid or unresolved import binding".into(),
+                        span,
+                    })?;
+            let (op, operand) = if let Some(name) = &binding.name {
+                (Op::LoadImportBinding, K(cx.module.intern_name(name)))
+            } else {
+                let mode = if deferred {
+                    NamespaceMode::Deferred
+                } else {
+                    NamespaceMode::Namespace
+                };
+                (Op::ImportNamespace, I(mode as i32))
+            };
+            Target::Import {
+                op,
+                url: cx.module.intern_name(target),
+                operand,
+            }
         } else if fused && let Some(site) = resolution.tail {
             Target::LookupGlobal {
                 key: cx.module.intern_name(name),
@@ -245,9 +268,7 @@ impl<'a> IdentifierReference<'a> {
     pub(crate) fn load(&self, cx: &mut Compiler, dst: u16, typeof_mode: bool, span: (u32, u32)) {
         self.emit(cx, Operation::Read(dst), span, |cx| match &self.target {
             Target::Lexical(binding) => cx.emit_binding_load(dst, self.name, binding, span),
-            Target::Import(binding) => {
-                crate::expr::identifier::emit_import_read(cx, dst, binding, span)
-            }
+            Target::Import { op, url, operand } => cx.emit(*op, [R(dst), K(*url), *operand], span),
             Target::Global { key, .. } => cx.emit(
                 if typeof_mode {
                     Op::LoadGlobalOrUndefined
@@ -282,7 +303,7 @@ impl<'a> IdentifierReference<'a> {
                 cx.emit_binding_assign(value, self.name, binding, span);
                 self.mirror(cx, value, span);
             }
-            Target::Import(_) => {
+            Target::Import { .. } => {
                 cx.emit_throw_error(
                     ErrorKind::TypeError,
                     &format!("Assignment to constant variable '{}'.", self.name),

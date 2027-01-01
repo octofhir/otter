@@ -41,10 +41,10 @@
 use crate::wordcode::{FunctionCode, Instruction};
 use crate::{
     ArgumentBindingStorage, ArgumentsObjectKind, BoilerplateElement, BytecodeModule, ClassHintSite,
-    Constant, ExceptionHandler, Function, ImportBinding, LazyEnvironment, LazyForm, LazyFunction,
-    LazyMethodKind, MappedArgumentBinding, ModuleInit, ModuleRequestKind, ModuleRequests,
-    ModuleResolution, Preparse, ScopeDescriptor, ScopeFlags, ScopeKind, SkippedFunction,
-    SlotDescriptor, SlotKind, SourceKind, SpanTable, TemplatePart,
+    Constant, ExceptionHandler, Function, ImportBinding, LazyForm, LazyFunction, LazyMethodKind,
+    MappedArgumentBinding, ModuleInit, ModuleRequestKind, ModuleRequests, ModuleResolution,
+    Preparse, ScopeDescriptor, ScopeFlags, ScopeKind, SkippedFunction, SlotDescriptor, SlotKind,
+    SourceKind, SpanTable, TemplatePart,
     encoding::{op_from_byte, op_to_byte},
     verifier::{BytecodeVerifyError, VerifiedBytecodeModule},
 };
@@ -93,6 +93,11 @@ pub fn encode_module_bounded(
     out.seq(&module.module_resolutions, |out, group| {
         out.string(&group.referrer);
         out.seq(&group.edges, Writer::module_resolution);
+        out.seq(&group.bindings, |out, binding| {
+            out.string(&binding.local);
+            out.u32(binding.request);
+            out.optional_string(binding.name.as_ref());
+        });
     });
     out.seq(&module.module_inits, Writer::module_init);
     match &module.function_source {
@@ -102,7 +107,7 @@ pub fn encode_module_bounded(
         }
         None => out.u8(0),
     }
-    out.seq(&module.lazy_environments, Writer::lazy_environment);
+    out.seq(&module.lazy_environments, |out, name| out.string(name));
     out.finish()
 }
 
@@ -223,10 +228,11 @@ pub fn decode_fragment(bytes: &[u8], url: &str) -> Option<BytecodeModule> {
     if module.module != url
         || module.function_source.is_some()
         || !module.module_inits.is_empty()
+        || !module.lazy_environments.is_empty()
         || module
-            .lazy_environments
+            .module_resolutions
             .iter()
-            .any(|env| env.module_url != url)
+            .any(|group| group.referrer != url)
     {
         return None;
     }
@@ -250,6 +256,13 @@ fn decode_module_parts<'a>(
         Some(ModuleRequests {
             referrer: input.string()?,
             edges: input.seq(Reader::module_resolution)?,
+            bindings: input.seq(|input| {
+                Some(ImportBinding {
+                    local: input.string()?,
+                    request: input.u32()?,
+                    name: input.optional_string()?,
+                })
+            })?,
         })
     })?;
     let module_inits = input.seq(Reader::module_init)?;
@@ -265,7 +278,7 @@ fn decode_module_parts<'a>(
         }),
         _ => return None,
     };
-    let lazy_environments = input.seq(Reader::lazy_environment)?;
+    let lazy_environments = input.seq(Reader::string)?;
     if !input.is_at_end() {
         return None;
     }
@@ -545,7 +558,7 @@ impl Writer {
     fn module_resolution(&mut self, edge: &ModuleResolution) {
         self.string(&edge.specifier);
         self.optional_string(edge.attr_type.as_ref());
-        self.string(&edge.target);
+        self.optional_string(edge.target.as_ref());
         self.u8(match edge.kind {
             ModuleRequestKind::Eager => 0,
             ModuleRequestKind::Deferred => 1,
@@ -756,26 +769,6 @@ impl Writer {
         ] {
             self.bool(flag);
         }
-    }
-
-    fn lazy_environment(&mut self, environment: &LazyEnvironment) {
-        self.string(&environment.module_url);
-        self.seq(&environment.imports, |out, (alias, binding)| {
-            out.string(alias);
-            match binding {
-                ImportBinding::Named { target, name } => {
-                    out.u8(0);
-                    out.string(target);
-                    out.string(name);
-                }
-                ImportBinding::Namespace { target, deferred } => {
-                    out.u8(1);
-                    out.string(target);
-                    out.bool(*deferred);
-                }
-            }
-        });
-        self.seq(&environment.script_lexicals, |out, name| out.string(name));
     }
 }
 
@@ -1048,9 +1041,14 @@ impl<'a> Reader<'a> {
 
     fn module_resolution(&mut self) -> Option<ModuleResolution> {
         Some(ModuleResolution {
-            specifier: self.string()?,
+            specifier: {
+                let len = self.u32()? as usize;
+                let text = std::str::from_utf8(self.bytes(len)?).ok()?;
+                self.charge_allocation(len.checked_add(2 * size_of::<usize>())?)?;
+                std::sync::Arc::from(text)
+            },
             attr_type: self.optional_string()?,
-            target: self.string()?,
+            target: self.optional_string()?,
             kind: match self.u8()? {
                 0 => ModuleRequestKind::Eager,
                 1 => ModuleRequestKind::Deferred,
@@ -1308,31 +1306,6 @@ impl<'a> Reader<'a> {
             module_goal: self.bool()?,
             typescript: self.bool()?,
             jsx: self.bool()?,
-        })
-    }
-
-    fn lazy_environment(&mut self) -> Option<LazyEnvironment> {
-        let module_url = self.string()?;
-        let imports = self.seq(|input| {
-            let alias = input.string()?;
-            let binding = match input.u8()? {
-                0 => ImportBinding::Named {
-                    target: input.string()?,
-                    name: input.string()?,
-                },
-                1 => ImportBinding::Namespace {
-                    target: input.string()?,
-                    deferred: input.bool()?,
-                },
-                _ => return None,
-            };
-            Some((alias, binding))
-        })?;
-        let script_lexicals = self.seq(Reader::string)?;
-        Some(LazyEnvironment {
-            module_url,
-            imports,
-            script_lexicals,
         })
     }
 }
@@ -1593,10 +1566,15 @@ mod tests {
             module_resolutions: vec![ModuleRequests {
                 referrer: "file:///entry.ts".to_string(),
                 edges: vec![ModuleResolution {
-                    specifier: "./other.ts".to_string(),
+                    specifier: "./other.ts".into(),
                     attr_type: Some("xml".to_string()),
-                    target: "file:///other.ts".to_string(),
+                    target: Some("file:///other.ts".to_string()),
                     kind: ModuleRequestKind::Deferred,
+                }],
+                bindings: vec![ImportBinding {
+                    local: "ns".into(),
+                    request: 0,
+                    name: None,
                 }],
             }],
             module_inits: vec![ModuleInit {
@@ -1733,30 +1711,13 @@ mod tests {
             outer_strict: true,
             super_binding: crate::SuperBinding::Derived,
             self_binding: false,
-            module_goal: true,
+            module_goal: false,
             typescript: false,
             jsx: true,
         });
-        module.lazy_environments = vec![LazyEnvironment {
-            module_url: "file:///entry.ts".to_string(),
-            imports: vec![
-                (
-                    "a".into(),
-                    ImportBinding::Named {
-                        target: "file:///c.js".into(),
-                        name: "b".into(),
-                    },
-                ),
-                (
-                    "ns".into(),
-                    ImportBinding::Namespace {
-                        target: "file:///c.js".into(),
-                        deferred: true,
-                    },
-                ),
-            ],
-            script_lexicals: vec!["z".to_string()],
-        }];
+        module.module_inits.clear();
+        module.module_resolutions.clear();
+        module.lazy_environments = vec!["z".to_string()];
         for form in [
             LazyForm::Function,
             LazyForm::FunctionDeclaration,
@@ -1911,6 +1872,25 @@ mod tests {
             function.module_url = module.module.as_str().into();
         }
         assert!(decode_fragment(&encode_module(&module), &module.module).is_some());
+        let reject = |module: &BytecodeModule| {
+            let bytes = encode_module(module);
+            assert!(decode_fragment(&bytes, &module.module).is_none());
+            assert!(matches!(
+                decode_module(&bytes),
+                Err(ModuleDecodeError::Verify(
+                    BytecodeVerifyError::ModuleBinding { .. }
+                ))
+            ));
+        };
+        module.module_resolutions[0].bindings[0].request = 1;
+        reject(&module);
+        module.module_resolutions[0].bindings[0].request = 0;
+        module.module_resolutions[0].bindings[0].name = Some(String::new());
+        reject(&module);
+        module.module_resolutions[0].bindings[0].name = None;
+        let target = module.module_resolutions[0].edges[0].target.take();
+        reject(&module);
+        module.module_resolutions[0].edges[0].target = target;
         module.functions[0].id = 1;
         let bytes = encode_module(&module);
         assert!(decode_fragment(&bytes, &module.module).is_none());

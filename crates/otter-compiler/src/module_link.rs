@@ -21,7 +21,7 @@ use crate::{
     BytecodeModule, BytecodeSourceKind, CompiledModule, CompiledModuleMetadata, Constant, Function,
     FunctionCodeBuilder, Op, Operand, SpanEntry,
 };
-use otter_bytecode::{BytecodeRebaseError, ModuleRequestKind};
+use otter_bytecode::BytecodeRebaseError;
 
 impl CompiledModule {
     /// Emit the empty initializer for a module whose exports the host installs.
@@ -95,8 +95,8 @@ pub fn link_modules(
         });
         if let Some(edge) = edge {
             *cursor += 1;
-            if edge.kind != ModuleRequestKind::Dynamic
-                && let Some(child) = nodes.remove_entry(&edge.target)
+            if let Some((target, _)) = edge.static_target()
+                && let Some(child) = nodes.remove_entry(target)
             {
                 path.push((child, 0));
             }
@@ -119,9 +119,6 @@ pub fn link_modules(
     module
         .module_resolutions
         .sort_unstable_by(|a, b| a.referrer.cmp(&b.referrer));
-    module
-        .lazy_environments
-        .sort_unstable_by(|a, b| a.module_url.cmp(&b.module_url));
     module.functions[0] = entry_function(entry, &mut module.constants, is_async)?;
     Ok((module, metadata))
 }

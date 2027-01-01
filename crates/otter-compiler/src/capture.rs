@@ -1148,7 +1148,6 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
     }
 
     fn visit_switch_statement(&mut self, it: &oxc_ast::ast::SwitchStatement<'a>) {
-        early!(self, strict.enter_switch_statement(it));
         early!(self, blocks.enter_switch_statement(it));
         walk::walk_switch_statement(self, it);
     }

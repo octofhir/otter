@@ -65,6 +65,8 @@ mod intrinsics;
 pub use eval::{EvalFlags, EvalGoal, SuperBinding};
 pub use intrinsics::{ErrorKind, ToPrimitiveHint, WellKnown};
 pub mod method_id;
+mod module_requests;
+pub use module_requests::{ImportBinding, ModuleRequestKind, ModuleRequests, ModuleResolution};
 pub mod opcode_schema;
 mod relocation;
 mod retained_bytes;
@@ -480,56 +482,10 @@ pub struct LazyCompileRequest<'a> {
     pub function: &'a Function,
     /// The closure's context chain, innermost first.
     pub chain: &'a EvalCallerChain,
-    /// The top-level facts of the function's module, when it has any.
-    pub environment: Option<&'a LazyEnvironment>,
-    /// Requests of this function's source module only, in source order.
-    pub resolutions: &'a [ModuleResolution],
-}
-
-/// Compile-time facts of a module's top level that the body compile of a
-/// lazily compiled function needs and its context chain does not carry.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LazyEnvironment {
-    /// URL of the source module these facts describe.
-    pub module_url: String,
-    /// ES-module import bindings in strictly increasing local name order.
-    #[serde(default)]
-    pub imports: Vec<(String, ImportBinding)>,
-    /// A script's top-level lexical names (the global declarative record).
-    #[serde(default)]
-    pub script_lexicals: Vec<String>,
-}
-
-impl LazyEnvironment {
-    /// Find the source binding before checking lexical shadowing.
-    #[must_use]
-    pub fn import(&self, local: &str) -> Option<&ImportBinding> {
-        let index = self
-            .imports
-            .binary_search_by(|(name, _)| name.as_str().cmp(local))
-            .ok()?;
-        Some(&self.imports[index].1)
-    }
-}
-
-/// Resolved import shared by initial lowering and lazy compilation.
-/// The target URL already accounts for the request's import attributes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ImportBinding {
-    /// Read a live export, including default and arbitrary string names.
-    Named {
-        /// Canonical module URL.
-        target: String,
-        /// Name in the exporting module.
-        name: String,
-    },
-    /// Read the canonical namespace for this import phase.
-    Namespace {
-        /// Canonical module URL.
-        target: String,
-        /// Whether property access triggers evaluation.
-        deferred: bool,
-    },
+    /// Top-level lexical bindings of an ordinary script.
+    pub script_lexicals: &'a [String],
+    /// This source's module requests and bindings in their original index space.
+    pub requests: Option<&'a ModuleRequests>,
 }
 
 /// One entry of a function's exception handler table.
@@ -987,64 +943,10 @@ pub struct BytecodeModule {
     /// Module initializers in dependency order, empty for scripts.
     #[serde(default)]
     pub module_inits: Vec<ModuleInit>,
-    /// Top-level facts the lazily compiled functions of each source module
-    /// need, in strictly increasing URL order. Omit empty environments.
+    /// Script global lexicals for first-call compilation. Module bindings
+    /// belong to the corresponding request group.
     #[serde(default)]
-    pub lazy_environments: Vec<LazyEnvironment>,
-}
-
-/// Requests of one source, moved as a unit from its fragment into the graph.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModuleRequests {
-    /// Canonical URL shared by all requests in this list.
-    pub referrer: String,
-    /// Source order is observable during module evaluation.
-    pub edges: Vec<ModuleResolution>,
-}
-
-/// How a resolved request participates in graph evaluation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModuleRequestKind {
-    /// An ordinary static import or re-export.
-    Eager,
-    /// A static deferred namespace. Its async dependencies still run eagerly.
-    Deferred,
-    /// A literal dynamic import preloaded for lookup only.
-    Dynamic,
-}
-
-/// One target within its referrer's request list.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ModuleResolution {
-    /// Raw specifier text from the import statement
-    /// (`"./other.ts"`).
-    pub specifier: String,
-    /// `type` import attribute of the request, when it carries one:
-    /// `import … with { type: "xml" }`. Part of the edge's key, not
-    /// decoration — one specifier imported under two types in one
-    /// module is two requests with two targets.
-    #[serde(default)]
-    pub attr_type: Option<String>,
-    /// Resolved target module URL.
-    pub target: String,
-    /// Static evaluation phase or dynamic preload.
-    pub kind: ModuleRequestKind,
-}
-
-impl ModuleResolution {
-    /// Look up the complete request within a single source's ordered list.
-    #[must_use]
-    pub fn target_for<'a>(
-        edges: &'a [Self],
-        specifier: &str,
-        attr_type: Option<&str>,
-    ) -> Option<&'a str> {
-        edges
-            .iter()
-            .find(|edge| edge.specifier == specifier && edge.attr_type.as_deref() == attr_type)
-            .map(|edge| edge.target.as_str())
-    }
+    pub lazy_environments: Vec<String>,
 }
 
 /// One module's `<module-init>` entry record: `URL → function ID`.
@@ -1059,39 +961,10 @@ pub struct ModuleInit {
 }
 
 impl BytecodeModule {
-    /// Facts for first-call compilation. A standalone script may acquire
-    /// its execution URL after compilation. A linked graph requires an exact
-    /// source match even if only one module has imports.
+    /// Standalone scripts can acquire a new URL after compilation.
     #[must_use]
-    pub fn lazy_environment_for(&self, url: &str) -> Option<&LazyEnvironment> {
-        if self.module_inits.is_empty()
-            && let [only] = self.lazy_environments.as_slice()
-        {
-            return Some(only);
-        }
-        let index = self
-            .lazy_environments
-            .binary_search_by(|env| env.module_url.as_str().cmp(url))
-            .ok()?;
-        Some(&self.lazy_environments[index])
-    }
-
-    /// Position of a source's requests in this immutable linked module.
-    /// Request groups are sorted by URL independently of initializer order.
-    #[must_use]
-    pub fn request_index(&self, referrer: &str) -> Option<usize> {
-        self.module_resolutions
-            .binary_search_by(|group| group.referrer.as_str().cmp(referrer))
-            .ok()
-    }
-
-    /// Only the owning source's edges, without scanning unrelated requests.
-    #[must_use]
-    pub fn resolutions_for(&self, referrer: &str) -> &[ModuleResolution] {
-        match self.request_index(referrer) {
-            Some(index) => &self.module_resolutions[index].edges,
-            None => &[],
-        }
+    pub fn script_lexicals(&self) -> &[String] {
+        &self.lazy_environments
     }
 
     /// Mark every function runtime-internal code that iterates with

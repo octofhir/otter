@@ -750,11 +750,10 @@ impl ExecutionContext {
         specifier: &str,
         attr_type: Option<&str>,
     ) -> Option<&str> {
-        otter_bytecode::ModuleResolution::target_for(
-            self.payload.module.resolutions_for(referrer),
-            specifier,
-            attr_type,
-        )
+        self.payload
+            .module
+            .requests_for(referrer)?
+            .target_for(specifier, attr_type)
     }
 }
 

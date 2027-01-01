@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - [Declarations] collects var, lexical and function declarations together
+//! - [for_each_var] walks var declarations for both validation and hoisting.
 //! - function declaration pre-emission
 //! - Annex B declaration instantiation
 //!
@@ -93,103 +94,92 @@ impl<'s, 'a: 's> Declarations<'s, 'a> {
             return;
         }
         if variable_scope {
-            collect_vars(stmt, &mut self.vars);
+            for_each_var(stmt, &mut |name, _| self.vars.push(name.to_owned()));
         }
         collect_lexical(stmt, &mut self.lexicals);
     }
 }
 
-/// Nested functions are lexical in their own block. Annex B eligibility
-/// is decided by pre_declare_annex_b_functions.
-fn hoist_var_names_nested<'a>(stmts: &[Statement<'a>], out: &mut Vec<String>) {
-    for stmt in stmts {
-        collect_vars(stmt, out);
-    }
-}
+/// VarDeclaredNames follows control flow, but stops at nested functions
+/// and classes. Loop heads and exported declarations belong to the same
+/// variable environment as the enclosing statement list.
+pub(crate) fn for_each_var<'s>(
+    stmt: &'s Statement<'_>,
+    emit: &mut impl FnMut(&'s str, oxc_span::Span),
+) {
+    use oxc_ast::ast::{Declaration, ForStatementInit, ForStatementLeft};
 
-fn collect_vars<'a>(stmt: &Statement<'a>, out: &mut Vec<String>) {
+    fn declaration<'s>(
+        decl: &'s oxc_ast::ast::VariableDeclaration<'_>,
+        emit: &mut impl FnMut(&'s str, oxc_span::Span),
+    ) {
+        if decl.kind.is_var() {
+            for declarator in &decl.declarations {
+                for_each_bound_identifier(&declarator.id, emit);
+            }
+        }
+    }
+
     match stmt {
-        Statement::VariableDeclaration(d)
-            if matches!(d.kind, oxc_ast::ast::VariableDeclarationKind::Var) =>
-        {
-            for declarator in d.declarations.iter() {
-                collect_pattern_var_names(&declarator.id, out);
+        Statement::VariableDeclaration(d) => declaration(d, emit),
+        Statement::ExportDeclaration(export) => {
+            if let Declaration::VariableDeclaration(d) = &export.declaration {
+                declaration(d, emit);
             }
         }
-        // §16.2.3.7 ExportEntry — `export var x` shares the
-        // module's `var`-hoisted scope: the name must be
-        // pre-declared at the module-init top, exactly as for a
-        // bare `var x`. Module instantiation publishes undefined.
-        Statement::ExportDeclaration(decl) => {
-            if let oxc_ast::ast::Declaration::VariableDeclaration(v) = &decl.declaration
-                && matches!(v.kind, oxc_ast::ast::VariableDeclarationKind::Var)
-            {
-                for declarator in v.declarations.iter() {
-                    collect_pattern_var_names(&declarator.id, out);
-                }
-            }
-        }
-        Statement::BlockStatement(b) => hoist_var_names_nested(&b.body, out),
+        Statement::BlockStatement(block) => for_each_var_in_list(&block.body, emit),
         Statement::IfStatement(s) => {
-            collect_vars(&s.consequent, out);
+            for_each_var(&s.consequent, emit);
             if let Some(alt) = &s.alternate {
-                collect_vars(alt, out);
+                for_each_var(alt, emit);
             }
         }
-        Statement::WhileStatement(s) => collect_vars(&s.body, out),
-        Statement::DoWhileStatement(s) => collect_vars(&s.body, out),
+        Statement::WhileStatement(s) => for_each_var(&s.body, emit),
+        Statement::DoWhileStatement(s) => for_each_var(&s.body, emit),
         Statement::ForStatement(s) => {
-            if let Some(oxc_ast::ast::ForStatementInit::VariableDeclaration(d)) = &s.init
-                && matches!(d.kind, oxc_ast::ast::VariableDeclarationKind::Var)
-            {
-                for declarator in d.declarations.iter() {
-                    collect_pattern_var_names(&declarator.id, out);
-                }
+            if let Some(ForStatementInit::VariableDeclaration(d)) = &s.init {
+                declaration(d, emit);
             }
-            collect_vars(&s.body, out);
+            for_each_var(&s.body, emit);
         }
         Statement::ForInStatement(s) => {
-            if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(d) = &s.left
-                && matches!(d.kind, oxc_ast::ast::VariableDeclarationKind::Var)
-            {
-                for declarator in d.declarations.iter() {
-                    collect_pattern_var_names(&declarator.id, out);
-                }
+            if let ForStatementLeft::VariableDeclaration(d) = &s.left {
+                declaration(d, emit);
             }
-            collect_vars(&s.body, out);
+            for_each_var(&s.body, emit);
         }
         Statement::ForOfStatement(s) => {
-            if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(d) = &s.left
-                && matches!(d.kind, oxc_ast::ast::VariableDeclarationKind::Var)
-            {
-                for declarator in d.declarations.iter() {
-                    collect_pattern_var_names(&declarator.id, out);
-                }
+            if let ForStatementLeft::VariableDeclaration(d) = &s.left {
+                declaration(d, emit);
             }
-            collect_vars(&s.body, out);
+            for_each_var(&s.body, emit);
         }
         Statement::SwitchStatement(s) => {
-            for case in s.cases.iter() {
-                hoist_var_names_nested(&case.consequent, out);
+            for case in &s.cases {
+                for_each_var_in_list(&case.consequent, emit);
             }
         }
         Statement::TryStatement(s) => {
-            hoist_var_names_nested(&s.block.body, out);
+            for_each_var_in_list(&s.block.body, emit);
             if let Some(handler) = &s.handler {
-                hoist_var_names_nested(&handler.body.body, out);
+                for_each_var_in_list(&handler.body.body, emit);
             }
             if let Some(finalizer) = &s.finalizer {
-                hoist_var_names_nested(&finalizer.body, out);
+                for_each_var_in_list(&finalizer.body, emit);
             }
         }
-        Statement::LabeledStatement(s) => collect_vars(&s.body, out),
-        // §14.11 — `with (expr) stmt` does not open a var scope; its
-        // body's `var` declarations hoist to the enclosing function /
-        // script scope like any other nested statement.
-        Statement::WithStatement(s) => collect_vars(&s.body, out),
-        // `function`, `class`, plain expressions, etc. — none
-        // contribute var-declared names to this scope.
+        Statement::LabeledStatement(s) => for_each_var(&s.body, emit),
+        Statement::WithStatement(s) => for_each_var(&s.body, emit),
         _ => {}
+    }
+}
+
+fn for_each_var_in_list<'s>(
+    stmts: &'s [Statement<'_>],
+    emit: &mut impl FnMut(&'s str, oxc_span::Span),
+) {
+    for stmt in stmts {
+        for_each_var(stmt, emit);
     }
 }
 

@@ -8,11 +8,12 @@
 //! # Invariants
 //! A direct export shadows all stars. Each (module, name) is followed at
 //! most once per lookup, even across cycles and converging re-export chains.
+//! Binding and re-export indices name the same source-local request group.
 //! Only the final table owns strings. Host exports are not enumerable here.
 //!
 //! # See also
 //! - [ECMAScript module records](https://tc39.es/ecma262/#sec-source-text-module-records)
-//! - [`super::ModuleGraph`]
+//! - [`super::LinkedProgram`]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -110,45 +111,33 @@ pub(super) fn link(
         if meta.source_url.is_empty() {
             continue;
         }
-        let targets: HashMap<_, _> = meta
-            .imports
-            .iter()
-            .filter_map(|i| {
-                Some((
-                    (i.specifier.as_str(), i.attr_type.as_deref()),
-                    i.target.as_deref()?,
-                ))
-            })
-            .collect();
-        let mut imports = HashMap::with_capacity(meta.named_imports.len());
-        for import in &meta.named_imports {
-            let spec = import.specifier.as_str();
-            let Some(&target) = targets.get(&(spec, import.attr_type.as_deref())) else {
-                continue;
-            };
-            let binding = if import.is_namespace {
-                Binding::Namespace(target, import.is_deferred)
-            } else {
-                let name = import.name.as_str();
-                checks.push((url, spec, target, name, "import"));
-                Binding::Forward(target, name)
-            };
-            imports.insert(import.local.as_str(), binding);
+        let group = node.bytecode.module_resolutions.first();
+        let request = |index: u32| {
+            group
+                .and_then(|g| g.edges.get(index as usize))
+                .and_then(|edge| Some((edge.specifier.as_ref(), edge.static_target()?)))
+                .ok_or_else(|| {
+                    GraphError::InvalidBytecode(format!("invalid request {index} in {url}"))
+                })
+        };
+        if let Some(group) = group {
+            for binding in &group.bindings {
+                if let Some(name) = binding.name.as_deref() {
+                    let (spec, (target, _)) = request(binding.request)?;
+                    checks.push((url, spec, target, name, "import"));
+                }
+            }
         }
         let mut exports = Exports::default();
         for export in &meta.exports {
-            let target = export.from.as_deref().and_then(|spec| {
-                targets
-                    .get(&(spec, export.from_attr_type.as_deref()))
-                    .map(|&target| (spec, target))
-            });
+            let target = export.from.map(request).transpose()?;
             let Some(name) = export.name.as_deref() else {
-                if let Some((_, target)) = target {
+                if let Some((_, (target, _))) = target {
                     exports.stars.push(target);
                 }
                 continue;
             };
-            let binding = if let Some((spec, target)) = target {
+            let binding = if let Some((spec, (target, _))) = target {
                 if let Some(local) = export.local.as_deref() {
                     checks.push((url, spec, target, local, "re-export"));
                     Binding::Forward(target, local)
@@ -157,7 +146,16 @@ pub(super) fn link(
                 }
             } else {
                 let local = export.local.as_deref().unwrap_or(name);
-                imports.get(local).copied().unwrap_or(Binding::Local(local))
+                match group.and_then(|g| g.binding(local)) {
+                    Some(binding) => {
+                        let (_, (target, deferred)) = request(binding.request)?;
+                        match binding.name.as_deref() {
+                            Some(name) => Binding::Forward(target, name),
+                            None => Binding::Namespace(target, deferred),
+                        }
+                    }
+                    None => Binding::Local(local),
+                }
             };
             exports.direct.insert(name, binding);
         }

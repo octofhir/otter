@@ -329,8 +329,7 @@ pub(crate) fn lower_target(
         }
     }
     let mut cx = Compiler::new(module, top, capture);
-    cx.environment = request.environment;
-    cx.resolutions = request.resolutions;
+    cx.requests = request.requests;
     cx.skips = skips.map(Rc::new);
     crate::entry::inherit_caller_scopes(&mut cx, request.chain);
     cx.lazy_unit = Some(LazyUnit {
@@ -346,9 +345,8 @@ pub(crate) fn lower_target(
         // The requested body is the sole top-level function in this unit.
         top_level_eager: true,
     });
-    if let Some(environment) = request.environment {
-        cx.script_global_lexicals = environment.script_lexicals.iter().cloned().collect();
-    }
+    cx.script_global_lexicals
+        .extend(request.script_lexicals.iter().cloned());
     match target {
         Target::Function(node) => {
             let kind = if function.is_method {

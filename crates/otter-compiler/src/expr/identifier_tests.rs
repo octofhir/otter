@@ -175,19 +175,15 @@ fn with_reads_probe_before_the_global_fallback() {
 
 #[test]
 fn imported_constant_names_read_the_resolved_export() {
-    let host = crate::ModuleHostInfo {
-        module_url: "file:///identifiers/main.js".into(),
-        resolved_imports: [(
-            crate::ImportRequest::plain("./constants.js"),
-            "file:///identifiers/constants.js".into(),
-        )]
-        .into_iter()
-        .collect(),
-    };
     let module = otter_syntax::with_program(
         "import {value as NaN,other as Infinity} from './constants.js';export function read(){return [NaN,Infinity];}",
         SyntaxSourceKind::JavaScript,
-        |program| crate::compile_module_program(program, SyntaxSourceKind::JavaScript, crate::analyze_module(program)?, host, crate::CompileOptions::default()),
+        |program| {
+            let mut analysis = crate::analyze_module(program)?;
+            analysis.requests[0].target = Some("file:///identifiers/constants.js".into());
+            crate::compile_module_program(program, SyntaxSourceKind::JavaScript, analysis,
+                "file:///identifiers/main.js", crate::CompileOptions::default())
+        },
     ).expect("module syntax").expect("module lowering").bytecode;
     crate::context_tests::assert_verified(&module);
     let code = &function(&module, "read").code;

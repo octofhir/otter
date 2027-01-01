@@ -1,8 +1,7 @@
-//! ES-module lowering state and host-provided resolution metadata.
+//! Module lowering state and per-unit constant ownership.
 //!
 //! # Contents
-//! - import binding records
-//! - module state maps
+//! - Exported locals and source-ordered star requests.
 //! - Single-owner function, constant and template tables for one compilation unit.
 //! - Constant interning and definition ranges in the original source.
 //! - module source-kind helpers
@@ -21,38 +20,6 @@
 
 use crate::*;
 
-/// What a module asks its host for: the raw specifier text plus the
-/// `type` import attribute that decides how the target is read. Both
-/// halves are the key — `import a from "./x" with { type: "xml" }` and
-/// `import b from "./x"` in one module are two requests resolving to
-/// two targets, so nothing downstream may key on the specifier alone.
-///
-/// <https://tc39.es/proposal-import-attributes/>
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ImportRequest {
-    /// Raw specifier text from the declaration (`"./other.ts"`).
-    pub specifier: String,
-    /// `type` attribute of the `with { … }` clause, when present.
-    pub attr_type: Option<String>,
-}
-
-impl ImportRequest {
-    /// A request carrying a `type` attribute.
-    #[must_use]
-    pub fn new(specifier: impl Into<String>, attr_type: Option<String>) -> Self {
-        Self {
-            specifier: specifier.into(),
-            attr_type,
-        }
-    }
-
-    /// A request with no import attributes — the ordinary case.
-    #[must_use]
-    pub fn plain(specifier: impl Into<String>) -> Self {
-        Self::new(specifier, None)
-    }
-}
-
 /// Module-mode state attached to a [`FunctionContext`] when the
 /// function is the top-level `<module-init>` of an ES-module
 /// fragment.
@@ -61,24 +28,8 @@ pub(crate) struct ModuleState {
     /// Local definitions visible under one or more export names. Only
     /// the linker needs the aliases, even for writes inside lazy bodies.
     pub(crate) exported_names: HashSet<String>,
-    /// Host targets used while emitting top-level star re-exports.
-    pub(crate) pre_resolved_imports: std::collections::HashMap<ImportRequest, String>,
-}
-
-/// Pre-resolved import / export information passed by the host
-/// (typically the runtime's module-graph driver) into
-/// [`compile_module_program`]. The compiler trusts the host for
-/// resolution; it lowers identifier references against the
-/// resolved structure.
-#[derive(Debug, Clone, Default)]
-pub struct ModuleHostInfo {
-    /// Canonical URL of this module (e.g.,
-    /// `"file:///abs/path/to/main.ts"`).
-    pub module_url: String,
-    /// Request → target URL pairs — every request the module makes
-    /// in a static `import` or literal-string `import("./x")` must be
-    /// present.
-    pub resolved_imports: std::collections::HashMap<ImportRequest, String>,
+    /// Plain export-star statements in source order, consumed during emission.
+    pub(crate) stars: std::collections::VecDeque<u32>,
 }
 
 /// The compiler owns these tables for the entire unit. Function frames
@@ -296,25 +247,6 @@ impl<'a> PoolKey<'a> {
     }
 }
 
-/// The import binding `name` names in the enclosing module, if any.
-pub(crate) fn find_module_import_binding<'a>(
-    cx: &Compiler<'a>,
-    name: &str,
-) -> Option<&'a ImportBinding> {
-    // An import binding lives in the module environment, the outermost
-    // scope a module's code sees: any declaration of the same name between
-    // here and there — a parameter, a `let`, a nested function's `var` —
-    // shadows it (§9.1.2.1 GetIdentifierReference). Minified modules reuse
-    // one-letter names for both all the time.
-    // Most names are not imports: look the name up in the import table
-    // first, and only then prove no nearer declaration shadows it.
-    let binding = cx.environment?.import(name)?;
-    if cx.resolve_name(name).is_some() {
-        return None;
-    }
-    Some(binding)
-}
-
 fn bytecode_source_kind(kind: SyntaxSourceKind) -> BytecodeSourceKind {
     if kind.is_typescript() {
         BytecodeSourceKind::TypeScript
@@ -346,18 +278,6 @@ mod tests {
 
     #[test]
     fn module_entry_points_validate_attributes_before_erasing_keys() {
-        let host = ModuleHostInfo {
-            module_url: "file:///main.js".to_string(),
-            resolved_imports: [
-                (ImportRequest::plain("./dep"), "file:///dep.js".to_string()),
-                (
-                    ImportRequest::new("./dep", Some("json".to_string())),
-                    "file:///dep.json".to_string(),
-                ),
-            ]
-            .into_iter()
-            .collect(),
-        };
         for clause in [
             "",
             " with {}",
@@ -371,12 +291,15 @@ mod tests {
             otter_syntax::with_program(&source, SyntaxSourceKind::JavaScript, |program| {
                 let result = analyze_module(program)
                     .map_err(CompileError::from)
-                    .and_then(|analysis| {
+                    .and_then(|mut analysis| {
+                        let request = &mut analysis.requests[0];
+                        assert_eq!(request.attr_type.is_some(), clause.contains("json"));
+                        request.target = Some("file:///dep.js".into());
                         compile_module_program(
                             program,
                             SyntaxSourceKind::JavaScript,
                             analysis,
-                            host.clone(),
+                            "file:///main.js",
                             CompileOptions::default(),
                         )
                     });

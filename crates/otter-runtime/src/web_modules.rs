@@ -69,8 +69,10 @@ use url::Url;
 
 use crate::import_map::{ImportMap, ImportMapResolveError};
 use crate::lazy_body_cache::KeptScript;
-use crate::module_graph::{PrefetchRequest, WebModuleScan, scan_web_module};
-use otter_compiler::CompiledModule;
+use crate::module_graph::resolve_edges;
+use otter_bytecode::{ModuleRequestKind, ModuleResolution};
+use otter_compiler::{CompiledModule, analyze_module, compile_module_program};
+use otter_syntax::{SourceKind, with_program};
 
 /// The fragment that keeps inline module scripts apart in the module map.
 ///
@@ -147,7 +149,7 @@ pub struct WebModuleMap {
 
 #[derive(Default)]
 struct WebModuleState {
-    import_map: ImportMap,
+    import_map: Arc<ImportMap>,
     /// The document's base URL: what a request from a classic script, or
     /// from code with no module behind it, resolves against.
     document_base: Option<Url>,
@@ -184,9 +186,15 @@ pub struct WebModuleCodeCache {
 pub struct PreparedWebModule {
     source: WebModuleSource,
     /// The module's static requests and its compile, or the parse diagnostic.
-    scan: Result<crate::module_graph::WebModuleScan, String>,
-    /// The first-call bodies of a compile read back from a code cache.
-    kept: Option<KeptScript>,
+    scan: Result<WebModuleScan, String>,
+}
+
+/// The map keeps static specifier text for later walks even after handing
+/// the compile and its first-call bodies to the graph. Dynamic imports are
+/// discovered at execution time.
+struct WebModuleScan {
+    specifiers: Vec<Arc<str>>,
+    compiled: Option<(CompiledModule, Option<KeptScript>)>,
 }
 
 const _: fn() = || {
@@ -202,13 +210,7 @@ enum Slot {
 
 struct Delivered {
     source: WebModuleSource,
-    /// Static requests, parsed once on first need. `Err` holds the parse
-    /// diagnostic.
-    requests: Option<Result<Vec<PrefetchRequest>, String>>,
-    /// The compile made by that parse, until a graph takes it.
-    compiled: Option<CompiledModule>,
-    /// Transferred only with the matching compiled fragment.
-    kept: Option<KeptScript>,
+    scan: Option<Result<WebModuleScan, String>>,
     /// Code cache the embedder delivered with the response, until a walk
     /// uses or rejects it.
     code_cache: Option<Vec<u8>>,
@@ -255,7 +257,7 @@ impl WebModuleMap {
     /// The text is not a valid import map; the page reports it to its global.
     pub fn register_import_map(&self, json: &str, base_url: &str) -> Result<Vec<String>, String> {
         let (map, warnings) = ImportMap::parse(json, strip_inline_marker(base_url))?;
-        self.write().import_map.merge(map);
+        Arc::make_mut(&mut self.write().import_map).merge(map);
         Ok(warnings)
     }
 
@@ -323,9 +325,7 @@ impl WebModuleMap {
         let slot = match response {
             Ok(source) => Slot::Delivered(Box::new(Delivered {
                 source,
-                requests: None,
-                compiled: None,
-                kept: None,
+                scan: None,
                 code_cache,
             })),
             Err(message) => Slot::Failed(message),
@@ -345,11 +345,9 @@ impl WebModuleMap {
         code_cache: Option<Vec<u8>>,
     ) -> PreparedWebModule {
         let import_map = self.read().import_map.clone();
-        let (scan, kept) = scan_response(&response, code_cache, &import_map);
         PreparedWebModule {
+            scan: scan_response(&response, code_cache, &import_map),
             source: response,
-            scan,
-            kept,
         }
     }
 
@@ -364,21 +362,16 @@ impl WebModuleMap {
         ) {
             return;
         }
-        let PreparedWebModule { source, scan, kept } = prepared;
+        let PreparedWebModule { source, scan } = prepared;
         let mut delivered = Box::new(Delivered {
             source,
-            requests: None,
-            compiled: None,
-            kept: None,
+            scan: None,
             code_cache: None,
         });
-        if kept.is_none() {
-            state.parses += 1;
-        }
         delivered.install(
             scan,
-            kept,
             request_url,
+            &mut state.parses,
             state.produce_code_caches,
             &mut state.fresh_code_caches,
             &mut state.kept_urls,
@@ -489,7 +482,7 @@ impl WebModuleMap {
         if delivered.source.text != text {
             return None;
         }
-        Some((delivered.compiled.take()?, delivered.kept.take()))
+        delivered.scan.as_mut()?.as_mut().ok()?.compiled.take()
     }
 
     fn walk(&self, entry_url: &str, request: bool) -> Result<WebModuleGraph, WebModuleError> {
@@ -524,27 +517,24 @@ impl WebModuleMap {
                 }
                 Some(Slot::Delivered(delivered)) => delivered,
             };
-            if delivered.requests.is_none() {
-                let (scan, kept) = scan_response(
+            if delivered.scan.is_none() {
+                let scan = scan_response(
                     &delivered.source,
                     delivered.code_cache.take(),
                     &state.import_map,
                 );
-                if kept.is_none() {
-                    state.parses += 1;
-                }
                 delivered.install(
                     scan,
-                    kept,
                     &url,
+                    &mut state.parses,
                     state.produce_code_caches,
                     &mut state.fresh_code_caches,
                     &mut state.kept_urls,
                 );
             }
             let final_url = &delivered.source.final_url;
-            let requests = delivered
-                .requests
+            let scan = delivered
+                .scan
                 .as_ref()
                 .expect("scanned above")
                 .as_ref()
@@ -553,13 +543,13 @@ impl WebModuleMap {
                     message: message.clone(),
                 })?;
             let base = Url::parse(strip_inline_marker(final_url));
-            for request in requests.iter().filter(|request| !request.dynamic) {
+            for specifier in &scan.specifiers {
                 let target = base
                     .as_ref()
                     .map_err(|error| ImportMapResolveError {
                         message: format!("invalid module URL {final_url}: {error}"),
                     })
-                    .and_then(|base| state.import_map.resolve(&request.specifier, base))
+                    .and_then(|base| state.import_map.resolve(specifier, base))
                     .map_err(|error| WebModuleError::Resolve {
                         referrer: final_url.clone(),
                         message: error.message,
@@ -575,63 +565,107 @@ impl WebModuleMap {
     }
 }
 
-/// Off-thread preparation and synchronous graph walks consume the same input.
-/// The parser borrows the delivered bytes directly.
+fn static_specifiers(requests: &[ModuleResolution]) -> Vec<Arc<str>> {
+    requests
+        .iter()
+        .take_while(|edge| edge.kind != ModuleRequestKind::Dynamic)
+        .map(|edge| Arc::clone(&edge.specifier))
+        .collect()
+}
+
+/// Off-thread preparation and synchronous walks use the same cache and
+/// parser. If lowering cannot proceed, the walk still needs the static
+/// specifiers. The graph reports the actual resolution or compiler error.
 fn scan_response(
     source: &WebModuleSource,
     bytes: Option<Vec<u8>>,
     import_map: &ImportMap,
-) -> (Result<WebModuleScan, String>, Option<KeptScript>) {
+) -> Result<WebModuleScan, String> {
+    let url = &source.final_url;
     if let Some(bytes) = bytes
-        && let Some((scan, kept)) =
-            crate::module_graph::decode_web_module_cache(&bytes, &source.text, &source.final_url)
+        && let Some((compiled, kept)) =
+            crate::module_graph::decode_web_module_cache(&bytes, &source.text, url)
     {
-        return (Ok(scan), Some(kept));
+        let specifiers = compiled
+            .bytecode
+            .requests_for(url)
+            .map_or_else(Vec::new, |group| static_specifiers(&group.edges));
+        return Ok(WebModuleScan {
+            specifiers,
+            compiled: Some((compiled, Some(kept))),
+        });
     }
-    let base = Url::parse(strip_inline_marker(&source.final_url)).ok();
-    let scan = scan_web_module(&source.text, &source.final_url, |specifier| {
-        import_map
-            .resolve(specifier, base.as_ref()?)
+    with_program(&source.text, SourceKind::JavaScript, |program| {
+        let mut analysis = analyze_module(program)?;
+        let specifiers = static_specifiers(&analysis.requests);
+        let base = Url::parse(strip_inline_marker(url)).ok();
+        let resolved = resolve_edges(&mut analysis.requests, |request| {
+            if request.kind == ModuleRequestKind::Dynamic {
+                return Ok(None);
+            }
+            if request.attr_type.is_some() {
+                return Err(());
+            }
+            import_map
+                .resolve(&request.specifier, base.as_ref().ok_or(())?)
+                .map(|url| Some(url.to_string()))
+                .map_err(|_| ())
+        });
+        let compiled = resolved.ok().and_then(|_| {
+            compile_module_program(
+                program,
+                SourceKind::JavaScript,
+                analysis,
+                url,
+                crate::LAZY_FUNCTIONS,
+            )
             .ok()
-            .map(|url| url.to_string())
-    });
-    (scan, None)
+            .map(|module| (module, None))
+        });
+        Ok(WebModuleScan {
+            specifiers,
+            compiled,
+        })
+    })
+    .and_then(|result| result)
+    .map_err(|error| error.to_string())
 }
 
 impl Delivered {
     fn install(
         &mut self,
         scan: Result<WebModuleScan, String>,
-        kept: Option<KeptScript>,
         request_url: &str,
+        parses: &mut u64,
         produce: bool,
         fresh: &mut Vec<WebModuleCodeCache>,
         urls: &mut Vec<(String, String)>,
     ) {
-        self.requests = Some(scan.map(|scan| {
-            self.compiled = scan.compiled;
-            scan.requests
-        }));
+        let result = self.scan.insert(scan);
+        let Some((compiled, kept)) = result.as_mut().ok().and_then(|scan| scan.compiled.as_mut())
+        else {
+            *parses += 1;
+            return;
+        };
         let url = &self.source.final_url;
-        self.kept = kept.or_else(|| {
+        if kept.is_none() {
+            *parses += 1;
             if !produce {
-                return None;
+                return;
             }
-            let bytes = crate::module_graph::encode_web_module_cache(
-                &self.source.text,
-                url,
-                self.compiled.as_ref()?,
-            )?;
+            let Some(bytes) =
+                crate::module_graph::encode_web_module_cache(&self.source.text, url, compiled)
+            else {
+                return;
+            };
             let script = KeptScript::new(bytes);
             fresh.push(WebModuleCodeCache {
                 request_url: request_url.to_owned(),
                 bytes: script.encode(),
             });
-            Some(script)
-        });
-        if self.kept.is_some() {
-            urls.push((url.clone(), request_url.to_owned()));
+            *kept = Some(script);
         }
+        urls.push((url.clone(), request_url.to_owned()));
     }
 }
 

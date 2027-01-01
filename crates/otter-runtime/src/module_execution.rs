@@ -215,7 +215,7 @@ impl Runtime {
         }
         let sources = sources.map_err(OtterError::from)?;
         let codeblock_started = timings.is_some().then(std::time::Instant::now);
-        let context = self.interp.link_module(module, sources)?;
+        let context = self.interp.link_verified_module(module, sources)?;
         if let (Some(timings), Some(started)) = (timings.as_deref_mut(), codeblock_started) {
             timings.compile_time_ns = timings
                 .compile_time_ns

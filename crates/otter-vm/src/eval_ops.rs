@@ -5,6 +5,7 @@
 //!
 //! # Contents
 //! - Indirect eval and host Script execution on the active stack.
+//! - [`crate::CompileRequest`] borrows the source and caller facts.
 //! - `Function` argument coercion and a single source with an explicit parameter boundary.
 //! - [`EmbeddedCommonJs`] / [`CommonJsBody`] — the two origins of a CommonJS
 //!   wrapper: a file body wrapped and compiled now, or a builtin compiled at
@@ -45,6 +46,7 @@
 //! - [`crate::code_space`]
 //! - [`crate::ExecutionContext`]
 
+use crate::CompileRequest;
 use crate::ValueWindow;
 use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
@@ -53,24 +55,6 @@ use otter_resource::{CompileSource, SharedSource, SourceCompileScope};
 use smallvec::SmallVec;
 
 use crate::{ExecutionContext, Interpreter, Value, VmError, abstract_ops, read_register};
-
-/// Mutually exclusive requests to the host compilation hook.
-#[derive(Debug, Clone, Copy)]
-pub enum EvalCompileOptions<'a> {
-    /// Eval and constructed functions use the caller facts of their goal.
-    Eval(EvalGoal<'a>),
-    /// Host ScriptEvaluation, including `$262.evalScript`.
-    Script,
-    /// A file wrapped at run time.
-    CommonJsFile {
-        /// Canonical file URL.
-        url: &'a str,
-        /// Language of the wrapped body.
-        kind: otter_bytecode::SourceKind,
-    },
-    /// A wrapper already compiled into the product image.
-    Embedded(&'static EmbeddedCommonJs),
-}
 
 /// §20.2.1.1.1 CreateDynamicFunction `kind` parameter: which function
 /// goal symbol the synthesised source compiles under.
@@ -116,47 +100,35 @@ impl Interpreter {
     fn link_dynamic_source(
         &mut self,
         text: String,
-        options: EvalCompileOptions<'_>,
+        goal: EvalGoal<'_>,
     ) -> Result<(ExecutionContext, SourceCompileScope), VmError> {
         let text = match SharedSource::try_admit(&self.resource_account, text) {
             Ok(text) => text,
             Err((text, error)) => {
                 // A syntax error takes precedence over source retention failure.
-                self.compile_eval_source(CompileSource::Borrowed(&text), options)?;
+                self.compile_source(CompileRequest::Eval {
+                    input: CompileSource::Borrowed(&text),
+                    goal,
+                })?;
                 return Err(self.err_owned_source(error));
             }
         };
         let mut scope = SourceCompileScope::new(text);
-        let escaped = crate::wtf16_escape::is_escaped(scope.source());
-        let compiled = self.compile_eval_source(scope.input(), options)?;
-        let (verified, kept) = match compiled {
-            crate::CompiledEvalSource::Verified(module) if !escaped => (module, None),
-            other => {
-                let (mut module, kept) = other.into_parts();
-                if escaped {
-                    crate::eval_source::decode_module(&mut module);
-                }
-                if module.function_source.as_deref() == Some(scope.source().as_ref()) {
-                    module.function_source = None;
-                }
-                let verified = otter_bytecode::VerifiedBytecodeModule::new(module)
-                    .map_err(|error| self.err_link(error.into()))?;
-                (verified, kept)
-            }
-        };
+        let escaped = otter_bytecode::wtf16::is_escaped(scope.source());
+        let module = self.compile_source(CompileRequest::Eval {
+            input: scope.input(escaped),
+            goal,
+        })?;
         let sources = crate::source_registry::SourceRegistry::for_eval(
-            verified.module(),
+            &module,
             scope.source().clone(),
             escaped,
             &self.resource_account,
         )
         .map_err(|error| self.err_resource(error))?;
         let context = self
-            .link_evictable_verified_module(verified, sources)
+            .link_evictable_verified_module(module, sources)
             .map_err(|error| self.err_link(error))?;
-        if let Some(kept) = kept {
-            self.keep_script_cache(context.module_name(), kept);
-        }
         Ok((context, scope))
     }
 
@@ -175,7 +147,7 @@ impl Interpreter {
         let Some(text) = value.as_string(&self.gc_heap) else {
             return Ok(value);
         };
-        let source = crate::eval_source::encode_string(text, &self.gc_heap);
+        let source = text.to_key_spelling(&self.gc_heap);
         if is_native_syntax_hint(&source) {
             return Ok(Value::undefined());
         }
@@ -206,7 +178,7 @@ impl Interpreter {
         ctx_reg: u16,
         active: &mut crate::activation_stack::DispatchFrame<'_>,
     ) -> Result<Value, VmError> {
-        let (context, _scope) = self.link_dynamic_source(source, EvalCompileOptions::Eval(goal))?;
+        let (context, _scope) = self.link_dynamic_source(source, goal)?;
         let main = context.exec_main();
         // Linking can collect: the caller context is read back from its
         // traced register only now.
@@ -250,7 +222,7 @@ impl Interpreter {
         stack: &mut ActivationStack,
         source: &Value,
     ) -> Result<Value, VmError> {
-        self.run_eval(stack, source, EvalCompileOptions::Script)
+        self.run_eval(stack, source, EvalGoal::Script)
     }
 
     /// Execute `eval(source)` per §19.4.1.1 indirect-eval semantics:
@@ -259,24 +231,24 @@ impl Interpreter {
     /// remain in place and are released only down to that floor.
     ///
     /// # Errors
-    /// - [`VmError::SyntaxError`] when no eval hook is installed or
+    /// - [`VmError::SyntaxError`] when no source compiler is installed or
     ///   parsing / compilation fail.
     pub(crate) fn run_eval(
         &mut self,
         stack: &mut ActivationStack,
         value: &Value,
-        options: EvalCompileOptions<'_>,
+        goal: EvalGoal<'_>,
     ) -> Result<Value, VmError> {
         let Some(s) = value.as_string(&self.gc_heap) else {
             // Per §19.4.1.1 step 4, eval'd non-strings are returned
             // unchanged — `eval(42) === 42`.
             return Ok(*value);
         };
-        let source = crate::eval_source::encode_string(s, &self.gc_heap);
-        if !matches!(options, EvalCompileOptions::Script) && is_native_syntax_hint(&source) {
+        let source = s.to_key_spelling(&self.gc_heap);
+        if !matches!(goal, EvalGoal::Script) && is_native_syntax_hint(&source) {
             return Ok(Value::undefined());
         }
-        let (context, _scope) = self.link_dynamic_source(source, options)?;
+        let (context, _scope) = self.link_dynamic_source(source, goal)?;
         let main = context.exec_main();
         let entry = self.script_entry(&context, main)?;
         let value = self.run_nested_entry(&context, stack, entry)?;
@@ -368,20 +340,18 @@ impl Interpreter {
         let (compiled, text) = match body {
             CommonJsBody::File { source, kind } => {
                 let source = otter_bytecode::commonjs::wrapper_source(source);
-                let compiled = self.compile_eval_source(
-                    CompileSource::Borrowed(&source),
-                    EvalCompileOptions::CommonJsFile {
-                        url: module_url,
-                        kind,
-                    },
-                )?;
+                let compiled = self.compile_source(CompileRequest::CommonJsFile {
+                    source: &source,
+                    url: module_url,
+                    kind,
+                })?;
                 (compiled, self.admit_dynamic_source(source)?)
             }
             CommonJsBody::Embedded(unit) => {
-                let compiled = self.compile_eval_source(
-                    CompileSource::Borrowed(unit.source),
-                    EvalCompileOptions::Embedded(unit),
-                )?;
+                let compiled = self.compile_source(CompileRequest::Embedded {
+                    unit,
+                    url: module_url,
+                })?;
                 (compiled, SharedSource::from_static(unit.source))
             }
         };
@@ -392,28 +362,14 @@ impl Interpreter {
             &self.resource_account,
         )
         .map_err(|error| self.err_resource(error))?;
-        let verified = match compiled {
-            crate::CompiledEvalSource::Verified(verified) => verified,
-            crate::CompiledEvalSource::Fresh(module)
-            | crate::CompiledEvalSource::Kept { module, .. } => {
-                otter_bytecode::VerifiedBytecodeModule::new(module)
-                    .map_err(|error| self.err_link(error.into()))?
-            }
-        };
-        // The file cache is keyed by text. A hit can come from a different URL.
-        let verified = if verified.module().module == module_url {
-            verified
-        } else {
-            verified.with_module_url(module_url)
-        };
         let context = self
-            .link_evictable_verified_module(verified, sources)
+            .link_evictable_verified_module(compiled, sources)
             .map_err(|error| self.err_link(error))?;
         self.run_function_expression(&context, stack)
     }
 
     /// §20.2.1.1.1 CreateDynamicFunction steps 7–20: synthesise the
-    /// `kind`-prefixed source text, compile through the eval hook, and
+    /// `kind`-prefixed source text, compile through the source compiler, and
     /// return the resulting function value.
     pub(crate) fn build_dynamic_function_from_parts(
         &mut self,
@@ -452,10 +408,8 @@ impl Interpreter {
         text.push_str(" {\n");
         text.push_str(body);
         text.push_str("\n})");
-        let (context, _scope) = self.link_dynamic_source(
-            text,
-            EvalCompileOptions::Eval(EvalGoal::Function { parameters_end }),
-        )?;
+        let (context, _scope) =
+            self.link_dynamic_source(text, EvalGoal::Function { parameters_end })?;
         self.dynamic_functions
             .insert(source, context.function_base());
         Ok(context)
@@ -476,7 +430,7 @@ impl Interpreter {
             // Escaped here rather than after assembly: the surrounding source
             // the caller builds is ASCII punctuation, so escaping each part
             // leaves one consistently escaped program.
-            return Ok(crate::eval_source::encode_string(s, &self.gc_heap));
+            return Ok(s.to_key_spelling(&self.gc_heap));
         }
         if primitive.is_symbol() {
             return Err(CommittedValueError::JavaScript(self.err_type(
@@ -506,24 +460,6 @@ impl Interpreter {
             &value,
             abstract_ops::ToPrimitiveHint::String,
         )
-    }
-
-    fn compile_eval_source(
-        &self,
-        source: CompileSource<'_>,
-        options: EvalCompileOptions<'_>,
-    ) -> Result<crate::CompiledEvalSource, VmError> {
-        let hook = self.eval_hook.as_ref().ok_or_else(|| {
-            self.err_syntax(
-                ("eval / new Function are disabled (no compiler hook installed)".to_string())
-                    .into(),
-            )
-        })?;
-        let _input = self
-            .resource_account
-            .reserve_compilation(source.text())
-            .map_err(|error| self.err_resource(error))?;
-        hook(source, options).map_err(|message| self.err_syntax(message.into()))
     }
 }
 
@@ -640,8 +576,12 @@ mod tests {
             flags: EvalFlags::default(),
         };
         let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        interp.set_eval_hook(Some(std::sync::Arc::new(|source, _| {
-            Ok(crate::CompiledEvalSource::Fresh(eval_module(source.text())))
+        interp.set_source_compiler(Some(std::sync::Arc::new(|request, _| {
+            let CompileRequest::Eval { input, .. } = request else {
+                unreachable!()
+            };
+            otter_bytecode::VerifiedBytecodeModule::new(eval_module(input.text()))
+                .map_err(crate::CompileFailure::InvalidBytecode)
         })));
 
         // Register 1 holds the caller's (absent) context.

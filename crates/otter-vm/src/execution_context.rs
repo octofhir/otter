@@ -172,10 +172,9 @@ impl ExecutionContext {
         module: BytecodeModule,
         sources: crate::source_registry::SourceRegistry,
     ) -> Result<Self, crate::BytecodeLinkError> {
-        Arc::new(CodeSpace::default()).link_module(
-            module,
+        Self::from_verified_module(
+            otter_bytecode::VerifiedBytecodeModule::new(module)?,
             sources,
-            &otter_resource::ResourceAccount::default(),
         )
     }
 

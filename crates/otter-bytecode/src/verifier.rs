@@ -183,6 +183,7 @@ pub struct VerifiedBytecodeModule {
     functions: Box<[VerifiedFunction]>,
     named_sites: u32,
     has_lazy_functions: bool,
+    single_source_url: bool,
     /// Product bytes need only storage validation unless deriving constructor fields.
     build_artifact: bool,
 }
@@ -205,18 +206,43 @@ impl VerifiedBytecodeModule {
         function_base: u32,
     ) -> Result<Self, BytecodeVerifyError> {
         admit_module(&module, function_base)?;
-        Self::with_headers(module, function_base, false)
+        Self::with_headers(module, function_base, false, None)
+    }
+
+    /// Admit a classic script, filling missing function labels during header
+    /// admission. Explicit labels supplied by a compiler remain authoritative.
+    ///
+    /// # Errors
+    /// Returns the first structural rejection, as [`Self::new`] does.
+    pub fn for_script(module: BytecodeModule, url: &str) -> Result<Self, BytecodeVerifyError> {
+        admit_module(&module, 0)?;
+        Self::with_headers(module, 0, false, Some(url))
+    }
+
+    /// All functions inherit the module URL or name it explicitly.
+    #[must_use]
+    pub const fn single_source_url(&self) -> bool {
+        self.single_source_url
     }
 
     fn with_headers(
-        module: BytecodeModule,
+        mut module: BytecodeModule,
         function_base: u32,
         build_artifact: bool,
+        default_url: Option<&str>,
     ) -> Result<Self, BytecodeVerifyError> {
+        let mut single_source_url = true;
         let mut named_sites = 0;
         let mut has_lazy_functions = false;
         let mut functions = Vec::with_capacity(module.functions.len());
-        for (index, function) in module.functions.iter().enumerate() {
+        for (index, function) in module.functions.iter_mut().enumerate() {
+            if function.module_url.is_empty()
+                && let Some(url) = default_url
+            {
+                function.module_url = url.into();
+            }
+            single_source_url &=
+                function.module_url.is_empty() || function.module_url == module.module;
             has_lazy_functions |= function.lazy.is_some();
             functions.push(VerifiedFunction::admit(
                 function,
@@ -231,6 +257,7 @@ impl VerifiedBytecodeModule {
             functions: functions.into_boxed_slice(),
             named_sites,
             has_lazy_functions,
+            single_source_url,
             build_artifact,
         })
     }
@@ -271,7 +298,7 @@ impl VerifiedBytecodeModule {
         function_base: u32,
     ) -> Result<Self, BytecodeVerifyError> {
         checked_function_end(&module, function_base)?;
-        Self::with_headers(module, function_base, true)
+        Self::with_headers(module, function_base, true, None)
     }
 
     /// Admit immutable wordcode and measure each body after any alias detaches.
@@ -354,10 +381,14 @@ impl VerifiedBytecodeModule {
         Ok(slot)
     }
 
-    /// Name the source the module was compiled from on the module and every
-    /// function. The URL is diagnostic metadata no proof depends on.
+    /// Retarget a standalone module. Empty labels inherit its URL.
+    /// Diagnostic labels are independent of instruction proofs.
     #[must_use]
     pub fn with_module_url(mut self, url: &str) -> Self {
+        if self.single_source_url && self.module.module == url {
+            return self;
+        }
+        self.single_source_url = true;
         self.module.module = url.to_string();
         for function in &mut self.module.functions {
             function.module_url = url.into();

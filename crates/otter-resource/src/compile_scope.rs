@@ -30,6 +30,8 @@ pub enum CompileSource<'a> {
     Scoped {
         /// Owner that also supplies the eventual linked source text.
         source: &'a SharedSource,
+        /// True when the parser input contains escaped WTF-16 code units.
+        escaped: bool,
         /// Cleanup for the retained compiler data, if the compiler keeps any.
         release: &'a mut Option<Release>,
         #[doc(hidden)]
@@ -69,9 +71,10 @@ impl SourceCompileScope {
     }
 
     /// Lend the input and its cleanup slot to the compiler.
-    pub fn input(&mut self) -> CompileSource<'_> {
+    pub fn input(&mut self, escaped: bool) -> CompileSource<'_> {
         CompileSource::Scoped {
             source: &self.source,
+            escaped,
             release: &mut self.release,
             thread: &self.thread,
         }

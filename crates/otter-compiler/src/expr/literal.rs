@@ -32,7 +32,7 @@ pub(crate) fn compile_string_literal_into(
     lit: &StringLiteral<'_>,
     destination: u16,
 ) -> Result<u16, CompileError> {
-    let const_idx = cx.module.intern_string_literal(lit.value);
+    let const_idx = cx.module.intern_string_literal(lit);
     cx.emit(
         Op::LoadString,
         [
@@ -134,7 +134,7 @@ pub(crate) fn compile_regexp_literal(
             span,
         });
     }
-    let pattern_utf16: Vec<u16> = pattern_text.encode_utf16().collect();
+    let pattern_utf16 = cx.module.raw_units(pattern_text);
     if let Err(e) = otter_regex::validate_utf16(&pattern_utf16, engine_flags) {
         return Err(CompileError::Unsupported {
             node: format!("RegExpLiteral `/{pattern_text}/{flags_str}` rejected: {e}"),

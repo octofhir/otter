@@ -36,7 +36,7 @@ pub(crate) fn compile_array_literal(
     let mut prefix = Vec::new();
     if (1..=MAX_BOILERPLATE_ELEMENTS).contains(&count) {
         while let Some((element, rest)) = remaining.split_first()
-            && let Some(value) = array_constant(element)
+            && let Some(value) = array_constant(&cx.module, element)
         {
             prefix.push(value);
             remaining = rest;
@@ -72,7 +72,10 @@ pub(crate) fn compile_array_literal(
     Ok(values.materialize(cx, span))
 }
 
-fn array_constant(element: &ArrayExpressionElement<'_>) -> Option<BoilerplateElement> {
+fn array_constant(
+    module: &ModuleBuilder,
+    element: &ArrayExpressionElement<'_>,
+) -> Option<BoilerplateElement> {
     use oxc_ast::ast::{ArrayExpressionElement as Element, UnaryOperator};
     Some(match element {
         Element::Elision(_) => BoilerplateElement::Hole,
@@ -80,7 +83,7 @@ fn array_constant(element: &ArrayExpressionElement<'_>) -> Option<BoilerplateEle
             bits: lit.value.to_bits(),
         },
         Element::StringLiteral(lit) => BoilerplateElement::String {
-            utf16: lit.value.encode_utf16().collect(),
+            utf16: module.string_units_for(lit),
         },
         Element::BooleanLiteral(lit) => BoilerplateElement::Boolean { value: lit.value },
         Element::NullLiteral(_) => BoilerplateElement::Null,
@@ -118,7 +121,7 @@ pub(crate) fn compile_object_literal(
         let mut values = otter_bytecode::wordcode::RegisterListBuilder::default();
         while keys.len() < capacity
             && let Some((ObjectPropertyKind::ObjectProperty(p), rest)) = remaining.split_first()
-            && let Some(key) = static_key(p)
+            && let Some(key) = static_key(&cx.module, p)
             && !keys.contains(&key)
         {
             let key_span = (p.span.start, p.span.end);
@@ -179,7 +182,7 @@ pub(crate) fn compile_object_literal(
                 let name = if p.computed {
                     None
                 } else {
-                    crate::property_key::literal_property_name(&p.key)
+                    crate::property_key::literal_property_name(cx, &p.key)
                 };
                 // §B.3.1 __proto__ Property Names in Object Initializers —
                 // a non-shorthand `__proto__: value` sets the
@@ -298,13 +301,16 @@ const STATIC_OBJECT_LITERAL_MAX_KEYS: usize = 64;
 /// The shape encoding needs distinct non-index names. Stop before the
 /// first observable key or special definition and keep its evaluation in
 /// the ordinary property loop.
-fn static_key<'a>(p: &'a oxc_ast::ast::ObjectProperty<'_>) -> Option<&'a str> {
+fn static_key<'a>(
+    module: &ModuleBuilder,
+    p: &'a oxc_ast::ast::ObjectProperty<'_>,
+) -> Option<&'a str> {
     if p.computed || p.kind != PropertyKind::Init {
         return None;
     }
     let key = match &p.key {
         PropertyKey::StaticIdentifier(id) => id.name.as_str(),
-        PropertyKey::StringLiteral(lit) => lit.value.as_str()?,
+        PropertyKey::StringLiteral(lit) => module.literal_name(lit)?,
         _ => return None,
     };
     if key == "__proto__"

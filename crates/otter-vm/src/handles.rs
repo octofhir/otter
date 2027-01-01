@@ -717,7 +717,7 @@ impl Interpreter {
     }
 
     /// Allocate the string a property-key spelling stands for (see
-    /// [`crate::wtf16_escape`]) and root it in `scope`.
+    /// [`otter_bytecode::wtf16`]) and root it in `scope`.
     pub(crate) fn scoped_key_string<'s>(
         &mut self,
         scope: &'s HandleScope,

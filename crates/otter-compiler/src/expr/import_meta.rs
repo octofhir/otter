@@ -62,40 +62,27 @@ pub(crate) fn compile_import(
     // expression evaluates first, then the options expression; an
     // abrupt completion from either propagates synchronously before
     // any import machinery runs.
-    let spec_reg = match unwrap_ts_expr(&imp.source) {
-        Expression::StringLiteral(lit) if lit.value.as_str().is_some() => {
-            let specifier = lit.value.as_str().expect("UTF-8 literal guard");
-            // The function may be nested. Only the enclosing module knows
-            // whether the literal names a linked deferred namespace.
-            if is_defer_phase
-                && imp.options.is_none()
-                && let Some(target) =
-                    otter_bytecode::ModuleResolution::target_for(cx.resolutions, specifier, None)
-            {
-                let target_const = cx.module.intern_name(target);
-                let promise_dst = cx.alloc_scratch();
-                cx.emit(
-                    Op::ImportNamespace,
-                    [
-                        Operand::Register(promise_dst),
-                        Operand::ConstIndex(target_const),
-                        Operand::Imm32(otter_bytecode::NamespaceMode::DeferredPromise as i32),
-                    ],
-                    span,
-                );
-                return Ok(promise_dst);
-            }
-            let spec_const = cx.module.intern_name(specifier);
-            let spec_reg = cx.alloc_scratch();
-            cx.emit(
-                Op::LoadString,
-                [Operand::Register(spec_reg), Operand::ConstIndex(spec_const)],
-                span,
-            );
-            spec_reg
-        }
-        other => compile_expr(cx, other, span)?,
-    };
+    if is_defer_phase
+        && imp.options.is_none()
+        && let Expression::StringLiteral(lit) = unwrap_ts_expr(&imp.source)
+        && let Some(specifier) = cx.module.literal_name(lit)
+        && let Some(target) =
+            otter_bytecode::ModuleResolution::target_for(cx.resolutions, specifier, None)
+    {
+        let target_const = cx.module.intern_name(target);
+        let promise_dst = cx.alloc_scratch();
+        cx.emit(
+            Op::ImportNamespace,
+            [
+                Operand::Register(promise_dst),
+                Operand::ConstIndex(target_const),
+                Operand::Imm32(otter_bytecode::NamespaceMode::DeferredPromise as i32),
+            ],
+            span,
+        );
+        return Ok(promise_dst);
+    }
+    let spec_reg = compile_expr(cx, &imp.source, span)?;
     // §13.3.10.1 step 3 — the options expression evaluates after the
     // specifier; its value feeds the opcode's attribute validation.
     let options_reg = match &imp.options {

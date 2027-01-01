@@ -78,9 +78,11 @@ impl Runtime {
             .map_err(|err| map_syntax_error(err, &specifier))??;
             drop(input);
             if let Some(module) = module {
-                let (module, sources) = self.prepare_script_source(module, source, &specifier)?;
+                let module =
+                    otter_bytecode::VerifiedBytecodeModule::for_script(module, &specifier)?;
+                let context = self.link_script(module, source, &specifier)?;
                 return self
-                    .run_compiled_script_with_context_since(module, sources, start)
+                    .run_linked_script_with_context_since(context, start)
                     .map(|(result, _)| result);
             }
             return self.run_module_with_context(path).map(|(result, _)| result);

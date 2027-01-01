@@ -512,7 +512,7 @@ fn emit_literal_key(
             Some(format!("#{id}")),
         ));
     }
-    let name = crate::property_key::literal_property_name(key);
+    let name = crate::property_key::literal_property_name(cx, key);
     let reg = crate::property_key::emit_property_key(cx, key, name.as_deref(), span)?;
     Ok((reg, name))
 }

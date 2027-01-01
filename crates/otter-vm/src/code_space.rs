@@ -579,46 +579,24 @@ fn publish_chunk(
 }
 
 impl CodeSpace {
-    /// Rebase `module` onto this registry's id space and append it as a new
-    /// immutable chunk. Returns the chunk's [`ExecutionContext`] bound to this
-    /// code space.
-    ///
-    /// `Interpreter::link_module` is the normal single-writer entry point. The
-    /// one-shot chain remains safe for concurrent callers because the append
-    /// lock covers base selection through publication.
-    ///
-    /// # Errors
-    /// Returns a typed verification, code-space capacity, or retained-bytes
-    /// admission error. No chunk is published on failure.
-    pub(crate) fn link_module(
+    #[cfg(test)]
+    fn link_module(
         self: &Arc<Self>,
         module: BytecodeModule,
         sources: SourceRegistry,
         account: &ResourceAccount,
     ) -> Result<ExecutionContext, BytecodeLinkError> {
-        self.link_verified(
-            VerifiedBytecodeModule::new(module)?,
-            sources,
-            account,
-            ChunkRetention::Pinned,
-            None,
-        )
+        self.link_verified_module(VerifiedBytecodeModule::new(module)?, sources, account)
     }
 
-    /// Link a chunk that may be reclaimed after an explicit liveness proof.
+    #[cfg(test)]
     pub(crate) fn link_evictable_module(
         self: &Arc<Self>,
         module: BytecodeModule,
         sources: SourceRegistry,
         account: &ResourceAccount,
     ) -> Result<ExecutionContext, BytecodeLinkError> {
-        self.link_verified(
-            VerifiedBytecodeModule::new(module)?,
-            sources,
-            account,
-            ChunkRetention::Evictable,
-            None,
-        )
+        self.link_evictable_verified_module(VerifiedBytecodeModule::new(module)?, sources, account)
     }
 
     /// Link the body compiled for lazy record `alias` as its own chunk:
@@ -630,7 +608,7 @@ impl CodeSpace {
     /// live the body is too.
     pub(crate) fn link_lazy_body(
         self: &Arc<Self>,
-        module: BytecodeModule,
+        module: VerifiedBytecodeModule,
         sources: SourceRegistry,
         account: &ResourceAccount,
         alias: u32,
@@ -641,16 +619,10 @@ impl CodeSpace {
             let creator = &chunks[index];
             (creator.retention, LazyLink::new(alias, index, creator.lazy))
         };
-        self.link_verified(
-            VerifiedBytecodeModule::new(module)?,
-            sources,
-            account,
-            retention,
-            Some(link),
-        )
+        self.link_verified(module, sources, account, retention, Some(link))
     }
 
-    /// Append a decoded/cache module while preserving its retained admission
+    /// Append a pinned module while preserving its retained admission
     /// proof. Absolute function ids are translated to the selected code-space
     /// base without re-running wordcode or metadata verification.
     ///
@@ -666,7 +638,7 @@ impl CodeSpace {
         self.link_verified(verified, sources, account, ChunkRetention::Pinned, None)
     }
 
-    /// [`Self::link_evictable_module`] for a module already verified.
+    /// Publish code reclaimable after an explicit liveness proof.
     pub(crate) fn link_evictable_verified_module(
         self: &Arc<Self>,
         verified: VerifiedBytecodeModule,

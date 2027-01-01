@@ -88,6 +88,7 @@ pub(crate) struct ModuleBuilder<'unit> {
     source: &'unit str,
     function_url: &'unit str,
     linked_source: bool,
+    pub(crate) escaped: bool,
     needs_snapshot: bool,
     pub(crate) has_lazy: bool,
     pub(crate) functions: Vec<Function>,
@@ -213,15 +214,7 @@ impl<'unit> ModuleBuilder<'unit> {
         self.intern_units(value.encode_utf16(), true)
     }
 
-    pub(crate) fn intern_string_literal(&mut self, value: oxc_str::JSStr<'_>) -> u32 {
-        if let Some(text) = value.as_str() {
-            self.intern_units(text.encode_utf16(), false)
-        } else {
-            self.intern_units(value.encode_utf16(), false)
-        }
-    }
-
-    fn intern_units(&mut self, units: impl Iterator<Item = u16>, as_name: bool) -> u32 {
+    pub(crate) fn intern_units(&mut self, units: impl Iterator<Item = u16>, as_name: bool) -> u32 {
         self.string_units.clear();
         self.string_units.extend(units);
         let index =

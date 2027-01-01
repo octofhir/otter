@@ -341,27 +341,26 @@ impl Interpreter {
         module: otter_bytecode::BytecodeModule,
         sources: crate::source_registry::SourceRegistry,
     ) -> Result<ExecutionContext, crate::BytecodeLinkError> {
-        let context = self
-            .code_space()
-            .link_module(module, sources, &self.resource_account)?;
-        Ok(self.finish_linked_module(context))
+        self.link_verified_module(
+            otter_bytecode::VerifiedBytecodeModule::new(module)?,
+            sources,
+        )
     }
 
-    /// Link an eval or on-demand module chunk that may be reclaimed after a
-    /// between-turn liveness census proves its ids and payload unreachable.
-    pub fn link_evictable_module(
+    #[cfg(test)]
+    pub(crate) fn link_evictable_module(
         &mut self,
         module: otter_bytecode::BytecodeModule,
         sources: crate::source_registry::SourceRegistry,
     ) -> Result<ExecutionContext, crate::BytecodeLinkError> {
-        let context =
-            self.code_space()
-                .link_evictable_module(module, sources, &self.resource_account)?;
-        Ok(self.finish_linked_module(context))
+        self.link_evictable_verified_module(
+            otter_bytecode::VerifiedBytecodeModule::new(module)?,
+            sources,
+        )
     }
 
-    /// [`Self::link_evictable_module`] for a module whose verification the
-    /// host already holds: its wordcode is not inspected again.
+    /// Link an admitted eval or on-demand module chunk reclaimable after
+    /// a between-turn liveness census proves its payload unreachable.
     pub fn link_evictable_verified_module(
         &mut self,
         module: otter_bytecode::VerifiedBytecodeModule,
@@ -375,7 +374,7 @@ impl Interpreter {
         Ok(self.finish_linked_module(context))
     }
 
-    /// Link a decoded or cached module while retaining its mandatory
+    /// Link a pinned module while retaining its mandatory
     /// verification proof through code-space rebasing and executable building.
     ///
     /// # Errors

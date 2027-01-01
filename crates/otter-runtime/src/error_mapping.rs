@@ -13,6 +13,10 @@ use crate::*;
 
 pub(crate) fn map_graph_error(err: module_graph::GraphError) -> OtterError {
     match err {
+        module_graph::GraphError::InvalidBytecode(message) => OtterError::Internal {
+            code: "VM_BYTECODE_INVALID".to_owned(),
+            message,
+        },
         module_graph::GraphError::Link(error) => OtterError::Internal {
             code: "VM_BYTECODE_INVALID".to_owned(),
             message: error.to_string(),

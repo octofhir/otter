@@ -391,7 +391,7 @@ impl ShapeInterner {
         if let Some(handle) = IsolateNames::of(heap).key_string(atom) {
             return Ok((handle, atom));
         }
-        let units: smallvec::SmallVec<[u16; 32]> = crate::wtf16_escape::units(name).collect();
+        let units: smallvec::SmallVec<[u16; 32]> = otter_bytecode::wtf16::units(name).collect();
         let handle = alloc_old_string_body_with_roots(heap, &units, external_visit)?;
         let isolate = IsolateNames::of_mut(heap);
         let atom = if atom == AtomId::NONE {

@@ -62,7 +62,7 @@ impl CompiledProgram {
     #[must_use]
     pub fn from_linked_program(linked: LinkedProgram) -> Self {
         Self {
-            bytecode: linked.module,
+            bytecode: linked.module.into_module(),
             entry_url: Some(linked.entry_url),
             metadata: linked.metadata,
             resolved_exports: linked.resolved_exports,

@@ -4,24 +4,27 @@
 //! Classic and lazy compilation, eval-goal source names and CommonJS wrappers.
 //!
 //! # Invariants
-//! Eval retains its caller context and source location.
+//! Eval retains its caller context and source location. Fresh modules
+//! are admitted before entering the VM. Cache hits keep their original proof.
 //!
 //! # See also
 //! - [`crate::Runtime`] owns the runtime session.
 
-use otter_bytecode::EvalGoal;
+use crate::lazy_body_cache::CodeCache;
+use otter_bytecode::{EvalGoal, VerifiedBytecodeModule};
 use otter_resource::CompileSource;
+use otter_vm::{CompileFailure, CompileRequest};
 
 use crate::*;
 
 /// Render a compile failure as the message a JS `SyntaxError` carries. The
 /// parser's own diagnostics are the message; the error type's `syntax:` prefix
 /// belongs in host logs, not in `error.message`.
-pub(super) fn compile_error_message(error: otter_compiler::CompileError) -> String {
-    match error {
+pub(crate) fn compile_error(error: otter_compiler::CompileError) -> CompileFailure {
+    CompileFailure::Syntax(match error {
         otter_compiler::CompileError::Syntax { messages, .. } => messages.join("; "),
         other => other.to_string(),
-    }
+    })
 }
 
 /// How a file that is not an explicit module runs.
@@ -62,60 +65,70 @@ pub(crate) fn compile_classic_script(
 
 /// Dispatch the requested source goal once. Only eval code can use the
 /// host's eval cache. Embedded wrappers honor the configured compiler.
-pub(super) fn standard_eval_hook(
+pub(super) fn source_compiler(
     compile_hook: Option<std::sync::Arc<dyn RuntimeCompileHook>>,
-    code_cache: hooks::CodeCacheSlot,
-) -> otter_vm::EvalHook {
-    std::sync::Arc::new(move |input, options| {
-        let source = input.text();
-        let module = match options {
-            EvalCompileOptions::Embedded(unit) => {
-                return embedded_commonjs_module(unit, compile_hook.as_deref());
+    code_cache: std::sync::Arc<CodeCache>,
+) -> otter_vm::SourceCompiler {
+    std::sync::Arc::new(move |request, account| {
+        match request {
+            CompileRequest::Lazy(input) => code_cache.lazy_body(input, account),
+            CompileRequest::Embedded { unit, url } => {
+                embedded_commonjs_module(unit, compile_hook.as_deref(), account)
+                    .map(|module| module.with_module_url(url))
             }
-            EvalCompileOptions::CommonJsFile { url, kind } => {
+            CompileRequest::CommonJsFile { source, url, kind } => {
                 let kind = match kind {
                     otter_bytecode::SourceKind::TypeScript => SourceKind::TypeScript,
                     _ => SourceKind::JavaScript,
                 };
-                return commonjs_file_module(source, url, kind, compile_hook.is_none());
+                commonjs_file_module(source, url, kind, compile_hook.is_none(), account)
             }
-            EvalCompileOptions::Script => otter_compiler::compile_script_source(
-                source,
-                SourceKind::JavaScript,
-                "<evalScript>",
-            )
-            .map_err(compile_error_message)?,
-            EvalCompileOptions::Eval(goal) => {
+            CompileRequest::Eval { input, goal } => {
+                let source = input.text();
+                // An unretained input only establishes syntax error precedence.
+                let retained = matches!(input, CompileSource::Scoped { .. });
                 let compile = || {
-                    otter_compiler::compile_eval_source(
+                    let _lease = account
+                        .reserve_compilation(source)
+                        .map_err(CompileFailure::Resource)?;
+                    let (url, policy) = match goal {
+                        EvalGoal::Script => ("<evalScript>", otter_compiler::CompileOptions::Eager),
+                        _ => (
+                            source_url_comment(source).unwrap_or("<eval>"),
+                            LAZY_FUNCTIONS,
+                        ),
+                    };
+                    let module = otter_compiler::compile_eval_source(
                         input,
                         SourceKind::JavaScript,
-                        source_url_comment(source).unwrap_or("<eval>"),
+                        url,
                         goal,
-                        LAZY_FUNCTIONS,
+                        policy,
                     )
-                    .map_err(compile_error_message)
+                    .map_err(compile_error)?;
+                    VerifiedBytecodeModule::new(module).map_err(CompileFailure::InvalidBytecode)
                 };
-                if compile_hook.is_none()
+                if retained
+                    && compile_hook.is_none()
                     && code_cache::eval_is_cacheable(source, goal)
-                    && let Some(cache) = code_cache.get()
+                    && let Some(cache) = code_cache.hook()
                 {
-                    return code_cache::cached_eval(&*cache, source, goal, compile);
+                    return code_cache::cached_eval(&code_cache, &*cache, source, goal, compile);
                 }
-                compile()?
+                compile()
             }
-        };
-        Ok(otter_vm::CompiledEvalSource::Fresh(module))
+        }
     })
 }
 
 /// A builtin CommonJS wrapper the product build compiled: the configured
 /// compiler's output for its exact text when a compile hook is installed,
-/// otherwise the embedded module after full verification.
+/// otherwise the embedded module admitted by the product build.
 pub(super) fn embedded_commonjs_module(
     unit: &'static EmbeddedCommonJs,
     compile_hook: Option<&dyn RuntimeCompileHook>,
-) -> Result<otter_vm::CompiledEvalSource, String> {
+    account: &otter_resource::ResourceAccount,
+) -> Result<VerifiedBytecodeModule, CompileFailure> {
     if let Some(hook) = compile_hook {
         let source = module_loader::ResolvedSource {
             url: unit.url.to_owned(),
@@ -123,18 +136,26 @@ pub(super) fn embedded_commonjs_module(
             jsx: None,
             text: otter_resource::SharedSource::from_static(unit.source),
         };
-        return hook
+        let _lease = account
+            .reserve_compilation(unit.source)
+            .map_err(CompileFailure::Resource)?;
+        let mut compiled = hook
             .compile(RuntimeCompileRequest { source: &source })
-            .map(|mut compiled| {
-                compiled.bytecode.mark_primordial_iteration();
-                otter_vm::CompiledEvalSource::Fresh(compiled.bytecode)
-            })
-            .map_err(|error| error.to_string());
+            .map_err(|error| CompileFailure::Syntax(error.to_string()))?;
+        compiled.bytecode.mark_primordial_iteration();
+        return VerifiedBytecodeModule::new(compiled.bytecode)
+            .map_err(CompileFailure::InvalidBytecode);
     }
     // The build verified these exact bytes; they are part of the binary.
-    otter_bytecode::binary::decode_build_artifact(unit.bytecode)
-        .map(otter_vm::CompiledEvalSource::Verified)
-        .map_err(|error| format!("invalid embedded bytecode for '{}': {error}", unit.url))
+    otter_bytecode::binary::decode_build_artifact(unit.bytecode).map_err(|error| match error {
+        otter_bytecode::binary::ModuleDecodeError::Verify(error) => {
+            CompileFailure::InvalidBytecode(error)
+        }
+        error => CompileFailure::Syntax(format!(
+            "invalid embedded bytecode for '{}': {error}",
+            unit.url
+        )),
+    })
 }
 
 /// A file module's CommonJS wrapper: a compile kept from an earlier run of
@@ -146,7 +167,8 @@ fn commonjs_file_module(
     url: &str,
     kind: SourceKind,
     use_cache: bool,
-) -> Result<otter_vm::CompiledEvalSource, String> {
+    account: &otter_resource::ResourceAccount,
+) -> Result<VerifiedBytecodeModule, CompileFailure> {
     let cache = use_cache
         .then(compile_cache::CompileCache::user_default)
         .flatten();
@@ -156,8 +178,11 @@ fn commonjs_file_module(
     if let (Some(cache), Some(key)) = (&cache, &key)
         && let Some(verified) = cache.load(key, source)
     {
-        return Ok(otter_vm::CompiledEvalSource::Verified(verified));
+        return Ok(verified.with_module_url(url));
     }
+    let _lease = account
+        .reserve_compilation(source)
+        .map_err(CompileFailure::Resource)?;
     let module = otter_compiler::compile_eval_source(
         CompileSource::Borrowed(source),
         kind,
@@ -165,11 +190,12 @@ fn commonjs_file_module(
         EvalGoal::CommonJs,
         compile_cache::COMMONJS_FUNCTIONS,
     )
-    .map_err(compile_error_message)?;
+    .map_err(compile_error)?;
+    let module = VerifiedBytecodeModule::new(module).map_err(CompileFailure::InvalidBytecode)?;
     if let (Some(cache), Some(key)) = (&cache, &key) {
-        cache.store(key, &module);
+        cache.store(key, module.module());
     }
-    Ok(otter_vm::CompiledEvalSource::Fresh(module))
+    Ok(module)
 }
 
 /// The name eval-goal code gives itself with a `//# sourceURL=` comment (or
@@ -192,11 +218,4 @@ fn source_url_comment(source: &str) -> Option<&str> {
     let name = rest[..end].trim();
     (!name.is_empty() && !name.contains(char::is_whitespace) && !name.contains(['"', '\'']))
         .then_some(name)
-}
-
-/// The compiler of lazily compiled function bodies.
-pub(crate) fn lazy_compile_hook() -> otter_vm::LazyCompileHook {
-    std::sync::Arc::new(|input| {
-        otter_compiler::compile_lazy_function(input).map_err(compile_error_message)
-    })
 }

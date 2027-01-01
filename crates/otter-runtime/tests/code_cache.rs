@@ -19,6 +19,13 @@
 
 use otter_runtime::{Runtime, SourceInput};
 
+fn runtime_for_cache() -> Runtime {
+    Runtime::builder()
+        .jit_selection(otter_runtime::JitSelection::InterpreterOnly)
+        .build()
+        .expect("runtime")
+}
+
 const SCRIPT: &str = r#"
 var calls = 0;
 function helper(x) { calls++; return x * 2; }
@@ -40,12 +47,12 @@ fn run(
 
 #[test]
 fn a_kept_cache_runs_the_script_without_compiling_it() {
-    let mut first = Runtime::builder().build().expect("runtime");
+    let mut first = runtime_for_cache();
     let (completion, bytes) = run(&mut first, SCRIPT, "https://example.test/a.js", None);
     let bytes = bytes.expect("a first run produces bytes");
     assert_eq!(completion, "42:71");
 
-    let mut second = Runtime::builder().build().expect("runtime");
+    let mut second = runtime_for_cache();
     let compiled = second.scripts_compiled();
     let (completion, fresh) = run(
         &mut second,
@@ -74,7 +81,7 @@ fn a_kept_cache_runs_the_script_without_compiling_it() {
             .script_code_cache("https://example.test/a.js")
             .is_none()
     );
-    let mut third = Runtime::builder().build().expect("runtime");
+    let mut third = runtime_for_cache();
     let lazily = third.lazy_function_bodies_compiled();
     let (completion, fresh) = run(&mut third, SCRIPT, "https://example.test/a.js", Some(&warm));
     assert_eq!(completion, "42:71");
@@ -97,7 +104,7 @@ fn a_kept_cache_runs_the_script_without_compiling_it() {
 
     let stack = "function where() { return new Error('here').stack; } where();";
     let (_, bytes) = run(&mut first, stack, "https://example.test/a.js", None);
-    let mut moved = Runtime::builder().build().expect("runtime");
+    let mut moved = runtime_for_cache();
     let (completion, fresh) = run(
         &mut moved,
         stack,
@@ -116,7 +123,7 @@ fn a_kept_cache_runs_the_script_without_compiling_it() {
 
 #[test]
 fn bytes_that_do_not_match_are_a_miss() {
-    let mut first = Runtime::builder().build().expect("runtime");
+    let mut first = runtime_for_cache();
     let (_, bytes) = run(&mut first, SCRIPT, "https://example.test/a.js", None);
     let bytes = bytes.expect("bytes");
     let mut damaged = bytes.clone();
@@ -131,7 +138,7 @@ fn bytes_that_do_not_match_are_a_miss() {
         (SCRIPT, "https://example.test/a.js", &damaged[..]),
         (SCRIPT, "https://example.test/a.js", &b"not a cache"[..]),
     ] {
-        let mut runtime = Runtime::builder().build().expect("runtime");
+        let mut runtime = runtime_for_cache();
         let compiled = runtime.scripts_compiled();
         let (completion, fresh) = run(&mut runtime, source, specifier, Some(cache));
         assert_eq!(completion, "42:71");
@@ -159,16 +166,16 @@ impl otter_runtime::RuntimeCodeCacheHook for MapCache {
 #[test]
 fn a_large_eval_runs_again_from_the_hook_with_its_bodies() {
     let library = format!(
-        "{}\nvar lib = {{ twice: function (x) {{ return '\u{e000}\u{e001}'.length * x; }} }}; lib.twice(1);\n//# sourceURL=https://example.test/lib.js",
+        "{}\nvar lib = {{ twice: function (x) {{ return '@' !== '\\uE000\\uE001' && '\\uE000\\uE001' === '\u{e000}\u{e001}' && '\u{e000}\u{e001}'.length * x; }} }}; lib.twice(1);\n//# sourceURL=https://example.test/lib.js",
         "/* padding */ ".repeat(2048)
     );
     let page = format!(
-        "(0, eval)({}); lib.twice.toString().includes(\"\u{e000}\u{e001}\") && lib.twice(21)",
+        "(0, eval)({}.replace('@', String.fromCharCode(0xd800))); lib.twice.toString().includes(\"\u{e000}\u{e001}\") && lib.twice(21)",
         serde_json::to_string(&library).unwrap()
     );
     let cache = std::sync::Arc::new(MapCache::default());
 
-    let mut first = Runtime::builder().build().expect("runtime");
+    let mut first = runtime_for_cache();
     first.set_code_cache_hook(Some(cache.clone()));
     let lazily = first.lazy_function_bodies_compiled();
     let result = first
@@ -182,15 +189,29 @@ fn a_large_eval_runs_again_from_the_hook_with_its_bodies() {
     first.keep_eval_code_caches();
     assert_eq!(cache.entries.lock().unwrap().len(), 1);
 
-    let mut second = Runtime::builder().build().expect("runtime");
-    second.set_code_cache_hook(Some(cache.clone()));
+    // The page is prepared independently. Neither the nested eval nor its
+    // lazy body may charge the compiler when both are in the cache.
+    use otter_resource::{ResourceAccount, ResourceClass::CompilationBytes, ResourceLimits};
+    let limit = 1 << 24;
+    let account = ResourceAccount::new(
+        ResourceLimits::builder()
+            .limit(CompilationBytes, limit)
+            .build(),
+    );
+    let mut second = Runtime::builder()
+        .jit_selection(otter_runtime::JitSelection::InterpreterOnly)
+        .resource_account(account.clone())
+        .build()
+        .expect("runtime");
+    second.set_code_cache_hook(Some(cache));
     let lazily = second.lazy_function_bodies_compiled();
-    let result = second
-        .run_script(
-            SourceInput::from_javascript(&page),
-            "https://example.test/page.js",
-        )
-        .expect("page runs");
+    let page = otter_runtime::PreparedScript::prepare(
+        SourceInput::from_javascript(&page),
+        "https://example.test/page.js",
+        None,
+    );
+    let _busy = account.reserve_exact(CompilationBytes, limit).unwrap();
+    let (result, _) = second.run_prepared_script(page).expect("cached page runs");
     assert_eq!(result.completion_string(), "42");
     // Nothing the evaluated library defines compiles again.
     assert_eq!(second.lazy_function_bodies_compiled(), lazily);
@@ -209,12 +230,12 @@ fn a_script_prepared_on_another_thread_runs_as_a_cached_one() {
         .join()
         .expect("prepared")
     };
-    let mut runtime = Runtime::builder().build().expect("runtime");
+    let mut runtime = runtime_for_cache();
     let compiled = runtime.scripts_compiled();
     let (result, fresh) = runtime.run_prepared_script(prepare(None)).expect("runs");
     assert_eq!(result.completion_string(), "42:71");
     assert_eq!(runtime.scripts_compiled(), compiled + 1);
-    let mut again = Runtime::builder().build().expect("runtime");
+    let mut again = runtime_for_cache();
     let compiled = again.scripts_compiled();
     let (result, fresh) = again.run_prepared_script(prepare(fresh)).expect("runs");
     assert_eq!(result.completion_string(), "42:71");

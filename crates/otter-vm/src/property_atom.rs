@@ -179,14 +179,14 @@ impl NameUnits<'_> {
     }
 
     /// `true` when `spelling` stands for exactly these code units: an
-    /// unpaired surrogate matches its escape (see [`crate::wtf16_escape`]).
+    /// unpaired surrogate matches its escape (see [`otter_bytecode::wtf16`]).
     fn spells(self, spelling: &str) -> bool {
         match self {
             Self::Latin1(bytes) if spelling.is_ascii() => spelling.as_bytes() == bytes,
             Self::Latin1(bytes) => {
-                crate::wtf16_escape::units(spelling).eq(bytes.iter().map(|&byte| u16::from(byte)))
+                otter_bytecode::wtf16::units(spelling).eq(bytes.iter().map(|&byte| u16::from(byte)))
             }
-            Self::Utf16(units) => crate::wtf16_escape::units(spelling).eq(units.iter().copied()),
+            Self::Utf16(units) => otter_bytecode::wtf16::units(spelling).eq(units.iter().copied()),
         }
     }
 }
@@ -200,7 +200,7 @@ impl NameInterner {
         let mut hash = NAME_HASH_SEED;
         for byte in name.bytes() {
             if !byte.is_ascii() {
-                return hash_units(crate::wtf16_escape::units(name));
+                return hash_units(otter_bytecode::wtf16::units(name));
             }
             hash = hash_step(hash, u16::from(byte));
         }
@@ -427,7 +427,7 @@ impl AtomSpellings {
     ) -> Result<Arc<Self>, ResourceError> {
         let text_bytes = constants.iter().fold(0usize, |total, constant| {
             total.saturating_add(match constant {
-                Constant::String { utf16 } => crate::wtf16_escape::encoded_len(utf16),
+                Constant::String { utf16 } => otter_bytecode::wtf16::encoded_len(utf16),
                 _ => 0,
             })
         });
@@ -441,7 +441,7 @@ impl AtomSpellings {
         let mut text = try_string_buffer(text_bytes, &mut lease)?;
         for constant in constants {
             let is_string = if let Constant::String { utf16 } = constant {
-                text.extend(crate::wtf16_escape::escaped_chars(utf16));
+                text.extend(otter_bytecode::wtf16::escaped_chars(utf16));
                 true
             } else {
                 false
@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(table.string_constant_str(0), Some(""));
         assert_eq!(table.string_constant_str(1), None);
         assert_eq!(
-            crate::wtf16_escape::units(table.string_constant_str(2).unwrap()).collect::<Vec<_>>(),
+            otter_bytecode::wtf16::units(table.string_constant_str(2).unwrap()).collect::<Vec<_>>(),
             [0xd800]
         );
         assert_eq!(table.string_constant_str(3), None);

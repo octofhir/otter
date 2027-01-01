@@ -306,6 +306,7 @@ pub(crate) fn lower_target(
 ) -> Result<BytecodeModule, CompileError> {
     let function = request.function;
     let mut module = ModuleBuilder::new(request.source, request.module_url, true, span_shift);
+    module.escaped = request.escaped;
     // The creating frame, reduced to what the body compile reads from it:
     // strictness and the lexical context of an arrow. The unit owns
     // imports independently of this synthetic frame.

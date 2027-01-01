@@ -188,8 +188,8 @@ fn escape(unit: u16, out: &mut impl TextSink) {
 }
 
 pub(super) fn quote_key(key: &str, out: &mut impl TextSink) {
-    if crate::wtf16_escape::is_escaped(key) {
-        let units: Vec<_> = crate::wtf16_escape::units(key).collect();
+    if otter_bytecode::wtf16::is_escaped(key) {
+        let units: Vec<_> = otter_bytecode::wtf16::units(key).collect();
         quote_units(&units, out);
         return;
     }

@@ -69,6 +69,7 @@ mod hoist;
 mod identifier_reference;
 mod iteration;
 mod lazy;
+mod literal_text;
 mod module_link;
 mod module_state;
 mod params;

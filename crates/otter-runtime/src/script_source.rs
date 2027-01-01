@@ -1,8 +1,7 @@
 //! Exact classic-script text admission before bytecode publication.
 //!
 //! # Contents
-//! - `Runtime::prepare_script_source` stamps absent defining URLs and returns
-//!   the bytecode with its immutable source registry.
+//! - `Runtime::link_script` binds a verified script to its admitted text.
 //! - `script_sources` builds the same registry for verified bootstrap bodies.
 //!
 //! # Invariants
@@ -16,40 +15,38 @@
 //! - `otter_vm::source_registry` for the sole immutable source owner.
 
 use crate::{Runtime, SourceInput, error::OtterError, module_loader};
-use otter_bytecode::BytecodeModule;
+use otter_bytecode::VerifiedBytecodeModule;
 use otter_vm::source_registry::SourceRegistry;
 use std::collections::BTreeMap;
 
 pub(crate) fn script_sources(
-    module: &BytecodeModule,
+    module: &VerifiedBytecodeModule,
     text: otter_resource::SharedSource,
     specifier: &str,
     account: &otter_resource::ResourceAccount,
 ) -> Result<SourceRegistry, OtterError> {
+    let module = module.module();
+    if module.module.is_empty() || module.module == specifier {
+        return SourceRegistry::with_prologue(specifier.to_owned(), text, 0, account)
+            .map_err(OtterError::from);
+    }
     let mut sources = BTreeMap::new();
     sources.insert(specifier.to_owned(), text.clone());
-    if !module.module.is_empty() {
-        sources.insert(module.module.clone(), text);
-    }
+    sources.insert(module.module.clone(), text);
     SourceRegistry::new(sources, account).map_err(OtterError::from)
 }
 
 impl Runtime {
-    pub(crate) fn prepare_script_source(
+    pub(super) fn link_script(
         &mut self,
-        mut module: BytecodeModule,
+        module: VerifiedBytecodeModule,
         source: SourceInput,
         specifier: &str,
-    ) -> Result<(BytecodeModule, SourceRegistry), OtterError> {
-        for function in &mut module.functions {
-            if function.module_url.is_empty() {
-                function.module_url = specifier.into();
-            }
-        }
-        let text =
-            module_loader::admit_source(&self.config.resource_account, specifier, source.text)
-                .map_err(module_loader::LoaderError::into_otter_error)?;
-        let sources = script_sources(&module, text, specifier, &self.config.resource_account)?;
-        Ok((module, sources))
+    ) -> Result<otter_vm::ExecutionContext, OtterError> {
+        let account = &self.config.resource_account;
+        let text = module_loader::admit_source(account, specifier, source.text)
+            .map_err(module_loader::LoaderError::into_otter_error)?;
+        let sources = script_sources(&module, text, specifier, account)?;
+        Ok(self.interp.link_verified_module(module, sources)?)
     }
 }

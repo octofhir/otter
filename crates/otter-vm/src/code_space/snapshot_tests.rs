@@ -332,10 +332,20 @@ fn an_image_chunk_restores_dormant_and_wakes_with_its_recorded_atoms() {
     nested.id = 1;
     outer.functions.push(nested);
     donor
-        .link_lazy_body(outer, SourceRegistry::default(), &account, 0)
+        .link_lazy_body(
+            otter_bytecode::VerifiedBytecodeModule::new(outer).unwrap(),
+            SourceRegistry::default(),
+            &account,
+            0,
+        )
         .unwrap();
     donor
-        .link_lazy_body(module(), SourceRegistry::default(), &account, 2)
+        .link_lazy_body(
+            otter_bytecode::VerifiedBytecodeModule::new(module()).unwrap(),
+            SourceRegistry::default(),
+            &account,
+            2,
+        )
         .unwrap();
     let mut names = NameInterner::default();
     let _ = names.intern("first");

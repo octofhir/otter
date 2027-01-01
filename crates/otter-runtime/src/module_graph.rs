@@ -98,6 +98,9 @@ pub enum GraphError {
     /// A compiled fragment could not be placed in the linked bytecode tables.
     #[error("cannot link bytecode: {0}")]
     Link(BytecodeRebaseError),
+    /// The merged graph failed structural bytecode admission.
+    #[error("invalid linked bytecode: {0}")]
+    InvalidBytecode(String),
     /// Compiler rejected the module fragment.
     #[error("compile failed for `{url}`: {error}")]
     Compile {
@@ -225,6 +228,8 @@ impl ModuleGraph {
     fn link(self) -> Result<LinkedProgram, GraphError> {
         let resolved_exports = exports::link(&self.nodes)?;
         let (module, metadata) = otter_compiler::link_modules(&self.entry_url, self.nodes)?;
+        let module = otter_bytecode::VerifiedBytecodeModule::new(module)
+            .map_err(|error| GraphError::InvalidBytecode(error.to_string()))?;
         Ok(LinkedProgram {
             module,
             metadata,
@@ -851,7 +856,7 @@ impl GraphError {
     pub(super) fn exception_kind(&self) -> otter_vm::ErrorKind {
         use otter_vm::ErrorKind;
         match self {
-            Self::Interrupted | Self::Link(_) => ErrorKind::Error,
+            Self::Interrupted | Self::Link(_) | Self::InvalidBytecode(_) => ErrorKind::Error,
             Self::Parse { .. }
             | Self::Resolution { .. }
             | Self::Compile {
@@ -935,15 +940,13 @@ pub(crate) fn decode_web_module_cache(
     bytes: &[u8],
     text: &str,
     url: &str,
-) -> Option<(WebModuleScan, otter_vm::KeptScript)> {
+) -> Option<(WebModuleScan, crate::lazy_body_cache::KeptScript)> {
     let key = web_module_cache_key(text, url);
     let rest = bytes.strip_prefix(WEB_MODULE_CACHE_MAGIC.as_slice())?;
     let rest = rest.strip_prefix(key.as_str().as_bytes())?;
     let (compiled, rest) = decode_cached_module(rest, text, url)?;
-    let kept = otter_vm::KeptScript {
-        top: bytes[..bytes.len() - rest.len()].to_vec(),
-        bodies: crate::code_cache::read_bodies(rest)?,
-    };
+    let kept =
+        crate::lazy_body_cache::KeptScript::decode(&bytes[..bytes.len() - rest.len()], rest)?;
     Some((
         WebModuleScan {
             requests: prefetch_requests(&compiled.metadata.imports),
@@ -1240,13 +1243,13 @@ fn commonjs_module_shim(url: &str, names: &[String]) -> String {
     source
 }
 
-/// Linker output: the merged [`BytecodeModule`] + the entry URL.
+/// Admitted module graph, source owners and entry URL.
 #[derive(Debug)]
 pub struct LinkedProgram {
     /// Unified bytecode module. `<entry>` is at function id 0;
     /// every module's `<module-init>` follows at ids picked by
     /// the linker.
-    pub module: BytecodeModule,
+    pub module: otter_bytecode::VerifiedBytecodeModule,
     /// Canonical URL of the entry module — useful for telemetry.
     pub entry_url: String,
     /// Per-source compiler metadata for linked modules before bytecode merge.
@@ -1466,11 +1469,11 @@ mod tests {
         assert!(graph.nodes.contains_key(&entry_url));
         let linked = graph.link().expect("link graph");
         assert_eq!(linked.entry_url, entry_url);
-        let entry = &linked.module.functions[0];
+        let entry = &linked.module.module().functions[0];
         assert_eq!(entry.name, "<entry>");
         assert!(!entry.is_async);
         assert_eq!(entry.scratch, 1);
-        assert_eq!(linked.module.module_inits.len(), 2);
+        assert_eq!(linked.module.module().module_inits.len(), 2);
         assert_eq!(linked.metadata.len(), 2);
     }
 
@@ -1553,7 +1556,7 @@ mod tests {
         let loader = ModuleLoader::new(dir.path().to_path_buf());
         let (linked, timings) = load_program_profiled(&loader, &entry_path).expect("profile graph");
 
-        assert_eq!(linked.module.module_inits.len(), 2);
+        assert_eq!(linked.module.module().module_inits.len(), 2);
         assert!(timings.resolve_time_ns > 0);
         assert!(timings.load_time_ns > 0);
         assert!(timings.parse_time_ns > 0);

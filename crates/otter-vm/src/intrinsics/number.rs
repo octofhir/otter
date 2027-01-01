@@ -338,11 +338,7 @@ pub(crate) fn global_eval(
     // the eval body must not collapse to TypeError).
     ctx.with_turn_parts(|interp, stack| {
         interp
-            .run_eval(
-                stack,
-                &arg,
-                crate::EvalCompileOptions::Eval(otter_bytecode::EvalGoal::Indirect),
-            )
+            .run_eval(stack, &arg, otter_bytecode::EvalGoal::Indirect)
             .map_err(|error| crate::native_function::vm_to_native_error(interp, error, "eval"))
     })
 }

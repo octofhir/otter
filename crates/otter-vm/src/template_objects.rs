@@ -12,7 +12,7 @@
 //! both arrays are frozen before the cooked array becomes observable.
 //!
 //! # See also
-//! - `eval_source` restores raw and cooked text from dynamic source.
+//! - `otter_compiler::literal_text` supplies final UTF-16 units.
 //! - `object_internal_ops::array_define` owns Array descriptors and integrity.
 
 #![forbid(unsafe_code)]

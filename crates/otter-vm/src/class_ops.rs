@@ -187,7 +187,7 @@ impl Interpreter {
     /// §10.2.10 SetFunctionName steps 2-5 — the name `key` gives a function,
     /// after `prefix`, as a key spelling: a lone surrogate of the key or of
     /// a symbol's description stays exact through the join (see
-    /// [`crate::wtf16_escape`]).
+    /// [`otter_bytecode::wtf16`]).
     fn function_name_spelling(&self, key: crate::Value, prefix: &str) -> String {
         let name = if let Some(symbol) = key.as_symbol(&self.gc_heap) {
             match symbol.description() {

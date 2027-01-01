@@ -93,7 +93,7 @@ pub(crate) fn compile_call(
             {
                 match unwrap_ts_expr(&m.expression) {
                     Expression::StringLiteral(lit) => {
-                        lit.value.as_str().map(|name| (&m.object, name))
+                        cx.module.literal_name(lit).map(|name| (&m.object, name))
                     }
                     _ => None,
                 }

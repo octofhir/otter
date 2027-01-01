@@ -58,10 +58,8 @@ pub mod __macro_support {
 pub(crate) mod abstract_ops;
 pub mod active_frame;
 mod allocation_ops;
-mod lazy_body_cache;
-mod lazy_compile;
-pub use lazy_body_cache::{KeptScript, LazyBody};
-pub use lazy_compile::LazyCompileHook;
+mod source_compile;
+pub use source_compile::{CompileFailure, CompileRequest, SourceCompiler};
 mod arguments_access;
 pub mod arguments_object;
 mod arithmetic_dispatch;
@@ -125,7 +123,6 @@ pub mod dynamic_import;
 pub mod error_classes;
 mod error_ops;
 mod eval_ops;
-mod eval_source;
 mod executable;
 pub mod execution_context;
 #[path = "jit_feedback.rs"]
@@ -256,7 +253,6 @@ mod value_slab;
 pub mod value_window;
 pub mod weak_refs;
 pub mod work_budget;
-mod wtf16_escape;
 
 #[cfg(test)]
 mod gc_invariants;
@@ -267,7 +263,7 @@ pub use active_frame::{ActiveFrameError, ActiveFrameMut, ActiveFrameRef};
 pub use arithmetic_dispatch::{NumericRuntimeOp, UnaryNumeric};
 pub use code_space::BytecodeLinkError;
 pub use cpu_profile::CpuProfile;
-pub use eval_ops::{CommonJsBody, EmbeddedCommonJs, EvalCompileOptions};
+pub use eval_ops::{CommonJsBody, EmbeddedCommonJs};
 pub use execution_context::{CallFeedbackStats, ExecutionContext};
 pub use jit_exception_ops::JitExceptionOutcome;
 pub use jit_runtime_ops::UnaryCoercionOp;
@@ -283,9 +279,9 @@ pub use runtime_activation::{
     ScalarValueOp,
 };
 
+use otter_bytecode::Op;
 #[cfg(test)]
-use otter_bytecode::ArgumentsObjectKind;
-use otter_bytecode::{BytecodeModule, Op};
+use otter_bytecode::{ArgumentsObjectKind, BytecodeModule};
 use smallvec::SmallVec;
 
 pub(crate) use error_ops::{native_to_vm_error, native_to_vm_error_with_stack};
@@ -979,19 +975,8 @@ pub struct Interpreter {
     /// stamping every array would materialize the exotic sidecar that
     /// disqualifies it from the dense fast paths.
     active_realm_is_extra: bool,
-    /// Optional embedder hook for eval and native Function constructors.
-    /// Wired by the runtime layer at construction time to parse +
-    /// compile a source string into a fresh [`BytecodeModule`].
-    /// When `None`, dynamic code raises a SyntaxError so embedders
-    /// can opt out of dynamic code.
-    #[allow(clippy::type_complexity)]
-    eval_hook: Option<EvalHook>,
-    /// Compiles lazy records' bodies on their first call.
-    lazy_compile_hook: Option<LazyCompileHook>,
-    /// Lazy records whose bodies this isolate compiled.
-    lazy_bodies_compiled: u64,
-    /// First-call bodies kept for the scripts an embedder caches.
-    lazy_body_store: crate::lazy_body_cache::LazyBodyStore,
+    /// Host admission of dynamic source and first-call bodies.
+    source_compiler: Option<SourceCompiler>,
     /// Owners of function ids outside an ambient chunk.
     owner_cache: std::cell::RefCell<crate::execution_context::OwnerCache>,
     /// Whether the throw now escaping came from reporting a rejected promise
@@ -1076,7 +1061,7 @@ impl std::fmt::Debug for Interpreter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Interpreter")
             .field("max_stack_depth", &self.max_stack_depth)
-            .field("eval_hook_installed", &self.eval_hook.is_some())
+            .field("source_compiler_installed", &self.source_compiler.is_some())
             .field("jit_hook_installed", &self.jit_hook.is_some())
             .finish_non_exhaustive()
     }
@@ -1203,50 +1188,6 @@ pub struct CallSiteInfo {
     #[serde(rename = "sourceLinesAfter", skip_serializing_if = "Vec::is_empty")]
     pub source_lines_after: Vec<String>,
 }
-
-/// A module an [`EvalHook`] compiled or found already compiled.
-#[derive(Debug)]
-pub enum CompiledEvalSource {
-    /// Fresh compiler output; the VM verifies it when linking.
-    Fresh(BytecodeModule),
-    /// A module the host already verified, such as a compile-cache hit. The
-    /// VM links it without inspecting its wordcode again.
-    Verified(otter_bytecode::VerifiedBytecodeModule),
-    /// A module, fresh or read back, whose code the host keeps in a code
-    /// cache: the VM verifies it when linking, and keeps the bodies its
-    /// functions compile on a first call from `kept` on
-    /// ([`Interpreter::keep_script_cache`]) under the module's name.
-    Kept {
-        /// The module.
-        module: BytecodeModule,
-        /// What the code cache holds for it.
-        kept: KeptScript,
-    },
-}
-
-impl CompiledEvalSource {
-    /// The module DTO and, for a cached module, what its cache holds.
-    #[must_use]
-    fn into_parts(self) -> (BytecodeModule, Option<KeptScript>) {
-        match self {
-            Self::Fresh(module) => (module, None),
-            Self::Verified(verified) => (verified.into_module(), None),
-            Self::Kept { module, kept } => (module, Some(kept)),
-        }
-    }
-}
-
-/// Embedder-supplied parse + compile callback used by
-/// eval, native Function constructors, and CommonJS wrappers. Returns the
-/// module whose `<main>` completion value becomes the dispatch result.
-pub type EvalHook = std::sync::Arc<
-    dyn Fn(
-            otter_resource::CompileSource<'_>,
-            EvalCompileOptions<'_>,
-        ) -> Result<CompiledEvalSource, String>
-        + Send
-        + Sync,
->;
 
 struct StartupPhaseTimer {
     enabled: bool,

@@ -159,7 +159,7 @@ struct WebModuleState {
     fresh_code_caches: Vec<WebModuleCodeCache>,
     /// Modules whose first-call bodies the interpreter is to keep, by the
     /// URL they compiled as, until the runtime hands them over.
-    kept: Vec<(String, otter_vm::KeptScript)>,
+    kept: Vec<(String, crate::lazy_body_cache::KeptScript)>,
     /// Every module whose bodies are kept: the URL it compiled as and the
     /// one it was requested as.
     kept_urls: Vec<(String, String)>,
@@ -188,7 +188,7 @@ pub struct PreparedWebModule {
     /// The module's static requests and its compile, or the parse diagnostic.
     scan: Result<crate::module_graph::WebModuleScan, String>,
     /// The first-call bodies of a compile read back from a code cache.
-    kept: Option<otter_vm::KeptScript>,
+    kept: Option<crate::lazy_body_cache::KeptScript>,
 }
 
 const _: fn() = || {
@@ -427,7 +427,7 @@ impl WebModuleMap {
 
     /// The modules whose first-call bodies the interpreter is to keep from
     /// now on, each once.
-    pub(crate) fn take_kept(&self) -> Vec<(String, otter_vm::KeptScript)> {
+    pub(crate) fn take_kept(&self) -> Vec<(String, crate::lazy_body_cache::KeptScript)> {
         std::mem::take(&mut self.write().kept)
     }
 
@@ -641,7 +641,7 @@ fn produce_code_cache(
 fn produce_code_cache_parts(
     produce: bool,
     fresh_code_caches: &mut Vec<WebModuleCodeCache>,
-    kept: &mut Vec<(String, otter_vm::KeptScript)>,
+    kept: &mut Vec<(String, crate::lazy_body_cache::KeptScript)>,
     kept_urls: &mut Vec<(String, String)>,
     request_url: &str,
     final_url: &str,
@@ -655,17 +655,12 @@ fn produce_code_cache_parts(
             compiled,
         )
     {
+        let script = crate::lazy_body_cache::KeptScript::new(bytes);
         fresh_code_caches.push(WebModuleCodeCache {
             request_url: request_url.to_owned(),
-            bytes: crate::code_cache::with_bodies(bytes.clone(), &[]),
+            bytes: script.encode(),
         });
-        kept.push((
-            final_url.to_owned(),
-            otter_vm::KeptScript {
-                top: bytes,
-                bodies: Vec::new(),
-            },
-        ));
+        kept.push((final_url.to_owned(), script));
         kept_urls.push((final_url.to_owned(), request_url.to_owned()));
     }
 }

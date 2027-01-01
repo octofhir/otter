@@ -22,8 +22,10 @@ pub(crate) fn intern_template_quasi(
     cx: &mut Compiler,
     quasi: &oxc_ast::ast::TemplateElement<'_>,
 ) -> u32 {
-    cx.module
-        .intern_string_literal(quasi.value.cooked.unwrap_or(oxc_str::JSStr::empty()))
+    cx.module.intern_cooked(
+        quasi.value.cooked.unwrap_or(oxc_str::JSStr::empty()),
+        quasi.value.raw.as_str(),
+    )
 }
 
 /// Evaluate substitutions left to right, using the string hint before
@@ -104,13 +106,14 @@ pub(crate) fn compile_tagged_template(
         .iter()
         .map(|quasi| {
             let raw = quasi.value.raw.as_str();
-            let units = raw.encode_utf16().collect();
+            let units = cx.module.raw_units(raw);
             match quasi.value.cooked {
                 None => TemplatePart::Invalid(units),
                 Some(cooked) if cooked.as_str() == Some(raw) => TemplatePart::Verbatim(units),
                 Some(cooked) => TemplatePart::Escaped {
                     raw: units,
-                    cooked: cooked.encode_utf16().collect(),
+                    cooked: crate::literal_text::cooked_units(cooked, raw, cx.module.escaped)
+                        .collect(),
                 },
             }
         })

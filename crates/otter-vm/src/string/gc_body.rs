@@ -1213,7 +1213,7 @@ pub fn flatten_in_place(
     Ok(result)
 }
 
-/// Compare a JS string with a property key encoded by [`crate::wtf16_escape`].
+/// Compare a JS string with a property key encoded by [`otter_bytecode::wtf16`].
 /// Direct and sliced strings compare in place. A rope streams its leaves
 /// in order, without allocating a widened copy of the string.
 #[must_use]
@@ -1253,7 +1253,7 @@ fn rope_eq_key(
     len: u32,
     key: &str,
 ) -> bool {
-    let mut expected = crate::wtf16_escape::units(key);
+    let mut expected = otter_bytecode::wtf16::units(key);
     try_visit_leaf_chunks(heap, string, 0, len, |_, _, chunk| {
         chunk.consume_prefix(&mut expected)
     }) && expected.next().is_none()
@@ -1566,7 +1566,7 @@ fn try_visit_leaf_chunks(
 impl CodeUnits<'_> {
     #[inline(never)]
     fn eq_spelling(self, key: &str) -> bool {
-        let mut expected = crate::wtf16_escape::units(key);
+        let mut expected = otter_bytecode::wtf16::units(key);
         self.consume_prefix(&mut expected) && expected.next().is_none()
     }
 
@@ -2280,7 +2280,7 @@ mod tests {
             let mut result = [0; 7];
             rope_materialize::copy_to_utf16(root.borrow(&heap), 0, &mut result);
             assert_eq!(result, expected);
-            let key = crate::wtf16_escape::encode(&expected);
+            let key = otter_bytecode::wtf16::encode(&expected);
             assert!(eq_str(&heap, root.for_store(&heap), &key));
             assert!(!eq_str(&heap, root.for_store(&heap), &format!("{key}!")));
             assert!(!eq_str(&heap, root.for_store(&heap), "hello�λ"));

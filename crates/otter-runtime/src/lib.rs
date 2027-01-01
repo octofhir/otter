@@ -106,6 +106,7 @@ mod host_calls;
 mod hosted_completion;
 pub mod import_map;
 pub mod ipc;
+mod lazy_body_cache;
 mod local_slices;
 mod module_execution;
 pub mod module_graph;
@@ -156,8 +157,7 @@ pub use commonjs::{
     SCHEME_ONLY_BUILTINS, create_require, require_commonjs_dependency, run_builtin_cjs_shim,
 };
 pub(crate) use compile_cache::LAZY_FUNCTIONS;
-pub(crate) use compile_hooks::lazy_compile_hook;
-use compile_hooks::standard_eval_hook;
+use compile_hooks::source_compiler;
 pub(crate) use compile_hooks::{CommonJsRouting, compile_classic_script};
 use dynamic_module_loading::DynLoadError;
 pub(crate) use dynamic_module_loading::url_to_path;
@@ -205,7 +205,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use otter_bytecode::{BytecodeModule, SpanEntry};
+use otter_bytecode::SpanEntry;
 use otter_compiler::{
     compile_script_program, compile_script_source, compile_script_source_with_top_level_await,
 };
@@ -213,7 +213,7 @@ use otter_gc::GcStats;
 use otter_syntax::{
     SourceKind, SyntaxDiagnostic, SyntaxError, detect_file_source_kind, with_program,
 };
-use otter_vm::{EvalCompileOptions, ExecutionContext, Interpreter, InterruptFlag, NativeCallInfo};
+use otter_vm::{ExecutionContext, Interpreter, InterruptFlag, NativeCallInfo};
 use serde::{Deserialize, Serialize};
 
 use admission::{AdmittedRuntimeConfig, RuntimeAdmissionKind};
@@ -722,9 +722,8 @@ pub struct RuntimeBuilder {
 #[derive(Debug)]
 pub struct Runtime {
     interp: Interpreter,
-    /// Where the embedder keeps compiled `eval` text, once it says
-    /// ([`Self::set_code_cache_hook`]).
-    code_cache_hook: hooks::CodeCacheSlot,
+    /// Per-isolate compiled scripts and lazy bodies shared with compiler hooks.
+    code_cache: std::sync::Arc<lazy_body_cache::CodeCache>,
     /// Script sources compiled by this runtime's classic-script path.
     scripts_compiled: std::cell::Cell<u64>,
     /// Whether this runtime came from a snapshot restore rather than a

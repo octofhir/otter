@@ -255,7 +255,7 @@ impl JsString {
     }
 
     /// The string a property-key spelling stands for: the exact code units,
-    /// unpaired surrogates included (see [`crate::wtf16_escape`]).
+    /// unpaired surrogates included (see [`otter_bytecode::wtf16`]).
     ///
     /// # Errors
     /// See [`Self::from_utf16_units`].
@@ -263,10 +263,10 @@ impl JsString {
         spelling: &str,
         heap: &mut GcHeap,
     ) -> Result<Self, OutOfMemory> {
-        if !crate::wtf16_escape::is_escaped(spelling) {
+        if !otter_bytecode::wtf16::is_escaped(spelling) {
             return Self::from_str(spelling, heap);
         }
-        let units: Vec<u16> = crate::wtf16_escape::units(spelling).collect();
+        let units: Vec<u16> = otter_bytecode::wtf16::units(spelling).collect();
         Self::from_utf16_units(&units, heap)
     }
 
@@ -614,7 +614,7 @@ impl JsString {
 
     /// The content as a property-key spelling: every code unit kept, an
     /// unpaired surrogate escaped rather than replaced (see
-    /// [`crate::wtf16_escape`]). Distinct strings spell distinct keys, and
+    /// [`otter_bytecode::wtf16`]). Distinct strings spell distinct keys, and
     /// [`Self::from_key_spelling`] restores the string.
     #[must_use]
     pub(crate) fn to_key_spelling(self, heap: &GcHeap) -> String {
@@ -633,18 +633,18 @@ impl JsString {
         let mut pending = None;
         gc_body::visit_chunks(heap, self.handle, 0, self.cached_len, |chunk| match chunk {
             gc_body::CodeUnits::Utf16(units) => {
-                crate::wtf16_escape::append_chunk(&mut text, &mut pending, units)
+                otter_bytecode::wtf16::append_chunk(&mut text, &mut pending, units)
             }
             gc_body::CodeUnits::Latin1(bytes) if !bytes.is_empty() => {
                 if let Some(high) = pending.take() {
-                    text.extend(crate::wtf16_escape::escaped_chars(&[high]));
+                    text.extend(otter_bytecode::wtf16::escaped_chars(&[high]));
                 }
                 append_latin1(&mut text, bytes);
             }
             gc_body::CodeUnits::Latin1(_) => {}
         });
         if let Some(high) = pending {
-            text.extend(crate::wtf16_escape::escaped_chars(&[high]));
+            text.extend(otter_bytecode::wtf16::escaped_chars(&[high]));
         }
         text
     }

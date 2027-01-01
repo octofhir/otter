@@ -261,23 +261,23 @@ impl SourceRegistry {
 
     /// A dynamic source can have several URL labels, all naming the same text.
     pub(crate) fn for_eval(
-        module: &otter_bytecode::BytecodeModule,
+        verified: &otter_bytecode::VerifiedBytecodeModule,
         text: SharedSource,
         escaped: bool,
         account: &ResourceAccount,
     ) -> Result<Self, ResourceError> {
-        let mut labels = std::collections::BTreeSet::new();
+        let module = verified.module();
         let primary = module.module.as_str();
+        if verified.single_source_url() {
+            return Self::from_sorted_entries([(primary.to_owned(), text, 0)], escaped, account);
+        }
+        let mut labels = std::collections::BTreeSet::from([primary]);
         for function in &module.functions {
             let url = function.module_url.as_str();
             if !url.is_empty() && url != primary {
                 labels.insert(url);
             }
         }
-        if labels.is_empty() {
-            return Self::from_sorted_entries([(primary.to_owned(), text, 0)], escaped, account);
-        }
-        labels.insert(primary);
         let entries = labels
             .into_iter()
             .map(|url| (url.to_owned(), text.clone(), 0));

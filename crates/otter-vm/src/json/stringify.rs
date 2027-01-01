@@ -337,7 +337,7 @@ fn write_number(out: &mut String, n: NumberValue) {
 }
 
 /// Hand-rolled JSON string encoder over a key spelling (see
-/// [`crate::wtf16_escape`]). A spelling that escapes a lone surrogate
+/// [`otter_bytecode::wtf16`]). A spelling that escapes a lone surrogate
 /// quotes over its code units, so the surrogate prints as `\uXXXX`.
 /// Any other spelling bulk-skips clean ASCII spans via
 /// [`super::scan::find_first_escape`] (8 bytes/iteration) and only
@@ -348,8 +348,8 @@ fn write_number(out: &mut String, n: NumberValue) {
 /// Spec: <https://tc39.es/ecma262/#sec-quotejsonstring> §25.5.2.2
 fn write_string_literal(out: &mut String, s: &str) {
     use std::fmt::Write as _;
-    if crate::wtf16_escape::is_escaped(s) {
-        let units: Vec<u16> = crate::wtf16_escape::units(s).collect();
+    if otter_bytecode::wtf16::is_escaped(s) {
+        let units: Vec<u16> = otter_bytecode::wtf16::units(s).collect();
         super::output::quote_units(&units, out);
         return;
     }

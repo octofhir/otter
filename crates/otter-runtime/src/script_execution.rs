@@ -80,15 +80,16 @@ impl Runtime {
         self.run_linked_script_with_context_since(context, start)
     }
 
-    fn link_classic_script(
+    pub(super) fn link_classic_script(
         &mut self,
         source: SourceInput,
         specifier: &str,
         policy: otter_compiler::CompileOptions,
     ) -> Result<ExecutionContext, OtterError> {
         let compiled = self.compile_source_with_policy(&source, specifier, policy)?;
-        let (module, sources) = self.prepare_script_source(compiled.bytecode, source, specifier)?;
-        Ok(self.interp.link_module(module, sources)?)
+        let module =
+            otter_bytecode::VerifiedBytecodeModule::for_script(compiled.bytecode, specifier)?;
+        self.link_script(module, source, specifier)
     }
 
     /// Execute a classic script up to the host microtask checkpoint. Discard
@@ -110,16 +111,6 @@ impl Runtime {
         })
     }
 
-    pub(super) fn run_compiled_script_with_context_since(
-        &mut self,
-        module: BytecodeModule,
-        sources: otter_vm::source_registry::SourceRegistry,
-        start: std::time::Instant,
-    ) -> Result<(ExecutionResult, ExecutionContext), OtterError> {
-        let context = self.interp.link_module(module, sources)?;
-        self.run_linked_script_with_context_since(context, start)
-    }
-
     pub(super) fn run_linked_script_with_context_since(
         &mut self,
         context: ExecutionContext,
@@ -127,22 +118,6 @@ impl Runtime {
     ) -> Result<(ExecutionResult, ExecutionContext), OtterError> {
         let (result, context) = self.run_linked_script_outcome(context, start)?;
         Ok((self.attach_execution_stats(result), context))
-    }
-
-    /// Run one bootstrap module. Its result is never reported, so it carries
-    /// no execution statistics: gathering them walks every linked body.
-    pub(super) fn run_bootstrap_module(
-        &mut self,
-        module: Result<otter_bytecode::VerifiedBytecodeModule, BytecodeModule>,
-        sources: otter_vm::source_registry::SourceRegistry,
-        start: std::time::Instant,
-    ) -> Result<ExecutionResult, OtterError> {
-        let context = match module {
-            Ok(verified) => self.interp.link_verified_module(verified, sources)?,
-            Err(module) => self.interp.link_module(module, sources)?,
-        };
-        self.run_linked_script_outcome(context, start)
-            .map(|(result, _context)| result)
     }
 
     pub(super) fn run_linked_script_outcome(

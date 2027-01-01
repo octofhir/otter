@@ -17,7 +17,7 @@ fn retained_eval_uses_the_exact_function_node_until_scope_exit() {
     let mut scope = SourceCompileScope::new(source.clone());
     let kind = SyntaxSourceKind::JavaScript;
     let module = compile_eval_source(
-        scope.input(),
+        scope.input(false),
         kind,
         "eval",
         otter_bytecode::EvalGoal::Indirect,
@@ -35,6 +35,7 @@ fn retained_eval_uses_the_exact_function_node_until_scope_exit() {
             .iter()
             .filter(|(function, lazy)| {
                 let request = LazyCompileRequest {
+                    escaped: false,
                     source: text,
                     module_url: "eval",
                     function,
@@ -160,6 +161,7 @@ fn assert_lazy_matches_eager(source: &str) -> usize {
         .filter(|function| function.lazy.is_some())
     {
         let body = compile_lazy_function(LazyCompileRequest {
+            escaped: false,
             source,
             module_url: "test.js",
             function: record,
@@ -286,6 +288,7 @@ fn a_body_compile_names_its_functions_after_the_module_the_vm_found() {
         .unwrap();
     assert_eq!(record.module_url, "");
     let body = compile_lazy_function(LazyCompileRequest {
+        escaped: false,
         source,
         module_url: "https://example.test/page.js",
         function: record,
@@ -371,6 +374,7 @@ fn assert_skipping_changes_nothing(source: &str) -> usize {
     while let Some((record, chain)) = work.pop() {
         let compile = |record: &Function| {
             compile_lazy_function(LazyCompileRequest {
+                escaped: false,
                 source,
                 module_url: "test.js",
                 function: record,

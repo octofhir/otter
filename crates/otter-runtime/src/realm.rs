@@ -164,7 +164,7 @@ impl<'a> RuntimeRealmContext<'a> {
             source.text,
         )
         .map_err(crate::module_loader::LoaderError::into_otter_error)?;
-        let context = if let Some(hook) = self.hooks.compile_hook() {
+        let module = if let Some(hook) = self.hooks.compile_hook() {
             let resolved = crate::module_loader::ResolvedSource {
                 url: "<realm-installer>".to_string(),
                 kind: source.kind,
@@ -177,13 +177,7 @@ impl<'a> RuntimeRealmContext<'a> {
                 .bytecode;
             drop(input);
             bytecode.mark_primordial_iteration();
-            let sources = crate::script_source::script_sources(
-                &bytecode,
-                text,
-                "<realm-installer>",
-                &self.interp.resource_account(),
-            )?;
-            self.interp.link_module(bytecode, sources)?
+            otter_bytecode::VerifiedBytecodeModule::new(bytecode)?
         } else {
             // The same bootstrap sources on every launch, so the same cache.
             let cache = crate::compile_cache::CompileCache::user_default();
@@ -193,13 +187,7 @@ impl<'a> RuntimeRealmContext<'a> {
             if let (Some(cache), Some(key)) = (&cache, &key)
                 && let Some(bytecode) = cache.load(key, text.as_ref())
             {
-                let sources = crate::script_source::script_sources(
-                    bytecode.module(),
-                    text,
-                    "<realm-installer>",
-                    &self.interp.resource_account(),
-                )?;
-                self.interp.link_verified_module(bytecode, sources)?
+                bytecode
             } else {
                 let input = self.interp.resource_account().reserve_compilation(&text)?;
                 let mut compiled = otter_compiler::compile_script_source_to_module(
@@ -210,18 +198,20 @@ impl<'a> RuntimeRealmContext<'a> {
                 .map_err(|error| crate::map_compile_error(error, "<realm-installer>"))?;
                 drop(input);
                 compiled.bytecode.mark_primordial_iteration();
+                let module = otter_bytecode::VerifiedBytecodeModule::new(compiled.bytecode)?;
                 if let (Some(cache), Some(key)) = (&cache, &key) {
-                    cache.store(key, &compiled.bytecode);
+                    cache.store(key, module.module());
                 }
-                let sources = crate::script_source::script_sources(
-                    &compiled.bytecode,
-                    text,
-                    "<realm-installer>",
-                    &self.interp.resource_account(),
-                )?;
-                self.interp.link_module(compiled.bytecode, sources)?
+                module
             }
         };
+        let sources = crate::script_source::script_sources(
+            &module,
+            text,
+            "<realm-installer>",
+            &self.interp.resource_account(),
+        )?;
+        let context = self.interp.link_verified_module(module, sources)?;
         self.interp.run(&context).map_err(crate::map_vm_error)?;
         self.interp
             .drain_microtasks(|_, _| Ok(false))
@@ -498,11 +488,24 @@ impl crate::Runtime {
         self.interp.begin_jit_debug_capture();
         let started = std::time::Instant::now();
         let compiled = self.compile_source(&source, specifier)?;
-        let (module, sources) = self.prepare_script_source(compiled.bytecode, source, specifier)?;
+        let module =
+            otter_bytecode::VerifiedBytecodeModule::for_script(compiled.bytecode, specifier)?;
+        let text = crate::module_loader::admit_source(
+            &self.config.resource_account,
+            specifier,
+            source.text,
+        )
+        .map_err(crate::module_loader::LoaderError::into_otter_error)?;
+        let sources = crate::script_source::script_sources(
+            &module,
+            text,
+            specifier,
+            &self.config.resource_account,
+        )?;
         let result = self
             .interp
             .with_host_realm(realm, |interp| {
-                let context = match interp.link_module(module, sources) {
+                let context = match interp.link_verified_module(module, sources) {
                     Ok(context) => context,
                     Err(error) => return Ok(Err(OtterError::from(error))),
                 };
@@ -642,7 +645,7 @@ fn execute_linked_module_in_active_realm(
         &config.resource_account,
     )
     .map_err(OtterError::from)?;
-    let context = interp.link_module(module, sources)?;
+    let context = interp.link_verified_module(module, sources)?;
     crate::module_records::allocate_for_module_inits(
         interp,
         &context,

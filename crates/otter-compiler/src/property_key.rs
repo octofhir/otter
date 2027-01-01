@@ -20,10 +20,10 @@ use oxc_ast::ast::PropertyKey;
 /// The public name of a literal key when its spelling is settled at compile
 /// time. Preserve non-integral number formatting and lone UTF-16 surrogates
 /// by lowering those literals through the VM.
-pub(crate) fn literal_property_name(key: &PropertyKey<'_>) -> Option<String> {
+pub(crate) fn literal_property_name(cx: &Compiler, key: &PropertyKey<'_>) -> Option<String> {
     match key {
         PropertyKey::StaticIdentifier(id) => Some(id.name.as_str().to_owned()),
-        PropertyKey::StringLiteral(lit) => lit.value.as_str().map(str::to_owned),
+        PropertyKey::StringLiteral(lit) => cx.module.literal_name(lit).map(str::to_owned),
         PropertyKey::NumericLiteral(lit) => numeric_literal_to_property_key(lit.value),
         PropertyKey::BigIntLiteral(lit) => crate::expr::literal::bigint_literal_property_name(lit),
         _ => None,
@@ -40,7 +40,7 @@ impl MemberKey {
         let name = if computed {
             None
         } else {
-            literal_property_name(key)
+            literal_property_name(cx, key)
         };
         Self::from_name(cx, key, name.as_deref(), span)
     }

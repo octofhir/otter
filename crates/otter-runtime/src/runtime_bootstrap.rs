@@ -157,14 +157,13 @@ impl Runtime {
         // A restored isolate runs no bootstrap, so its configured per-turn
         // policy is in force from the first instruction it executes.
         interp.set_work_budget(config.work_budget);
-        // §19.4.1 / §20.2.1.1 — the eval hook is host machinery, not
+        // §19.4.1 / §20.2.1.1 — the compiler is host machinery, not
         // heap state, so a restored isolate wires it fresh.
-        let code_cache_hook = hooks::CodeCacheSlot::default();
-        interp.set_eval_hook(Some(standard_eval_hook(
+        let code_cache = Arc::new(lazy_body_cache::CodeCache::default());
+        interp.set_source_compiler(Some(source_compiler(
             config.hooks.shared_compile_hook(),
-            code_cache_hook.clone(),
+            code_cache.clone(),
         )));
-        interp.set_lazy_compile_hook(Some(lazy_compile_hook()));
         if let Some(hook) = config.promise_rejection_hook.clone() {
             interp.set_promise_rejection_hook(hook);
         }
@@ -204,7 +203,7 @@ impl Runtime {
         }));
         Ok(Runtime {
             interp,
-            code_cache_hook,
+            code_cache,
             scripts_compiled: std::cell::Cell::new(0),
             restored_from_snapshot: true,
             config,
@@ -308,7 +307,7 @@ impl Runtime {
             config.completion_capacities,
         );
         let commonjs = commonjs_config(&config, &module_loader, runtime_task_spawner.clone());
-        let code_cache_hook = hooks::CodeCacheSlot::default();
+        let code_cache = Arc::new(lazy_body_cache::CodeCache::default());
         // The interpreter owns both per-isolate heaps; the string and GC
         // allocators honor the configured cap.
         let mut interp = Interpreter::with_string_heap_cap(config.max_heap_bytes)?;
@@ -352,13 +351,12 @@ impl Runtime {
         if config.expose_gc {
             install_expose_gc_global(&mut interp)?;
         }
-        // §19.4.1 / §20.2.1.1 — wire the eval hook so `eval(src)` /
+        // §19.4.1 / §20.2.1.1 — wire the compiler so `eval(src)` /
         // `new Function(...)` reach a real parse + compile path.
-        interp.set_eval_hook(Some(standard_eval_hook(
+        interp.set_source_compiler(Some(source_compiler(
             config.hooks.shared_compile_hook(),
-            code_cache_hook.clone(),
+            code_cache.clone(),
         )));
-        interp.set_lazy_compile_hook(Some(lazy_compile_hook()));
         interp.set_jit_debug_request(config.jit_debug);
         if let Some(factory) = &config.tracer_factory {
             interp.set_tracer(Some(factory.build()));
@@ -373,7 +371,7 @@ impl Runtime {
         let enforce_direct_timeout = runtime_task_spawner.is_none();
         let mut runtime = Runtime {
             interp,
-            code_cache_hook,
+            code_cache,
             scripts_compiled: std::cell::Cell::new(0),
             config,
             enforce_direct_timeout,

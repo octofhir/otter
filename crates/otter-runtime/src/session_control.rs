@@ -58,7 +58,7 @@ impl Runtime {
     /// called, once.
     #[must_use]
     pub fn lazy_function_bodies_compiled(&self) -> u64 {
-        self.interp.lazy_bodies_compiled()
+        self.code_cache.compiled()
     }
 
     /// Set the guest wall clock for Date, Temporal.Now and implicit Intl

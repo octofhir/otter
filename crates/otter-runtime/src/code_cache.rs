@@ -21,7 +21,7 @@
 //! - Bytes are a magic tag, the compile-cache key of the exact compile
 //!   (compiler fingerprint, engine version, source text, kind), the module
 //!   encoding without its source, and a section of function bodies compiled
-//!   on a first call (`otter_vm::LazyBody`). A run uses them only when the
+//!   on a first call (`crate::lazy_body_cache`). A run uses them only when the
 //!   key matches the source it is given, and only after the bytecode
 //!   verifier accepts the decoded module; a body links through the verifier
 //!   when its function is first called.
@@ -39,14 +39,11 @@
 //!
 //! # See also
 //! - `crate::compile_cache` for the key and the engine's own disk cache.
-//! - `otter_vm::lazy_body_cache` for how first-call bodies are kept and used.
+//! - `crate::lazy_body_cache` for how first-call bodies are kept and used.
 
 use crate::compile_cache::{CompileCacheKey, MAX_COMPILE_CACHE_ENTRY_BYTES, cache_key};
-use crate::{
-    ExecutionResult, OtterError, Runtime, RuntimeCodeCacheHook, SourceInput, module_loader,
-    script_source,
-};
-use otter_vm::{KeptScript, LazyBody};
+use crate::lazy_body_cache::{CodeCache, KeptScript};
+use crate::{ExecutionResult, OtterError, Runtime, RuntimeCodeCacheHook, SourceInput};
 
 /// First bytes of every code-cache entry.
 const CODE_CACHE_MAGIC: &[u8; 8] = b"ottercc\0";
@@ -116,44 +113,23 @@ impl Runtime {
         self.interp.begin_jit_debug_capture();
         let (result, fresh) = self.with_direct_timeout(move |runtime| {
             let start = std::time::Instant::now();
-            match prepared? {
-                Prepared::Cached(Decoded { module, kept }) => {
-                    runtime.interp.keep_script_cache(specifier, kept);
-                    let verified = module.with_module_url(specifier);
-                    let text = module_loader::admit_source(
-                        &runtime.config.resource_account,
-                        specifier,
-                        source.text,
-                    )
-                    .map_err(module_loader::LoaderError::into_otter_error)?;
-                    let sources = script_source::script_sources(
-                        verified.module(),
-                        text,
-                        specifier,
-                        &runtime.config.resource_account,
-                    )?;
-                    let context = runtime.interp.link_verified_module(verified, sources)?;
-                    runtime
-                        .run_linked_script_with_context_since(context, start)
-                        .map(|(result, _)| (result, None))
-                }
-                Prepared::Fresh { compiled, top } => {
-                    runtime.note_script_compiled(&compiled);
-                    runtime.interp.keep_script_cache(
-                        specifier,
-                        KeptScript {
-                            top: top.clone(),
-                            bodies: Vec::new(),
-                        },
-                    );
-                    let bytes = with_bodies(top, &[]);
-                    let (module, sources) =
-                        runtime.prepare_script_source(compiled.bytecode, source, specifier)?;
-                    runtime
-                        .run_compiled_script_with_context_since(module, sources, start)
-                        .map(|(result, _)| (result, Some(bytes)))
-                }
-            }
+            let Prepared {
+                module,
+                kept,
+                fresh,
+            } = prepared?;
+            let bytes = fresh.map(|metadata| {
+                runtime
+                    .scripts_compiled
+                    .set(runtime.scripts_compiled.get() + 1);
+                runtime.source_maps.record_compiled_metadata(&metadata);
+                kept.encode()
+            });
+            let context = runtime.link_script(module, source, specifier)?;
+            runtime.code_cache.keep(specifier, kept);
+            runtime
+                .run_linked_script_with_context_since(context, start)
+                .map(|(result, _)| (result, bytes))
         })?;
         Ok((self.attach_jit_debug_report(result), fresh))
     }
@@ -169,7 +145,8 @@ impl Runtime {
         specifier: &str,
     ) -> Result<Vec<u8>, OtterError> {
         let compiled = self.compile_source(source, specifier)?;
-        encode(&compiled.bytecode, &script_key(source), specifier).map(|top| with_bodies(top, &[]))
+        encode(&compiled.bytecode, &script_key(source), specifier)
+            .map(|top| KeptScript::new(top).encode())
     }
 
     /// The bytes to keep for `specifier` in place of the ones
@@ -179,8 +156,7 @@ impl Runtime {
     /// them. `None` when no body compiled since the script ran or since the
     /// last call, so the kept bytes are still the whole answer.
     pub fn script_code_cache(&mut self, specifier: &str) -> Option<Vec<u8>> {
-        let kept = self.interp.kept_script_cache(specifier)?;
-        Some(with_bodies(kept.top, &kept.bodies))
+        self.code_cache.updated(specifier)
     }
 
     /// The code caches to keep for delivered web modules (see
@@ -193,12 +169,9 @@ impl Runtime {
         };
         let mut caches = map.take_code_caches();
         for (compiled_as, request_url) in map.kept_urls() {
-            if let Some(kept) = self.interp.kept_script_cache(&compiled_as) {
+            if let Some(bytes) = self.code_cache.updated(&compiled_as) {
                 caches.retain(|cache| cache.request_url != request_url);
-                caches.push(crate::web_modules::WebModuleCodeCache {
-                    request_url,
-                    bytes: with_bodies(kept.top, &kept.bodies),
-                });
+                caches.push(crate::web_modules::WebModuleCodeCache { request_url, bytes });
             }
         }
         caches
@@ -208,37 +181,29 @@ impl Runtime {
     /// read it back from there: a page that evaluates the same library on
     /// every load (a script fetched and handed to `eval`) compiles it once.
     pub fn set_code_cache_hook(&self, hook: Option<std::sync::Arc<dyn RuntimeCodeCacheHook>>) {
-        self.code_cache_hook.set(hook);
+        self.code_cache.set_hook(hook);
     }
 
     /// Store again, through the code-cache hook, each cached `eval` whose
     /// functions compiled a body on a first call since it ran or since the
     /// last call, with every body it kept.
     pub fn keep_eval_code_caches(&mut self) {
-        let Some(hook) = self.code_cache_hook.get() else {
+        let Some(hook) = self.code_cache.hook() else {
             return;
         };
-        for (_, kept) in self
-            .interp
-            .kept_script_caches(|top| top.starts_with(EVAL_CACHE_MAGIC))
-        {
-            let Some(key) = eval_entry_key(&kept.top) else {
-                continue;
-            };
-            let key = key.to_owned();
-            hook.store(&key, with_bodies(kept.top, &kept.bodies));
+        for (key, bytes) in self.code_cache.updated_evals() {
+            hook.store(&key, bytes);
         }
     }
 
-    /// Hand the interpreter the web modules whose first-call bodies it is
-    /// to keep. Runs before a module graph evaluates, so every first call
+    /// Register first-call bodies of delivered web modules. Runs before a module graph evaluates, so every first call
     /// of the graph's functions finds them.
     pub(crate) fn adopt_web_module_bodies(&mut self) {
         let Some(map) = self.web_module_map().cloned() else {
             return;
         };
         for (compiled_as, kept) in map.take_kept() {
-            self.interp.keep_script_cache(&compiled_as, kept);
+            self.code_cache.keep(&compiled_as, kept);
         }
     }
 }
@@ -262,14 +227,11 @@ pub struct PreparedScript {
     prepared: Result<Prepared, OtterError>,
 }
 
-enum Prepared {
-    /// The code cache held this compile.
-    Cached(Decoded),
-    /// A fresh compile, and its code-cache bytes besides the body section.
-    Fresh {
-        compiled: otter_compiler::CompiledModule,
-        top: Vec<u8>,
-    },
+struct Prepared {
+    module: otter_bytecode::VerifiedBytecodeModule,
+    kept: KeptScript,
+    /// Only fresh work contributes to compilation metrics and writeback.
+    fresh: Option<otter_compiler::CompiledModuleMetadata>,
 }
 
 const _: fn() = || {
@@ -304,20 +266,33 @@ impl PreparedScript {
         account: Option<&otter_resource::ResourceAccount>,
     ) -> Self {
         let key = script_key(&source);
-        let prepared = match cache.and_then(|bytes| decode(bytes, &key, &source.text)) {
-            Some(decoded) => Ok(Prepared::Cached(decoded)),
-            None => account
-                .map(|account| account.reserve_compilation(&source.text))
-                .transpose()
-                .map_err(OtterError::from)
-                .and_then(|_input| {
-                    crate::compile_classic_script(&source, specifier, crate::LAZY_FUNCTIONS)
-                })
-                .and_then(|compiled| {
-                    let top = encode(&compiled.bytecode, &key, specifier)?;
-                    Ok(Prepared::Fresh { compiled, top })
+        let prepared =
+            match cache.and_then(|bytes| decode(CODE_CACHE_MAGIC, bytes, &key, &source.text)) {
+                Some((module, kept)) => Ok(Prepared {
+                    module: module.with_module_url(specifier),
+                    kept,
+                    fresh: None,
                 }),
-        };
+                None => account
+                    .map(|account| account.reserve_compilation(&source.text))
+                    .transpose()
+                    .map_err(OtterError::from)
+                    .and_then(|_input| {
+                        crate::compile_classic_script(&source, specifier, crate::LAZY_FUNCTIONS)
+                    })
+                    .and_then(|compiled| {
+                        let module = otter_bytecode::VerifiedBytecodeModule::for_script(
+                            compiled.bytecode,
+                            specifier,
+                        )?;
+                        let top = encode(module.module(), &key, specifier)?;
+                        Ok(Prepared {
+                            module,
+                            kept: KeptScript::new(top),
+                            fresh: Some(compiled.metadata),
+                        })
+                    }),
+            };
         Self {
             source,
             specifier: specifier.to_owned(),
@@ -357,7 +332,7 @@ fn eval_key(source: &str, goal: otter_bytecode::EvalGoal<'_>) -> CompileCacheKey
 }
 
 /// The hook key of an eval entry whose bytes besides the bodies are `top`.
-fn eval_entry_key(top: &[u8]) -> Option<&str> {
+pub(crate) fn eval_entry_key(top: &[u8]) -> Option<&str> {
     let rest = top.strip_prefix(EVAL_CACHE_MAGIC.as_slice())?;
     let key = rest.get(..CompileCacheKey::LEN)?;
     std::str::from_utf8(key).ok()
@@ -365,54 +340,33 @@ fn eval_entry_key(top: &[u8]) -> Option<&str> {
 
 /// An `eval` of `source`, read back from `hook` when it holds this
 /// compile, compiled by `compile` and stored there when it does not. Either
-/// way the interpreter keeps the bodies its functions compile on a first
+/// way the runtime keeps the bodies its functions compile on a first
 /// call, for [`Runtime::keep_eval_code_caches`].
 pub(crate) fn cached_eval(
+    cache: &CodeCache,
     hook: &dyn RuntimeCodeCacheHook,
     source: &str,
     goal: otter_bytecode::EvalGoal<'_>,
-    compile: impl FnOnce() -> Result<otter_bytecode::BytecodeModule, String>,
-) -> Result<otter_vm::CompiledEvalSource, String> {
+    compile: impl FnOnce() -> Result<otter_bytecode::VerifiedBytecodeModule, otter_vm::CompileFailure>,
+) -> Result<otter_bytecode::VerifiedBytecodeModule, otter_vm::CompileFailure> {
     let key = eval_key(source, goal);
     if let Some(bytes) = hook.load(key.as_str())
-        && let Some((module, kept)) = decode_eval(&bytes, &key, source)
+        && let Some((module, kept)) = decode(EVAL_CACHE_MAGIC, &bytes, &key, source)
     {
-        return Ok(otter_vm::CompiledEvalSource::Kept { module, kept });
+        cache.keep(&module.module().module, kept);
+        return Ok(module);
     }
     let module = compile()?;
-    let Ok(top) = encode_with(EVAL_CACHE_MAGIC, &module, &key, "<eval>") else {
-        return Ok(otter_vm::CompiledEvalSource::Fresh(module));
-    };
-    hook.store(key.as_str(), with_bodies(top.clone(), &[]));
-    Ok(otter_vm::CompiledEvalSource::Kept {
-        module,
-        kept: KeptScript {
-            top,
-            bodies: Vec::new(),
-        },
-    })
-}
-
-/// The unverified module and bodies of an eval entry for exactly `source`;
-/// the interpreter verifies the module when it links it.
-fn decode_eval(
-    bytes: &[u8],
-    key: &CompileCacheKey,
-    source: &str,
-) -> Option<(otter_bytecode::BytecodeModule, KeptScript)> {
-    let mut rest = bytes.strip_prefix(EVAL_CACHE_MAGIC.as_slice())?;
-    rest = rest.strip_prefix(key.as_str().as_bytes())?;
-    let length = take_u32(&mut rest)? as usize;
-    let module = rest.get(..length)?;
-    rest = &rest[length..];
-    let top = bytes[..bytes.len() - rest.len()].to_vec();
-    let bodies = read_bodies(rest)?;
-    let module = otter_bytecode::binary::decode_module_for_link(module, Some(source)).ok()?;
-    Some((module, KeptScript { top, bodies }))
+    if let Ok(top) = encode_with(EVAL_CACHE_MAGIC, module.module(), &key, "<eval>") {
+        let kept = KeptScript::new(top);
+        hook.store(key.as_str(), kept.encode());
+        cache.keep(&module.module().module, kept);
+    }
+    Ok(module)
 }
 
 /// Code-cache bytes of a fresh compile under `key`, without the body
-/// section [`with_bodies`] appends.
+/// section [`KeptScript::encode`] appends.
 fn encode(
     module: &otter_bytecode::BytecodeModule,
     key: &CompileCacheKey,
@@ -448,69 +402,22 @@ fn encode_with(
     Ok(bytes)
 }
 
-/// `top` followed by the section of first-call `bodies`: their count, then
-/// each one's source range, fingerprint, length and encoding.
-pub(crate) fn with_bodies(mut top: Vec<u8>, bodies: &[LazyBody]) -> Vec<u8> {
-    let kept: Vec<&LazyBody> = bodies
-        .iter()
-        .filter(|body| u32::try_from(body.bytes.len()).is_ok())
-        .collect();
-    top.reserve(4 + kept.iter().map(|body| 20 + body.bytes.len()).sum::<usize>());
-    top.extend_from_slice(&(kept.len() as u32).to_le_bytes());
-    for body in kept {
-        top.extend_from_slice(&body.range.0.to_le_bytes());
-        top.extend_from_slice(&body.range.1.to_le_bytes());
-        top.extend_from_slice(&body.fingerprint.to_le_bytes());
-        top.extend_from_slice(&(body.bytes.len() as u32).to_le_bytes());
-        top.extend_from_slice(&body.bytes);
-    }
-    top
-}
-
-/// What a code cache held for exactly this compile.
-struct Decoded {
-    /// The script's verified module.
-    module: otter_bytecode::VerifiedBytecodeModule,
-    /// Its bytes besides the bodies, and the bodies, for the interpreter to
-    /// answer first calls from and hand back.
-    kept: KeptScript,
-}
-
 /// The module and bodies `bytes` hold for exactly this compile, if they
 /// hold them.
-fn decode(bytes: &[u8], key: &CompileCacheKey, source: &str) -> Option<Decoded> {
-    let mut rest = bytes.strip_prefix(CODE_CACHE_MAGIC.as_slice())?;
+fn decode(
+    magic: &[u8; 8],
+    bytes: &[u8],
+    key: &CompileCacheKey,
+    source: &str,
+) -> Option<(otter_bytecode::VerifiedBytecodeModule, KeptScript)> {
+    let mut rest = bytes.strip_prefix(magic.as_slice())?;
     rest = rest.strip_prefix(key.as_str().as_bytes())?;
     let length = take_u32(&mut rest)? as usize;
     let module = rest.get(..length)?;
     rest = &rest[length..];
-    let top = bytes[..bytes.len() - rest.len()].to_vec();
-    let bodies = read_bodies(rest)?;
+    let kept = KeptScript::decode(&bytes[..bytes.len() - rest.len()], rest)?;
     let module = otter_bytecode::binary::decode_module_with_source(module, source).ok()?;
-    Some(Decoded {
-        module,
-        kept: KeptScript { top, bodies },
-    })
-}
-
-/// The body section [`with_bodies`] wrote, which must be all of `rest`.
-pub(crate) fn read_bodies(mut rest: &[u8]) -> Option<Vec<LazyBody>> {
-    let count = take_u32(&mut rest)?;
-    let mut bodies = Vec::with_capacity(count.min(1 << 16) as usize);
-    for _ in 0..count {
-        let start = take_u32(&mut rest)?;
-        let end = take_u32(&mut rest)?;
-        let fingerprint = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?);
-        rest = &rest[8..];
-        let length = take_u32(&mut rest)? as usize;
-        bodies.push(LazyBody {
-            range: (start, end),
-            fingerprint,
-            bytes: rest.get(..length)?.to_vec(),
-        });
-        rest = &rest[length..];
-    }
-    rest.is_empty().then_some(bodies)
+    Some((module, kept))
 }
 
 pub(crate) fn take_u32(rest: &mut &[u8]) -> Option<u32> {

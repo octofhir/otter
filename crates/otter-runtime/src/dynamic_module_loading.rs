@@ -256,7 +256,7 @@ fn install_dynamic_module(
     )
     .map_err(|error| DynLoadError::Fatal(OtterError::from(error)))?;
     let context = interp
-        .link_evictable_module(linked.module, sources)
+        .link_evictable_verified_module(linked.module, sources)
         .map_err(|error| DynLoadError::Fatal(OtterError::from(error)))?;
     crate::module_records::allocate_for_module_inits(
         interp,
@@ -364,6 +364,9 @@ impl DynLoadError {
                 return Self::Fatal(OtterError::Resource {
                     error: error.clone(),
                 });
+            }
+            module_graph::GraphError::InvalidBytecode(_) => {
+                return Self::Fatal(crate::map_graph_error(err.clone()));
             }
             module_graph::GraphError::Interrupted => return Self::Fatal(OtterError::Interrupted),
             module_graph::GraphError::Loader(error) => {

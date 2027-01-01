@@ -122,6 +122,7 @@ pub fn compile_eval_source(
     let flags = goal.flags();
     let source = input.text();
     let source_is_linked = matches!(input, CompileSource::Scoped { .. });
+    let escaped = matches!(input, CompileSource::Scoped { escaped: true, .. });
     let lower = |mut parts: ProgramParts<'_, '_>| {
         // A parse the compatibility retry patched indexes the patched
         // text, which a later body compile cannot reparse.
@@ -131,7 +132,14 @@ pub fn compile_eval_source(
             None
         };
         parts.linked_source = source_is_linked && std::ptr::eq(parts.source_text, source);
-        compile_program_parts(parts, kind, module_specifier, ProgramMode::Eval(goal), lazy)
+        parts.escaped = escaped;
+        let mode = match goal {
+            EvalGoal::Script => ProgramMode::Script {
+                force_strict: false,
+            },
+            _ => ProgramMode::Eval(goal),
+        };
+        compile_program_parts(parts, kind, module_specifier, mode, lazy)
     };
     if options != CompileOptions::Eager
         && matches!(kind, SyntaxSourceKind::JavaScript)
@@ -211,6 +219,7 @@ pub fn compile_eval_source(
                             strict_directive: body.has_use_strict_directive(),
                             source_text: program.source_text,
                             linked_source: false,
+                            escaped,
                             prepared: None,
                         },
                         kind,
@@ -432,6 +441,7 @@ pub(crate) struct ProgramParts<'a, 'b> {
     pub(crate) source_text: &'a str,
     /// The caller supplies these exact source coordinates when linking.
     linked_source: bool,
+    escaped: bool,
     pub(super) prepared: Option<&'b mut crate::prepared_eval::EvalFunctions<'a>>,
 }
 
@@ -444,6 +454,7 @@ impl<'a, 'b> ProgramParts<'a, 'b> {
             strict_directive: program.has_use_strict_directive(),
             source_text: program.source_text,
             linked_source: false,
+            escaped: false,
             prepared: None,
         }
     }
@@ -632,6 +643,7 @@ fn compile_program_parts(
         ""
     };
     let mut module = ModuleBuilder::new(source_text, function_url, program.linked_source, None);
+    module.escaped = program.escaped;
     // One walk of the unit gathers its capture facts and runs the
     // §12.9.3.1 + §15.7 strict-mode and §14.2.1 / §14.12.1 block-level
     // lexical early errors that oxc_parser does not flag on its own.
@@ -823,7 +835,7 @@ fn compile_program_parts(
     let completion_reg = cx.alloc_scratch();
     cx.completion_reg = Some(completion_reg);
     if let Some(directive) = program.directives.last() {
-        let index = cx.module.intern_string_literal(directive.expression.value);
+        let index = cx.module.intern_string_literal(&directive.expression);
         cx.emit(
             Op::LoadString,
             [

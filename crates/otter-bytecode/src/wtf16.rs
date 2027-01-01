@@ -17,7 +17,7 @@
 //! - [`escaped_chars`], [`encoded_len`] — WTF-16 to a spelling.
 //! - [`units`] — the code units a spelling stands for, read in place.
 //! - [`is_escaped`] — whether a spelling differs from its plain UTF-8 reading.
-//! - [`decode_units`] — undo the escape in a code-unit buffer.
+//! - [`decode_pair`] — restore a source marker and its second code unit.
 //!
 //! # Invariants
 //! - [`MARKER`] never survives unescaped: each occurrence in a spelling
@@ -26,14 +26,15 @@
 //! - [`units`] decodes the spelling produced by [`escaped_chars`] exactly.
 //!
 //! # See also
-//! - `eval_source` — the parser end of the escape.
-//! - `property_atom::NameInterner` — hashes and compares spellings by
+//! - The compiler restores parser spellings while lowering literals.
+//! - The VM property name interner — hashes and compares spellings by
 //!   [`units`], so a string's code units find its escaped spelling in place.
 
 /// Introduces an escape. A literal occurrence doubles.
-pub(crate) const MARKER: u16 = 0xE000;
+pub const MARKER: u16 = 0xE000;
 
-const MARKER_CHAR: char = '\u{E000}';
+/// Scalar spelling of the marker in parser input.
+pub const MARKER_CHAR: char = '\u{E000}';
 
 /// `MARKER` followed by `SURROGATE_BASE + (unit - 0xD800)` is one unpaired
 /// surrogate. The range lands inside the Private Use Area, so the escaped
@@ -53,7 +54,7 @@ const fn is_surrogate(unit: u16) -> bool {
 }
 
 /// The escaped spelling of `units`, one character at a time.
-pub(crate) fn escaped_chars(units: &[u16]) -> EscapedChars<'_> {
+pub fn escaped_chars(units: &[u16]) -> EscapedChars<'_> {
     EscapedChars {
         units,
         index: 0,
@@ -62,7 +63,7 @@ pub(crate) fn escaped_chars(units: &[u16]) -> EscapedChars<'_> {
 }
 
 /// Iterator returned by [`escaped_chars`].
-pub(crate) struct EscapedChars<'a> {
+pub struct EscapedChars<'a> {
     units: &'a [u16],
     index: usize,
     pending: Option<char>,
@@ -97,14 +98,15 @@ impl Iterator for EscapedChars<'_> {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn encode(units: &[u16]) -> String {
+/// Encode a contiguous sequence of JavaScript code units.
+#[must_use]
+pub fn encode(units: &[u16]) -> String {
     escaped_chars(units).collect()
 }
 
 /// Append a wide rope leaf, preserving a possible surrogate pair across
 /// the boundary. An empty leaf leaves the previous pending unit alone.
-pub(crate) fn append_chunk(text: &mut String, pending: &mut Option<u16>, mut units: &[u16]) {
+pub fn append_chunk(text: &mut String, pending: &mut Option<u16>, mut units: &[u16]) {
     let Some((&first, rest)) = units.split_first() else {
         return;
     };
@@ -136,7 +138,7 @@ pub(crate) fn append_chunk(text: &mut String, pending: &mut Option<u16>, mut uni
 
 /// UTF-8 length of the escaped spelling of `units`.
 #[must_use]
-pub(crate) fn encoded_len(units: &[u16]) -> usize {
+pub fn encoded_len(units: &[u16]) -> usize {
     if units.iter().all(|&unit| unit <= 0x7f) {
         return units.len();
     }
@@ -146,12 +148,12 @@ pub(crate) fn encoded_len(units: &[u16]) -> usize {
 /// Whether `spelling` holds an escape, so its code units differ from its
 /// plain UTF-16 encoding.
 #[must_use]
-pub(crate) fn is_escaped(spelling: &str) -> bool {
+pub fn is_escaped(spelling: &str) -> bool {
     !spelling.is_ascii() && spelling.contains(MARKER_CHAR)
 }
 
 /// The code units `spelling` stands for.
-pub(crate) fn units(spelling: &str) -> SpellingUnits<'_> {
+pub fn units(spelling: &str) -> SpellingUnits<'_> {
     SpellingUnits {
         chars: spelling.chars(),
         pending: [0; 2],
@@ -160,7 +162,7 @@ pub(crate) fn units(spelling: &str) -> SpellingUnits<'_> {
 }
 
 /// Iterator returned by [`units`].
-pub(crate) struct SpellingUnits<'a> {
+pub struct SpellingUnits<'a> {
     chars: std::str::Chars<'a>,
     /// Units still owed, last one first.
     pending: [u16; 2],
@@ -197,16 +199,14 @@ impl Iterator for SpellingUnits<'_> {
             return Some(encoded[0]);
         }
         match self.chars.next() {
-            Some(MARKER_CHAR) => Some(MARKER),
-            Some(escaped)
-                if (u32::from(SURROGATE_BASE)..u32::from(SURROGATE_BASE) + 0x800)
-                    .contains(&u32::from(escaped)) =>
-            {
-                Some(0xD800 + (u32::from(escaped) as u16 - SURROGATE_BASE))
-            }
             // Unreachable for an encoded spelling; a stray marker reads as
             // itself rather than swallowing what follows it.
             Some(other) => {
+                if let Ok(unit) = u16::try_from(other)
+                    && let Some(decoded) = decode_pair(unit)
+                {
+                    return Some(decoded);
+                }
                 self.owe(other);
                 Some(MARKER)
             }
@@ -215,31 +215,17 @@ impl Iterator for SpellingUnits<'_> {
     }
 }
 
-/// Decode in place and return the new length. Each escape contracts two
-/// units to one, so the write cursor never overtakes unread input.
+/// Restore the unit following a source marker. A stray marker does not
+/// consume a character which is outside the reserved range.
 #[must_use]
-pub(crate) fn decode_units(units: &mut [u16]) -> usize {
-    let Some(mut read) = units.iter().position(|&unit| unit == MARKER) else {
-        return units.len();
-    };
-    let mut written = read;
-    while read < units.len() {
-        let mut unit = units[read];
-        read += 1;
-        if unit == MARKER {
-            match units.get(read).copied() {
-                Some(MARKER) => read += 1,
-                Some(escaped) if (SURROGATE_BASE..SURROGATE_BASE + 0x800).contains(&escaped) => {
-                    unit = 0xD800 + (escaped - SURROGATE_BASE);
-                    read += 1;
-                }
-                _ => {} // Preserve an unexpected marker verbatim.
-            }
+pub fn decode_pair(second: u16) -> Option<u16> {
+    match second {
+        MARKER => Some(MARKER),
+        unit if (SURROGATE_BASE..SURROGATE_BASE + 0x800).contains(&unit) => {
+            Some(0xd800 + (unit - SURROGATE_BASE))
         }
-        units[written] = unit;
-        written += 1;
+        _ => None,
     }
-    written
 }
 
 #[cfg(test)]
@@ -281,14 +267,5 @@ mod tests {
         // A high surrogate before a pair escapes alone.
         let split = [0xD800u16, 0xD83D, 0xDE00];
         assert_eq!(round_trip(&split), split);
-    }
-
-    #[test]
-    fn decoding_a_unit_buffer_matches_reading_the_spelling() {
-        let text = [0x61u16, 0xDC00, MARKER, 0xD83D, 0xDE00, 0xDBFF];
-        let mut buffer: Vec<u16> = encode(&text).encode_utf16().collect();
-        let len = decode_units(&mut buffer);
-        buffer.truncate(len);
-        assert_eq!(buffer, text);
     }
 }

@@ -248,6 +248,12 @@ impl From<otter_vm::JsSurfaceError> for OtterError {
     }
 }
 
+impl From<otter_bytecode::BytecodeVerifyError> for OtterError {
+    fn from(error: otter_bytecode::BytecodeVerifyError) -> Self {
+        otter_vm::BytecodeLinkError::from(error).into()
+    }
+}
+
 impl From<otter_vm::BytecodeLinkError> for OtterError {
     fn from(error: otter_vm::BytecodeLinkError) -> Self {
         match error {

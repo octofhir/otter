@@ -3,7 +3,7 @@
 //! # Contents
 //! Timer scheduler and dynamic-import loader wiring, console sink,
 //! microtask queue accessors, logical/native stack-depth limits,
-//! machine-visible generated-call accounting, eval hook, tracer, CPU profiler,
+//! machine-visible generated-call accounting, tracer, CPU profiler,
 //! IC/shape/heap snapshots, interrupt handle, and `global_this`/`set_global`,
 //! plus rooted host-construction scopes.
 //!
@@ -484,12 +484,6 @@ impl Interpreter {
     /// Start a repeatable guest Math.random stream, or return to host defaults.
     pub fn set_math_random_seed(&mut self, seed: Option<u64>) {
         self.math_random_state = seed;
-    }
-
-    /// Install the parse + compile callback used by eval and native dynamic
-    /// Function constructors. Without a hook dynamic code raises SyntaxError.
-    pub fn set_eval_hook(&mut self, hook: Option<EvalHook>) {
-        self.eval_hook = hook;
     }
 
     /// Install (or clear) the per-instruction step tracer.

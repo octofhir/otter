@@ -36,9 +36,9 @@
 //!   inside [`Function::spans`] are sorted by logical PC.
 //! - Fixture [`Instruction`] values and byte PCs never enter the hot execution
 //!   representation.
-//! - Compiler output is verified once at final VM admission; decoded cache
-//!   artifacts retain the same proof through translation into VM execution
-//!   records.
+//! - Fresh and decoded modules retain structural admission across linking.
+//!   Instruction proofs are established on first use, including the entry
+//!   function before publication.
 //! - Mnemonics are `SCREAMING_SNAKE_CASE` and match the strings the
 //!   disassembler emits.
 //! - [`opcode_schema`] declares [`Op`], wire bytes, mnemonics and operand layouts
@@ -76,6 +76,7 @@ pub use shared_scope::{CONTEXT_EXTENSION_BIT, ScopeTable, SharedScope};
 pub mod span_table;
 pub mod verifier;
 pub mod wordcode;
+pub mod wtf16;
 
 pub use opcode_schema::{
     ContextCoord, IteratorCloseMode, MemberDefinition, MemberKind, NamespaceMode, Op,
@@ -471,6 +472,8 @@ pub enum LazyMethodKind {
 pub struct LazyCompileRequest<'a> {
     /// The whole source text of the module the function belongs to.
     pub source: &'a str,
+    /// The source is the escaped spelling of JavaScript string input.
+    pub escaped: bool,
     /// URL of that module.
     pub module_url: &'a str,
     /// The function's lazy record.

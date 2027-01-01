@@ -108,9 +108,7 @@ impl Runtime {
         specifier: &str,
         with_value: impl FnOnce(&mut otter_vm::NativeCtx<'_>, otter_vm::Value) -> R,
     ) -> Result<R, OtterError> {
-        let compiled = self.compile_source(&source, specifier)?;
-        let (module, sources) = self.prepare_script_source(compiled.bytecode, source, specifier)?;
-        let context = self.interp.link_module(module, sources)?;
+        let context = self.link_classic_script(source, specifier, LAZY_FUNCTIONS)?;
         let value = match self.interp.run(&context) {
             Ok(value) => value,
             Err(err) => {
@@ -240,40 +238,27 @@ impl Runtime {
         let key = cache
             .as_ref()
             .map(|_| compile_cache::cache_key(&source.text, source.kind, &specifier));
-        if let (Some(cache), Some(key)) = (&cache, &key)
+        let module = if let (Some(cache), Some(key)) = (&cache, &key)
             && let Some(bytecode) = cache.load(key, &source.text)
             && let Ok(metadata) = CompiledModuleMetadata::span_only_from_bytecode_with_budget(
                 bytecode.module(),
                 metadata_budget,
-            )
-        {
+            ) {
             self.source_maps.record_compiled_metadata(&metadata);
-            let text =
-                module_loader::admit_source(&self.config.resource_account, &specifier, source.text)
-                    .map_err(module_loader::LoaderError::into_otter_error)?;
-            let sources = script_source::script_sources(
-                bytecode.module(),
-                text,
-                &specifier,
-                &self.config.resource_account,
-            )?;
-            return self.run_bootstrap_module(Ok(bytecode), sources, start);
-        }
-        let compiled = self.compile_source(&source, &specifier)?;
-        if let (Some(cache), Some(key)) = (&cache, &key) {
-            cache.store(key, &compiled.bytecode);
-        }
-        let (module, sources) =
-            self.prepare_script_source(compiled.bytecode, source, &specifier)?;
-        self.run_bootstrap_module(Err(module), sources, start)
-    }
-
-    /// Count a compile made away from this runtime and record its source
-    /// maps, as [`Self::compile_source`] does for its own.
-    pub(crate) fn note_script_compiled(&self, compiled: &CompiledModule) {
-        self.scripts_compiled.set(self.scripts_compiled.get() + 1);
-        self.source_maps
-            .record_compiled_metadata(&compiled.metadata);
+            bytecode
+        } else {
+            let compiled = self.compile_source(&source, &specifier)?;
+            let module =
+                otter_bytecode::VerifiedBytecodeModule::for_script(compiled.bytecode, &specifier)?;
+            if let (Some(cache), Some(key)) = (&cache, &key) {
+                cache.store(key, module.module());
+            }
+            module
+        };
+        let context = self.link_script(module, source, &specifier)?;
+        // Bootstrap does not report execution stats or retain its context.
+        self.run_linked_script_outcome(context, start)
+            .map(|(result, _)| result)
     }
 
     pub(super) fn compile_source(

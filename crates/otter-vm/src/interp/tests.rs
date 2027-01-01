@@ -1209,8 +1209,9 @@ fn new_function_links_eval_chunk_into_shared_code_space() {
     let context = interp
         .link_module(outer, crate::source_registry::SourceRegistry::default())
         .expect("valid bytecode fixture");
-    interp.set_eval_hook(Some(std::sync::Arc::new(move |_, _| {
-        Ok(crate::CompiledEvalSource::Fresh(compiled.clone()))
+    interp.set_source_compiler(Some(std::sync::Arc::new(move |_, _| {
+        otter_bytecode::VerifiedBytecodeModule::new(compiled.clone())
+            .map_err(crate::CompileFailure::InvalidBytecode)
     })));
     let arg = Value::string(JsString::from_str("", interp.gc_heap_mut()).unwrap());
     let args = [arg];

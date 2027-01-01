@@ -469,16 +469,16 @@ fn template_shares_direct_handler_bytecode_and_defers_nested_bodies() {
         .unwrap();
     for _ in 0..2 {
         let mut runtime = template.build().unwrap();
-        let before = runtime.interp.lazy_bodies_compiled();
+        let before = runtime.lazy_function_bodies_compiled();
         let result = runtime
             .eval(SourceInput::from_javascript("handler(41)"))
             .unwrap();
         assert_eq!(result.completion_string(), "42");
-        assert_eq!(runtime.interp.lazy_bodies_compiled(), before);
+        assert_eq!(runtime.lazy_function_bodies_compiled(), before);
         let result = runtime
             .eval(SourceInput::from_javascript("nested(40)"))
             .unwrap();
         assert_eq!(result.completion_string(), "41");
-        assert_eq!(runtime.interp.lazy_bodies_compiled(), before + 1);
+        assert_eq!(runtime.lazy_function_bodies_compiled(), before + 1);
     }
 }

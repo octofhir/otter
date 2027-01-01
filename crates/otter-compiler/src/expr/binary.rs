@@ -155,7 +155,7 @@ pub(super) fn compile_binary(
     // ToPropertyKey is itself, so only the object operand is evaluated.
     if op == Op::HasProperty
         && let Expression::StringLiteral(name) = &b.left
-        && let Some(name) = name.value.as_str()
+        && let Some(name) = cx.module.literal_name(name)
         && is_named_key(name)
     {
         let object = compile_expr(cx, &b.right, span)?;

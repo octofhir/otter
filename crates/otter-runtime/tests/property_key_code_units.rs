@@ -11,7 +11,7 @@
 //!   marker U+E000, or any other key, and enumerates with its exact units.
 //!
 //! # See also
-//! - `otter-vm::wtf16_escape` — the injective key spelling.
+//! - `otter_bytecode::wtf16` — the injective key spelling.
 
 use otter_runtime::{Runtime, SourceInput};
 

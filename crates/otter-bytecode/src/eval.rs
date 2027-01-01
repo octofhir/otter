@@ -95,6 +95,8 @@ impl EvalFlags {
 /// The lexical input to eval-goal lowering.
 #[derive(Debug, Clone, Copy)]
 pub enum EvalGoal<'a> {
+    /// ScriptEvaluation of a host-supplied JavaScript string.
+    Script,
     /// Global eval code.
     Indirect,
     /// A wrapped CommonJS file whose functions inherit its canonical URL.

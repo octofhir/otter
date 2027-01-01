@@ -172,15 +172,7 @@ impl Runtime {
     /// # Errors
     /// See [`OtterError`] variants.
     pub fn dump(&self, source: SourceInput, specifier: &str) -> Result<CompiledModule, OtterError> {
-        if self.config.hooks.compile_hook().is_some() || source.allow_top_level_await {
-            return self.compile_source(&source, specifier);
-        }
-        let _input = self
-            .config
-            .resource_account
-            .reserve_compilation(&source.text)?;
-        otter_compiler::compile_script_source_to_module(&source.text, source.kind, specifier)
-            .map_err(|err| map_compile_error(err, specifier))
+        self.compile_source_with_policy(&source, specifier, otter_compiler::CompileOptions::Eager)
     }
 
     /// Run one trusted bootstrap source under its own specifier, so a stack
@@ -238,14 +230,13 @@ impl Runtime {
         let key = cache
             .as_ref()
             .map(|_| compile_cache::cache_key(&source.text, source.kind, &specifier));
-        let module = if let (Some(cache), Some(key)) = (&cache, &key)
-            && let Some(bytecode) = cache.load(key, &source.text)
+        let (module, metadata) = if let (Some(cache), Some(key)) = (&cache, &key)
+            && let Some(bytecode) = cache.load(key)
             && let Ok(metadata) = CompiledModuleMetadata::span_only_from_bytecode_with_budget(
                 bytecode.module(),
                 metadata_budget,
             ) {
-            self.source_maps.record_compiled_metadata(&metadata);
-            bytecode
+            (bytecode, metadata)
         } else {
             let compiled = self.compile_source(&source, &specifier)?;
             let module =
@@ -253,9 +244,9 @@ impl Runtime {
             if let (Some(cache), Some(key)) = (&cache, &key) {
                 cache.store(key, module.module());
             }
-            module
+            (module, compiled.metadata)
         };
-        let context = self.link_script(module, source, &specifier)?;
+        let context = self.link_script(module, source, &specifier, &metadata, None)?;
         // Bootstrap does not report execution stats or retain its context.
         self.run_linked_script_outcome(context, start)
             .map(|(result, _)| result)
@@ -279,26 +270,31 @@ impl Runtime {
             .config
             .resource_account
             .reserve_compilation(&source.text)?;
+        self.compile_script_input(source, specifier, policy, None)
+    }
+
+    /// The caller holds the input lease. The file router can also supply
+    /// the AST it just inspected under that same lease.
+    pub(super) fn compile_script_input(
+        &self,
+        source: &SourceInput,
+        specifier: &str,
+        policy: otter_compiler::CompileOptions,
+        parsed: Option<&oxc_ast::ast::Program<'_>>,
+    ) -> Result<CompiledModule, OtterError> {
         self.scripts_compiled.set(self.scripts_compiled.get() + 1);
-        let compiled = if let Some(hook) = self.config.hooks.compile_hook() {
-            let text = module_loader::admit_source(
-                &self.config.resource_account,
-                specifier,
-                source.text.clone(),
-            )
-            .map_err(module_loader::LoaderError::into_otter_error)?;
-            let resolved = module_loader::ResolvedSource {
-                url: specifier.to_string(),
+        if let Some(hook) = self.config.hooks.compile_hook() {
+            hook.compile(RuntimeCompileRequest {
+                text: &source.text,
+                url: specifier,
                 kind: source.kind,
-                jsx: None,
-                text,
-            };
-            hook.compile(RuntimeCompileRequest { source: &resolved })?
+            })
+        } else if let Some(program) = parsed {
+            compile_script_program(program, source.kind, specifier, policy)
+                .and_then(CompiledModule::from_bytecode)
+                .map_err(|error| map_compile_error(error, specifier))
         } else {
-            compile_classic_script(source, specifier, policy)?
-        };
-        self.source_maps
-            .record_compiled_metadata(&compiled.metadata);
-        Ok(compiled)
+            compile_classic_script(source, specifier, policy)
+        }
     }
 }

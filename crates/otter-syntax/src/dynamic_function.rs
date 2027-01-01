@@ -34,15 +34,15 @@ pub fn with_dynamic_function_program<R>(
     if parameters_end >= source.len() {
         return Err(delimiter_error());
     }
-    crate::with_program_goal_after_parse(
+    crate::parse_program(
         source,
         kind,
         SourceGoal::Script,
         Some(parameters_end),
-        || (),
-        f,
+        false,
+        |program, _| f(program),
     )
-    .map(|(result, ())| result)
+    .map(|(result, _)| result)
 }
 
 pub(super) fn delimiter_error() -> SyntaxError {

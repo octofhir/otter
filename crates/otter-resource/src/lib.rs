@@ -60,7 +60,9 @@ pub use class::ResourceClass;
 pub use compile_scope::{CompileSource, SourceCompileScope};
 pub use error::ResourceError;
 pub use limits::{ResourceLimits, ResourceLimitsBuilder};
-pub use shared_source::{AccountedBytes, SharedSource, SharedSourceBuilder, SharedSourceError};
+pub use shared_source::{
+    AccountedBytes, SharedSource, SharedSourceBuilder, SharedSourceError, WeakSource,
+};
 pub use snapshot::{ResourceSnapshot, ResourceSnapshotEntry};
 
 #[cfg(test)]

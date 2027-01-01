@@ -89,7 +89,7 @@ impl Runtime {
         let compiled = self.compile_source_with_policy(&source, specifier, policy)?;
         let module =
             otter_bytecode::VerifiedBytecodeModule::for_script(compiled.bytecode, specifier)?;
-        self.link_script(module, source, specifier)
+        self.link_script(module, source, specifier, &compiled.metadata, None)
     }
 
     /// Execute a classic script up to the host microtask checkpoint. Discard

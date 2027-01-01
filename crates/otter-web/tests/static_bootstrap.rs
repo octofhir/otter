@@ -106,16 +106,16 @@ fn configured_hook_receives_exact_web_bundle_and_metadata_in_both_realms() {
         .with_web_apis()
         .compile_hook(move |request: RuntimeCompileRequest<'_>| {
             let compiled = otter_compiler::compile_script_source_to_module(
-                request.source.text.as_ref(),
-                request.source.kind,
-                &request.source.url,
+                request.text,
+                request.kind,
+                request.url,
             )
             .expect("actual hook frontend");
-            if request.source.text.as_ref() == script.source {
+            if request.text == script.source {
                 observed.lock().unwrap().push((
-                    request.source.url.clone(),
-                    request.source.kind,
-                    request.source.text.to_string(),
+                    request.url.to_owned(),
+                    request.kind,
+                    request.text.to_string(),
                     compiled.metadata.source_url.clone(),
                     compiled.metadata.function_spans.len(),
                 ));
@@ -161,19 +161,15 @@ fn configured_hook_receives_exact_web_bundle_and_metadata_in_both_realms() {
     let refusal = Runtime::builder()
         .with_web_apis()
         .compile_hook(move |request: RuntimeCompileRequest<'_>| {
-            if request.source.text.as_ref() == script.source {
+            if request.text == script.source {
                 return Err(OtterError::Usage {
                     message: "exact Web hook refusal".to_owned(),
                 });
             }
-            otter_compiler::compile_script_source_to_module(
-                request.source.text.as_ref(),
-                request.source.kind,
-                &request.source.url,
-            )
-            .map_err(|error| OtterError::Usage {
-                message: error.to_string(),
-            })
+            otter_compiler::compile_script_source_to_module(request.text, request.kind, request.url)
+                .map_err(|error| OtterError::Usage {
+                    message: error.to_string(),
+                })
         })
         .build();
     let error = match refusal {

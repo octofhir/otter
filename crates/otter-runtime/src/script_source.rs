@@ -2,11 +2,11 @@
 //!
 //! # Contents
 //! - `Runtime::link_script` binds a verified script to its admitted text.
-//! - `script_sources` builds the same registry for verified bootstrap bodies.
+//! - `Runtime::script_registry` admits the script independently of the target realm.
 //!
 //! # Invariants
 //! Every linked body carries its defining text; reusing a URL cannot change an
-//! earlier body. Source and line-index leases are admitted before publication.
+//! earlier body. Source leases precede publication. Line indexes are built on demand.
 //! Compile-only operations do not retain a source registry. Existing nonempty
 //! function URLs remain authoritative.
 //!
@@ -17,36 +17,49 @@
 use crate::{Runtime, SourceInput, error::OtterError, module_loader};
 use otter_bytecode::VerifiedBytecodeModule;
 use otter_vm::source_registry::SourceRegistry;
-use std::collections::BTreeMap;
-
-pub(crate) fn script_sources(
-    module: &VerifiedBytecodeModule,
-    text: otter_resource::SharedSource,
-    specifier: &str,
-    account: &otter_resource::ResourceAccount,
-) -> Result<SourceRegistry, OtterError> {
-    let module = module.module();
-    if module.module.is_empty() || module.module == specifier {
-        return SourceRegistry::with_prologue(specifier.to_owned(), text, 0, account)
-            .map_err(OtterError::from);
-    }
-    let mut sources = BTreeMap::new();
-    sources.insert(specifier.to_owned(), text.clone());
-    sources.insert(module.module.clone(), text);
-    SourceRegistry::new(sources, account).map_err(OtterError::from)
-}
 
 impl Runtime {
+    pub(super) fn admit_script_text(
+        &self,
+        source: SourceInput,
+        specifier: &str,
+    ) -> Result<otter_resource::SharedSource, OtterError> {
+        module_loader::admit_source(&self.config.resource_account, specifier, source.text)
+            .map_err(module_loader::LoaderError::into_otter_error)
+    }
+
+    pub(super) fn script_registry(
+        &self,
+        module: &VerifiedBytecodeModule,
+        text: otter_resource::SharedSource,
+        specifier: &str,
+    ) -> Result<SourceRegistry, OtterError> {
+        Ok(SourceRegistry::for_script(
+            module,
+            specifier,
+            text,
+            0,
+            false,
+            &self.config.resource_account,
+        )?)
+    }
+
     pub(super) fn link_script(
         &mut self,
         module: VerifiedBytecodeModule,
         source: SourceInput,
         specifier: &str,
+        metadata: &crate::CompiledModuleMetadata,
+        kept: Option<crate::lazy_body_cache::KeptScript>,
     ) -> Result<otter_vm::ExecutionContext, OtterError> {
-        let account = &self.config.resource_account;
-        let text = module_loader::admit_source(account, specifier, source.text)
-            .map_err(module_loader::LoaderError::into_otter_error)?;
-        let sources = script_sources(&module, text, specifier, account)?;
-        Ok(self.interp.link_verified_module(module, sources)?)
+        let text = self.admit_script_text(source, specifier)?;
+        let kept = kept.map(|script| (text.clone(), script));
+        let sources = self.script_registry(&module, text, specifier)?;
+        let context = self.interp.link_verified_module(module, sources)?;
+        self.source_maps.record_compiled_metadata(metadata);
+        if let Some((text, kept)) = kept {
+            self.code_cache.keep(specifier, &text, kept);
+        }
+        Ok(context)
     }
 }

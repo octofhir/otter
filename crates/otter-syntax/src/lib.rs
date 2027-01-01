@@ -9,7 +9,7 @@
 //! - [`SourceKind`] — JavaScript / TypeScript / JSX flavor selector.
 //! - [`detect_source_kind`] — decide kind from file extension.
 //! - [`with_program`] — parse once and consume the AST inside a callback.
-//! - [`with_program_timing`] — the opt-in parse timing surface.
+//! - [`with_file_program`] — parser-owned module detection and optional timing.
 //! - [`module_literal_text`] / [`module_attribute_type`] — checked host module text.
 //! - [`SyntaxError`] — concrete error returned when OXC reports
 //!   parser diagnostics.
@@ -209,29 +209,21 @@ pub fn with_program<R>(
     with_program_goal(source, kind, SourceGoal::Module, f)
 }
 
-/// Parse `source` once and return both the callback result and parser time.
+/// Parse a file and pass OXC's module-syntax decision with its AST.
+/// Static import/export and `import.meta` select ESM. Dynamic import alone
+/// does not. The caller still owns extension and package policy.
 ///
-/// This opt-in surface exists for phase-level benchmark evidence. The duration
-/// covers allocator setup and OXC parsing, ending before the callback performs
-/// AST analysis or bytecode lowering. Ordinary compilation continues to use
-/// [`with_program`] and does not read the clock.
+/// If requested, time parsing up to the callback. Otherwise no clock is read.
 ///
 /// # Errors
-/// Returns a [`SyntaxError`] when OXC reports parse diagnostics.
-pub fn with_program_timing<R>(
+/// Returns a [`SyntaxError`] when OXC reports diagnostics.
+pub fn with_file_program<R>(
     source: &str,
     kind: SourceKind,
-    f: impl for<'a> FnOnce(&'a Program<'a>) -> R,
+    timed: bool,
+    lower: impl for<'a> FnOnce(&'a Program<'a>, bool) -> R,
 ) -> Result<(R, Duration), SyntaxError> {
-    let started = Instant::now();
-    with_program_goal_after_parse(
-        source,
-        kind,
-        SourceGoal::Module,
-        None,
-        || started.elapsed(),
-        f,
-    )
+    parse_program(source, kind, SourceGoal::Module, None, timed, lower)
 }
 
 /// Parse `source` once under an explicit [`SourceGoal`] and pass the
@@ -251,7 +243,8 @@ pub fn with_program_goal<R>(
     goal: SourceGoal,
     f: impl for<'a> FnOnce(&'a Program<'a>) -> R,
 ) -> Result<R, SyntaxError> {
-    with_program_goal_after_parse(source, kind, goal, None, || (), f).map(|(result, ())| result)
+    parse_program(source, kind, goal, None, false, |program, _| f(program))
+        .map(|(result, _)| result)
 }
 
 fn parse_once<'a>(
@@ -268,14 +261,15 @@ fn parse_once<'a>(
         .parse()
 }
 
-fn with_program_goal_after_parse<R, T>(
+fn parse_program<R>(
     source: &str,
     kind: SourceKind,
     goal: SourceGoal,
     mut parameters_end: Option<usize>,
-    after_parse: impl FnOnce() -> T,
-    f: impl for<'a> FnOnce(&'a Program<'a>) -> R,
-) -> Result<(R, T), SyntaxError> {
+    timed: bool,
+    lower: impl for<'a> FnOnce(&'a Program<'a>, bool) -> R,
+) -> Result<(R, Duration), SyntaxError> {
+    let started = timed.then(Instant::now);
     let mut patched: Option<String> = None;
     let mut attempts = 0usize;
     loop {
@@ -283,11 +277,14 @@ fn with_program_goal_after_parse<R, T>(
         let allocator = ParserArena::acquire();
         let ret = parse_once(&allocator, src, kind, goal);
         if ret.diagnostics.is_empty() {
-            let parse_metadata = after_parse();
+            let elapsed = started.map_or(Duration::ZERO, |start| start.elapsed());
             if let Some(end) = parameters_end {
                 dynamic_function::check_delimiters(&ret.program, end)?;
             }
-            return Ok((f(&ret.program), parse_metadata));
+            return Ok((
+                lower(&ret.program, ret.module_record.has_module_syntax),
+                elapsed,
+            ));
         }
         // §13.15.1 web-compat host exemption — a sloppy Script-goal
         // CallExpression assignment target is a RUNTIME ReferenceError,
@@ -318,7 +315,6 @@ fn with_program_goal_after_parse<R, T>(
             attempts += 1;
             continue;
         }
-        let _ = after_parse();
         return Err(SyntaxError::from_oxc(&ret.diagnostics));
     }
 }
@@ -612,13 +608,20 @@ mod tests {
     }
 
     #[test]
-    fn timed_parse_keeps_callback_outside_parse_duration() {
-        let (statements, _duration) =
-            with_program_timing("const value = 1;", SourceKind::JavaScript, |program| {
-                program.body.len()
-            })
-            .expect("parse");
-        assert_eq!(statements, 1);
+    fn file_goal_uses_parser_syntax_including_nested_import_meta() {
+        for (source, expected) in [
+            ("/* hi */ import { x } from './y.ts';", true),
+            ("export function f() {}", true),
+            ("function url() { return import.meta.url }", true),
+            ("function load() { return import('./y.ts') }", false),
+        ] {
+            let ((count, module), _) =
+                with_file_program(source, SourceKind::TypeScript, true, |program, module| {
+                    (program.body.len(), module)
+                })
+                .unwrap();
+            assert_eq!((count, module), (1, expected), "{source}");
+        }
     }
 
     #[test]

@@ -183,9 +183,9 @@ impl Runtime {
         &mut self,
         token: u64,
         target_url: &str,
-        linked: module_graph::LinkedProgram,
+        mut linked: module_graph::LinkedProgram,
     ) -> Result<bool, OtterError> {
-        self.adopt_web_module_bodies();
+        self.adopt_web_module_bodies(&mut linked);
         self.source_maps.record_linked(&linked);
         self.report_watch_imports(linked.module_sources.keys().map(String::as_str));
         let exit = &mut self.pending_exit_code;

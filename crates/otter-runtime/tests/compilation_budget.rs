@@ -16,6 +16,7 @@ const LIMIT: u64 = 16 << 20;
 fn setup() -> (Runtime, ResourceAccount) {
     let account = ResourceAccount::new(ResourceLimits::builder().limit(CLASS, LIMIT).build());
     let runtime = Runtime::builder()
+        .jit_selection(otter_runtime::JitSelection::InterpreterOnly)
         .resource_account(account.clone())
         .build()
         .unwrap();
@@ -147,9 +148,9 @@ fn hook_and_background_preparation_share_the_same_limit() {
     let shared = account.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let mut producer = Runtime::builder()
+        .jit_selection(otter_runtime::JitSelection::InterpreterOnly)
         .resource_account(account.clone())
-        .compile_hook(move |request: RuntimeCompileRequest<'_>| {
-            let source = request.source;
+        .compile_hook(move |source: RuntimeCompileRequest<'_>| {
             if source.url == "hook.js" {
                 let worker = shared.clone();
                 let prepared = std::thread::spawn(move || {
@@ -165,9 +166,9 @@ fn hook_and_background_preparation_share_the_same_limit() {
                 tx.send(prepared).unwrap();
             }
             Ok(otter_compiler::compile_script_source_to_module(
-                &source.text,
+                source.text,
                 source.kind,
-                &source.url,
+                source.url,
             )
             .unwrap())
         })

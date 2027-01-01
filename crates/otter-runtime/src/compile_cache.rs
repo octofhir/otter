@@ -231,26 +231,19 @@ impl CompileCache {
         self.root.join(prefix).join(rest)
     }
 
-    /// Read and verify a compiled module stored under this exact key, whose
-    /// compile input is `source`.
+    /// Read a source-relative module. The caller owns the text keyed by `key`.
     #[must_use]
-    pub(crate) fn load(
-        &self,
-        key: &CompileCacheKey,
-        source: &str,
-    ) -> Option<VerifiedBytecodeModule> {
+    pub(crate) fn load(&self, key: &CompileCacheKey) -> Option<VerifiedBytecodeModule> {
         let bytes = self.load_bytes(key)?;
-        otter_bytecode::binary::decode_module_with_source(&bytes, source).ok()
+        otter_bytecode::binary::decode_module(&bytes).ok()
     }
 
     /// Store a compiled module under `key` when bounded encoding and a full
     /// locked quota pass both succeed.
     pub(crate) fn store(&self, key: &CompileCacheKey, module: &BytecodeModule) {
-        // Every key covers the exact source, so a hit supplies it again.
-        if let Ok(bytes) = otter_bytecode::binary::encode_module_bounded_detached(
-            module,
-            MAX_COMPILE_CACHE_ENTRY_BYTES,
-        ) {
+        if let Ok(bytes) =
+            otter_bytecode::binary::encode_module_bounded(module, MAX_COMPILE_CACHE_ENTRY_BYTES)
+        {
             self.store_bytes(key, &bytes);
         }
     }

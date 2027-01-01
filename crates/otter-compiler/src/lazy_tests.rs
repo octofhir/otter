@@ -29,6 +29,7 @@ fn retained_eval_uses_the_exact_function_node_until_scope_exit() {
         .iter()
         .filter_map(|f| f.lazy.map(|lazy| (f, lazy)))
         .collect();
+    assert!(module.function_source.is_none());
     assert_eq!(records.len(), 3);
     let lookup = |text: &str| {
         records

@@ -27,17 +27,6 @@ pub(crate) fn compile_error(error: otter_compiler::CompileError) -> CompileFailu
     })
 }
 
-/// How a file that is not an explicit module runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CommonJsRouting {
-    /// Inside the CommonJS module wrapper.
-    CommonJs,
-    /// As an ES module: the source parses as one.
-    Module,
-    /// As a classic script.
-    Script,
-}
-
 /// The default compiler's output for the classic script `source`: pure
 /// work over the text, which any thread can do.
 pub(crate) fn compile_classic_script(
@@ -86,7 +75,10 @@ pub(super) fn source_compiler(
             CompileRequest::Eval { input, goal } => {
                 let source = input.text();
                 // An unretained input only establishes syntax error precedence.
-                let retained = matches!(input, CompileSource::Scoped { .. });
+                let retained = match &input {
+                    CompileSource::Scoped { source, .. } => Some(*source),
+                    _ => None,
+                };
                 let compile = || {
                     let _lease = account
                         .reserve_compilation(source)
@@ -108,12 +100,12 @@ pub(super) fn source_compiler(
                     .map_err(compile_error)?;
                     VerifiedBytecodeModule::new(module).map_err(CompileFailure::InvalidBytecode)
                 };
-                if retained
+                if let Some(owner) = retained
                     && compile_hook.is_none()
                     && code_cache::eval_is_cacheable(source, goal)
                     && let Some(cache) = code_cache.hook()
                 {
-                    return code_cache::cached_eval(&code_cache, &*cache, source, goal, compile);
+                    return code_cache::cached_eval(&code_cache, &*cache, owner, goal, compile);
                 }
                 compile()
             }
@@ -130,17 +122,15 @@ pub(super) fn embedded_commonjs_module(
     account: &otter_resource::ResourceAccount,
 ) -> Result<VerifiedBytecodeModule, CompileFailure> {
     if let Some(hook) = compile_hook {
-        let source = module_loader::ResolvedSource {
-            url: unit.url.to_owned(),
-            kind: SourceKind::JavaScript,
-            jsx: None,
-            text: otter_resource::SharedSource::from_static(unit.source),
-        };
         let _lease = account
             .reserve_compilation(unit.source)
             .map_err(CompileFailure::Resource)?;
         let mut compiled = hook
-            .compile(RuntimeCompileRequest { source: &source })
+            .compile(RuntimeCompileRequest {
+                text: unit.source,
+                url: unit.url,
+                kind: SourceKind::JavaScript,
+            })
             .map_err(|error| CompileFailure::Syntax(error.to_string()))?;
         compiled.bytecode.mark_primordial_iteration();
         return VerifiedBytecodeModule::new(compiled.bytecode)
@@ -176,7 +166,7 @@ fn commonjs_file_module(
         .as_ref()
         .map(|_| compile_cache::cache_key(source, kind, "<commonjs>"));
     if let (Some(cache), Some(key)) = (&cache, &key)
-        && let Some(verified) = cache.load(key, source)
+        && let Some(verified) = cache.load(key)
     {
         return Ok(verified.with_module_url(url));
     }
@@ -184,7 +174,7 @@ fn commonjs_file_module(
         .reserve_compilation(source)
         .map_err(CompileFailure::Resource)?;
     let module = otter_compiler::compile_eval_source(
-        CompileSource::Borrowed(source),
+        CompileSource::Linked(source),
         kind,
         url,
         EvalGoal::CommonJs,

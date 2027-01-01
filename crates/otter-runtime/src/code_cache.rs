@@ -116,17 +116,16 @@ impl Runtime {
             let Prepared {
                 module,
                 kept,
+                metadata,
                 fresh,
             } = prepared?;
-            let bytes = fresh.map(|metadata| {
+            let bytes = fresh.then(|| {
                 runtime
                     .scripts_compiled
                     .set(runtime.scripts_compiled.get() + 1);
-                runtime.source_maps.record_compiled_metadata(&metadata);
                 kept.encode()
             });
-            let context = runtime.link_script(module, source, specifier)?;
-            runtime.code_cache.keep(specifier, kept);
+            let context = runtime.link_script(module, source, specifier, &metadata, Some(kept))?;
             runtime
                 .run_linked_script_with_context_since(context, start)
                 .map(|(result, _)| (result, bytes))
@@ -196,14 +195,12 @@ impl Runtime {
         }
     }
 
-    /// Register first-call bodies of delivered web modules. Runs before a module graph evaluates, so every first call
-    /// of the graph's functions finds them.
-    pub(crate) fn adopt_web_module_bodies(&mut self) {
-        let Some(map) = self.web_module_map().cloned() else {
-            return;
-        };
-        for (compiled_as, kept) in map.take_kept() {
-            self.code_cache.keep(&compiled_as, kept);
+    /// Associate each accepted web fragment with the text its functions use.
+    pub(crate) fn adopt_web_module_bodies(&self, linked: &mut crate::module_graph::LinkedProgram) {
+        for (url, kept) in linked.kept.drain(..) {
+            if let Some(text) = linked.module_sources.get(&url) {
+                self.code_cache.keep(&url, text, kept);
+            }
         }
     }
 }
@@ -230,8 +227,9 @@ pub struct PreparedScript {
 struct Prepared {
     module: otter_bytecode::VerifiedBytecodeModule,
     kept: KeptScript,
+    metadata: otter_compiler::CompiledModuleMetadata,
     /// Only fresh work contributes to compilation metrics and writeback.
-    fresh: Option<otter_compiler::CompiledModuleMetadata>,
+    fresh: bool,
 }
 
 const _: fn() = || {
@@ -266,33 +264,42 @@ impl PreparedScript {
         account: Option<&otter_resource::ResourceAccount>,
     ) -> Self {
         let key = script_key(&source);
-        let prepared =
-            match cache.and_then(|bytes| decode(CODE_CACHE_MAGIC, bytes, &key, &source.text)) {
-                Some((module, kept)) => Ok(Prepared {
-                    module: module.with_module_url(specifier),
-                    kept,
-                    fresh: None,
-                }),
-                None => account
-                    .map(|account| account.reserve_compilation(&source.text))
-                    .transpose()
-                    .map_err(OtterError::from)
-                    .and_then(|_input| {
-                        crate::compile_classic_script(&source, specifier, crate::LAZY_FUNCTIONS)
+        let cached = cache.and_then(|bytes| {
+            let (module, kept) = decode(CODE_CACHE_MAGIC, bytes, &key)?;
+            let module = module.with_module_url(specifier);
+            let metadata =
+                otter_compiler::CompiledModuleMetadata::span_only_from_bytecode(module.module())
+                    .ok()?;
+            Some(Prepared {
+                module,
+                kept,
+                metadata,
+                fresh: false,
+            })
+        });
+        let prepared = match cached {
+            Some(hit) => Ok(hit),
+            None => account
+                .map(|account| account.reserve_compilation(&source.text))
+                .transpose()
+                .map_err(OtterError::from)
+                .and_then(|_input| {
+                    crate::compile_classic_script(&source, specifier, crate::LAZY_FUNCTIONS)
+                })
+                .and_then(|compiled| {
+                    let module = otter_bytecode::VerifiedBytecodeModule::for_script(
+                        compiled.bytecode,
+                        specifier,
+                    )?;
+                    let top = encode(module.module(), &key, specifier)?;
+                    Ok(Prepared {
+                        module,
+                        kept: KeptScript::new(top),
+                        metadata: compiled.metadata,
+                        fresh: true,
                     })
-                    .and_then(|compiled| {
-                        let module = otter_bytecode::VerifiedBytecodeModule::for_script(
-                            compiled.bytecode,
-                            specifier,
-                        )?;
-                        let top = encode(module.module(), &key, specifier)?;
-                        Ok(Prepared {
-                            module,
-                            kept: KeptScript::new(top),
-                            fresh: Some(compiled.metadata),
-                        })
-                    }),
-            };
+                }),
+        };
         Self {
             source,
             specifier: specifier.to_owned(),
@@ -345,22 +352,22 @@ pub(crate) fn eval_entry_key(top: &[u8]) -> Option<&str> {
 pub(crate) fn cached_eval(
     cache: &CodeCache,
     hook: &dyn RuntimeCodeCacheHook,
-    source: &str,
+    source: &otter_resource::SharedSource,
     goal: otter_bytecode::EvalGoal<'_>,
     compile: impl FnOnce() -> Result<otter_bytecode::VerifiedBytecodeModule, otter_vm::CompileFailure>,
 ) -> Result<otter_bytecode::VerifiedBytecodeModule, otter_vm::CompileFailure> {
     let key = eval_key(source, goal);
     if let Some(bytes) = hook.load(key.as_str())
-        && let Some((module, kept)) = decode(EVAL_CACHE_MAGIC, &bytes, &key, source)
+        && let Some((module, kept)) = decode(EVAL_CACHE_MAGIC, &bytes, &key)
     {
-        cache.keep(&module.module().module, kept);
+        cache.keep(&module.module().module, source, kept);
         return Ok(module);
     }
     let module = compile()?;
     if let Ok(top) = encode_with(EVAL_CACHE_MAGIC, module.module(), &key, "<eval>") {
         let kept = KeptScript::new(top);
         hook.store(key.as_str(), kept.encode());
-        cache.keep(&module.module().module, kept);
+        cache.keep(&module.module().module, source, kept);
     }
     Ok(module)
 }
@@ -382,14 +389,12 @@ fn encode_with(
     key: &CompileCacheKey,
     specifier: &str,
 ) -> Result<Vec<u8>, OtterError> {
-    let encoded = otter_bytecode::binary::encode_module_bounded_detached(
-        module,
-        MAX_COMPILE_CACHE_ENTRY_BYTES,
-    )
-    .map_err(|error| OtterError::Internal {
-        code: crate::DiagnosticCode::CompileUnknown.as_str().to_string(),
-        message: format!("{specifier}: the compiled script cannot be cached: {error:?}"),
-    })?;
+    let encoded =
+        otter_bytecode::binary::encode_module_bounded(module, MAX_COMPILE_CACHE_ENTRY_BYTES)
+            .map_err(|error| OtterError::Internal {
+                code: crate::DiagnosticCode::CompileUnknown.as_str().to_string(),
+                message: format!("{specifier}: the compiled script cannot be cached: {error:?}"),
+            })?;
     let length = u32::try_from(encoded.len()).map_err(|_| OtterError::Internal {
         code: crate::DiagnosticCode::CompileUnknown.as_str().to_string(),
         message: format!("{specifier}: the compiled script is too large to cache"),
@@ -408,7 +413,6 @@ fn decode(
     magic: &[u8; 8],
     bytes: &[u8],
     key: &CompileCacheKey,
-    source: &str,
 ) -> Option<(otter_bytecode::VerifiedBytecodeModule, KeptScript)> {
     let mut rest = bytes.strip_prefix(magic.as_slice())?;
     rest = rest.strip_prefix(key.as_str().as_bytes())?;
@@ -416,7 +420,7 @@ fn decode(
     let module = rest.get(..length)?;
     rest = &rest[length..];
     let kept = KeptScript::decode(&bytes[..bytes.len() - rest.len()], rest)?;
-    let module = otter_bytecode::binary::decode_module_with_source(module, source).ok()?;
+    let module = otter_bytecode::binary::decode_module(module).ok()?;
     Some((module, kept))
 }
 

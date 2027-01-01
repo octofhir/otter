@@ -533,11 +533,9 @@ impl Runtime {
     /// original source byte range using the runtime-owned source
     /// map table.
     ///
-    /// Populated incrementally as the runtime compiles modules /
-    /// scripts. Returns the predecessor entry's span when the
-    /// table has no exact PC match — matches the VM's frame
-    /// snapshot policy in
-    /// [`otter_vm::snapshot_frames`].
+    /// Use the compilation unit's URL and local function id before graph
+    /// relocation. A later publication for the same URL replaces the table.
+    /// Lookup uses the same predecessor policy as live bytecode frames.
     ///
     /// Returns `None` when the module URL has no compiled
     /// metadata yet, when the function id is unknown for that

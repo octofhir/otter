@@ -63,6 +63,11 @@ fn a_kept_cache_runs_the_script_without_compiling_it() {
     assert_eq!(completion, "42:71");
     assert!(fresh.is_none(), "the cache was used");
     assert_eq!(second.scripts_compiled(), compiled);
+    let url = "https://example.test/a.js";
+    let span = first
+        .resolve_frame_span(url, 0, 0)
+        .expect("cold script span");
+    assert_eq!(second.resolve_frame_span(url, 0, 0), Some(span));
     // A function the cached script declared still compiles on first call.
     let lazily = second.lazy_function_bodies_compiled();
     let result = second
@@ -89,6 +94,21 @@ fn a_kept_cache_runs_the_script_without_compiling_it() {
     assert_eq!(third.lazy_function_bodies_compiled(), lazily);
     assert!(
         third
+            .script_code_cache("https://example.test/a.js")
+            .is_none()
+    );
+    // Same URL, name, lexical context and range, but a different source.
+    // An ordinary run must neither execute nor overwrite the cached body.
+    let changed = SCRIPT.replace("x * 2", "x * 3");
+    let result = first
+        .run_script(
+            SourceInput::from_javascript(changed),
+            "https://example.test/a.js",
+        )
+        .expect("ordinary run");
+    assert_eq!(result.completion_string(), "63:71");
+    assert!(
+        first
             .script_code_cache("https://example.test/a.js")
             .is_none()
     );

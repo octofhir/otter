@@ -16,9 +16,7 @@
 //! - `crate::script_source` for immutable source admission.
 //! - `otter_bytecode::binary` for the current bytecode codec.
 
-use crate::{
-    DiagnosticCode, OtterError, RuntimeCompileRequest, RuntimeHooks, module_loader, script_source,
-};
+use crate::{DiagnosticCode, OtterError, RuntimeCompileRequest, RuntimeHooks};
 use otter_compiler::CompiledModuleMetadata;
 use otter_vm::{ExecutionContext, Interpreter};
 
@@ -48,14 +46,12 @@ pub(crate) fn prepare(
     let text = otter_resource::SharedSource::from_static(script.source);
     let (verified, metadata) =
         if let Some(hook) = hooks.compile_hook() {
-            let source = module_loader::ResolvedSource {
-                url: specifier.to_owned(),
+            let input = account.reserve_compilation(&text)?;
+            let mut compiled = hook.compile(RuntimeCompileRequest {
+                text: &text,
+                url: specifier,
                 kind: otter_syntax::SourceKind::JavaScript,
-                jsx: None,
-                text: text.clone(),
-            };
-            let input = account.reserve_compilation(&source.text)?;
-            let mut compiled = hook.compile(RuntimeCompileRequest { source: &source })?;
+            })?;
             drop(input);
             compiled.bytecode.mark_primordial_iteration();
             (
@@ -81,7 +77,9 @@ pub(crate) fn prepare(
             .map_err(|error| crate::map_compile_error(error, specifier))?;
             (verified, metadata)
         };
-    let sources = script_source::script_sources(&verified, text, specifier, &account)?;
+    let sources = otter_vm::source_registry::SourceRegistry::for_script(
+        &verified, specifier, text, 0, false, &account,
+    )?;
     let context = interp.link_verified_module(verified, sources)?;
     Ok((context, metadata))
 }

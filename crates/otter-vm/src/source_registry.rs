@@ -246,41 +246,41 @@ impl SourceRegistry {
         )
     }
 
-    /// One source whose first `prologue` bytes are a host header on line 1.
+    /// Bind a single script to its source once. Empty defining labels inherit
+    /// the module URL. Compiler-supplied aliases share the same text charge.
+    /// `prologue` excludes a host wrapper from first-line diagnostics.
     ///
     /// # Errors
-    /// See [`Self::new`].
-    pub fn with_prologue(
-        url: String,
+    /// Returns a resource error before publishing any source metadata.
+    pub fn for_script(
+        verified: &otter_bytecode::VerifiedBytecodeModule,
+        url: &str,
         text: SharedSource,
         prologue: u32,
-        account: &ResourceAccount,
-    ) -> Result<Self, ResourceError> {
-        Self::from_sorted_entries(std::iter::once((url, text, prologue)), false, account)
-    }
-
-    /// A dynamic source can have several URL labels, all naming the same text.
-    pub(crate) fn for_eval(
-        verified: &otter_bytecode::VerifiedBytecodeModule,
-        text: SharedSource,
         escaped: bool,
         account: &ResourceAccount,
     ) -> Result<Self, ResourceError> {
         let module = verified.module();
         let primary = module.module.as_str();
-        if verified.single_source_url() {
-            return Self::from_sorted_entries([(primary.to_owned(), text, 0)], escaped, account);
+        if verified.single_source_url() && (primary.is_empty() || primary == url) {
+            return Self::from_sorted_entries([(url.to_owned(), text, prologue)], escaped, account);
         }
-        let mut labels = std::collections::BTreeSet::from([primary]);
-        for function in &module.functions {
-            let url = function.module_url.as_str();
-            if !url.is_empty() && url != primary {
-                labels.insert(url);
-            }
+        let mut labels = std::collections::BTreeSet::from([url]);
+        if !primary.is_empty() {
+            labels.insert(primary);
+        }
+        if !verified.single_source_url() {
+            labels.extend(
+                module
+                    .functions
+                    .iter()
+                    .map(|function| function.module_url.as_str())
+                    .filter(|url| !url.is_empty()),
+            );
         }
         let entries = labels
             .into_iter()
-            .map(|url| (url.to_owned(), text.clone(), 0));
+            .map(|url| (url.to_owned(), text.clone(), prologue));
         Self::from_sorted_entries(entries, escaped, account)
     }
 

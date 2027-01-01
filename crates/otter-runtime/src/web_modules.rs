@@ -68,7 +68,8 @@ use std::sync::{Arc, RwLock};
 use url::Url;
 
 use crate::import_map::{ImportMap, ImportMapResolveError};
-use crate::module_graph::{PrefetchRequest, scan_web_module};
+use crate::lazy_body_cache::KeptScript;
+use crate::module_graph::{PrefetchRequest, WebModuleScan, scan_web_module};
 use otter_compiler::CompiledModule;
 
 /// The fragment that keeps inline module scripts apart in the module map.
@@ -157,9 +158,6 @@ struct WebModuleState {
     produce_code_caches: bool,
     /// Code caches encoded since the embedder last took them.
     fresh_code_caches: Vec<WebModuleCodeCache>,
-    /// Modules whose first-call bodies the interpreter is to keep, by the
-    /// URL they compiled as, until the runtime hands them over.
-    kept: Vec<(String, crate::lazy_body_cache::KeptScript)>,
     /// Every module whose bodies are kept: the URL it compiled as and the
     /// one it was requested as.
     kept_urls: Vec<(String, String)>,
@@ -188,7 +186,7 @@ pub struct PreparedWebModule {
     /// The module's static requests and its compile, or the parse diagnostic.
     scan: Result<crate::module_graph::WebModuleScan, String>,
     /// The first-call bodies of a compile read back from a code cache.
-    kept: Option<crate::lazy_body_cache::KeptScript>,
+    kept: Option<KeptScript>,
 }
 
 const _: fn() = || {
@@ -209,6 +207,8 @@ struct Delivered {
     requests: Option<Result<Vec<PrefetchRequest>, String>>,
     /// The compile made by that parse, until a graph takes it.
     compiled: Option<CompiledModule>,
+    /// Transferred only with the matching compiled fragment.
+    kept: Option<KeptScript>,
     /// Code cache the embedder delivered with the response, until a walk
     /// uses or rejects it.
     code_cache: Option<Vec<u8>>,
@@ -325,6 +325,7 @@ impl WebModuleMap {
                 source,
                 requests: None,
                 compiled: None,
+                kept: None,
                 code_cache,
             })),
             Err(message) => Slot::Failed(message),
@@ -343,31 +344,12 @@ impl WebModuleMap {
         response: WebModuleSource,
         code_cache: Option<Vec<u8>>,
     ) -> PreparedWebModule {
-        if let Some(bytes) = code_cache
-            && let Some((cached, kept)) = crate::module_graph::decode_web_module_cache(
-                &bytes,
-                &response.text,
-                &response.final_url,
-            )
-        {
-            return PreparedWebModule {
-                source: response,
-                scan: Ok(cached),
-                kept: Some(kept),
-            };
-        }
         let import_map = self.read().import_map.clone();
-        let base = Url::parse(strip_inline_marker(&response.final_url)).ok();
-        let scan = scan_requests(&response, |specifier| {
-            import_map
-                .resolve(specifier, base.as_ref()?)
-                .ok()
-                .map(|url| url.to_string())
-        });
+        let (scan, kept) = scan_response(&response, code_cache, &import_map);
         PreparedWebModule {
             source: response,
             scan,
-            kept: None,
+            kept,
         }
     }
 
@@ -383,30 +365,24 @@ impl WebModuleMap {
             return;
         }
         let PreparedWebModule { source, scan, kept } = prepared;
-        let final_url = source.final_url.clone();
         let mut delivered = Box::new(Delivered {
             source,
             requests: None,
             compiled: None,
+            kept: None,
             code_cache: None,
         });
-        let fresh = kept.is_none();
-        match kept {
-            Some(kept) => {
-                state.kept.push((final_url.clone(), kept));
-                state
-                    .kept_urls
-                    .push((final_url.clone(), request_url.to_owned()));
-            }
-            None => state.parses += 1,
+        if kept.is_none() {
+            state.parses += 1;
         }
-        delivered.requests = Some(scan.map(|scan| {
-            delivered.compiled = scan.compiled;
-            scan.requests
-        }));
-        if fresh {
-            produce_code_cache(state, request_url, &final_url, &delivered);
-        }
+        delivered.install(
+            scan,
+            kept,
+            request_url,
+            state.produce_code_caches,
+            &mut state.fresh_code_caches,
+            &mut state.kept_urls,
+        );
         state
             .slots
             .insert(request_url.to_owned(), Slot::Delivered(delivered));
@@ -423,12 +399,6 @@ impl WebModuleMap {
     #[must_use]
     pub(crate) fn take_code_caches(&self) -> Vec<WebModuleCodeCache> {
         std::mem::take(&mut self.write().fresh_code_caches)
-    }
-
-    /// The modules whose first-call bodies the interpreter is to keep from
-    /// now on, each once.
-    pub(crate) fn take_kept(&self) -> Vec<(String, crate::lazy_body_cache::KeptScript)> {
-        std::mem::take(&mut self.write().kept)
     }
 
     /// Every module whose first-call bodies are kept: the URL it compiled
@@ -498,7 +468,11 @@ impl WebModuleMap {
 
     /// The walk's compile of the module delivered as `final_url` with
     /// exactly `text`, handed over once.
-    pub(crate) fn take_compiled(&self, final_url: &str, text: &str) -> Option<CompiledModule> {
+    pub(crate) fn take_compiled(
+        &self,
+        final_url: &str,
+        text: &str,
+    ) -> Option<(CompiledModule, Option<KeptScript>)> {
         let mut state = self.write();
         let delivered = match state.slots.get_mut(final_url) {
             Some(Slot::Delivered(delivered)) if delivered.source.final_url == final_url => {
@@ -515,7 +489,7 @@ impl WebModuleMap {
         if delivered.source.text != text {
             return None;
         }
-        delivered.compiled.take()
+        Some((delivered.compiled.take()?, delivered.kept.take()))
     }
 
     fn walk(&self, entry_url: &str, request: bool) -> Result<WebModuleGraph, WebModuleError> {
@@ -550,60 +524,42 @@ impl WebModuleMap {
                 }
                 Some(Slot::Delivered(delivered)) => delivered,
             };
-            let final_url = delivered.source.final_url.clone();
-            if delivered.requests.is_none()
-                && let Some(bytes) = delivered.code_cache.take()
-                && let Some((cached, kept)) = crate::module_graph::decode_web_module_cache(
-                    &bytes,
-                    &delivered.source.text,
-                    &final_url,
-                )
-            {
-                delivered.compiled = cached.compiled;
-                delivered.requests = Some(Ok(cached.requests));
-                state.kept.push((final_url.clone(), kept));
-                state.kept_urls.push((final_url.clone(), url.clone()));
-            }
             if delivered.requests.is_none() {
-                state.parses += 1;
-                let import_map = &state.import_map;
-                let scan = scan_requests(&delivered.source, |specifier| {
-                    let base = Url::parse(strip_inline_marker(&final_url)).ok()?;
-                    import_map
-                        .resolve(specifier, &base)
-                        .ok()
-                        .map(|url| url.to_string())
-                });
-                delivered.requests = Some(scan.map(|scan| {
-                    delivered.compiled = scan.compiled;
-                    scan.requests
-                }));
-                let delivered = &**delivered;
-                produce_code_cache_parts(
+                let (scan, kept) = scan_response(
+                    &delivered.source,
+                    delivered.code_cache.take(),
+                    &state.import_map,
+                );
+                if kept.is_none() {
+                    state.parses += 1;
+                }
+                delivered.install(
+                    scan,
+                    kept,
+                    &url,
                     state.produce_code_caches,
                     &mut state.fresh_code_caches,
-                    &mut state.kept,
                     &mut state.kept_urls,
-                    &url,
-                    &final_url,
-                    delivered,
                 );
             }
-            let requests =
-                delivered
-                    .requests
-                    .clone()
-                    .expect("scanned above")
-                    .map_err(|message| WebModuleError::Parse {
-                        url: final_url.clone(),
-                        message,
-                    })?;
+            let final_url = &delivered.source.final_url;
+            let requests = delivered
+                .requests
+                .as_ref()
+                .expect("scanned above")
+                .as_ref()
+                .map_err(|message| WebModuleError::Parse {
+                    url: final_url.clone(),
+                    message: message.clone(),
+                })?;
+            let base = Url::parse(strip_inline_marker(final_url));
             for request in requests.iter().filter(|request| !request.dynamic) {
-                let target = Url::parse(strip_inline_marker(&final_url))
+                let target = base
+                    .as_ref()
                     .map_err(|error| ImportMapResolveError {
                         message: format!("invalid module URL {final_url}: {error}"),
                     })
-                    .and_then(|base| state.import_map.resolve(&request.specifier, &base))
+                    .and_then(|base| state.import_map.resolve(&request.specifier, base))
                     .map_err(|error| WebModuleError::Resolve {
                         referrer: final_url.clone(),
                         message: error.message,
@@ -619,62 +575,64 @@ impl WebModuleMap {
     }
 }
 
-/// Encode a fresh compile of `delivered` for the embedder's code cache, and
-/// keep its first-call bodies, when the map produces code caches.
-fn produce_code_cache(
-    state: &mut WebModuleState,
-    request_url: &str,
-    final_url: &str,
-    delivered: &Delivered,
-) {
-    produce_code_cache_parts(
-        state.produce_code_caches,
-        &mut state.fresh_code_caches,
-        &mut state.kept,
-        &mut state.kept_urls,
-        request_url,
-        final_url,
-        delivered,
-    );
-}
-
-fn produce_code_cache_parts(
-    produce: bool,
-    fresh_code_caches: &mut Vec<WebModuleCodeCache>,
-    kept: &mut Vec<(String, crate::lazy_body_cache::KeptScript)>,
-    kept_urls: &mut Vec<(String, String)>,
-    request_url: &str,
-    final_url: &str,
-    delivered: &Delivered,
-) {
-    if produce
-        && let Some(compiled) = &delivered.compiled
-        && let Some(bytes) = crate::module_graph::encode_web_module_cache(
-            &delivered.source.text,
-            final_url,
-            compiled,
-        )
-    {
-        let script = crate::lazy_body_cache::KeptScript::new(bytes);
-        fresh_code_caches.push(WebModuleCodeCache {
-            request_url: request_url.to_owned(),
-            bytes: script.encode(),
-        });
-        kept.push((final_url.to_owned(), script));
-        kept_urls.push((final_url.to_owned(), request_url.to_owned()));
-    }
-}
-
-fn scan_requests(
+/// Off-thread preparation and synchronous graph walks consume the same input.
+/// The parser borrows the delivered bytes directly.
+fn scan_response(
     source: &WebModuleSource,
-    resolve: impl Fn(&str) -> Option<String>,
-) -> Result<crate::module_graph::WebModuleScan, String> {
-    let text = otter_resource::SharedSource::admit(
-        &otter_resource::ResourceAccount::default(),
-        source.text.clone(),
-    )
-    .map_err(|error| error.to_string())?;
-    scan_web_module(&text, &source.final_url, resolve)
+    bytes: Option<Vec<u8>>,
+    import_map: &ImportMap,
+) -> (Result<WebModuleScan, String>, Option<KeptScript>) {
+    if let Some(bytes) = bytes
+        && let Some((scan, kept)) =
+            crate::module_graph::decode_web_module_cache(&bytes, &source.text, &source.final_url)
+    {
+        return (Ok(scan), Some(kept));
+    }
+    let base = Url::parse(strip_inline_marker(&source.final_url)).ok();
+    let scan = scan_web_module(&source.text, &source.final_url, |specifier| {
+        import_map
+            .resolve(specifier, base.as_ref()?)
+            .ok()
+            .map(|url| url.to_string())
+    });
+    (scan, None)
+}
+
+impl Delivered {
+    fn install(
+        &mut self,
+        scan: Result<WebModuleScan, String>,
+        kept: Option<KeptScript>,
+        request_url: &str,
+        produce: bool,
+        fresh: &mut Vec<WebModuleCodeCache>,
+        urls: &mut Vec<(String, String)>,
+    ) {
+        self.requests = Some(scan.map(|scan| {
+            self.compiled = scan.compiled;
+            scan.requests
+        }));
+        let url = &self.source.final_url;
+        self.kept = kept.or_else(|| {
+            if !produce {
+                return None;
+            }
+            let bytes = crate::module_graph::encode_web_module_cache(
+                &self.source.text,
+                url,
+                self.compiled.as_ref()?,
+            )?;
+            let script = KeptScript::new(bytes);
+            fresh.push(WebModuleCodeCache {
+                request_url: request_url.to_owned(),
+                bytes: script.encode(),
+            });
+            Some(script)
+        });
+        if self.kept.is_some() {
+            urls.push((url.clone(), request_url.to_owned()));
+        }
+    }
 }
 
 /// `url` without the inline-module marker fragment, if it carries one.

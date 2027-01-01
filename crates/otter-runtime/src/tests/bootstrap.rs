@@ -21,46 +21,14 @@ fn marker_compile_hook(
 ) -> impl RuntimeCompileHook {
     move |request: RuntimeCompileRequest<'_>| {
         let target = format!("<bootstrap:{COMPILE_HOOK_CACHE_TEST_NAME}>");
-        let replacement = (request.source.url == target).then(|| {
+        let replacement = (request.url == target).then(|| {
             calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             format!("globalThis.__otterCompileHookCacheMarker = {marker};")
         });
-        let text = replacement.as_deref().unwrap_or(&request.source.text);
-        otter_compiler::compile_script_source_to_module(
-            text,
-            request.source.kind,
-            &request.source.url,
-        )
-        .map_err(|error| map_compile_error(error, &request.source.url))
+        let text = replacement.as_deref().unwrap_or(request.text);
+        otter_compiler::compile_script_source_to_module(text, request.kind, request.url)
+            .map_err(|error| map_compile_error(error, request.url))
     }
-}
-
-fn source_map_metadata(
-    source_url: &str,
-    spans: &[(u32, u32, (u32, u32))],
-) -> CompiledModuleMetadata {
-    let mut metadata =
-        otter_compiler::compile_script_source_to_module("", SourceKind::JavaScript, source_url)
-            .expect("empty source compiles")
-            .metadata;
-    metadata.source_url = source_url.to_string();
-    let mut by_function = BTreeMap::<u32, Vec<SpanEntry>>::new();
-    for &(function_id, pc, span) in spans {
-        by_function
-            .entry(function_id)
-            .or_default()
-            .push(SpanEntry { pc, span });
-    }
-    metadata.function_spans = by_function
-        .into_iter()
-        .map(|(function_id, spans)| CompiledFunctionSpans {
-            function_id,
-            function_name: format!("f{function_id}"),
-            module_url: source_url.to_string(),
-            spans: spans.into_iter().collect(),
-        })
-        .collect();
-    metadata
 }
 
 #[test]
@@ -214,44 +182,32 @@ fn checking_a_module_records_source_maps_for_the_whole_graph() {
 fn source_map_recompilation_replaces_stale_functions_and_spans() {
     let table = RuntimeSourceMapTable::default();
     let url = "file:///source-map-reload.js";
-    let mut first =
-        source_map_metadata(url, &[(0, 0, (0, 1)), (0, 10, (10, 11)), (1, 0, (20, 21))]);
-    let spans = &mut first.function_spans[0].spans;
-    *spans = otter_bytecode::SpanTable::from_parts(spans.len() as u32, spans.as_bytes().into());
-    assert!(!spans.has_verified_order());
+    let compile = |text| {
+        otter_compiler::compile_script_source_to_module(text, SourceKind::JavaScript, url)
+            .unwrap()
+            .metadata
+    };
+    let first = compile("function one() { return 1; } one();");
     table.record_compiled_metadata(&first);
-    table.record_compiled_metadata(&first);
+    assert!(Arc::ptr_eq(
+        &table.by_module_url.borrow()[url],
+        &first.function_spans
+    ));
+    assert!(table.resolve_frame_span(url, 1, 0).is_some());
 
-    {
-        let sources = table.by_module_url.borrow();
-        let functions = sources.get(url).expect("source recorded");
-        assert_eq!(functions.len(), 2);
-        let recorded = functions.get(&0).expect("function zero");
-        assert_eq!(recorded.len(), 2);
-        assert!(std::ptr::eq(
-            recorded.as_bytes(),
-            first.function_spans[0].spans.as_bytes()
-        ));
-    }
-
-    let replacement = source_map_metadata(url, &[(0, 5, (100, 110)), (0, 0, (90, 95))]);
+    let replacement = compile("42;");
     table.record_compiled_metadata(&replacement);
-    assert_eq!(table.resolve_frame_span(url, 0, 0), Some((90, 95)));
-    assert_eq!(table.resolve_frame_span(url, 0, 9), Some((100, 110)));
+    assert_eq!(
+        table.resolve_frame_span(url, 0, 0),
+        replacement.function_spans[0].span_at(0)
+    );
     assert_eq!(table.resolve_frame_span(url, 1, 0), None);
-
-    let empty = source_map_metadata(url, &[]);
-    table.record_compiled_metadata(&empty);
+    table.record_compiled_metadata(&CompiledModuleMetadata {
+        source_url: url.to_owned(),
+        ..Default::default()
+    });
     assert!(table.contains_module(url));
     assert_eq!(table.resolve_frame_span(url, 0, 0), None);
-    assert!(
-        table
-            .by_module_url
-            .borrow()
-            .get(url)
-            .expect("empty replacement remains authoritative")
-            .is_empty()
-    );
 }
 
 #[cfg(unix)]
@@ -266,7 +222,7 @@ fn compile_hooks_bypass_and_never_publish_to_the_shared_bootstrap_cache() {
         otter_compiler::compile_script_source_to_module(source, SourceKind::JavaScript, &specifier)
             .expect("default compiler seed");
     cache.store(&key, &seed.bytecode);
-    assert!(cache.load(&key, "").is_some());
+    assert!(cache.load(&key).is_some());
 
     for marker in [1_u32, 2] {
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -291,7 +247,7 @@ fn compile_hooks_bypass_and_never_publish_to_the_shared_bootstrap_cache() {
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
-    let retained = cache.load(&key, "").expect("default cache entry remains");
+    let retained = cache.load(&key).expect("default cache entry remains");
     assert_eq!(
         otter_bytecode::binary::encode_module(retained.module()),
         otter_bytecode::binary::encode_module(&seed.bytecode)
@@ -308,22 +264,30 @@ fn bootstrap_cache_hit_restores_cold_compile_frame_spans() {
     let specifier = format!("<bootstrap:{name}>");
     let key = compile_cache::cache_key(source, SourceKind::JavaScript, &specifier);
 
-    let mut cold = Runtime::builder().build().expect("cold runtime");
+    let mut cold = Runtime::builder()
+        .jit_selection(JitSelection::InterpreterOnly)
+        .build()
+        .expect("cold runtime");
     cold.run_bootstrap_script_with_cache(name, source, Some(cache.clone()))
         .expect("cold bootstrap");
-    assert!(cache.load(&key, "").is_some());
+    assert!(cache.load(&key).is_some());
     let cold_maps = cold.source_maps.by_module_url.borrow().clone();
     let functions = cold_maps.get(&specifier).expect("cold source map");
-    let (&function_id, spans) = functions
+    let (function_id, spans) = functions
         .iter()
+        .enumerate()
         .find(|(_, spans)| !spans.is_empty())
         .expect("compiled bootstrap has spans");
+    let function_id = function_id as u32;
     let pc = spans.iter().next().expect("nonempty span table").pc;
     let cold_span = cold
         .resolve_frame_span(&specifier, function_id, pc)
         .expect("cold frame span");
 
-    let mut hit = Runtime::builder().build().expect("cache-hit runtime");
+    let mut hit = Runtime::builder()
+        .jit_selection(JitSelection::InterpreterOnly)
+        .build()
+        .expect("cache-hit runtime");
     hit.run_bootstrap_script_with_cache(name, source, Some(cache))
         .expect("cached bootstrap");
 
@@ -351,31 +315,36 @@ fn over_budget_cache_metadata_falls_back_without_partial_source_map_installation
     let specifier = format!("<bootstrap:{name}>");
     let key = compile_cache::cache_key(source, SourceKind::JavaScript, &specifier);
 
-    let mut hostile = otter_compiler::compile_script_source_to_module(
+    let hostile = otter_compiler::compile_script_source_to_module(
         "globalThis.__cacheMetadataFallback = 99;",
         SourceKind::JavaScript,
         &specifier,
     )
     .expect("hostile cache seed compiles");
-    hostile.bytecode.functions[0].name = "cached".repeat(1_024).into();
     cache.store(&key, &hostile.bytecode);
-    assert!(cache.load(&key, "").is_some());
+    assert!(cache.load(&key).is_some());
 
-    let mut expected = Runtime::builder().build().expect("reference runtime");
+    let mut expected = Runtime::builder()
+        .jit_selection(JitSelection::InterpreterOnly)
+        .build()
+        .expect("reference runtime");
     expected
         .run_bootstrap_script_with_cache(name, source, None)
         .expect("reference cold bootstrap");
     let expected_maps = expected.source_maps.by_module_url.borrow().clone();
 
-    let mut fallback = Runtime::builder().build().expect("fallback runtime");
-    let stale = source_map_metadata(&specifier, &[(77, 0, (900, 901))]);
+    let mut fallback = Runtime::builder()
+        .jit_selection(JitSelection::InterpreterOnly)
+        .build()
+        .expect("fallback runtime");
+    let stale = hostile.metadata;
     fallback.source_maps.record_compiled_metadata(&stale);
     fallback
         .run_bootstrap_script_with_cache_and_metadata_budget(
             name,
             source.to_string(),
             Some(cache),
-            128,
+            1,
         )
         .expect("over-budget hit falls back to cold compilation");
     assert_eq!(

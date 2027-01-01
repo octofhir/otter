@@ -36,9 +36,8 @@ impl<'unit> Compiler<'unit> {
 
 /// Compile source text through a single OXC parse.
 ///
-/// This is the runtime hot path for scripts that do not need to inspect the AST
-/// before lowering. Use [`compile_script_program`] when a caller already has a
-/// borrowed OXC program from [`otter_syntax::with_program`].
+/// Produce a standalone module, including source for observable functions.
+/// Use [`compile_script_source_to_module`] when the host links the same text.
 ///
 /// # Errors
 /// Returns [`CompileError`] when parsing fails or the AST contains constructs
@@ -65,7 +64,7 @@ pub fn compile_script_source_with_top_level_await(
     module_specifier: &str,
 ) -> Result<BytecodeModule, CompileError> {
     with_program(source, kind, |program| {
-        compile_program(program, kind, module_specifier, false, None)
+        compile_script_program(program, kind, module_specifier, CompileOptions::Eager)
     })
     .map_err(CompileError::from)?
 }
@@ -121,7 +120,7 @@ pub fn compile_eval_source(
     // the wrap-and-retry below can recover either.
     let flags = goal.flags();
     let source = input.text();
-    let source_is_linked = matches!(input, CompileSource::Scoped { .. });
+    let source_is_linked = !matches!(input, CompileSource::Standalone(_));
     let escaped = matches!(input, CompileSource::Scoped { escaped: true, .. });
     let lower = |mut parts: ProgramParts<'_, '_>| {
         // A parse the compatibility retry patched indexes the patched
@@ -324,7 +323,8 @@ fn statements_contain_top_level_return(stmts: &[oxc_ast::ast::Statement<'_>]) ->
 
 /// Compile source text into the frozen runtime boundary product.
 ///
-/// This is the preferred compiler/runtime contract for loaded script sources.
+/// The host must link the exact input as the defining source. Only a parser
+/// retry that changed coordinates needs its own bytecode snapshot.
 ///
 /// # Errors
 /// Returns [`CompileError`] when parsing or lowering fails.
@@ -356,14 +356,13 @@ pub fn compile_script_source_to_module_with_options(
         kind,
         otter_syntax::SourceGoal::Script,
         |program| {
-            // A parse the §13.15.1 call-target retry had to patch indexes
-            // the patched text, which a body compile cannot reparse.
-            let lazy = if program.source_text.len() == source.len() {
-                lazy_unit(options, kind, false)
+            if std::ptr::eq(program.source_text, source) {
+                compile_script_program(program, kind, module_specifier, options)
             } else {
-                None
-            };
-            compile_program(program, kind, module_specifier, false, lazy)
+                // A compatibility rewrite has its own source coordinates.
+                // It cannot defer a function for reparse from the original text.
+                compile_program(program, kind, module_specifier, false, None)
+            }
         },
     )
     .map_err(CompileError::from)??;
@@ -391,7 +390,7 @@ pub(crate) fn lazy_unit(
 ///
 /// This keeps callers that need a syntax pass for routing or analysis from
 /// parsing the same source twice. The caller must pass the same source kind
-/// that was used to create `program`.
+/// that was used to create `program` and supply its text at link time.
 ///
 /// # Errors
 /// Returns [`CompileError`] when the AST contains constructs outside the
@@ -402,11 +401,15 @@ pub fn compile_script_program(
     module_specifier: &str,
     options: CompileOptions,
 ) -> Result<BytecodeModule, CompileError> {
-    compile_program(
-        program,
+    let mut parts = ProgramParts::of(program);
+    parts.linked_source = true;
+    compile_program_parts(
+        parts,
         source_kind,
         module_specifier,
-        false,
+        ProgramMode::Script {
+            force_strict: false,
+        },
         lazy_unit(options, source_kind, false),
     )
 }
@@ -882,7 +885,8 @@ fn compile_program_parts(
 
 /// Lower a parsed module using the same analysis that supplied the host's
 /// requests. The host resolves URLs, the compiler emits edges in source
-/// order and the linker only rebases the fragment.
+/// order and the linker only rebases the fragment. The graph owns each
+/// defining text, so the fragment stores source ranges only.
 ///
 /// # Errors
 /// Returns a compile error for invalid or unsupported module syntax.
@@ -921,7 +925,7 @@ pub fn compile_module_program(
     // body, etc.) are early `SyntaxError`s.
     // <https://tc39.es/ecma262/#sec-module-semantics-static-semantics-early-errors>
     validate_module_item_positions(program)?;
-    let mut module = ModuleBuilder::new(program.source_text, &host.module_url, false, None);
+    let mut module = ModuleBuilder::new(program.source_text, &host.module_url, true, None);
     let init_is_async = unit_capture.top_level_await;
     module.push_function(Function {
         name: "<module-init>".into(),
@@ -1074,11 +1078,7 @@ pub fn compile_module_program(
     if lazy && !environment.imports.is_empty() {
         bytecode.lazy_environments.push(environment);
     }
-    let mut metadata = CompiledModuleMetadata::span_only_from_bytecode_with_source(
-        &bytecode,
-        &host.module_url,
-        bytecode.source_kind,
-    )?;
+    let mut metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)?;
     metadata.imports = analysis.imports;
     metadata.exports = analysis.exports;
     metadata.named_imports = analysis.named_imports;

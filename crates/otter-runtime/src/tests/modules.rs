@@ -12,24 +12,6 @@
 use super::*;
 
 #[test]
-fn looks_like_module_detects_import_at_top_level() {
-    let text = "import { x } from \"./y.ts\";\n";
-    assert!(source_text_looks_like_module(text, SourceKind::TypeScript));
-}
-
-#[test]
-fn looks_like_module_detects_export_function() {
-    let text = "export function f() {}\n";
-    assert!(source_text_looks_like_module(text, SourceKind::TypeScript));
-}
-
-#[test]
-fn looks_like_module_with_leading_block_comment() {
-    let text = "/* hi */\nimport { x } from \"./y.ts\";\n";
-    assert!(source_text_looks_like_module(text, SourceKind::TypeScript));
-}
-
-#[test]
 fn module_program_runs_two_file_static_import() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("other.ts"), "export let value = 7;\n").unwrap();

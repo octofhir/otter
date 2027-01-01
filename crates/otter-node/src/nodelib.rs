@@ -219,21 +219,17 @@ mod tests {
         let mut runtime = otter_runtime::Runtime::builder()
             .with_node_apis()
             .compile_hook(move |request: otter_runtime::RuntimeCompileRequest<'_>| {
-                let text = &request.source.text;
+                let text = request.text;
                 record.lock().expect("hook record").push((
-                    request.source.url.clone(),
+                    request.url.to_owned(),
                     text.starts_with(WRAPPER_PREFIX),
                     text.contains("process.openStdin = function openStdin()"),
                 ));
-                otter_compiler::compile_script_source_to_module(
-                    text,
-                    request.source.kind,
-                    &request.source.url,
-                )
-                .map_err(|error| otter_runtime::OtterError::Internal {
-                    code: "TEST_HOOK".to_owned(),
-                    message: error.to_string(),
-                })
+                otter_compiler::compile_script_source_to_module(text, request.kind, request.url)
+                    .map_err(|error| otter_runtime::OtterError::Internal {
+                        code: "TEST_HOOK".to_owned(),
+                        message: error.to_string(),
+                    })
             })
             .build()
             .expect("runtime");

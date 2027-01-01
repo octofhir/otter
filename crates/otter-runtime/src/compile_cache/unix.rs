@@ -606,11 +606,9 @@ mod tests {
         let key = key("globalThis.x = 41 + 1;");
         let module = compiled("globalThis.x = 41 + 1;");
 
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
         cache.store(&key, &module);
-        let restored = cache
-            .load(&key, "globalThis.x = 41 + 1;")
-            .expect("stored module");
+        let restored = cache.load(&key).expect("stored module");
         assert_eq!(
             otter_bytecode::dump::to_json_pretty(restored.module()).unwrap(),
             otter_bytecode::dump::to_json_pretty(&module).unwrap()
@@ -665,7 +663,7 @@ mod tests {
         let cache = CompileCache::new(root.path());
         let key = key("1 + 1");
         cache.store(&key, &compiled("1 + 1"));
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
         assert!(!cache.entry_path(&key).exists());
     }
 
@@ -680,7 +678,7 @@ mod tests {
 
         cache.store(&key, &compiled("1 + 1"));
 
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
         assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
         assert!(
             std::fs::symlink_metadata(root)
@@ -704,7 +702,7 @@ mod tests {
 
         cache.store(&key, &compiled("1 + 1"));
 
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
         assert_eq!(std::fs::read(&outside_lock).unwrap(), b"outside lock");
         let after = std::fs::metadata(&outside_lock).unwrap();
         assert_eq!(after.len(), before.len());
@@ -728,8 +726,8 @@ mod tests {
         first.store(&first_key, &compiled("globalThis.x = 1"));
         second.store(&second_key, &compiled("globalThis.x = 2"));
 
-        assert!(first.load(&first_key, "").is_none());
-        assert!(second.load(&second_key, "").is_some());
+        assert!(first.load(&first_key).is_none());
+        assert!(second.load(&second_key).is_some());
     }
 
     #[test]
@@ -745,7 +743,7 @@ mod tests {
         );
         let key = key("byte quota");
         cache.store(&key, &compiled("1 + 1"));
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
     }
 
     #[test]
@@ -765,7 +763,7 @@ mod tests {
         );
         let key = key("bounded scan");
         cache.store(&key, &compiled("1 + 1"));
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
     }
 
     #[test]
@@ -833,7 +831,7 @@ mod tests {
 
         assert!(!stale.exists());
         assert_eq!(std::fs::read(near_miss).unwrap(), b"keep");
-        assert!(cache.load(&key, "").is_some());
+        assert!(cache.load(&key).is_some());
     }
 
     #[test]
@@ -865,11 +863,11 @@ mod tests {
         let key = key("locked");
 
         second.store(&key, &compiled("1 + 1"));
-        assert!(first.load(&key, "").is_none());
+        assert!(first.load(&key).is_none());
         drop(child.stdin.take().expect("child stdin"));
         assert!(child.wait().expect("lock holder exits").success());
         second.store(&key, &compiled("1 + 1"));
-        assert!(first.load(&key, "").is_some());
+        assert!(first.load(&key).is_some());
     }
 
     #[test]
@@ -896,7 +894,7 @@ mod tests {
         let path = cache.entry_path(&key);
         private_directory(path.parent().unwrap());
         nix::unistd::mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
     }
 
     #[test]
@@ -911,7 +909,7 @@ mod tests {
         private_file(&target, b"not cache data");
         symlink(&target, &path).unwrap();
 
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
         assert_eq!(std::fs::read(target).unwrap(), b"not cache data");
     }
 
@@ -936,7 +934,7 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
-        assert!(cache.load(&key, "").is_some());
+        assert!(cache.load(&key).is_some());
     }
 
     #[test]
@@ -956,7 +954,7 @@ mod tests {
 
         assert!(!poisoned_path.exists());
         assert_eq!(std::fs::read(target).unwrap(), b"outside");
-        assert!(cache.load(&key, "").is_some());
+        assert!(cache.load(&key).is_some());
     }
 
     #[test]
@@ -969,7 +967,7 @@ mod tests {
 
         cache.store(&key, &compiled("1 + 1"));
 
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
         assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
     }
 
@@ -1029,7 +1027,7 @@ mod tests {
             .modified()
             .unwrap();
 
-        assert!(cache.load(&linked_key, "").is_none());
+        assert!(cache.load(&linked_key).is_none());
         let stored_key = fixed_key('b');
         cache.store(&stored_key, &compiled("1 + 1"));
 
@@ -1042,7 +1040,7 @@ mod tests {
                 .unwrap(),
             before
         );
-        assert!(cache.load(&stored_key, "").is_some());
+        assert!(cache.load(&stored_key).is_some());
     }
 
     #[test]
@@ -1053,7 +1051,7 @@ mod tests {
         let corrupt_path = cache.entry_path(&corrupt);
         private_directory(corrupt_path.parent().unwrap());
         private_file(&corrupt_path, b"not bytecode");
-        assert!(cache.load(&corrupt, "").is_none());
+        assert!(cache.load(&corrupt).is_none());
 
         let oversized = fixed_key('b');
         let oversized_path = cache.entry_path(&oversized);
@@ -1066,7 +1064,7 @@ mod tests {
             .unwrap();
         file.set_len(MAX_COMPILE_CACHE_ENTRY_BYTES as u64 + 1)
             .unwrap();
-        assert!(cache.load(&oversized, "").is_none());
+        assert!(cache.load(&oversized).is_none());
     }
 
     #[test]
@@ -1074,6 +1072,6 @@ mod tests {
         let cache = CompileCache::new("/proc/nonexistent-otter-cache");
         let key = key("unwritable");
         cache.store(&key, &compiled("1 + 1"));
-        assert!(cache.load(&key, "").is_none());
+        assert!(cache.load(&key).is_none());
     }
 }

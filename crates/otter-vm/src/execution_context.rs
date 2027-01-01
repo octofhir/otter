@@ -78,12 +78,7 @@ impl ResolvedFunction<'_> {
     }
 
     pub(crate) fn module_url(&self) -> &str {
-        let url = self.source().module_url.as_str();
-        if url.is_empty() {
-            self.owner.module_name()
-        } else {
-            url
-        }
+        self.owner.defining_url(self.source())
     }
 
     pub(crate) fn source_text(&self) -> Option<&str> {
@@ -456,18 +451,27 @@ impl ExecutionContext {
         self.source_text(self.function(function_id)?)
     }
 
+    fn defining_url<'a>(&'a self, function: &'a Function) -> &'a str {
+        if function.module_url.is_empty() {
+            self.module_name()
+        } else {
+            function.module_url.as_str()
+        }
+    }
+
+    /// The same coordinates drive lazy parsing and Function.prototype.toString.
+    /// Only a standalone artifact or a synthetic parser wrapper owns a snapshot.
+    pub(crate) fn defining_source(&self, url: &str) -> Option<&str> {
+        self.linked_module()
+            .function_source
+            .as_deref()
+            .or_else(|| self.source(url).map(|source| source.text()))
+    }
+
     fn source_text(&self, function: &Function) -> Option<&str> {
-        let module = &self.payload.module;
         let (start, end) = function.source_text_range?;
-        let source = module.function_source.as_deref().or_else(|| {
-            let url = if function.module_url.is_empty() {
-                module.module.as_str()
-            } else {
-                function.module_url.as_str()
-            };
-            self.payload.sources.get(url).map(|source| source.text())
-        })?;
-        source.get(start as usize..end as usize)
+        self.defining_source(self.defining_url(function))?
+            .get(start as usize..end as usize)
     }
 
     /// Executable lookup by global VM function id in this context's chunk.

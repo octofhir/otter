@@ -53,8 +53,13 @@ pub struct RuntimeLoadRequest<'a> {
 /// Compile request passed to [`RuntimeCompileHook`].
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeCompileRequest<'a> {
-    /// Source DTO produced by the loader boundary.
-    pub source: &'a ResolvedSource,
+    /// Exact input. A hook compiling different text must supply its own
+    /// function source snapshot rather than ranges into this input.
+    pub text: &'a str,
+    /// Diagnostic URL of the unit.
+    pub url: &'a str,
+    /// Parser language of the original text.
+    pub kind: otter_syntax::SourceKind,
 }
 
 /// Runtime job enqueue request passed to [`RuntimeJobHook`].

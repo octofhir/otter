@@ -87,9 +87,8 @@ mod value_list;
 mod with_statement;
 
 pub use compiled_module::{
-    CompiledExport, CompiledFunctionSpans, CompiledImport, CompiledImportKind, CompiledModule,
-    CompiledModuleMetadata, MAX_COMPILED_METADATA_BYTES, ModuleAnalysis, NamedImport,
-    analyze_module,
+    CompiledExport, CompiledImport, CompiledImportKind, CompiledModule, CompiledModuleMetadata,
+    MAX_COMPILED_METADATA_BYTES, ModuleAnalysis, NamedImport, analyze_module,
 };
 pub use entry::{
     compile_eval_source, compile_module_program, compile_script_program, compile_script_source,

@@ -108,15 +108,15 @@ fn hooks_preserve_whole_sources_metadata_and_per_extension_order() {
         .extension(second)
         .compile_hook(move |request: RuntimeCompileRequest<'_>| {
             let compiled = otter_compiler::compile_script_source_to_module(
-                request.source.text.as_ref(),
-                request.source.kind,
-                &request.source.url,
+                request.text,
+                request.kind,
+                request.url,
             )
             .expect("hook source");
-            if request.source.text.as_ref() == A || request.source.text.as_ref() == B {
+            if request.text == A || request.text == B {
                 observed.lock().unwrap().push((
-                    request.source.url.clone(),
-                    request.source.text.to_string(),
+                    request.url.to_owned(),
+                    request.text.to_string(),
                     compiled.metadata.source_url.clone(),
                     compiled.metadata.function_spans.len(),
                 ));

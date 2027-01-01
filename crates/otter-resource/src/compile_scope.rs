@@ -5,7 +5,7 @@
 //! - `SourceCompileScope` releases optional source-specific compiler storage.
 //!
 //! # Invariants
-//! The scoped and borrowed forms carry exactly one text. A compiler may
+//! Each request carries exactly one text. A compiler may
 //! retain the same owner for the lifetime of a scope. Its cleanup runs on
 //! every Rust return or unwind, including failed linking and execution, on
 //! the thread that owns the retained compiler storage.
@@ -23,8 +23,10 @@ type Release = fn(&SharedSource);
 /// compiler to keep source-specific work available for first calls.
 #[derive(Debug)]
 pub enum CompileSource<'a> {
-    /// A temporary or standalone compilation whose text is borrowed.
-    Borrowed(&'a str),
+    /// Standalone output must own the text for any exposed function ranges.
+    Standalone(&'a str),
+    /// The linker will supply this exact text, without a parser retention scope.
+    Linked(&'a str),
     /// Exact source that an executing scope supplies when linking. The
     /// compiler can return source-text ranges without copying the text.
     Scoped {
@@ -44,7 +46,7 @@ impl<'a> CompileSource<'a> {
     #[must_use]
     pub fn text(&self) -> &'a str {
         match self {
-            Self::Borrowed(text) => text,
+            Self::Standalone(text) | Self::Linked(text) => text,
             Self::Scoped { source, .. } => AsRef::<str>::as_ref(*source),
         }
     }

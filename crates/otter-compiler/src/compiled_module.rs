@@ -7,7 +7,7 @@
 //!
 //! # Contents
 //! - [`CompiledModule`] wraps VM bytecode with [`CompiledModuleMetadata`].
-//! - [`CompiledFunctionSpans`] groups source spans under one function identity.
+//! - Source maps share immutable bytecode tables indexed by local function id.
 //! - [`CompiledImport`] and [`CompiledExport`] describe
 //!   module-surface metadata emitted from the OXC AST.
 //! - [`analyze_module`] extracts metadata without string parsing.
@@ -16,8 +16,8 @@
 //! - Metadata is derived from the same OXC AST and bytecode the compiler
 //!   emits; no regex or source-string parsing is used.
 //! - Span ranges point into the original source text offsets.
-//! - Diagnostic strings are owned once per function and complete metadata
-//!   materialization is checked, hard-bounded, and fallibly reserved.
+//! - Build the bounded map before graph relocation, preserving empty slots.
+//!   Bytecode owns function names and the source URL is stored once per map.
 //! - The linker owns live export resolution. The compiler preserves source names.
 //!
 //! # See also
@@ -25,6 +25,7 @@
 //! - [`crate::ModuleHostInfo`]
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use otter_bytecode::{BytecodeModule, SourceKind as BytecodeSourceKind, SpanTable};
 use oxc_ast::ast::{Expression, Program};
@@ -37,7 +38,7 @@ use crate::{CompileError, ImportRequest, module_export_name_to_str};
 ///
 /// This is deliberately below the decoded bytecode admission ceiling. The
 /// budget includes the encoded span storage retained by the metadata and its
-/// per-function strings, even when bytecode and source maps share the bytes.
+/// slot array and URL, even when bytecode and source maps share the bytes.
 pub const MAX_COMPILED_METADATA_BYTES: usize = 64 * 1024 * 1024;
 
 /// Frozen compiler/runtime boundary product for one source module.
@@ -85,9 +86,9 @@ pub struct CompiledModuleMetadata {
     pub source_url: String,
     /// JavaScript or TypeScript source family used for bytecode emission.
     pub source_kind: BytecodeSourceKind,
-    /// Source spans grouped by function so diagnostic strings are owned once
-    /// per function rather than once per program counter.
-    pub function_spans: Vec<CompiledFunctionSpans>,
+    /// Local function id indexes this source's tables, including empty slots.
+    /// The runtime can retain the entire map after linking moves the functions.
+    pub function_spans: Arc<Vec<SpanTable>>,
     /// Static and literal-dynamic import edges observed in the source.
     pub imports: Vec<CompiledImport>,
     /// Export entries observed in the source.
@@ -131,7 +132,7 @@ impl Default for CompiledModuleMetadata {
         Self {
             source_url: String::new(),
             source_kind: BytecodeSourceKind::JavaScript,
-            function_spans: Vec::new(),
+            function_spans: Arc::default(),
             imports: Vec::new(),
             exports: Vec::new(),
             named_imports: Vec::new(),
@@ -170,88 +171,42 @@ impl CompiledModuleMetadata {
         bytecode: &BytecodeModule,
         budget: usize,
     ) -> Result<Self, CompileError> {
-        Self::span_only_from_bytecode_with_budget_and_source(
-            bytecode,
-            &bytecode.module,
-            bytecode.source_kind,
-            budget.min(MAX_COMPILED_METADATA_BYTES),
-        )
-    }
-
-    pub(crate) fn span_only_from_bytecode_with_source(
-        bytecode: &BytecodeModule,
-        source_url: &str,
-        source_kind: BytecodeSourceKind,
-    ) -> Result<Self, CompileError> {
-        Self::span_only_from_bytecode_with_budget_and_source(
-            bytecode,
-            source_url,
-            source_kind,
-            MAX_COMPILED_METADATA_BYTES,
-        )
-    }
-
-    fn span_only_from_bytecode_with_budget_and_source(
-        bytecode: &BytecodeModule,
-        source_url: &str,
-        source_kind: BytecodeSourceKind,
-        budget: usize,
-    ) -> Result<Self, CompileError> {
-        let (materialized_bytes, function_count) = span_metadata_layout(bytecode, source_url)?;
-        if materialized_bytes > budget {
-            return Err(CompileError::MetadataLimit {
-                requested_bytes: materialized_bytes,
-                limit_bytes: budget,
-            });
+        let limit_bytes = budget.min(MAX_COMPILED_METADATA_BYTES);
+        let check = |requested_bytes| {
+            if requested_bytes > limit_bytes {
+                Err(CompileError::MetadataLimit {
+                    requested_bytes,
+                    limit_bytes,
+                })
+            } else {
+                Ok(())
+            }
+        };
+        let count = bytecode.functions.len();
+        let mut bytes = bytecode
+            .module
+            .len()
+            .saturating_add(count.saturating_mul(size_of::<SpanTable>()));
+        check(bytes)?;
+        let mut tables = Vec::new();
+        tables
+            .try_reserve_exact(count)
+            .map_err(|_| CompileError::MetadataAllocation {
+                requested_bytes: bytes,
+            })?;
+        for function in &bytecode.functions {
+            bytes = bytes.saturating_add(function.spans.as_bytes().len());
+            check(bytes)?;
+            tables.push(function.spans.clone());
         }
-
         Ok(Self {
-            source_url: try_clone_metadata_string(source_url, materialized_bytes)?,
-            source_kind,
-            function_spans: compiled_spans_from_bytecode(
-                bytecode,
-                source_url,
-                materialized_bytes,
-                function_count,
-            )?,
+            source_url: try_clone_metadata_string(&bytecode.module, bytes)?,
+            source_kind: bytecode.source_kind,
+            function_spans: Arc::new(tables),
             imports: Vec::new(),
             exports: Vec::new(),
             named_imports: Vec::new(),
         })
-    }
-}
-
-/// Source spans owned by one compiled function.
-///
-/// Function and module strings are stored once regardless of how many PCs the
-/// function maps. `spans` retains the bytecode order and contains only compact
-/// numeric entries.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CompiledFunctionSpans {
-    /// Function id that owns every program counter in `spans`.
-    pub function_id: u32,
-    /// Function name for diagnostics and dumps.
-    pub function_name: String,
-    /// Module URL carried by the function, or empty when it is the
-    /// metadata's own `source_url` — which it is for nearly every function,
-    /// and a long URL copied into each of a bundle's tens of thousands of
-    /// functions costs more than their spans. Read it through
-    /// [`Self::module_url_in`].
-    pub module_url: String,
-    /// Immutable encoded spans shared with the bytecode and runtime source map.
-    pub spans: SpanTable,
-}
-
-impl CompiledFunctionSpans {
-    /// The module URL these spans belong to, given the `source_url` of the
-    /// metadata that holds them.
-    #[must_use]
-    pub fn module_url_in<'a>(&'a self, source_url: &'a str) -> &'a str {
-        if self.module_url.is_empty() {
-            source_url
-        } else {
-            &self.module_url
-        }
     }
 }
 
@@ -351,70 +306,6 @@ pub fn analyze_module(program: &Program<'_>) -> Result<ModuleAnalysis, otter_syn
         exports: visitor.exports,
         named_imports: visitor.named_imports,
     })
-}
-
-/// Use the same URL decision and span filter for budget and materialization.
-fn span_functions<'a>(
-    bytecode: &'a BytecodeModule,
-    source_url: &'a str,
-) -> impl Iterator<Item = (&'a otter_bytecode::Function, &'a str)> {
-    bytecode
-        .functions
-        .iter()
-        .filter(|function| !function.spans.is_empty())
-        .map(move |function| {
-            let url = if function.module_url.is_empty() {
-                bytecode.module.as_str()
-            } else {
-                function.module_url.as_str()
-            };
-            (function, if url == source_url { "" } else { url })
-        })
-}
-
-fn span_metadata_layout(
-    bytecode: &BytecodeModule,
-    source_url: &str,
-) -> Result<(usize, usize), CompileError> {
-    let mut bytes = source_url.len();
-    let mut count = 0;
-    for (function, module_url) in span_functions(bytecode, source_url) {
-        count += 1;
-        bytes = bytes
-            .checked_add(std::mem::size_of::<CompiledFunctionSpans>())
-            .and_then(|bytes| bytes.checked_add(function.name.len()))
-            .and_then(|bytes| bytes.checked_add(module_url.len()))
-            .and_then(|bytes| bytes.checked_add(function.spans.as_bytes().len()))
-            .ok_or(CompileError::MetadataLimit {
-                requested_bytes: usize::MAX,
-                limit_bytes: MAX_COMPILED_METADATA_BYTES,
-            })?;
-    }
-    Ok((bytes, count))
-}
-
-fn compiled_spans_from_bytecode(
-    bytecode: &BytecodeModule,
-    source_url: &str,
-    materialized_bytes: usize,
-    function_count: usize,
-) -> Result<Vec<CompiledFunctionSpans>, CompileError> {
-    let mut function_spans = Vec::new();
-    function_spans
-        .try_reserve_exact(function_count)
-        .map_err(|_| CompileError::MetadataAllocation {
-            requested_bytes: materialized_bytes,
-        })?;
-
-    for (function, module_url) in span_functions(bytecode, source_url) {
-        function_spans.push(CompiledFunctionSpans {
-            function_id: function.id,
-            function_name: try_clone_metadata_string(&function.name, materialized_bytes)?,
-            module_url: try_clone_metadata_string(module_url, materialized_bytes)?,
-            spans: function.spans.clone(),
-        });
-    }
-    Ok(function_spans)
 }
 
 fn try_clone_metadata_string(
@@ -795,179 +686,46 @@ mod tests {
     }
 
     #[test]
-    fn compact_span_metadata_matches_each_bytecode_function_exactly() {
-        let bytecode = compile_script_source(
+    fn source_map_preserves_empty_function_slots_and_shares_encoded_spans() {
+        let mut bytecode = compile_script_source(
             "function add(a, b) { return a + b; } add(20, 22);",
             SyntaxSourceKind::JavaScript,
             "file:///compact.js",
         )
-        .expect("representative script compiles");
-        let metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)
-            .expect("ordinary metadata fits its budget");
-
-        let expected: Vec<_> = bytecode
-            .functions
-            .iter()
-            .filter(|function| !function.spans.is_empty())
-            .map(|function| {
-                (
-                    function.id,
-                    function.name.as_str(),
-                    if function.module_url.is_empty() {
-                        bytecode.module.as_str()
-                    } else {
-                        function.module_url.as_str()
-                    },
-                    function.spans.iter().collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        let actual: Vec<_> = metadata
-            .function_spans
-            .iter()
-            .map(|function| {
-                (
-                    function.function_id,
-                    function.function_name.as_str(),
-                    function.module_url_in(&metadata.source_url),
-                    function.spans.iter().collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-
-        assert_eq!(actual, expected);
-        for record in &metadata.function_spans {
-            let function = bytecode
-                .functions
-                .iter()
-                .find(|function| function.id == record.function_id)
-                .unwrap();
-            assert!(std::ptr::eq(
-                record.spans.as_bytes(),
-                function.spans.as_bytes()
-            ));
+        .unwrap();
+        bytecode.functions[0].spans = SpanTable::default();
+        let metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode).unwrap();
+        assert_eq!(metadata.function_spans.len(), bytecode.functions.len());
+        for function in &bytecode.functions {
+            let recorded = &metadata.function_spans[function.id as usize];
+            assert!(std::ptr::eq(recorded.as_bytes(), function.spans.as_bytes()));
         }
-        assert_eq!(metadata.source_url, bytecode.module);
-        assert_eq!(metadata.source_kind, bytecode.source_kind);
+        let encoded = serde_json::to_vec(&metadata).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<CompiledModuleMetadata>(&encoded).unwrap(),
+            metadata
+        );
     }
 
     #[test]
-    fn compact_helper_and_explicit_default_budget_are_equivalent() {
-        let bytecode = compile_script_source(
-            "const answer = 42; answer;",
-            SyntaxSourceKind::JavaScript,
-            "file:///equivalent.js",
-        )
-        .expect("ordinary script compiles");
-
-        let ordinary = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)
-            .expect("ordinary helper succeeds");
-        let explicit = CompiledModuleMetadata::span_only_from_bytecode_with_budget_and_source(
-            &bytecode,
-            &bytecode.module,
-            bytecode.source_kind,
-            MAX_COMPILED_METADATA_BYTES,
-        )
-        .expect("explicit default budget succeeds");
-
-        assert_eq!(ordinary, explicit);
-    }
-
-    #[test]
-    fn compact_span_metadata_serializes_one_identity_per_function() {
-        let bytecode = compile_script_source(
-            "function twice(value) { return value * 2; } twice(21);",
-            SyntaxSourceKind::JavaScript,
-            "file:///serialized.js",
-        )
-        .expect("representative script compiles");
-        let metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)
-            .expect("ordinary metadata fits its budget");
-
-        let encoded = serde_json::to_value(&metadata).expect("metadata serializes");
-        assert!(encoded.get("spans").is_none(), "flat schema was removed");
-        let groups = encoded["function_spans"]
-            .as_array()
-            .expect("grouped function span array");
-        assert_eq!(groups.len(), metadata.function_spans.len());
-        for group in groups {
-            assert!(group.get("function_name").is_some());
-            assert!(group.get("module_url").is_some());
-            for span in group["spans"].as_array().expect("compact spans") {
-                assert!(span.get("function_name").is_none());
-                assert!(span.get("module_url").is_none());
-            }
-        }
-
-        let decoded: CompiledModuleMetadata =
-            serde_json::from_value(encoded).expect("grouped metadata deserializes");
-        assert_eq!(decoded, metadata);
-    }
-
-    #[test]
-    fn functions_of_the_source_itself_do_not_repeat_its_url() {
-        let url = format!("https://example.com/{}.js", "long".repeat(64));
-        let bytecode = compile_script_source(
-            "function a() { return 1; } function b() { return a(); } b();",
-            SyntaxSourceKind::JavaScript,
-            &url,
-        )
-        .expect("script compiles");
-        let metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)
-            .expect("metadata fits its budget");
-
-        assert!(metadata.function_spans.len() >= 3);
-        for function in &metadata.function_spans {
-            assert!(function.module_url.is_empty());
-            assert_eq!(function.module_url_in(&metadata.source_url), url);
-        }
-        let (bytes, count) =
-            span_metadata_layout(&bytecode, &bytecode.module).expect("size is countable");
-        assert_eq!(count, metadata.function_spans.len());
-        let per_function: usize = metadata
-            .function_spans
-            .iter()
-            .map(|function| {
-                std::mem::size_of::<CompiledFunctionSpans>()
-                    + function.function_name.len()
-                    + function.spans.as_bytes().len()
-            })
-            .sum();
-        assert_eq!(bytes, url.len() + per_function, "the URL is counted once");
-    }
-
-    #[test]
-    fn long_diagnostic_strings_and_many_spans_fail_the_checked_budget() {
+    fn budget_includes_url_slots_and_encoded_spans() {
         let mut bytecode =
-            compile_script_source("0;", SyntaxSourceKind::JavaScript, "file:///seed.js")
-                .expect("seed script compiles");
-        bytecode.module = format!("file:///{}.js", "m".repeat(4_096));
-        let function = bytecode.functions.first_mut().expect("main function");
-        function.name = "n".repeat(4_096).into();
-        function.module_url = format!("file:///{}.js", "u".repeat(4_096)).into();
-        function.spans = (0..2_048_u32)
+            compile_script_source("0;", SyntaxSourceKind::JavaScript, "file:///seed.js").unwrap();
+        bytecode.functions[0].spans = (0..2048_u32)
             .map(|pc| SpanEntry {
                 pc,
-                span: (pc, pc.saturating_add(1)),
+                span: (pc, pc + 1),
             })
             .collect();
-
-        let error = CompiledModuleMetadata::span_only_from_bytecode_with_budget_and_source(
-            &bytecode,
-            &bytecode.module,
-            bytecode.source_kind,
-            1_024,
-        )
-        .expect_err("hostile metadata must be rejected before materialization");
-
+        let size = bytecode.module.len()
+            + size_of::<SpanTable>()
+            + bytecode.functions[0].spans.as_bytes().len();
+        assert!(
+            CompiledModuleMetadata::span_only_from_bytecode_with_budget(&bytecode, size).is_ok()
+        );
         assert!(matches!(
-            error,
-            CompileError::MetadataLimit {
-                requested_bytes,
-                limit_bytes: 1_024,
-            } if requested_bytes > 1_024
+            CompiledModuleMetadata::span_only_from_bytecode_with_budget(&bytecode, size - 1),
+            Err(CompileError::MetadataLimit { requested_bytes, .. }) if requested_bytes == size
         ));
-        assert_eq!(bytecode.functions[0].spans.len(), 2_048);
-        assert_eq!(bytecode.functions[0].name.len(), 4_096);
     }
 }

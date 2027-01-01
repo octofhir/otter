@@ -20,7 +20,7 @@ oxc_ast_visit = { workspace = true }
 oxc_span = { workspace = true }
 oxc_str = { workspace = true }
 oxc_syntax = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 thiserror = { workspace = true }
 num-bigint = { workspace = true }
 otter-regex = { workspace = true }

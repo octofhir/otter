@@ -107,7 +107,7 @@ impl Interpreter {
             Err((text, error)) => {
                 // A syntax error takes precedence over source retention failure.
                 self.compile_source(CompileRequest::Eval {
-                    input: CompileSource::Borrowed(&text),
+                    input: CompileSource::Linked(&text),
                     goal,
                 })?;
                 return Err(self.err_owned_source(error));
@@ -119,9 +119,11 @@ impl Interpreter {
             input: scope.input(escaped),
             goal,
         })?;
-        let sources = crate::source_registry::SourceRegistry::for_eval(
+        let sources = crate::source_registry::SourceRegistry::for_script(
             &module,
+            &module.module().module,
             scope.source().clone(),
+            0,
             escaped,
             &self.resource_account,
         )
@@ -355,10 +357,12 @@ impl Interpreter {
                 (compiled, SharedSource::from_static(unit.source))
             }
         };
-        let sources = crate::source_registry::SourceRegistry::with_prologue(
-            module_url.to_owned(),
+        let sources = crate::source_registry::SourceRegistry::for_script(
+            &compiled,
+            module_url,
             text,
             prologue,
+            false,
             &self.resource_account,
         )
         .map_err(|error| self.err_resource(error))?;

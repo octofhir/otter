@@ -355,10 +355,9 @@ fn run_cache(sites: &[String], samples: usize) {
             let Ok(compiled) = compile() else {
                 continue;
             };
-            let Ok(bytes) = otter_bytecode::binary::encode_module_bounded_detached(
-                &compiled.bytecode,
-                usize::MAX,
-            ) else {
+            let Ok(bytes) =
+                otter_bytecode::binary::encode_module_bounded(&compiled.bytecode, usize::MAX)
+            else {
                 continue;
             };
             bytes_total += bytes.len();
@@ -369,8 +368,7 @@ fn run_cache(sites: &[String], samples: usize) {
                 let _ = compile();
                 compiles.push(started.elapsed());
                 let started = Instant::now();
-                let decoded =
-                    otter_bytecode::binary::decode_module_with_source(&bytes, &script.text);
+                let decoded = otter_bytecode::binary::decode_module(&bytes);
                 decodes.push(started.elapsed());
                 if let Err(error) = &decoded {
                     panic!("{} decodes: {error:?}", script.name);

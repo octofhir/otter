@@ -1,7 +1,7 @@
 //! File-entry routing and source-owned CommonJS execution.
 //!
 //! # Contents
-//! - `Runtime::run_file_inner` selects script, module or CommonJS semantics.
+//! - `Runtime::prepare_file` selects the goal for execution, checking and dumps.
 //! - `Runtime::run_commonjs_file` enters one scoped native load and checkpoint.
 //! - `Runtime::run_builtin_main` starts a builtin as the run's main program
 //!   through that same entry, the way Node starts its `internal/main/*`.
@@ -31,65 +31,136 @@
 
 use super::*;
 
+/// A file has one grammar, independent of what the caller wants to do with it.
+/// CommonJS must enter through its normal wrapper and module record.
+pub(super) enum FileEntry {
+    Module(Box<module_graph::LinkedProgram>),
+    Script(SourceInput, Box<CompiledModule>),
+    CommonJs(SourceInput),
+}
+
 impl Runtime {
     pub(crate) fn run_file_inner(
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<ExecutionResult, OtterError> {
         let path = path.as_ref();
-        let source = SourceInput::from_path(path)?;
-        if source_path_has_module_extension(path) {
-            return self.run_module_with_context(path).map(|(result, _)| result);
-        }
-        let package_type = {
-            let loader = self.module_loader_for_entry(path);
-            source_path_package_type(path, &loader)
-        };
-        if package_type == Some(module_loader::LoaderPackageType::Module) {
-            return self.run_module_with_context(path).map(|(result, _)| result);
-        }
-        let specifier = path.to_string_lossy().to_string();
-        match self.commonjs_routing(path, &source, package_type)? {
-            CommonJsRouting::CommonJs => return self.run_commonjs_file(path, source),
-            CommonJsRouting::Module => {
-                return self.run_module_with_context(path).map(|(result, _)| result);
-            }
-            CommonJsRouting::Script => {}
-        }
-        if package_type == Some(module_loader::LoaderPackageType::CommonJs) {
-            return self
-                .run_script_with_context(source, &specifier)
-                .map(|(result, _)| result);
-        }
-        if !source_path_has_script_extension(path) {
+        self.with_direct_timeout(|runtime| {
             let start = std::time::Instant::now();
-            let input = self
-                .config
-                .resource_account
-                .reserve_compilation(&source.text)?;
-            let module = with_program(&source.text, source.kind, |program| {
-                if program_looks_like_module(program) {
-                    return Ok(None);
+            match runtime.prepare_file(path, LAZY_FUNCTIONS)? {
+                FileEntry::Module(linked) => runtime
+                    .execute_linked_module(*linked, start, None)
+                    .map(|(result, _)| result),
+                FileEntry::CommonJs(source) => runtime.run_commonjs_file(path, source),
+                FileEntry::Script(source, compiled) => {
+                    let specifier = path.to_string_lossy();
+                    let module = otter_bytecode::VerifiedBytecodeModule::for_script(
+                        compiled.bytecode,
+                        &specifier,
+                    )?;
+                    let context = runtime.link_script(
+                        module,
+                        source,
+                        &specifier,
+                        &compiled.metadata,
+                        None,
+                    )?;
+                    runtime
+                        .run_linked_script_with_context_since(context, start)
+                        .map(|(result, _)| result)
                 }
-                compile_script_program(program, source.kind, &specifier, crate::LAZY_FUNCTIONS)
-                    .map(Some)
-                    .map_err(|err| map_compile_error(err, &specifier))
-            })
-            .map_err(|err| map_syntax_error(err, &specifier))??;
-            drop(input);
-            if let Some(module) = module {
-                let module =
-                    otter_bytecode::VerifiedBytecodeModule::for_script(module, &specifier)?;
-                let context = self.link_script(module, source, &specifier)?;
-                return self
-                    .run_linked_script_with_context_since(context, start)
-                    .map(|(result, _)| result);
             }
-            return self.run_module_with_context(path).map(|(result, _)| result);
+        })
+    }
+
+    pub(super) fn prepare_file(
+        &self,
+        path: &Path,
+        policy: otter_compiler::CompileOptions,
+    ) -> Result<FileEntry, OtterError> {
+        use module_loader::LoaderPackageType;
+        let loader = self.module_loader_for_entry(path);
+        let package = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("mjs" | "mts") => Some(LoaderPackageType::Module),
+            Some("cjs" | "cts") => Some(LoaderPackageType::CommonJs),
+            Some("js" | "ts" | "jsx" | "tsx") => loader.package_type_for_path(path),
+            _ => None,
+        };
+        if package == Some(LoaderPackageType::Module) {
+            let linked = module_graph::load_program_interruptible(
+                &loader,
+                path,
+                self.interp.interrupt_handle(),
+            )
+            .map_err(map_graph_error)?;
+            return Ok(FileEntry::Module(Box::new(linked)));
         }
-        let specifier = path.to_string_lossy().to_string();
-        self.run_script_with_context(source, &specifier)
-            .map(|(result, _)| result)
+        let source = SourceInput::from_path(path)?;
+        let specifier = path.to_string_lossy();
+        let explicit = package == Some(LoaderPackageType::CommonJs);
+        let commonjs = self.config.commonjs_enabled
+            && (matches!(
+                source.kind,
+                SourceKind::JavaScript | SourceKind::JavaScriptJsx
+            ) || (explicit && source.kind == SourceKind::TypeScript));
+        if explicit {
+            if commonjs {
+                return Ok(FileEntry::CommonJs(source));
+            }
+            let compiled = self.compile_source_with_policy(&source, &specifier, policy)?;
+            return Ok(FileEntry::Script(source, Box::new(compiled)));
+        }
+
+        // The AST borrows the file until this callback returns. Finish the graph
+        // only after dropping the arena and its compiler input reservation.
+        enum Parsed<'a> {
+            Module(Box<module_graph::ModuleGraphBuilder<'a>>),
+            Script(Box<CompiledModule>),
+            CommonJs,
+        }
+        let input = self
+            .config
+            .resource_account
+            .reserve_compilation(&source.text)?;
+        let parsed = otter_syntax::with_file_program(
+            &source.text,
+            source.kind,
+            false,
+            |program, is_module| {
+                if is_module {
+                    let graph = module_graph::ModuleGraphBuilder::parsed_entry(
+                        &loader,
+                        path,
+                        source.kind,
+                        program,
+                        self.interp.interrupt_handle(),
+                    )
+                    .map_err(map_graph_error)?;
+                    return Ok(Parsed::Module(Box::new(graph)));
+                }
+                if commonjs {
+                    return Ok(Parsed::CommonJs);
+                }
+                let compiled =
+                    self.compile_script_input(&source, &specifier, policy, Some(program))?;
+                Ok::<_, OtterError>(Parsed::Script(Box::new(compiled)))
+            },
+        );
+        drop(input);
+        let parsed = match parsed {
+            Ok((result, _)) => result?,
+            // A wrapper can accept syntax rejected at module scope (e.g. return).
+            Err(_) if commonjs => return Ok(FileEntry::CommonJs(source)),
+            Err(error) => return Err(map_syntax_error(error, &specifier)),
+        };
+        match parsed {
+            Parsed::Module(graph) => graph
+                .finish_file(source.text)
+                .map(|linked| FileEntry::Module(Box::new(linked)))
+                .map_err(map_graph_error),
+            Parsed::Script(compiled) => Ok(FileEntry::Script(source, compiled)),
+            Parsed::CommonJs => Ok(FileEntry::CommonJs(source)),
+        }
     }
 
     pub(super) fn run_commonjs_file(

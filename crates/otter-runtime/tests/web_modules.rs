@@ -10,6 +10,7 @@ fn page() -> (Runtime, WebModuleMap) {
     let map = WebModuleMap::new();
     map.set_document_base(PAGE);
     let mut runtime = Runtime::builder()
+        .jit_selection(otter_runtime::JitSelection::InterpreterOnly)
         .web_modules(map.clone())
         .build()
         .expect("runtime");

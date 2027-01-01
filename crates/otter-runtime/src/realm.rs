@@ -165,15 +165,13 @@ impl<'a> RuntimeRealmContext<'a> {
         )
         .map_err(crate::module_loader::LoaderError::into_otter_error)?;
         let module = if let Some(hook) = self.hooks.compile_hook() {
-            let resolved = crate::module_loader::ResolvedSource {
-                url: "<realm-installer>".to_string(),
-                kind: source.kind,
-                jsx: None,
-                text: text.clone(),
-            };
             let input = self.interp.resource_account().reserve_compilation(&text)?;
             let mut bytecode = hook
-                .compile(crate::RuntimeCompileRequest { source: &resolved })?
+                .compile(crate::RuntimeCompileRequest {
+                    url: "<realm-installer>",
+                    text: &text,
+                    kind: source.kind,
+                })?
                 .bytecode;
             drop(input);
             bytecode.mark_primordial_iteration();
@@ -185,7 +183,7 @@ impl<'a> RuntimeRealmContext<'a> {
                 crate::compile_cache::cache_key(text.as_ref(), source.kind, "<realm-installer>")
             });
             if let (Some(cache), Some(key)) = (&cache, &key)
-                && let Some(bytecode) = cache.load(key, text.as_ref())
+                && let Some(bytecode) = cache.load(key)
             {
                 bytecode
             } else {
@@ -205,10 +203,12 @@ impl<'a> RuntimeRealmContext<'a> {
                 module
             }
         };
-        let sources = crate::script_source::script_sources(
+        let sources = otter_vm::source_registry::SourceRegistry::for_script(
             &module,
-            text,
             "<realm-installer>",
+            text,
+            0,
+            false,
             &self.interp.resource_account(),
         )?;
         let context = self.interp.link_verified_module(module, sources)?;
@@ -490,18 +490,12 @@ impl crate::Runtime {
         let compiled = self.compile_source(&source, specifier)?;
         let module =
             otter_bytecode::VerifiedBytecodeModule::for_script(compiled.bytecode, specifier)?;
-        let text = crate::module_loader::admit_source(
-            &self.config.resource_account,
-            specifier,
-            source.text,
-        )
-        .map_err(crate::module_loader::LoaderError::into_otter_error)?;
-        let sources = crate::script_source::script_sources(
+        let sources = self.script_registry(
             &module,
-            text,
+            self.admit_script_text(source, specifier)?,
             specifier,
-            &self.config.resource_account,
         )?;
+        let maps = &self.source_maps;
         let result = self
             .interp
             .with_host_realm(realm, |interp| {
@@ -509,6 +503,7 @@ impl crate::Runtime {
                     Ok(context) => context,
                     Err(error) => return Ok(Err(OtterError::from(error))),
                 };
+                maps.record_compiled_metadata(&compiled.metadata);
                 // A checkpoint can evacuate the completion after the script's
                 // activation has ended. Keep only its rooted identity across
                 // that boundary, then release it exactly once on every outcome.
@@ -594,9 +589,10 @@ impl crate::Runtime {
     pub(crate) fn run_prepared_module_in_realm(
         &mut self,
         realm: RuntimeRealmId,
-        linked: crate::module_graph::LinkedProgram,
+        mut linked: crate::module_graph::LinkedProgram,
     ) -> Result<crate::ExecutionResult, OtterError> {
         self.validate_realm(realm)?;
+        self.adopt_web_module_bodies(&mut linked);
         self.interp.begin_jit_debug_capture();
         self.source_maps.record_linked(&linked);
         let config = self.config.clone();

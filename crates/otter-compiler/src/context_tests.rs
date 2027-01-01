@@ -879,7 +879,7 @@ fn compile_eval(
     chain: Option<&EvalCallerChain>,
 ) -> Result<BytecodeModule, CompileError> {
     let module = compile_eval_source(
-        crate::CompileSource::Borrowed(source),
+        crate::CompileSource::Standalone(source),
         SyntaxSourceKind::JavaScript,
         "eval",
         chain.map_or(otter_bytecode::EvalGoal::Indirect, |caller| {
@@ -985,7 +985,7 @@ fn eval_in_a_derived_constructor_reads_the_this_slot() {
         Some(0),
     );
     let module = compile_eval_source(
-        crate::CompileSource::Borrowed("super(); this"),
+        crate::CompileSource::Standalone("super(); this"),
         SyntaxSourceKind::JavaScript,
         "eval",
         otter_bytecode::EvalGoal::Direct {

@@ -1,7 +1,7 @@
-//! Module and file execution and CommonJS routing.
+//! Module and file execution.
 //!
 //! # Contents
-//! Module and file entry points, CommonJS routing, linking and evaluation.
+//! Module and file entry points, linking and evaluation.
 //!
 //! # Invariants
 //! The linker owns the temporary graph. Only
@@ -195,12 +195,12 @@ impl Runtime {
 
     pub(super) fn execute_linked_module(
         &mut self,
-        linked: module_graph::LinkedProgram,
+        mut linked: module_graph::LinkedProgram,
         start: std::time::Instant,
         mut timings: Option<&mut module_graph::ModulePhaseTimings>,
     ) -> Result<(ExecutionResult, ExecutionContext), OtterError> {
         let runtime_link_started = timings.is_some().then(std::time::Instant::now);
-        self.adopt_web_module_bodies();
+        self.adopt_web_module_bodies(&mut linked);
         self.source_maps.record_linked(&linked);
         let module = linked.module;
         let entry_url = linked.entry_url;
@@ -292,63 +292,13 @@ impl Runtime {
         )
     }
 
-    /// Parse and compile a file without executing it.
-    ///
-    /// Module-shaped inputs use the same [`module_loader`] and module graph
-    /// pipeline as [`Self::run_file`]. Script-shaped inputs use the same
-    /// script compiler path, stopping before interpreter dispatch.
+    /// Check the same compilation a dump would expose, including the
+    /// CommonJS wrapper and the module linker's resolution checks.
     ///
     /// # Errors
-    /// See [`OtterError`] variants.
+    /// See [`Self::dump_file`].
     pub fn check_file(&mut self, path: impl AsRef<Path>) -> Result<(), OtterError> {
-        let path = path.as_ref();
-        let source = SourceInput::from_path(path)?;
-        if source_path_has_module_extension(path) {
-            return self.check_module(path);
-        }
-        let package_type = {
-            let loader = self.module_loader_for_entry(path);
-            source_path_package_type(path, &loader)
-        };
-        if package_type == Some(module_loader::LoaderPackageType::Module) {
-            return self.check_module(path);
-        }
-        let specifier = path.to_string_lossy().to_string();
-        let input = self
-            .config
-            .resource_account
-            .reserve_compilation(&source.text)?;
-        if package_type == Some(module_loader::LoaderPackageType::CommonJs) {
-            return compile_script_source(&source.text, source.kind, &specifier)
-                .map(|_| ())
-                .map_err(|err| map_compile_error(err, &specifier));
-        }
-        if !source_path_has_script_extension(path) {
-            let module = with_program(&source.text, source.kind, |program| {
-                if program_looks_like_module(program) {
-                    return Ok(None);
-                }
-                compile_script_program(program, source.kind, &specifier, LAZY_FUNCTIONS)
-                    .map(Some)
-                    .map_err(|err| map_compile_error(err, &specifier))
-            })
-            .map_err(|err| map_syntax_error(err, &specifier))??;
-            drop(input);
-            if module.is_some() {
-                return Ok(());
-            }
-            return self.check_module(path);
-        }
-        compile_script_source(&source.text, source.kind, &specifier)
-            .map(|_| ())
-            .map_err(|err| map_compile_error(err, &specifier))
-    }
-
-    pub(super) fn check_module(&mut self, entry_path: &Path) -> Result<(), OtterError> {
-        let loader = self.module_loader_for_entry(entry_path);
-        let linked = module_graph::load_program(&loader, entry_path).map_err(map_graph_error)?;
-        self.source_maps.record_linked(&linked);
-        Ok(())
+        self.dump_file(path).map(drop)
     }
 
     /// Run a file from disk, detecting script vs module shape.
@@ -439,53 +389,5 @@ impl Runtime {
         let source = SourceInput::from_javascript(include_str!("eval_scope.js"));
         self.run_commonjs_file(&cwd.join("[eval]"), source)
             .map(|_| ())
-    }
-
-    /// How [`Self::run_file`] runs a source that is not an explicit module.
-    ///
-    /// The CommonJS wrapper compiles explicit CommonJS TypeScript files
-    /// under the TypeScript grammar. Other script-shaped TypeScript keeps
-    /// the classic script path. For JavaScript, CommonJS handles
-    /// every script-shaped source: only a source that actually parses as a
-    /// module takes the ESM path. A source that does not parse under the
-    /// module grammar is CommonJS, since its body runs inside the wrapper
-    /// function where constructs the module grammar rejects — a top-level
-    /// `return`, chiefly — are legal, and compiling the same text there is
-    /// also what reports a genuine syntax error.
-    pub(crate) fn commonjs_routing(
-        &self,
-        path: &Path,
-        source: &SourceInput,
-        package_type: Option<module_loader::LoaderPackageType>,
-    ) -> Result<CommonJsRouting, OtterError> {
-        let commonjs_kind = matches!(
-            source.kind,
-            SourceKind::JavaScript | SourceKind::JavaScriptJsx
-        ) || (source.kind == SourceKind::TypeScript
-            && (package_type == Some(module_loader::LoaderPackageType::CommonJs)
-                || source_path_has_script_extension(path)));
-        if !(self.config.commonjs_enabled && commonjs_kind) {
-            return Ok(CommonJsRouting::Script);
-        }
-        if package_type == Some(module_loader::LoaderPackageType::CommonJs)
-            || source_path_has_script_extension(path)
-        {
-            return Ok(CommonJsRouting::CommonJs);
-        }
-        let _input = self
-            .config
-            .resource_account
-            .reserve_compilation(&source.text)?;
-        let looks_module = match with_program(&source.text, source.kind, |program| {
-            Ok::<bool, OtterError>(program_looks_like_module(program))
-        }) {
-            Ok(looks_module) => looks_module?,
-            Err(_) => false,
-        };
-        Ok(if looks_module {
-            CommonJsRouting::Module
-        } else {
-            CommonJsRouting::CommonJs
-        })
     }
 }

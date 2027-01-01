@@ -9,11 +9,12 @@
 //! - [`encode_module`] — a module as flat bytes.
 //! - [`encode_module_bounded`] — the same encoding with a hard output budget.
 //! - [`decode_module`] — flat bytes into an immutable verified carrier.
+//! - [`decode_fragment`] — local structural admission for the graph linker.
 //! - [`decode_startup_image_module`] — a linked chunk of the startup image.
-//! - [`encode_module_bounded_detached`] / [`decode_module_with_source`] — the
-//!   pair for a store keyed by the compile input, which leaves that input out.
 //!
 //! # Invariants
+//! - Source-relative modules encode ranges only. Standalone snapshots and
+//!   synthetic parser text are preserved verbatim by the same codec.
 //! - Each template segment carries a single tag and one or two UTF-16 spellings.
 //! - Ordered parameter aliases follow the overflow operands of their body.
 //!   Each record carries an argument index and its storage location.
@@ -65,7 +66,7 @@ const DECODE_ALLOCATION_HARD_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 /// the historical infallible API for already-admitted in-memory modules.
 #[must_use]
 pub fn encode_module(module: &BytecodeModule) -> Vec<u8> {
-    encode_module_with_limit(module, usize::MAX)
+    encode_module_bounded(module, usize::MAX)
         .unwrap_or_else(|error| panic!("failed to encode admitted bytecode module: {error}"))
 }
 
@@ -77,37 +78,6 @@ pub fn encode_module(module: &BytecodeModule) -> Vec<u8> {
 pub fn encode_module_bounded(
     module: &BytecodeModule,
     max_bytes: usize,
-) -> Result<Vec<u8>, ModuleEncodeError> {
-    encode_module_with_limit(module, max_bytes)
-}
-
-/// [`encode_module_bounded`] for a store keyed by the module's own compile
-/// input: the function source text, which is that input, is left out and
-/// marked detached, so [`decode_module_with_source`] must supply it again.
-///
-/// # Errors
-/// See [`encode_module_bounded`].
-pub fn encode_module_bounded_detached(
-    module: &BytecodeModule,
-    max_bytes: usize,
-) -> Result<Vec<u8>, ModuleEncodeError> {
-    encode_module_into(module, max_bytes, true)
-}
-
-fn encode_module_with_limit(
-    module: &BytecodeModule,
-    max_bytes: usize,
-) -> Result<Vec<u8>, ModuleEncodeError> {
-    encode_module_into(module, max_bytes, false)
-}
-
-/// The tag of a function source left out by a detached encoding.
-const DETACHED_FUNCTION_SOURCE: u8 = 2;
-
-fn encode_module_into(
-    module: &BytecodeModule,
-    max_bytes: usize,
-    detach_source: bool,
 ) -> Result<Vec<u8>, ModuleEncodeError> {
     let mut out = Writer::new(max_bytes);
     out.bytes(MAGIC);
@@ -126,7 +96,6 @@ fn encode_module_into(
     });
     out.seq(&module.module_inits, Writer::module_init);
     match &module.function_source {
-        Some(_) if detach_source => out.u8(DETACHED_FUNCTION_SOURCE),
         Some(text) => {
             out.u8(1);
             out.string(text);
@@ -200,7 +169,7 @@ impl std::error::Error for ModuleDecodeError {
 pub fn decode_build_artifact(
     bytes: &'static [u8],
 ) -> Result<VerifiedBytecodeModule, ModuleDecodeError> {
-    let module = decode_module_parts(Reader::embedded(bytes), None)
+    let module = decode_module_parts(Reader::embedded(bytes), Reader::function)
         .ok_or(ModuleDecodeError::MalformedEncoding)?;
     VerifiedBytecodeModule::from_build_artifact(module).map_err(ModuleDecodeError::Verify)
 }
@@ -214,7 +183,7 @@ pub fn decode_startup_image_module(
     bytes: &'static [u8],
     function_base: u32,
 ) -> Result<VerifiedBytecodeModule, ModuleDecodeError> {
-    let module = decode_module_parts(Reader::embedded(bytes), None)
+    let module = decode_module_parts(Reader::embedded(bytes), Reader::function)
         .ok_or(ModuleDecodeError::MalformedEncoding)?;
     VerifiedBytecodeModule::from_build_artifact_at_base(module, function_base)
         .map_err(ModuleDecodeError::Verify)
@@ -230,28 +199,44 @@ pub fn decode_module(bytes: &[u8]) -> Result<VerifiedBytecodeModule, ModuleDecod
     VerifiedBytecodeModule::new(module).map_err(ModuleDecodeError::Verify)
 }
 
-/// [`decode_module`] for bytes [`encode_module_bounded_detached`] wrote:
-/// `source` is the compile input the store keyed them by, and becomes the
-/// function source again.
-///
-/// # Errors
-/// See [`decode_module`].
-pub fn decode_module_with_source(
-    bytes: &[u8],
-    source: &str,
-) -> Result<VerifiedBytecodeModule, ModuleDecodeError> {
-    let module = decode_module_parts(Reader::new(bytes), Some(source))
-        .ok_or(ModuleDecodeError::MalformedEncoding)?;
-    VerifiedBytecodeModule::new(module).map_err(ModuleDecodeError::Verify)
-}
-
 fn decode_unverified_module(bytes: &[u8]) -> Option<BytecodeModule> {
-    decode_module_parts(Reader::new(bytes), None)
+    decode_module_parts(Reader::new(bytes), Reader::function)
 }
 
-fn decode_module_parts(
-    mut input: Reader<'_>,
-    detached_source: Option<&str>,
+/// Read a source-relative, unlinked cache fragment or return a cache miss.
+/// Validate dense local ids, register windows and site offsets during decoding.
+/// The linker relocates the functions, so only the merged graph can own the
+/// verifier's persistent per-function records. This result is not executable.
+#[must_use]
+pub fn decode_fragment(bytes: &[u8], url: &str) -> Option<BytecodeModule> {
+    let mut index = 0;
+    let mut sites = 0;
+    let module = decode_module_parts(Reader::new(bytes), |input, label| {
+        let function = input.function(label)?;
+        crate::verifier::VerifiedFunction::admit(&function, index, 0, &mut sites).ok()?;
+        index += 1;
+        if !function.module_url.is_empty() && function.module_url != url {
+            return None;
+        }
+        Some(function)
+    })?;
+    if module.module != url
+        || module.function_source.is_some()
+        || !module.module_inits.is_empty()
+        || module
+            .lazy_environments
+            .iter()
+            .any(|env| env.module_url != url)
+    {
+        return None;
+    }
+    crate::verifier::admit_module(&module, 0).ok()?;
+    Some(module)
+}
+
+fn decode_module_parts<'a>(
+    mut input: Reader<'a>,
+    mut read_function: impl FnMut(&mut Reader<'a>, &str) -> Option<Function>,
 ) -> Option<BytecodeModule> {
     if input.bytes(MAGIC.len())? != MAGIC {
         return None;
@@ -259,7 +244,7 @@ fn decode_module_parts(
     let module = input.string()?;
     let source_kind = source_kind_from_tag(input.u8()?)?;
     let template_sites = input.seq(Reader::template_site)?;
-    let functions = input.seq(|input| input.function(&module))?;
+    let functions = input.seq(|input| read_function(input, &module))?;
     let constants = input.seq(Reader::constant)?;
     let module_resolutions = input.seq(|input| {
         Some(ModuleRequests {
@@ -278,9 +263,6 @@ fn decode_module_parts(
         } else {
             std::borrow::Cow::Owned(input.string()?)
         }),
-        // The caller supplies a detached source; its copy is bounded by
-        // that source, not by the encoded bytes the budget guards.
-        DETACHED_FUNCTION_SOURCE => Some(std::borrow::Cow::Owned(detached_source?.to_owned())),
         _ => return None,
     };
     let lazy_environments = input.seq(Reader::lazy_environment)?;
@@ -1738,21 +1720,6 @@ mod tests {
     }
 
     #[test]
-    fn a_small_module_decodes_with_a_large_detached_source() {
-        // A lazily compiled bundle encodes far fewer bytes than its source.
-        let mut module = sample_module();
-        let source = "x".repeat(4 * 1024 * 1024);
-        module.function_source = Some(source.clone().into());
-        let bytes = encode_module_bounded_detached(&module, usize::MAX).expect("encodes");
-        assert!(bytes.len() < source.len() / 16);
-        let restored = decode_module_with_source(&bytes, &source).expect("decodes");
-        assert_eq!(
-            restored.module().function_source.as_deref(),
-            Some(source.as_str())
-        );
-    }
-
-    #[test]
     fn lazy_records_and_environments_round_trip() {
         let mut module = sample_module();
         module.functions[0].lazy = Some(LazyFunction {
@@ -1937,8 +1904,16 @@ mod tests {
     #[test]
     fn structurally_invalid_module_is_a_typed_decode_error() {
         let mut module = sample_module();
+        module.function_source = None;
+        module.module_inits.clear();
+        module.lazy_environments.clear();
+        for function in &mut module.functions {
+            function.module_url = module.module.as_str().into();
+        }
+        assert!(decode_fragment(&encode_module(&module), &module.module).is_some());
         module.functions[0].id = 1;
         let bytes = encode_module(&module);
+        assert!(decode_fragment(&bytes, &module.module).is_none());
         assert!(matches!(
             decode_module(&bytes),
             Err(ModuleDecodeError::Verify(

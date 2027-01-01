@@ -5,6 +5,8 @@
 //! - Source-ordered bodies, lookup by source range and compile inputs.
 //!
 //! # Invariants
+//! - A URL selects the writeback slot. Only a borrow of the exact live
+//!   source that populated it can read or change first-call bodies.
 //! - Distinct cached scripts sharing a URL disable reuse for that URL.
 //! - No lock spans a compiler or embedder callback. Only a cache miss
 //!   reserves compiler input. Only an admitted body can be recorded.
@@ -101,7 +103,7 @@ impl KeptScript {
 struct State {
     hook: Option<Arc<dyn RuntimeCodeCacheHook>>,
     // An occupied URL with no script is permanently ambiguous.
-    scripts: HashMap<Box<str>, Option<KeptScript>>,
+    scripts: HashMap<Box<str>, Option<(otter_resource::WeakSource, KeptScript)>>,
 }
 
 #[derive(Default)]
@@ -144,19 +146,35 @@ impl CodeCache {
         self.compiled.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn keep(&self, url: &str, script: KeptScript) {
+    pub(crate) fn keep(
+        &self,
+        url: &str,
+        source: &otter_resource::SharedSource,
+        script: KeptScript,
+    ) {
         let mut state = self.write();
-        match state.scripts.get_mut(url) {
-            None => {
-                state.scripts.insert(url.into(), Some(script));
+        match state.scripts.entry(url.into()) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(Some((source.downgrade(), script)));
             }
-            Some(slot) if slot.as_ref().is_some_and(|old| old.top != script.top) => *slot = None,
-            Some(_) => {}
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let slot = entry.get_mut();
+                if let Some((owner, old)) = slot {
+                    if old.top == script.top {
+                        // Keep dirty bodies, but authorize the new linked text.
+                        *owner = source.downgrade();
+                    } else {
+                        *slot = None;
+                    }
+                }
+            }
         }
     }
 
     pub(crate) fn updated(&self, url: &str) -> Option<Vec<u8>> {
-        self.write().scripts.get_mut(url)?.as_mut()?.updated()
+        let mut state = self.write();
+        let (_, script) = state.scripts.get_mut(url)?.as_mut()?;
+        script.updated()
     }
 
     pub(crate) fn updated_evals(&self) -> Vec<(String, Vec<u8>)> {
@@ -164,7 +182,7 @@ impl CodeCache {
             .scripts
             .values_mut()
             .flatten()
-            .filter_map(|script| {
+            .filter_map(|(_, script)| {
                 if !script.dirty {
                     return None;
                 }
@@ -182,7 +200,8 @@ impl CodeCache {
         let url = input.module_url;
         let key = {
             let state = self.read();
-            if let Some(Some(script)) = state.scripts.get(url)
+            if let Some(Some((owner, script))) = state.scripts.get(url)
+                && owner.matches(input.source)
                 && let Some(lazy) = input.function.lazy
             {
                 let fingerprint = fingerprint(input);
@@ -208,7 +227,8 @@ impl CodeCache {
         self.compiled.fetch_add(1, Ordering::Relaxed);
         if let Some((range, fingerprint)) = key
             && let Ok(bytes) = binary::encode_module_bounded(module.module(), MAX_BODY_BYTES)
-            && let Some(Some(script)) = self.write().scripts.get_mut(url)
+            && let Some(Some((owner, script))) = self.write().scripts.get_mut(url)
+            && owner.matches(input.source)
         {
             script.bodies.insert(range, Body { fingerprint, bytes });
             script.dirty = true;

@@ -113,7 +113,6 @@ pub mod module_graph;
 pub mod module_loader;
 mod module_records;
 mod module_session;
-mod module_syntax;
 mod otter;
 mod process;
 mod process_control;
@@ -157,8 +156,8 @@ pub use commonjs::{
     SCHEME_ONLY_BUILTINS, create_require, require_commonjs_dependency, run_builtin_cjs_shim,
 };
 pub(crate) use compile_cache::LAZY_FUNCTIONS;
+pub(crate) use compile_hooks::compile_classic_script;
 use compile_hooks::source_compiler;
-pub(crate) use compile_hooks::{CommonJsRouting, compile_classic_script};
 use dynamic_module_loading::DynLoadError;
 pub(crate) use dynamic_module_loading::url_to_path;
 pub(crate) use error_mapping::map_compile_error;
@@ -170,12 +169,6 @@ pub use execution_result::{ExecutionAttempt, ExecutionResult, RuntimeExecutionSt
 use module_session::{
     RuntimeDiagnosticsSink, RuntimeModuleLoaderState, RuntimeSourceMapTable, commonjs_config,
     surface_fingerprint,
-};
-pub(crate) use module_syntax::program_looks_like_module;
-#[cfg(test)]
-use module_syntax::source_text_looks_like_module;
-use module_syntax::{
-    source_path_has_module_extension, source_path_has_script_extension, source_path_package_type,
 };
 pub use otter::{Otter, OtterBuilder};
 pub use realm_installers::{
@@ -205,14 +198,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use otter_bytecode::SpanEntry;
-use otter_compiler::{
-    compile_script_program, compile_script_source, compile_script_source_with_top_level_await,
-};
+use otter_compiler::{compile_script_program, compile_script_source_with_top_level_await};
 use otter_gc::GcStats;
-use otter_syntax::{
-    SourceKind, SyntaxDiagnostic, SyntaxError, detect_file_source_kind, with_program,
-};
+use otter_syntax::{SourceKind, SyntaxDiagnostic, SyntaxError, detect_file_source_kind};
 use otter_vm::{ExecutionContext, Interpreter, InterruptFlag, NativeCallInfo};
 use serde::{Deserialize, Serialize};
 
@@ -239,8 +227,7 @@ pub use hooks::{
 };
 pub use ipc::{CarriedHandles, IpcChannel, IpcEvent, IpcSendError};
 pub use otter_compiler::{
-    CompiledExport, CompiledFunctionSpans, CompiledImport, CompiledImportKind, CompiledModule,
-    CompiledModuleMetadata,
+    CompiledExport, CompiledImport, CompiledImportKind, CompiledModule, CompiledModuleMetadata,
 };
 pub use otter_resource::{
     QueuedMessageLease, ResourceAccount, ResourceClass, ResourceError, ResourceLease,

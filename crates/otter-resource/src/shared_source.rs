@@ -7,6 +7,7 @@
 //!
 //! # Contents
 //! - [`SharedSource`] is the cheap-to-clone proof-carrying source handle.
+//! - [`WeakSource`] tests source identity without retaining the text or lease.
 //! - [`SharedSourceBuilder`] incrementally builds one accounted source.
 //! - [`SharedSourceError`] reports admission, allocation, I/O, and UTF-8
 //!   failures.
@@ -61,7 +62,35 @@ struct SharedSourceInner {
     _lease: Option<ResourceLease>,
 }
 
+/// Non-owning identity of one source slice. Holding this cannot keep text
+/// or its resource charge alive across code eviction.
+#[derive(Debug)]
+pub struct WeakSource {
+    inner: std::sync::Weak<SharedSourceInner>,
+    range: Range<usize>,
+}
+
+impl WeakSource {
+    /// Match a live borrow of precisely this slice, without reading the text.
+    /// Upgrade first so allocator address reuse cannot revive an expired source.
+    #[must_use]
+    pub fn matches(&self, text: &str) -> bool {
+        self.inner
+            .upgrade()
+            .is_some_and(|owner| std::ptr::eq(&owner.text[self.range.clone()], text))
+    }
+}
+
 impl SharedSource {
+    /// Observe this source without extending its lifetime.
+    #[must_use]
+    pub fn downgrade(&self) -> WeakSource {
+        WeakSource {
+            inner: Arc::downgrade(&self.inner),
+            range: self.range.clone(),
+        }
+    }
+
     /// Admit an already-produced UTF-8 string and take ownership of it.
     ///
     /// The exact UTF-8 byte length is charged to

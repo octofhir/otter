@@ -109,7 +109,7 @@ pub struct VerifiedFunction {
 }
 
 impl VerifiedFunction {
-    fn admit(
+    pub(crate) fn admit(
         function: &Function,
         function_index: usize,
         base: u32,
@@ -1185,7 +1185,10 @@ fn checked_function_end(
         })
 }
 
-fn admit_module(module: &BytecodeModule, expected_base: u32) -> Result<u32, BytecodeVerifyError> {
+pub(crate) fn admit_module(
+    module: &BytecodeModule,
+    expected_base: u32,
+) -> Result<u32, BytecodeVerifyError> {
     let function_end = checked_function_end(module, expected_base)?;
     for (constant_index, constant) in module.constants.iter().enumerate() {
         if let Constant::FunctionId { index } = constant {

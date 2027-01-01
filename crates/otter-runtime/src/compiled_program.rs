@@ -22,15 +22,11 @@
 
 use otter_bytecode::BytecodeModule;
 use otter_compiler::{CompiledModule, CompiledModuleMetadata};
-use otter_syntax::with_program;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::module_graph::LinkedProgram;
-use crate::{
-    CommonJsRouting, OtterError, Runtime, SourceInput, module_loader, program_looks_like_module,
-    source_path_has_module_extension, source_path_has_script_extension, source_path_package_type,
-};
+use crate::{OtterError, Runtime, SourceInput, entry_file::FileEntry};
 
 /// Runtime-compiled program ready for bytecode dumps or tooling.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,42 +82,14 @@ impl Runtime {
         path: impl AsRef<std::path::Path>,
     ) -> Result<CompiledProgram, OtterError> {
         let path = path.as_ref();
-        let source = SourceInput::from_path(path)?;
-        if source_path_has_module_extension(path) {
-            return self.dump_module(path);
-        }
-        let package_type = {
-            let loader = self.module_loader_for_entry(path);
-            source_path_package_type(path, &loader)
-        };
-        if package_type == Some(module_loader::LoaderPackageType::Module) {
-            return self.dump_module(path);
-        }
-        let specifier = path.to_string_lossy().to_string();
-        match self.commonjs_routing(path, &source, package_type)? {
-            CommonJsRouting::CommonJs => return self.dump_commonjs(&source, &specifier),
-            CommonJsRouting::Module => return self.dump_module(path),
-            CommonJsRouting::Script => {}
-        }
-        if package_type == Some(module_loader::LoaderPackageType::CommonJs) {
-            return self
-                .dump(source, &specifier)
-                .map(CompiledProgram::from_compiled_module);
-        }
-        if !source_path_has_script_extension(path) {
-            let input = self
-                .config
-                .resource_account
-                .reserve_compilation(&source.text)?;
-            let looks_like_module =
-                with_program(&source.text, source.kind, program_looks_like_module).unwrap_or(false);
-            drop(input);
-            if looks_like_module {
-                return self.dump_module(path);
+        match self.prepare_file(path, otter_compiler::CompileOptions::Eager)? {
+            FileEntry::Module(linked) => {
+                self.source_maps.record_linked(&linked);
+                Ok(CompiledProgram::from_linked_program(*linked))
             }
+            FileEntry::CommonJs(source) => self.dump_commonjs(&source, &path.to_string_lossy()),
+            FileEntry::Script(_, compiled) => Ok(CompiledProgram::from_compiled_module(*compiled)),
         }
-        self.dump(source, &specifier)
-            .map(CompiledProgram::from_compiled_module)
     }
 
     /// The CommonJS wrapper function as a run compiles it, with every
@@ -134,7 +102,7 @@ impl Runtime {
         let wrapped = otter_bytecode::commonjs::wrapper_source(&source.text);
         let _input = self.config.resource_account.reserve_compilation(&wrapped)?;
         let module = otter_compiler::compile_eval_source(
-            otter_compiler::CompileSource::Borrowed(&wrapped),
+            otter_compiler::CompileSource::Standalone(&wrapped),
             if source.kind == otter_syntax::SourceKind::TypeScript {
                 otter_syntax::SourceKind::TypeScript
             } else {
@@ -148,13 +116,5 @@ impl Runtime {
         CompiledModule::from_bytecode(module)
             .map(CompiledProgram::from_compiled_module)
             .map_err(|err| crate::map_compile_error(err, specifier))
-    }
-
-    fn dump_module(&mut self, entry_path: &std::path::Path) -> Result<CompiledProgram, OtterError> {
-        let loader = self.module_loader_for_entry(entry_path);
-        let linked = crate::module_graph::load_program(&loader, entry_path)
-            .map_err(crate::map_graph_error)?;
-        self.source_maps.record_linked(&linked);
-        Ok(CompiledProgram::from_linked_program(linked))
     }
 }

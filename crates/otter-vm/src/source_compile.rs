@@ -120,21 +120,17 @@ impl Interpreter {
         let record = entry.source();
         let function_id = entry.id;
         let chain = self.eval_caller_chain(context, closure_context)?;
-        let module = context.linked_module();
         let url = entry.module_url();
-        let source = match context.sources().get(url) {
-            Some(source) => source.text(),
-            None => module.function_source.as_deref().ok_or_else(|| {
-                self.err_syntax(
-                    format!(
-                        "no source for the body of `{}` ({url}, chunk {})",
-                        record.name,
-                        context.module_name()
-                    )
-                    .into(),
+        let source = context.defining_source(url).ok_or_else(|| {
+            self.err_syntax(
+                format!(
+                    "no source for the body of `{}` ({url}, chunk {})",
+                    record.name,
+                    context.module_name()
                 )
-            })?,
-        };
+                .into(),
+            )
+        })?;
         // Lazy chunks own their code. The original linked unit keeps the
         // module tables even for a body nested several chunks deep.
         let owner = context.module_owner();

@@ -147,23 +147,11 @@ pub(super) fn commonjs_config(
     })
 }
 
-/// Per-runtime source-map table.
-///
-/// Replaced per source by [`Self::record_compiled_metadata`] every time the
-/// runtime compiles a module / script. Each [`CompiledFunctionSpans`] group is
-/// keyed by `(module_url, function_id)`
-/// because PC namespaces are per-function (two functions in the
-/// same source file both start at `pc = 0`).
-///
-/// The ordered, encoded tables use the same predecessor lookup as a live
-/// bytecode frame. Recompilation replaces the complete record for each URL.
-///
-/// # See also
-/// - [`otter_vm::snapshot_frames`] — the in-VM counterpart that
-///   reads [`otter_bytecode::Function::spans`] directly.
+/// The latest compilation of each source publishes its entire local function
+/// table at once. Live VM frames use their own bytecode after relocation.
 #[derive(Debug, Default)]
 pub(super) struct RuntimeSourceMapTable {
-    pub(super) by_module_url: RefCell<BTreeMap<String, BTreeMap<u32, otter_bytecode::SpanTable>>>,
+    pub(super) by_module_url: RefCell<BTreeMap<String, Arc<Vec<otter_bytecode::SpanTable>>>>,
 }
 
 impl RuntimeSourceMapTable {
@@ -174,73 +162,31 @@ impl RuntimeSourceMapTable {
     }
 
     pub(super) fn record_compiled_metadata(&self, metadata: &CompiledModuleMetadata) {
-        use std::collections::btree_map::Entry;
-
-        let mut replacements: BTreeMap<&str, BTreeMap<u32, otter_bytecode::SpanTable>> =
-            BTreeMap::new();
-        if !metadata.source_url.is_empty() {
-            // Even metadata with no spans is authoritative: recompiling an
-            // empty source must clear functions retained from its predecessor.
-            replacements.entry(&metadata.source_url).or_default();
-        }
-        for function in &metadata.function_spans {
-            let slot = replacements
-                .entry(function.module_url_in(&metadata.source_url))
-                .or_default()
-                .entry(function.function_id);
-            match slot {
-                Entry::Vacant(slot) if function.spans.verify_order() => {
-                    slot.insert(function.spans.clone());
-                }
-                Entry::Vacant(slot) => {
-                    slot.insert(order_source_spans(function.spans.iter()));
-                }
-                Entry::Occupied(mut slot) => {
-                    let spans = order_source_spans(slot.get().iter().chain(function.spans.iter()));
-                    slot.insert(spans);
-                }
-            }
-        }
-
-        let mut by_module_url = self.by_module_url.borrow_mut();
-        for (module_url, functions) in replacements {
-            by_module_url.insert(module_url.to_owned(), functions);
-        }
+        self.by_module_url.borrow_mut().insert(
+            metadata.source_url.clone(),
+            Arc::clone(&metadata.function_spans),
+        );
     }
 
-    /// Map a `(module_url, function_id, pc)` triple back to the
-    /// original source byte range.
-    ///
-    /// Returns the span for the **predecessor entry** — the
-    /// largest `entry.pc <= pc` — to mirror
-    /// [`otter_vm::snapshot_frames`]'s lookup when the table has
-    /// no exact PC match. Returns `None` when the module URL
-    /// has no compiled metadata, when the function id is not in
-    /// the module, or when the function's span table is empty.
     pub(super) fn resolve_frame_span(
         &self,
         module_url: &str,
         function_id: u32,
         pc: u32,
     ) -> Option<(u32, u32)> {
-        let by_module_url = self.by_module_url.borrow();
-        let by_function = by_module_url.get(module_url)?;
-        by_function.get(&function_id)?.span_at(pc)
+        let sources = self.by_module_url.borrow();
+        let spans = sources.get(module_url)?.get(function_id as usize)?;
+        // Cache hits can publish before the lazy verifier visits this function.
+        if !spans.verify_order() {
+            return None;
+        }
+        spans.span_at(pc)
     }
 
     #[cfg(test)]
     pub(super) fn contains_module(&self, module_url: &str) -> bool {
         self.by_module_url.borrow().contains_key(module_url)
     }
-}
-
-/// Compiler-produced tables share their bytes. A compiler hook can supply
-/// unsorted or split records; normalize those once, with the most recent
-/// entry at an equal PC winning just as it does in the bytecode lookup.
-fn order_source_spans(spans: impl Iterator<Item = SpanEntry>) -> otter_bytecode::SpanTable {
-    let mut spans: Vec<_> = spans.collect();
-    spans.sort_by_key(|entry| entry.pc);
-    spans.into_iter().collect()
 }
 
 #[derive(Debug, Default)]

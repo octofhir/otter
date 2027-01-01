@@ -164,7 +164,7 @@ pub(super) fn compile_binary(
             Some(dst) => dst,
             None => cx.alloc_distinct(&[object]),
         };
-        let name = cx.intern_string_constant(name);
+        let name = cx.module.intern_name(name);
         cx.emit(
             Op::HasNamedProperty,
             [

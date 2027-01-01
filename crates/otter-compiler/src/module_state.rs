@@ -3,8 +3,8 @@
 //! # Contents
 //! - import binding records
 //! - module state maps
-//! - module builder storage
-//! - constant-pool interning ([`ModuleBuilder::intern_constant`])
+//! - Single-owner function, constant and template tables for one compilation unit.
+//! - Constant interning and definition ranges in the original source.
 //! - module source-kind helpers
 //!
 //! # Invariants
@@ -81,20 +81,20 @@ pub struct ModuleHostInfo {
     pub resolved_imports: std::collections::HashMap<ImportRequest, String>,
 }
 
-/// Module-level mutable state shared across nested function
-/// compilations. Threaded as `Rc<RefCell<ModuleBuilder>>` so the
-/// `<main>` context and any nested function context can intern
-/// constants into the same pool and register their `Function`
-/// records into the same table without contorting the borrow
-/// checker.
+/// The compiler owns these tables for the entire unit. Function frames
+/// borrow the builder only to take and return reusable emission buffers.
 #[derive(Debug, Default)]
-pub(crate) struct ModuleBuilder {
+pub(crate) struct ModuleBuilder<'unit> {
+    source: &'unit str,
+    function_url: &'unit str,
+    linked_source: bool,
+    needs_snapshot: bool,
     pub(crate) functions: Vec<Function>,
     pub(crate) constants: Vec<Constant>,
     /// Position translation when a lazy body was parsed inside a wrapper.
     pub(crate) span_shift: Option<crate::lazy::Shift>,
-    /// Content hash → index of the first pool entry with that hash.
-    constant_index: rustc_hash::FxHashMap<u64, u32>,
+    /// First pool index of each distinct value. Keys borrow the pool.
+    constant_index: hashbrown::HashTable<u32>,
     /// Scratch for comparing decoded spellings against the constant pool.
     string_units: Vec<u16>,
     /// Instruction and span buffers a finished function left empty, for
@@ -105,39 +105,109 @@ pub(crate) struct ModuleBuilder {
         Vec<otter_bytecode::SpanEntry>,
     )>,
     /// §13.2.8.4 — tagged-template sites, one per Parse Node.
-    pub(crate) template_sites: Vec<otter_bytecode::TemplateSite>,
+    template_sites: Vec<Vec<otter_bytecode::TemplatePart>>,
 }
 
-impl ModuleBuilder {
+impl<'unit> ModuleBuilder<'unit> {
+    pub(crate) fn new(
+        source: &'unit str,
+        function_url: &'unit str,
+        linked_source: bool,
+        span_shift: Option<crate::lazy::Shift>,
+    ) -> Self {
+        Self {
+            source,
+            function_url,
+            linked_source,
+            span_shift,
+            ..Self::default()
+        }
+    }
+
+    /// Freeze the unit once, dropping the interner and scratch buffers.
+    pub(crate) fn finish(self, url: String, kind: SyntaxSourceKind) -> BytecodeModule {
+        BytecodeModule {
+            module: url,
+            source_kind: bytecode_source_kind(kind),
+            functions: self.functions,
+            constants: self.constants,
+            template_sites: self.template_sites,
+            module_resolutions: Vec::new(),
+            module_inits: Vec::new(),
+            lazy_environments: Vec::new(),
+            function_source: self.needs_snapshot.then(|| self.source.to_owned().into()),
+        }
+    }
+
+    /// Template identity belongs to the parse node, even for equal text.
+    pub(crate) fn push_template(&mut self, parts: Vec<otter_bytecode::TemplatePart>) -> u32 {
+        let index = u32::try_from(self.template_sites.len()).expect("template table exceeds u32");
+        self.template_sites.push(parts);
+        index
+    }
+
+    /// Append `values` as one contiguous run of string constants and return
+    /// the index of the first.
+    pub(crate) fn push_string_constant_run(&mut self, values: &[&str]) -> u32 {
+        let first = u32::try_from(self.constants.len()).expect("constant pool exceeds u32");
+        for value in values {
+            let constant = Constant::String {
+                utf16: value.encode_utf16().collect(),
+            };
+            // Object keys occupy consecutive operands even if a spelling
+            // already exists. Ordinary references keep the first index.
+            PoolKey::of(&constant).index(&mut self.constant_index, &self.constants);
+            self.constants.push(constant);
+        }
+        first
+    }
+
+    pub(crate) fn intern_number_constant(&mut self, value: f64) -> u32 {
+        self.intern_constant(Constant::Number {
+            bits: value.to_bits(),
+        })
+    }
+
     /// Reserve the final table position before compiling any nested bodies.
     pub(crate) fn push_function(&mut self, mut function: Function) -> u32 {
         let id = u32::try_from(self.functions.len()).expect("function table exceeds u32");
         function.id = id;
+        function.module_url = self.function_url.into();
+        // All definition ranges arrive in parser coordinates. A lazy
+        // wrapper is the only unit whose parser and source offsets differ.
+        if let Some(shift) = self.span_shift {
+            shift.function(&mut function);
+        }
+        function.source_text_range = function.source_text_range.filter(|&(start, end)| {
+            start < end && self.source.get(start as usize..end as usize).is_some()
+        });
+        self.needs_snapshot |= !self.linked_source && function.source_text_range.is_some();
+        if function.lazy.is_some() {
+            // The placeholder has no receiver reads. Its only PC uses the
+            // same translated location as the function record.
+            function.ignores_this = true;
+            let (mut code, spans) = self.code_buffers();
+            code.push(Op::ReturnUndefined, &[]);
+            function.code = code.take_code(None);
+            self.recycle_code_buffers(code, spans);
+            function.spans = otter_bytecode::SpanTable::new(&[SpanEntry {
+                pc: 0,
+                span: function.span,
+            }]);
+        }
         self.functions.push(function);
         id
     }
 
-    /// Index of `constant` in the pool, appending it when no equal entry
-    /// exists. Equal entries resolve to the lowest index.
     pub(crate) fn intern_constant(&mut self, constant: Constant) -> u32 {
-        let hash = constant_hash(&constant);
-        match self.constant_index.get(&hash) {
-            Some(&index) if self.constants[index as usize] == constant => return index,
-            // A 64-bit hash collision with different content: the pool scan
-            // stays the authority.
-            Some(_) => {
-                if let Some(index) = self.constants.iter().position(|c| *c == constant) {
-                    return index as u32;
-                }
-            }
-            None => {}
+        let index = PoolKey::of(&constant).index(&mut self.constant_index, &self.constants);
+        if index as usize == self.constants.len() {
+            self.constants.push(constant);
         }
-        self.push_hashed_constant(constant, hash)
+        index
     }
 
-    /// [`Self::intern_constant`] of the string constant `value`, which
-    /// allocates only when `value` is not in the pool yet.
-    pub(crate) fn intern_str_constant(&mut self, value: &str) -> u32 {
+    pub(crate) fn intern_name(&mut self, value: &str) -> u32 {
         self.intern_units(value.encode_utf16(), true)
     }
 
@@ -152,53 +222,24 @@ impl ModuleBuilder {
     fn intern_units(&mut self, units: impl Iterator<Item = u16>, as_name: bool) -> u32 {
         self.string_units.clear();
         self.string_units.extend(units);
-        let hash = string_hash(&self.string_units);
-        if let Some(index) = self.find_string(hash, &self.string_units) {
+        let index =
+            PoolKey::Text(&self.string_units).index(&mut self.constant_index, &self.constants);
+        if index as usize == self.constants.len() {
+            let utf16 = self.string_units.iter().copied().collect();
+            self.constants.push(if as_name {
+                Constant::String { utf16 }
+            } else {
+                Constant::StringLiteral { utf16 }
+            });
+        } else if as_name {
             let entry = &mut self.constants[index as usize];
-            if as_name && let Constant::StringLiteral { utf16 } = entry {
+            if let Constant::StringLiteral { utf16 } = entry {
                 *entry = Constant::String {
                     utf16: std::mem::take(utf16),
                 };
             }
-            return index;
         }
-        let utf16 = self.string_units.iter().copied().collect();
-        let constant = if as_name {
-            Constant::String { utf16 }
-        } else {
-            Constant::StringLiteral { utf16 }
-        };
-        self.push_hashed_constant(constant, hash)
-    }
-
-    /// Folded array strings already own their code units.
-    pub(crate) fn intern_literal_units(&mut self, utf16: Vec<u16>) -> u32 {
-        let hash = string_hash(&utf16);
-        self.find_string(hash, &utf16).unwrap_or_else(|| {
-            self.push_hashed_constant(
-                Constant::StringLiteral {
-                    utf16: utf16.into(),
-                },
-                hash,
-            )
-        })
-    }
-
-    fn find_string(&self, hash: u64, units: &[u16]) -> Option<u32> {
-        let matches = |entry: &Constant| {
-            matches!(entry,
-            Constant::String { utf16 } | Constant::StringLiteral { utf16 } if utf16.as_slice() == units)
-        };
-        self.constant_index.get(&hash).and_then(|&index| {
-            if matches(&self.constants[index as usize]) {
-                Some(index)
-            } else {
-                self.constants
-                    .iter()
-                    .position(matches)
-                    .map(|index| index as u32)
-            }
-        })
+        index
     }
 
     /// Empty instruction and span buffers for a function to emit into.
@@ -220,55 +261,44 @@ impl ModuleBuilder {
         spans.clear();
         self.spare_buffers.push((code, spans));
     }
-
-    /// Append `constant` without deduplication and return its index.
-    pub(crate) fn push_constant(&mut self, constant: Constant) -> u32 {
-        let hash = constant_hash(&constant);
-        self.push_hashed_constant(constant, hash)
-    }
-
-    fn push_hashed_constant(&mut self, constant: Constant, hash: u64) -> u32 {
-        let index = u32::try_from(self.constants.len()).expect("constant pool exceeds u32");
-        self.constant_index.entry(hash).or_insert(index);
-        self.constants.push(constant);
-        index
-    }
 }
 
-/// [`constant_hash`] of a string constant holding `units`.
-fn string_hash(units: &[u16]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = rustc_hash::FxHasher::default();
-    std::mem::discriminant(&Constant::String {
-        utf16: Default::default(),
-    })
-    .hash(&mut hasher);
-    units.hash(&mut hasher);
-    hasher.finish()
+/// A text operand can acquire a property atom after its first use as a
+/// value. Its interning key must stay the same across this promotion.
+#[derive(PartialEq, Eq, Hash)]
+enum PoolKey<'a> {
+    Text(&'a [u16]),
+    Value(&'a Constant),
 }
 
-fn constant_hash(constant: &Constant) -> u64 {
-    use std::hash::{Hash, Hasher};
-    if let Constant::String { utf16 } | Constant::StringLiteral { utf16 } = constant {
-        return string_hash(utf16);
-    }
-    let mut hasher = rustc_hash::FxHasher::default();
-    std::mem::discriminant(constant).hash(&mut hasher);
-    match constant {
-        Constant::String { .. } | Constant::StringLiteral { .. } => unreachable!("hashed above"),
-        Constant::Number { bits } => bits.hash(&mut hasher),
-        Constant::FunctionId { index } => index.hash(&mut hasher),
-        Constant::BigInt { decimal } => decimal.hash(&mut hasher),
-        Constant::RegExp {
-            pattern_utf16,
-            flags,
-        } => {
-            pattern_utf16.hash(&mut hasher);
-            flags.hash(&mut hasher);
+impl<'a> PoolKey<'a> {
+    fn of(constant: &'a Constant) -> Self {
+        match constant {
+            Constant::String { utf16 } | Constant::StringLiteral { utf16 } => Self::Text(utf16),
+            _ => Self::Value(constant),
         }
-        Constant::ArrayBoilerplate { elements } => elements.hash(&mut hasher),
     }
-    hasher.finish()
+
+    fn hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = rustc_hash::FxHasher::default();
+        Hash::hash(self, &mut hasher);
+        hasher.finish()
+    }
+
+    /// On a miss reserve the next slot. The caller fills it before any
+    /// further lookup. Hash collisions compare only candidate entries.
+    fn index(self, table: &mut hashbrown::HashTable<u32>, pool: &[Constant]) -> u32 {
+        let next = u32::try_from(pool.len()).expect("constant pool exceeds u32");
+        *table
+            .entry(
+                self.hash(),
+                |&i| PoolKey::of(&pool[i as usize]) == self,
+                |&i| PoolKey::of(&pool[i as usize]).hash(),
+            )
+            .or_insert(next)
+            .get()
+    }
 }
 
 /// The import binding `name` names in the enclosing module, if any.
@@ -290,7 +320,7 @@ pub(crate) fn find_module_import_binding<'a>(
     Some(binding)
 }
 
-pub(crate) fn bytecode_source_kind(kind: SyntaxSourceKind) -> BytecodeSourceKind {
+fn bytecode_source_kind(kind: SyntaxSourceKind) -> BytecodeSourceKind {
     if kind.is_typescript() {
         BytecodeSourceKind::TypeScript
     } else {

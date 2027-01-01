@@ -208,7 +208,7 @@ impl RuntimeCall<'_> {
             Op::NewPrivateName | Op::GetTemplateObject => {
                 let id = active.frame().function_id;
                 let value = if op == Op::NewPrivateName {
-                    vm.new_private_name_value(context, id, immediate)
+                    vm.new_private_name_value(context, immediate)
                 } else {
                     vm.get_template_object(context, id, immediate)
                         .map(Value::array)

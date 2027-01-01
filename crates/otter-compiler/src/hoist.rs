@@ -474,17 +474,7 @@ impl HoistedFunctions<'_, '_> {
 
         for (name, f, target) in pending {
             let span = (f.span.start, f.span.end);
-            cx.next_fn_declaration = true;
-            let record = compile_function_full(
-                cx,
-                name,
-                &f.params,
-                &f.body,
-                span,
-                f.r#async,
-                f.generator,
-                false,
-            )?;
+            let record = compile_function(cx, name, f, FunctionKind::Declaration)?;
             let mark = cx.scratch;
             let tmp = cx.alloc_scratch();
             emit_make_callable(cx, tmp, &record, span);
@@ -495,7 +485,7 @@ impl HoistedFunctions<'_, '_> {
                     && cx.module_state.is_none()
                     && !cx.suppress_global_mirror
                 {
-                    let index = cx.intern_string_constant(name);
+                    let index = cx.module.intern_name(name);
                     cx.emit(
                         Op::DefineGlobalVar,
                         [Operand::ConstIndex(index), Operand::Register(tmp)],
@@ -503,7 +493,7 @@ impl HoistedFunctions<'_, '_> {
                     );
                 }
             } else {
-                let index = cx.intern_string_constant(name);
+                let index = cx.module.intern_name(name);
                 let deletable = i32::from(cx.in_eval);
                 cx.emit(
                     Op::DefineGlobalFunction,
@@ -523,15 +513,13 @@ impl HoistedFunctions<'_, '_> {
         // still publish its closure before evaluation starts.
         if let Some(f) = self.default {
             let span = (f.span.start, f.span.end);
-            let record = compile_function_full(
+            let record = compile_function(
                 cx,
                 "default",
-                &f.params,
-                &f.body,
-                span,
-                f.r#async,
-                f.generator,
-                false,
+                f,
+                FunctionKind::Expression {
+                    self_binding: false,
+                },
             )?;
             let mark = cx.scratch;
             let tmp = cx.alloc_scratch();
@@ -598,7 +586,7 @@ pub(crate) fn pre_declare_annex_b_functions(
                 // the global own property. §B.3.3.2 script bindings are
                 // non-configurable; §B.3.3.3 eval bindings are deletable.
                 let configurable = i32::from(cx.in_eval);
-                let name_idx = cx.intern_string_constant(&name);
+                let name_idx = cx.module.intern_name(&name);
                 cx.emit(
                     Op::DeclareGlobalVar,
                     [Operand::ConstIndex(name_idx), Operand::Imm32(configurable)],

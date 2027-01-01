@@ -111,11 +111,11 @@ impl<'a> IdentifierReference<'a> {
             Target::Import(import.clone())
         } else if fused && let Some(site) = resolution.tail {
             Target::LookupGlobal {
-                key: cx.intern_string_constant(name),
+                key: cx.module.intern_name(name),
                 site,
             }
         } else {
-            let key = cx.intern_string_constant(name);
+            let key = cx.module.intern_name(name);
             let store = if usage == IdentifierUse::Assignment && cx.is_strict {
                 GlobalStore::Checked(cx.alloc_scratch())
             } else if usage == IdentifierUse::Var
@@ -137,7 +137,7 @@ impl<'a> IdentifierReference<'a> {
                 select_environment(cx, &resolution, key, None, span)
             }
             _ if dynamic => {
-                let key = cx.intern_string_constant(name);
+                let key = cx.module.intern_name(name);
                 select_environment(cx, &resolution, key, None, span)
             }
             _ => None,
@@ -270,7 +270,7 @@ impl<'a> IdentifierReference<'a> {
             ),
             Target::Undefined => cx.emit(Op::LoadUndefined, [R(dst)], span),
             Target::Number(value) => {
-                let k = cx.intern_number_constant(*value);
+                let k = cx.module.intern_number_constant(*value);
                 cx.emit(Op::LoadNumber, [R(dst), K(k)], span)
             }
         });

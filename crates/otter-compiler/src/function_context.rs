@@ -13,7 +13,7 @@
 //! - closure-context operands: patched to a dedicated register filled by a
 //!   prologue `LoadClosureContext` at finalization
 //! - [`ThisBinding`] — frame receiver or shared derived constructor slot
-//! - constant interning, fixed and counted instruction emission and jump patching
+//! - fixed and counted instruction emission and jump patching
 //! - [`Compiler::finish_body`] publishes code and metadata into the reserved function
 //!
 //! # Invariants
@@ -53,7 +53,6 @@ pub(crate) enum ThisBinding {
 /// Per-function compilation context.
 #[derive(Debug)]
 pub(crate) struct FunctionContext {
-    pub(crate) module: Rc<RefCell<ModuleBuilder>>,
     pub(crate) code: FunctionCodeBuilder,
     /// The pc the latest patched branch lands on: a value an expression
     /// leaves there may come from more than its last instruction.
@@ -111,8 +110,6 @@ pub(crate) struct FunctionContext {
     pub(crate) arguments_forward_only: bool,
     /// Direct eval can name new.target. Arrows inherit this permission.
     pub(crate) new_target_allowed: bool,
-    /// Canonical source URL inherited by nested functions.
-    pub(crate) module_url: String,
     pub(crate) is_async_generator: bool,
     /// The frame lowers an async function (arrows included).
     pub(crate) is_async: bool,
@@ -159,10 +156,9 @@ pub(crate) struct FunctionContext {
 }
 
 impl FunctionContext {
-    pub(crate) fn new(module: Rc<RefCell<ModuleBuilder>>) -> Self {
-        let (code, spans) = module.borrow_mut().code_buffers();
+    pub(crate) fn new(module: &mut ModuleBuilder<'_>) -> Self {
+        let (code, spans) = module.code_buffers();
         Self {
-            module,
             code,
             branch_landing: None,
             spans,
@@ -182,7 +178,6 @@ impl FunctionContext {
             in_param_init: false,
             binds_arguments: false,
             new_target_allowed: false,
-            module_url: String::new(),
             is_async_generator: false,
             is_async: false,
             is_generator: false,
@@ -210,11 +205,6 @@ impl FunctionContext {
 
     pub(crate) fn with_arrow(mut self) -> Self {
         self.is_arrow = true;
-        self
-    }
-
-    pub(crate) fn with_module_url(mut self, module_url: impl Into<String>) -> Self {
-        self.module_url = module_url.into();
         self
     }
 
@@ -345,62 +335,6 @@ impl FunctionContext {
             self.code.set_operand(branch_pc, 0, Operand::Imm32(offset)),
             "patch target operand not Imm32"
         );
-    }
-
-    /// Append `values` as one contiguous run of string constants and return
-    /// the index of the first.
-    pub(crate) fn push_string_constant_run(&mut self, values: &[&str]) -> u32 {
-        let mut module = self.module.borrow_mut();
-        let first = module.constants.len() as u32;
-        for value in values {
-            module.push_constant(Constant::String {
-                utf16: value.encode_utf16().collect(),
-            });
-        }
-        first
-    }
-
-    pub(crate) fn intern_string_constant(&mut self, value: &str) -> u32 {
-        self.module.borrow_mut().intern_str_constant(value)
-    }
-
-    /// Intern the exact units of an OXC literal for a JavaScript value load.
-    pub(crate) fn intern_string_literal(&mut self, value: oxc_str::JSStr<'_>) -> u32 {
-        self.module.borrow_mut().intern_string_literal(value)
-    }
-
-    pub(crate) fn intern_number_constant(&mut self, value: f64) -> u32 {
-        self.module.borrow_mut().intern_constant(Constant::Number {
-            bits: value.to_bits(),
-        })
-    }
-
-    pub(crate) fn intern_bigint_constant(&mut self, decimal: &str) -> u32 {
-        self.module.borrow_mut().intern_constant(Constant::BigInt {
-            decimal: decimal.to_string(),
-        })
-    }
-
-    pub(crate) fn intern_regexp_constant(&mut self, pattern_utf16: &[u16], flags: &str) -> u32 {
-        self.module.borrow_mut().intern_constant(Constant::RegExp {
-            pattern_utf16: pattern_utf16.to_vec(),
-            flags: flags.to_string(),
-        })
-    }
-
-    pub(crate) fn intern_array_boilerplate(
-        &mut self,
-        elements: Vec<otter_bytecode::BoilerplateElement>,
-    ) -> u32 {
-        self.module
-            .borrow_mut()
-            .intern_constant(Constant::ArrayBoilerplate { elements })
-    }
-
-    pub(crate) fn intern_function_id(&mut self, function_id: u32) -> u32 {
-        self.module
-            .borrow_mut()
-            .intern_constant(Constant::FunctionId { index: function_id })
     }
 
     /// Emit one instruction. A return emitted into a derived constructor
@@ -553,35 +487,6 @@ impl FunctionContext {
         }
     }
 
-    /// Emit a runtime exception. The thrown register also serves as the
-    /// unreachable result of an expression that cannot complete normally.
-    pub(crate) fn emit_throw_error(
-        &mut self,
-        kind: otter_bytecode::ErrorKind,
-        message: &str,
-        span: (u32, u32),
-    ) -> u16 {
-        // NewError consumes its message before committing the created object.
-        let error = self.alloc_scratch();
-        let message = self.intern_string_constant(message);
-        self.emit(
-            Op::LoadString,
-            [Operand::Register(error), Operand::ConstIndex(message)],
-            span,
-        );
-        self.emit(
-            Op::NewError,
-            [
-                Operand::Register(error),
-                kind.operand(),
-                Operand::Register(error),
-            ],
-            span,
-        );
-        self.emit(Op::Throw, [Operand::Register(error)], span);
-        error
-    }
-
     /// CopyDataProperties uses one operand contract for JS spread, JSX
     /// spread and object rest. No exclusion is represented by undefined.
     pub(crate) fn emit_copy_data_properties(
@@ -609,6 +514,35 @@ impl FunctionContext {
 }
 
 impl Compiler<'_> {
+    /// Emit a runtime exception. The thrown register also serves as the
+    /// unreachable result of an expression that cannot complete normally.
+    pub(crate) fn emit_throw_error(
+        &mut self,
+        kind: otter_bytecode::ErrorKind,
+        message: &str,
+        span: (u32, u32),
+    ) -> u16 {
+        // NewError consumes its message before committing the created object.
+        let error = self.alloc_scratch();
+        let message = self.module.intern_name(message);
+        self.emit(
+            Op::LoadString,
+            [Operand::Register(error), Operand::ConstIndex(message)],
+            span,
+        );
+        self.emit(
+            Op::NewError,
+            [
+                Operand::Register(error),
+                kind.operand(),
+                Operand::Register(error),
+            ],
+            span,
+        );
+        self.emit(Op::Throw, [Operand::Register(error)], span);
+        error
+    }
+
     /// Publish an emitted frame once. All emitted PCs are body-relative until
     /// the optional closure load is prefixed in the frozen instruction stream.
     pub(crate) fn finish_body(
@@ -617,7 +551,7 @@ impl Compiler<'_> {
         function_id: u32,
         kind: &str,
     ) -> Result<bool, CompileError> {
-        let mut module = frame.module.borrow_mut();
+        let module = &mut self.module;
         let shift = module.span_shift;
         let slot = &mut module.functions[function_id as usize];
         let span = slot.span;
@@ -658,12 +592,8 @@ impl Compiler<'_> {
             .into_iter()
             .chain(frame.spans.iter().map(|entry| SpanEntry {
                 pc: entry.pc + offset,
-                span: entry.span,
-            }))
-            .map(|entry| SpanEntry {
-                pc: entry.pc,
                 span: shift.map_or(entry.span, |shift| shift.span(entry.span)),
-            })
+            }))
             .collect();
         module.recycle_code_buffers(frame.code, frame.spans);
         Ok(closure)

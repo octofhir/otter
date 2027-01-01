@@ -7,7 +7,7 @@
 //! - Shared call lowering for all tags, including mutable builtins.
 //!
 //! # Invariants
-//! - Cooked and raw strings are interned through the module constant table.
+//! - One tagged site owns the paired spellings of each segment. Equal sites stay distinct.
 //! - Untagged substitutions convert with the string hint before the next expression runs.
 //!
 //! # See also
@@ -15,13 +15,15 @@
 
 use crate::value_list::ValueList;
 use crate::*;
+use otter_bytecode::TemplatePart;
 
 /// Intern the cooked UTF-16 text of a template element.
 pub(crate) fn intern_template_quasi(
     cx: &mut Compiler,
     quasi: &oxc_ast::ast::TemplateElement<'_>,
 ) -> u32 {
-    cx.intern_string_literal(quasi.value.cooked.unwrap_or(oxc_str::JSStr::empty()))
+    cx.module
+        .intern_string_literal(quasi.value.cooked.unwrap_or(oxc_str::JSStr::empty()))
 }
 
 /// Evaluate substitutions left to right, using the string hint before
@@ -96,30 +98,24 @@ pub(crate) fn compile_tagged_template(
     let mark = cx.scratch;
     let (tag_reg, this_reg) = compile_call_reference(cx, unwrap_ts_expr(&t.tag), span, None)?;
 
-    // §13.2.8.4 GetTemplateObject — register this Parse Node as a
-    // template site; the runtime caches the frozen strings object
-    // per site so every evaluation hands the tag the SAME object.
-    let site = otter_bytecode::TemplateSite {
-        cooked: t
-            .quasi
-            .quasis
-            .iter()
-            .map(|q| q.value.cooked.map(|c| c.encode_utf16().collect()))
-            .collect(),
-        raw: t
-            .quasi
-            .quasis
-            .iter()
-            .map(|q| q.value.raw.to_string())
-            .collect(),
-    };
-    let site_idx = {
-        let module = Rc::clone(&cx.top_mut().module);
-        let mut m = module.borrow_mut();
-        let idx = m.template_sites.len() as u32;
-        m.template_sites.push(site);
-        idx
-    };
+    let parts = t
+        .quasi
+        .quasis
+        .iter()
+        .map(|quasi| {
+            let raw = quasi.value.raw.as_str();
+            let units = raw.encode_utf16().collect();
+            match quasi.value.cooked {
+                None => TemplatePart::Invalid(units),
+                Some(cooked) if cooked.as_str() == Some(raw) => TemplatePart::Verbatim(units),
+                Some(cooked) => TemplatePart::Escaped {
+                    raw: units,
+                    cooked: cooked.encode_utf16().collect(),
+                },
+            }
+        })
+        .collect();
+    let site_idx = cx.module.push_template(parts);
     let strings_reg = cx.alloc_scratch();
     cx.emit(
         Op::GetTemplateObject,

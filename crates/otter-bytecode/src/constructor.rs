@@ -266,7 +266,6 @@ mod tests {
                 needs_arguments: false,
                 arguments_object_kind: ArgumentsObjectKind::Unmapped,
                 source_text_range: None,
-                source_text_span: None,
                 module_url: Default::default(),
                 contains_direct_eval: false,
                 primordial_iteration: false,

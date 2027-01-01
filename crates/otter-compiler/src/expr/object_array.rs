@@ -42,7 +42,9 @@ pub(crate) fn compile_array_literal(
             remaining = rest;
         }
         if prefix.len() == count {
-            let boilerplate = cx.intern_array_boilerplate(prefix);
+            let boilerplate = cx
+                .module
+                .intern_constant(Constant::ArrayBoilerplate { elements: prefix });
             let dst = cx.alloc_scratch();
             cx.emit(
                 Op::NewArrayBoilerplate,
@@ -132,7 +134,7 @@ pub(crate) fn compile_object_literal(
             remaining = rest;
         }
         if !keys.is_empty() {
-            let first = cx.push_string_constant_run(&keys);
+            let first = cx.module.push_string_constant_run(&keys);
             cx.emit_variadic(
                 Op::NewObjectLiteral,
                 &[Operand::Register(dst), Operand::ConstIndex(first)],
@@ -341,7 +343,6 @@ fn compile_property_value(
     if (p.method || p.kind != PropertyKind::Init)
         && let Expression::FunctionExpression(function) = &p.value
     {
-        cx.next_method_home = otter_bytecode::SuperBinding::Instance;
         let kind = match p.kind {
             PropertyKind::Get => {
                 if function.params.rest.is_some() {
@@ -358,11 +359,22 @@ fn compile_property_value(
             PropertyKind::Set => LazyMethodKind::Setter,
             PropertyKind::Init => LazyMethodKind::Method,
         };
-        cx.next_fn_lazy_method = Some((
-            otter_bytecode::LazyForm::ObjectMethod(kind),
-            (function.span.start, function.span.end),
-        ));
-        cx.next_fn_source_text_span = Some(span);
+        let method_name = name
+            .filter(|_| p.kind == PropertyKind::Init)
+            .unwrap_or("<anonymous>");
+        let record = compile_function(
+            cx,
+            method_name,
+            function,
+            FunctionKind::Method {
+                home: otter_bytecode::SuperBinding::Instance,
+                form: otter_bytecode::LazyForm::ObjectMethod(kind),
+                definition: span,
+            },
+        )?;
+        let dst = usage.destination().unwrap_or_else(|| cx.alloc_scratch());
+        emit_make_callable(cx, dst, &record, (function.span.start, function.span.end));
+        return Ok(dst);
     }
     let inferred = name.filter(|_| p.kind == PropertyKind::Init);
     Ok(super::lower_expression(cx, &p.value, inferred, usage, span)?.reg)

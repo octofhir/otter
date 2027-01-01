@@ -653,9 +653,9 @@ impl Interpreter {
             Op::GetTemplateObject => self
                 .get_template_object(context, function_id, idx)
                 .map(Value::array),
-            Op::NewPrivateName => self.new_private_name_value(context, function_id, idx),
+            Op::NewPrivateName => self.new_private_name_value(context, idx),
             Op::EvaluateModule => {
-                self.evaluate_module_constant(context, run.activation.stack(), function_id, idx)
+                self.evaluate_module_constant(context, run.activation.stack(), idx)
             }
             Op::LoadRegExp => {
                 self.load_regexp_literal_value(context, run.function.module_url(), idx)
@@ -752,7 +752,6 @@ impl Interpreter {
                 self.set_function_name(
                     run.context,
                     run.activation.stack(),
-                    run.function_id,
                     callee,
                     key,
                     instr.const_word(2),

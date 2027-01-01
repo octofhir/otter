@@ -30,7 +30,7 @@
 //! - [`unwrap_ts_expr`] — strip TS-erasable expression wrappers.
 //!
 //! # Invariants
-//! - The function table starts with `<main>` at index 0.
+//! - Function 0 is the unit entry or the requested lazy body.
 //! - Every emitted instruction has a matching `SpanEntry` so source
 //!   spans survive into diagnostics and stack traces.
 //! - TypeScript erasure preserves the **original** spans — we never
@@ -103,7 +103,6 @@ pub use module_link::link_modules;
 pub use module_state::{ImportRequest, ModuleHostInfo};
 pub use ts_erasure::unwrap_ts_expr;
 
-pub(crate) use std::cell::RefCell;
 /// The compiler's maps and sets hash with FxHash: keys are names and node
 /// addresses it produced itself, never adversarial input that needs SipHash.
 pub(crate) type HashMap<K, V> = rustc_hash::FxHashMap<K, V>;
@@ -122,8 +121,7 @@ pub(crate) use function_context::FunctionContext;
 pub(crate) use functions::*;
 pub(crate) use hoist::*;
 pub(crate) use module_state::{
-    ModuleBuilder, ModuleState, bytecode_source_kind, find_module_import_binding,
-    module_export_name_to_str,
+    ModuleBuilder, ModuleState, find_module_import_binding, module_export_name_to_str,
 };
 pub(crate) use otter_bytecode::ImportBinding;
 pub(crate) use params::*;

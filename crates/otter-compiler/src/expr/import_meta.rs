@@ -72,7 +72,7 @@ pub(crate) fn compile_import(
                 && let Some(target) =
                     otter_bytecode::ModuleResolution::target_for(cx.resolutions, specifier, None)
             {
-                let target_const = cx.intern_string_constant(target);
+                let target_const = cx.module.intern_name(target);
                 let promise_dst = cx.alloc_scratch();
                 cx.emit(
                     Op::ImportNamespace,
@@ -85,7 +85,7 @@ pub(crate) fn compile_import(
                 );
                 return Ok(promise_dst);
             }
-            let spec_const = cx.intern_string_constant(specifier);
+            let spec_const = cx.module.intern_name(specifier);
             let spec_reg = cx.alloc_scratch();
             cx.emit(
                 Op::LoadString,

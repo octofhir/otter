@@ -14,7 +14,7 @@
 
 use crate::{
     BoilerplateElement, BytecodeModule, ClassHintSite, Constant, Function, ImportBinding,
-    LazyEnvironment, ModuleInit, ModuleRequests, ModuleResolution, TemplateSite, text_heap_bytes,
+    LazyEnvironment, ModuleInit, ModuleRequests, ModuleResolution, TemplatePart, text_heap_bytes,
 };
 use rustc_hash::FxHashSet;
 
@@ -72,23 +72,22 @@ impl BytecodeModule {
         let mut total = self.module.capacity() as u64;
         total = total.saturating_add(
             (self.template_sites.capacity() as u64)
-                .saturating_mul(std::mem::size_of::<TemplateSite>() as u64),
+                .saturating_mul(std::mem::size_of::<Vec<TemplatePart>>() as u64),
         );
         for site in &self.template_sites {
-            total = total
-                .saturating_add(
-                    (site.cooked.capacity() as u64)
-                        .saturating_mul(std::mem::size_of::<Option<Vec<u16>>>() as u64),
-                )
-                .saturating_add(
-                    (site.raw.capacity() as u64)
-                        .saturating_mul(std::mem::size_of::<String>() as u64),
-                );
-            for cooked in site.cooked.iter().flatten() {
-                total = total.saturating_add((cooked.capacity() as u64).saturating_mul(2));
-            }
-            for raw in &site.raw {
-                total = total.saturating_add(raw.capacity() as u64);
+            total = total.saturating_add(
+                (site.capacity() as u64).saturating_mul(std::mem::size_of::<TemplatePart>() as u64),
+            );
+            for part in site {
+                let units = match part {
+                    TemplatePart::Verbatim(raw) | TemplatePart::Invalid(raw) => {
+                        raw.capacity() as u64
+                    }
+                    TemplatePart::Escaped { raw, cooked } => {
+                        (raw.capacity() as u64).saturating_add(cooked.capacity() as u64)
+                    }
+                };
+                total = total.saturating_add(units.saturating_mul(2));
             }
         }
         total = total.saturating_add(

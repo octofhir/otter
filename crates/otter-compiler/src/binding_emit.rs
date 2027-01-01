@@ -61,7 +61,7 @@ impl Compiler<'_> {
             return;
         }
         if let (Some(site), Some(slot)) = (resolved.lookup, resolved.slot()) {
-            let name_idx = self.intern_string_constant(name);
+            let name_idx = self.module.intern_name(name);
             self.emit_ctx(
                 Op::LoadLookupSlot,
                 [
@@ -262,7 +262,7 @@ impl Compiler<'_> {
                 span,
             ),
             VarTarget::Extension { depth } => {
-                let name_idx = self.intern_string_constant(name);
+                let name_idx = self.module.intern_name(name);
                 self.emit_ctx(
                     Op::StoreVarScope,
                     [
@@ -382,7 +382,7 @@ impl Compiler<'_> {
             && self.scopes.len() == 1
             && self.script_global_lexicals.contains(name)
         {
-            let index = self.intern_string_constant(name);
+            let index = self.module.intern_name(name);
             self.emit(
                 Op::InitGlobalLex,
                 [Operand::Register(value), Operand::ConstIndex(index)],

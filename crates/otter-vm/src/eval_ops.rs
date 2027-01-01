@@ -98,6 +98,14 @@ impl DynamicFunctionKind {
 }
 
 impl Interpreter {
+    /// §13.3.6.2 direct-eval identity probe (`SameValue(func, %eval%)`).
+    #[inline]
+    pub(crate) fn is_eval_intrinsic(&self, value: Value) -> bool {
+        value.as_native_function().is_some_and(|native| {
+            native.is_static_fn(&self.gc_heap, crate::intrinsics::number::global_eval)
+        })
+    }
+
     fn admit_dynamic_source(&self, source: String) -> Result<SharedSource, VmError> {
         SharedSource::admit(&self.resource_account, source)
             .map_err(|error| self.err_owned_source(error))

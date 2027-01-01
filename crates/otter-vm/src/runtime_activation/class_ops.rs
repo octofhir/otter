@@ -90,7 +90,6 @@ impl RuntimeCall<'_> {
                 vm.set_function_name(
                     &self.source.context,
                     self.stack.get_mut(),
-                    frame.function_id(),
                     frame.read(function)?,
                     frame.read(key)?,
                     prefix_index,

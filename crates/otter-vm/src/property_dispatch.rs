@@ -189,7 +189,7 @@ impl Interpreter {
         let key = match op {
             Op::DeleteProperty => VmPropertyKey::atom(
                 context
-                    .property_atom_for_function(frame.function_id, operand)
+                    .property_atom(operand)
                     .ok_or(Fatal(VmError::InvalidOperand))?,
             ),
             Op::DeleteElement => {

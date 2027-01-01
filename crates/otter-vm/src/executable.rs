@@ -896,17 +896,6 @@ impl CodeBlock {
         }
     }
 
-    /// The logical instruction index whose canonical byte PC is `byte_pc`.
-    /// Byte PCs ascend with the index.
-    #[must_use]
-    pub(crate) fn instruction_at_byte_pc(&self, byte_pc: u32) -> Option<usize> {
-        if self.fixture_pcs.is_empty() {
-            self.code.wordcode().instruction_at_byte_pc(byte_pc)
-        } else {
-            self.fixture_pcs.binary_search(&byte_pc).ok()
-        }
-    }
-
     /// Operands in schema declaration order.
     #[cfg(test)]
     #[must_use]

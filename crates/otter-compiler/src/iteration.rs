@@ -35,27 +35,6 @@ impl FunctionContext {
         record
     }
 
-    /// Await when required, then validate before accessing done. The caller
-    /// selects whether to forward the whole record or read its value.
-    pub(crate) fn branch_on_iterator_done(
-        &mut self,
-        result: u16,
-        done: u16,
-        awaited: bool,
-        span: (u32, u32),
-    ) -> u32 {
-        if awaited {
-            self.emit(
-                Op::Await,
-                [Operand::Register(result), Operand::Register(result)],
-                span,
-            );
-        }
-        self.emit(Op::CheckIteratorResult, [Operand::Register(result)], span);
-        self.emit_load_property(done, result, "done", span);
-        self.emit_branch_placeholder(Op::JumpIfTrue, Some(done), span)
-    }
-
     pub(crate) fn emit_iterator_next(
         &mut self,
         iterator: u16,
@@ -171,4 +150,27 @@ pub(crate) fn emit_async_iterator_close(
     }
     cx.patch_branch_to_here(skip);
     cx.reset_scratch(mark);
+}
+
+impl Compiler<'_> {
+    /// Await when required, then validate before accessing done. The caller
+    /// selects whether to forward the whole record or read its value.
+    pub(crate) fn branch_on_iterator_done(
+        &mut self,
+        result: u16,
+        done: u16,
+        awaited: bool,
+        span: (u32, u32),
+    ) -> u32 {
+        if awaited {
+            self.emit(
+                Op::Await,
+                [Operand::Register(result), Operand::Register(result)],
+                span,
+            );
+        }
+        self.emit(Op::CheckIteratorResult, [Operand::Register(result)], span);
+        self.emit_load_property(done, result, "done", span);
+        self.emit_branch_placeholder(Op::JumpIfTrue, Some(done), span)
+    }
 }

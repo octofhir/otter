@@ -29,7 +29,7 @@
 //!   compile. Nested lazy records never copy their module's tables.
 //!
 //! # See also
-//! - `functions` for the lazy record (`push_lazy_function`).
+//! - `functions` for function metadata and body emission.
 //! - `entry::inherit_caller_scopes` for the chain-derived state.
 
 use crate::compiler::LazyUnit;
@@ -76,47 +76,45 @@ pub fn compile_lazy_function(
         (true, false) => SyntaxSourceKind::TypeScript,
         (true, true) => SyntaxSourceKind::TypeScriptJsx,
     };
-    let (mut module, shift) =
-        if let Some(module) = crate::prepared_eval::lower_cached(&request, lazy, kind) {
-            (module?, None)
+    let mut module = if let Some(module) = crate::prepared_eval::lower_cached(&request, lazy, kind)
+    {
+        module?
+    } else {
+        let (prefix, suffix) = wrapper(function, &lazy);
+        let mut wrapped = String::with_capacity(prefix.len() + text.len() + suffix.len());
+        wrapped.push_str(&prefix);
+        wrapped.push_str(text);
+        wrapped.push_str(suffix);
+        // Functions inside whose facts the record carries are left unparsed.
+        let prefix_len = u32::try_from(prefix.len()).expect("wrapper prefix is short");
+        let delta = i64::from(prefix_len) - i64::from(start);
+        let skips = function.preparse.as_deref().map(|preparse| {
+            let (table, blanks) = crate::preparse::SkipTable::new(preparse, delta);
+            crate::preparse::blank(&mut wrapped, &blanks);
+            table
+        });
+        let goal = if lazy.module_goal {
+            otter_syntax::SourceGoal::Module
         } else {
-            let (prefix, suffix) = wrapper(function, &lazy);
-            let mut wrapped = String::with_capacity(prefix.len() + text.len() + suffix.len());
-            wrapped.push_str(&prefix);
-            wrapped.push_str(text);
-            wrapped.push_str(suffix);
-            // Functions inside whose facts the record carries are left unparsed.
-            let delta = i64::from(u32::try_from(prefix.len()).expect("wrapper prefix is short"))
-                - i64::from(start);
-            let skips = function.preparse.as_deref().map(|preparse| {
-                let (table, blanks) = crate::preparse::SkipTable::new(preparse, delta);
-                crate::preparse::blank(&mut wrapped, &blanks);
-                table
-            });
-            let goal = if lazy.module_goal {
-                otter_syntax::SourceGoal::Module
-            } else {
-                otter_syntax::SourceGoal::Script
-            };
-            // Wrapper-local offset `o` maps to source offset `o + shift`; every
-            // node the body compile reads lies inside the function's own text.
-            let prefix_len = u32::try_from(prefix.len()).expect("wrapper prefix is short");
-            let shift = Shift {
-                from: prefix_len,
-                to: start,
-            };
-            let module = otter_syntax::with_program_goal(&wrapped, kind, goal, |program| {
-                lower(program, &request, lazy, kind, skips, shift)
-            })
-            .map_err(CompileError::from)??;
-            (module, Some(shift))
+            otter_syntax::SourceGoal::Script
         };
-    crate::entry::attach_source_text(&mut module, request.source, true, shift);
+        // Wrapper-local offset `o` maps to source offset `o + shift`; every
+        // node the body compile reads lies inside the function's own text.
+        let shift = Shift {
+            from: prefix_len,
+            to: start,
+        };
+        otter_syntax::with_program_goal(&wrapped, kind, goal, |program| {
+            lower(program, &request, lazy, kind, skips, shift)
+        })
+        .map_err(CompileError::from)??
+    };
     let first = module
         .functions
         .first_mut()
         .expect("the requested function is function 0");
-    first.name.clone_from(&function.name);
+    // A reparsed method starts at its parameter list. Retain the original
+    // definition and diagnostic range supplied by the creator.
     first.span = function.span;
     first.source_text_range = function.source_text_range;
     Ok(module)
@@ -140,7 +138,7 @@ impl Shift {
 
     pub(crate) fn function(self, function: &mut Function) {
         function.span = self.span(function.span);
-        function.source_text_span = function.source_text_span.map(|span| self.span(span));
+        function.source_text_range = function.source_text_range.map(|span| self.span(span));
         if let Some(lazy) = &mut function.lazy {
             lazy.range = self.span(lazy.range);
         }
@@ -306,14 +304,11 @@ pub(crate) fn lower_target(
     span_shift: Option<Shift>,
 ) -> Result<BytecodeModule, CompileError> {
     let function = request.function;
-    let module = Rc::new(RefCell::new(ModuleBuilder::default()));
-    module.borrow_mut().span_shift = span_shift;
+    let mut module = ModuleBuilder::new(request.source, request.module_url, true, span_shift);
     // The creating frame, reduced to what the body compile reads from it:
     // strictness and the lexical context of an arrow. The unit owns
     // imports independently of this synthetic frame.
-    let mut top = FunctionContext::new(Rc::clone(&module))
-        .with_strict(lazy.outer_strict)
-        .with_module_url(request.module_url);
+    let mut top = FunctionContext::new(&mut module).with_strict(lazy.outer_strict);
     top.closure_context_empty = request.chain.scopes.is_empty();
     if let LazyForm::Arrow {
         enclosing_async,
@@ -331,7 +326,7 @@ pub(crate) fn lower_target(
             top.this_binding = crate::function_context::ThisBinding::Outer;
         }
     }
-    let mut cx = Compiler::new(top, capture);
+    let mut cx = Compiler::new(module, top, capture);
     cx.environment = request.environment;
     cx.resolutions = request.resolutions;
     cx.skips = skips.map(Rc::new);
@@ -352,56 +347,26 @@ pub(crate) fn lower_target(
     if let Some(environment) = request.environment {
         cx.script_global_lexicals = environment.script_lexicals.iter().cloned().collect();
     }
-    if function.is_method {
-        cx.next_method_home = lazy.super_binding;
+    match target {
+        Target::Function(node) => {
+            let kind = if function.is_method {
+                FunctionKind::Method {
+                    home: lazy.super_binding,
+                    form: lazy.form,
+                    definition: (node.span.start, node.span.end),
+                }
+            } else {
+                FunctionKind::Expression {
+                    self_binding: lazy.self_binding,
+                }
+            };
+            compile_function(&mut cx, &function.name, node, kind)?;
+        }
+        Target::Arrow(node) => {
+            compile_arrow_function(&mut cx, node, Some(&function.name))?;
+        }
     }
-    let spec = match target {
-        Target::Function(node) => crate::functions::FunctionSpec {
-            name: &function.name,
-            params: &node.params,
-            body: node.body.as_deref().map(crate::body::Body::Block),
-            span: (node.span.start, node.span.end),
-            is_async: node.r#async,
-            is_generator: node.generator,
-            force_strict: false,
-            is_arrow: false,
-            nfe_self: lazy.self_binding,
-            constructor: None,
-        },
-        Target::Arrow(node) => crate::functions::FunctionSpec {
-            name: &function.name,
-            params: &node.params,
-            body: Some(crate::body::Body::Arrow(&node.body)),
-            span: (node.span.start, node.span.end),
-            is_async: node.r#async,
-            is_generator: false,
-            force_strict: false,
-            is_arrow: true,
-            nfe_self: false,
-            constructor: None,
-        },
-    };
-    crate::functions::compile_function_impl(&mut cx, spec)?;
-    drop(cx);
-    let ModuleBuilder {
-        functions,
-        constants,
-        template_sites,
-        ..
-    } = Rc::try_unwrap(module)
-        .expect("module builder should be uniquely owned at finalize")
-        .into_inner();
-    Ok(BytecodeModule {
-        module: request.module_url.to_string(),
-        template_sites,
-        source_kind: bytecode_source_kind(kind),
-        functions,
-        constants,
-        module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
-        lazy_environments: Vec::new(),
-        function_source: None,
-    })
+    Ok(cx.module.finish(request.module_url.to_owned(), kind))
 }
 
 #[cfg(test)]

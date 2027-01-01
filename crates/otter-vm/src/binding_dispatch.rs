@@ -49,9 +49,7 @@ impl<'a> BindingName<'a> {
         function_id: u32,
         index: u32,
     ) -> Result<Self, CommittedValueError> {
-        let text = context
-            .string_constant_str_for_function(function_id, index)
-            .ok_or_else(invalid)?;
+        let text = context.string_constant_str(index).ok_or_else(invalid)?;
         Ok(Self {
             context,
             site: (function_id, index),

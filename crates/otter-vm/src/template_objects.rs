@@ -5,14 +5,14 @@
 //! - The ordinary expando descriptor for `.raw` and shared Array integrity.
 //!
 //! # Invariants
-//! Cooked strings retain exact UTF-16 units, including unpaired surrogates.
+//! Raw and cooked strings retain exact UTF-16 units, including unpaired surrogates.
 //! Every string and array remains rooted across later allocations. The source
 //! function owns both the template site and realm; disposal has no ambient
 //! fallback. `.raw` is non-enumerable, non-writable and non-configurable, and
 //! both arrays are frozen before the cooked array becomes observable.
 //!
 //! # See also
-//! - `class_value_ops` publishes the result to the destination register.
+//! - `eval_source` restores raw and cooked text from dynamic source.
 //! - `object_internal_ops::array_define` owns Array descriptors and integrity.
 
 #![forbid(unsafe_code)]
@@ -21,6 +21,7 @@ use crate::{
     ExecutionContext, Interpreter, JsArray, Value, VmError, VmPropertyKey, gc_trace::RootCell,
     object,
 };
+use otter_bytecode::TemplatePart;
 
 impl Interpreter {
     /// §13.2.8.4 GetTemplateObject. Enter the source realm before even
@@ -31,15 +32,15 @@ impl Interpreter {
         function_id: u32,
         site_idx: u32,
     ) -> Result<JsArray, VmError> {
-        let chunk = context
-            .function_base_for_function(function_id)
-            .ok_or(VmError::InvalidOperand)?;
-        let key = (chunk, site_idx);
+        let key = (context.function_base(), site_idx);
         let lookup = |vm: &mut Self| {
             if let Some(slot) = vm.cached_roots().realm.template_objects.get(&key) {
                 return Ok(slot.get());
             }
-            let array = vm.build_template_object(context, function_id, site_idx)?;
+            let site = context
+                .template_site(site_idx)
+                .ok_or(VmError::InvalidOperand)?;
+            let array = vm.build_template_object(site)?;
             vm.cached_roots_mut()
                 .realm
                 .template_objects
@@ -52,29 +53,28 @@ impl Interpreter {
         }
     }
 
-    fn build_template_object(
-        &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        site_idx: u32,
-    ) -> Result<JsArray, VmError> {
-        let site = context
-            .template_site_for_function(function_id, site_idx)
-            .ok_or(VmError::InvalidOperand)?;
+    fn build_template_object(&mut self, site: &[TemplatePart]) -> Result<JsArray, VmError> {
         self.with_handle_scope(|vm, scope| {
-            let cooked = site
-                .cooked
-                .iter()
-                .map(|entry| match entry {
-                    Some(units) => vm.scoped_utf16_string(scope, units),
-                    None => Ok(vm.scoped_value(scope, Value::undefined())),
-                })
-                .collect::<Result<Vec<_>, VmError>>()?;
-            let raw = site
-                .raw
-                .iter()
-                .map(|text| vm.scoped_string(scope, text))
-                .collect::<Result<Vec<_>, VmError>>()?;
+            let mut raw = Vec::with_capacity(site.len());
+            let mut cooked = Vec::with_capacity(site.len());
+            for part in site {
+                let (source, value) = match part {
+                    TemplatePart::Verbatim(units) => {
+                        let text = vm.scoped_utf16_string(scope, units)?;
+                        (text, text)
+                    }
+                    TemplatePart::Escaped { raw, cooked } => (
+                        vm.scoped_utf16_string(scope, raw)?,
+                        vm.scoped_utf16_string(scope, cooked)?,
+                    ),
+                    TemplatePart::Invalid(raw) => (
+                        vm.scoped_utf16_string(scope, raw)?,
+                        vm.scoped_value(scope, Value::undefined()),
+                    ),
+                };
+                raw.push(source);
+                cooked.push(value);
+            }
             let raw = vm.scoped_array_from(scope, &raw)?;
             let strings = vm.scoped_array_from(scope, &cooked)?;
             let array = vm
@@ -120,10 +120,9 @@ mod tests {
         let mut vm = Interpreter::new().unwrap();
         let realm = vm.create_host_realm().unwrap();
         let mut module = crate::test_support::minimal_bytecode_module("template.js");
-        module.template_sites.push(otter_bytecode::TemplateSite {
-            cooked: vec![Some(vec![97])],
-            raw: vec!["a".into()],
-        });
+        module
+            .template_sites
+            .push(vec![TemplatePart::Verbatim(vec![97])]);
         let context = vm
             .with_host_realm(realm, |vm| {
                 vm.link_module(module, crate::source_registry::SourceRegistry::default())

@@ -297,7 +297,7 @@ impl RuntimeCall<'_> {
                 .const_index(instruction, 1)
                 .ok_or(VmError::InvalidOperand)?;
             return vm.in_literal_realm(function_id, |vm| {
-                vm.allocate_boilerplate_in_active_realm(&owner, function_id, constant, placement)
+                vm.allocate_boilerplate_in_active_realm(&owner, constant, placement)
             });
         }
         let elements = SmallVec::<[Value; 8]>::from_slice(elements);
@@ -464,10 +464,13 @@ impl RuntimeCall<'_> {
         name_index: u32,
     ) -> Result<(), CommittedValueError> {
         let vm = self.vm.get_mut();
-        let context = &self.source.context;
+        let owner = self
+            .source
+            .owner(vm, function_id)
+            .map_err(CommittedValueError::Fatal)?;
         let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
         let stack = self.stack.get_mut();
-        vm.jit_runtime_load_global(stack, context, &mut frame, function_id, dst, name_index)
+        vm.jit_runtime_load_global(stack, &owner, &mut frame, function_id, dst, name_index)
     }
 
     /// The RegExp of the regex literal at constant `index` of function

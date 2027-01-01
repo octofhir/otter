@@ -51,13 +51,12 @@ pub(crate) fn frame_semantic_source_at(
         return Err(VmError::InvalidOperand);
     }
     let source = record.inline_frames.last().ok_or(VmError::InvalidOperand)?;
-    let owner = context
-        .for_function(source.function_id)
+    let entry = context
+        .resolve_function(source.function_id)
         .map_err(|_| VmError::InvalidOperand)?;
-    let function = owner
-        .exec_function(source.function_id)
-        .ok_or(VmError::InvalidOperand)?;
-    let pc = function
+    let pc = entry
+        .source()
+        .code
         .instruction_at_byte_pc(source.byte_pc)
         .and_then(|pc| u32::try_from(pc).ok())
         .ok_or(VmError::InvalidOperand)?;

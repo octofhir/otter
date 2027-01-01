@@ -24,14 +24,13 @@ use crate::*;
 use otter_bytecode::{EvalCallerChain, EvalGoal};
 use otter_resource::CompileSource;
 
-impl Compiler<'_> {
+impl<'unit> Compiler<'unit> {
     /// Once the entry frame closes, all class declarations are known.
-    fn finish_entry(mut self, kind: &str) -> Result<(), CompileError> {
+    fn finish_entry(mut self, kind: &str) -> Result<ModuleBuilder<'unit>, CompileError> {
         let frame = self.pop();
-        let module = Rc::clone(&frame.module);
         self.finish_body(frame, 0, kind)?;
-        self.class_hints.resolve(&mut module.borrow_mut().functions);
-        Ok(())
+        self.class_hints.resolve(&mut self.module.functions);
+        Ok(self.module)
     }
 }
 
@@ -450,56 +449,6 @@ impl<'a, 'b> ProgramParts<'a, 'b> {
     }
 }
 
-/// Attach §20.2.3.5 [[SourceText]] to every compiled function as a
-/// validated range into one shared module-level source snapshot. The
-/// `<main>` script/eval/module entry (function 0) is skipped — it is
-/// never observable through `Function.prototype.toString`. Spans that
-/// fall outside the source or on a non-char boundary (synthesized
-/// functions) leave the range `None`, so `toString` keeps the
-/// `NativeFunction` form for them. The snapshot is retained once per
-/// module instead of one owned slice per function. A caller that links
-/// the exact text already owns that snapshot; only the ranges are needed.
-/// Lazy wrappers translate metadata into original coordinates in this
-/// same pass. The caller restores the root record's own source range.
-pub(crate) fn attach_source_text(
-    module: &mut BytecodeModule,
-    source: &str,
-    linked_source: bool,
-    shift: Option<crate::lazy::Shift>,
-) {
-    let mut any_range = false;
-    for (index, function) in module.functions.iter_mut().enumerate() {
-        if let Some(shift) = shift {
-            shift.function(function);
-        }
-        if index == 0 {
-            continue;
-        }
-        // A method / accessor reports its `MethodDefinition` source,
-        // whose range is wider than the function body `span` (it
-        // includes the key and any `get`/`set`/`*`/`async` prefix).
-        // Without that explicit range the bare body span would yield a
-        // non-parseable fragment, so leave such functions in the
-        // `NativeFunction` form until their definition span is recorded.
-        let range = match function.source_text_span {
-            Some(range) => range,
-            None if function.is_method => continue,
-            None => function.span,
-        };
-        let (start, end) = range;
-        if start >= end {
-            continue;
-        }
-        if source.get(start as usize..end as usize).is_some() {
-            function.source_text_range = Some((start, end));
-            any_range = true;
-        }
-    }
-    if any_range && !linked_source {
-        module.function_source = Some(source.to_owned().into());
-    }
-}
-
 /// How a script or eval body lowers.
 enum ProgramMode<'c> {
     Script { force_strict: bool },
@@ -550,7 +499,7 @@ pub(crate) fn eval_var_declaration_target(
 ) -> Option<crate::compiler::VarTarget> {
     let target = eval_var_function_target(cx, name)?;
     if let crate::compiler::VarTarget::Extension { depth } = target {
-        let name_idx = cx.intern_string_constant(name);
+        let name_idx = cx.module.intern_name(name);
         cx.emit_ctx(
             Op::DeclareEvalVar,
             [
@@ -675,14 +624,14 @@ fn compile_program_parts(
     let new_target_allowed = flags.new_target_allowed;
     let super_call_allowed = flags.super_binding.allows_call();
     let source_text = program.source_text;
-    let module = Rc::new(RefCell::new(ModuleBuilder::default()));
-    let script_module_url = if matches!(mode, ProgramMode::Eval(EvalGoal::CommonJs))
+    let function_url = if matches!(mode, ProgramMode::Eval(EvalGoal::CommonJs))
         || module_specifier.starts_with("file://")
     {
-        module_specifier.to_string()
+        module_specifier
     } else {
-        Default::default()
+        ""
     };
+    let mut module = ModuleBuilder::new(source_text, function_url, program.linked_source, None);
     // One walk of the unit gathers its capture facts and runs the
     // §12.9.3.1 + §15.7 strict-mode and §14.2.1 / §14.12.1 block-level
     // lexical early errors that oxc_parser does not flag on its own.
@@ -712,17 +661,14 @@ fn compile_program_parts(
     // (scripts, sloppy global-level evals) declares on the global object.
     let function_var_env = eval_mode && !main_is_strict && var_depth.is_some();
     let global_var_bindings = !eval_mode || (!main_is_strict && var_depth.is_none());
-    module.borrow_mut().push_function(Function {
+    module.push_function(Function {
         name: "<main>".into(),
         span: program.span,
         is_async: main_is_async,
         is_strict: main_is_strict,
-        module_url: script_module_url.as_str().into(),
         ..Default::default()
     });
-    let mut top = FunctionContext::new(Rc::clone(&module))
-        .with_strict(main_is_strict)
-        .with_module_url(script_module_url);
+    let mut top = FunctionContext::new(&mut module).with_strict(main_is_strict);
     // A nested closure or direct eval reaching a body binding keeps it in
     // a slot (every body binding when the body contains a direct eval).
     top.captured_names = unit_capture.captured(unit_capture.unit(), false, false);
@@ -754,15 +700,13 @@ fn compile_program_parts(
     }
     // A script `<main>` and an indirect eval run with no closure context.
     top.closure_context_empty = caller_chain.is_none();
-    let mut cx = Compiler::new(top, unit_capture);
+    let mut cx = Compiler::new(module, top, unit_capture);
     cx.lazy_unit = lazy;
     cx.suppress_global_mirror = eval_mode && (main_is_strict || function_var_env);
     cx.in_eval = eval_mode;
     // §20.2.1.1 step 32 — the dynamic function's outer NFE gets no
     // self-name binding: `anonymous` inside the body resolves free.
-    if function_constructor {
-        cx.next_fn_expr_no_self_binding = true;
-    }
+    cx.dynamic_function = function_constructor;
     let scope_kind = if !eval_mode {
         otter_bytecode::ScopeKind::Block
     } else if main_is_strict {
@@ -795,7 +739,7 @@ fn compile_program_parts(
         // Validation must finish before the first binding is installed.
         // Retain its constant operands for the later creation phase.
         let validate = |cx: &mut Compiler, name: &str, kind: GlobalDeclarationKind| {
-            let index = cx.intern_string_constant(name);
+            let index = cx.module.intern_name(name);
             cx.emit(
                 Op::ValidateGlobalDecl,
                 [Operand::ConstIndex(index), Operand::Imm32(kind as i32)],
@@ -875,7 +819,7 @@ fn compile_program_parts(
     let completion_reg = cx.alloc_scratch();
     cx.completion_reg = Some(completion_reg);
     if let Some(directive) = program.directives.last() {
-        let index = cx.intern_string_literal(directive.expression.value);
+        let index = cx.module.intern_string_literal(directive.expression.value);
         cx.emit(
             Op::LoadString,
             [
@@ -901,7 +845,7 @@ fn compile_program_parts(
         let mut script_lexicals: Vec<String> = cx.script_global_lexicals.iter().cloned().collect();
         script_lexicals.sort();
         vec![otter_bytecode::LazyEnvironment {
-            module_url: cx.module_url.clone(),
+            module_url: function_url.to_owned(),
             script_lexicals,
             ..Default::default()
         }]
@@ -909,31 +853,10 @@ fn compile_program_parts(
         Vec::new()
     };
     let captures = Rc::clone(&cx.capture);
-    cx.finish_entry("program")?;
-
-    let kind = bytecode_source_kind(source_kind);
-
-    let ModuleBuilder {
-        functions,
-        constants,
-        template_sites,
-        ..
-    } = Rc::try_unwrap(module)
-        .expect("module builder should be uniquely owned at finalize")
-        .into_inner();
-
-    let mut bytecode = BytecodeModule {
-        module: module_specifier.to_string(),
-        template_sites,
-        source_kind: kind,
-        functions,
-        constants,
-        module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
-        lazy_environments,
-        function_source: None,
-    };
-    attach_source_text(&mut bytecode, source_text, program.linked_source, None);
+    let mut bytecode = cx
+        .finish_entry("program")?
+        .finish(module_specifier.to_owned(), source_kind);
+    bytecode.lazy_environments = lazy_environments;
     Ok((bytecode, captures))
 }
 
@@ -977,15 +900,14 @@ pub fn compile_module_program(
     // body, etc.) are early `SyntaxError`s.
     // <https://tc39.es/ecma262/#sec-module-semantics-static-semantics-early-errors>
     validate_module_item_positions(program)?;
-    let module = Rc::new(RefCell::new(ModuleBuilder::default()));
+    let mut module = ModuleBuilder::new(program.source_text, &host.module_url, false, None);
     let init_is_async = unit_capture.top_level_await;
-    module.borrow_mut().push_function(Function {
+    module.push_function(Function {
         name: "<module-init>".into(),
         span: (program.span.start, program.span.end),
         is_module: true,
         is_async: init_is_async,
         is_strict: true,
-        module_url: host.module_url.as_str().into(),
         // module_env, import_meta, link-phase flag (§16.2.1.7 — a
         // truthy third argument runs only the InitializeEnvironment
         // prologue and returns before the body).
@@ -993,9 +915,7 @@ pub fn compile_module_program(
         ..Default::default()
     });
 
-    let mut top = FunctionContext::new(Rc::clone(&module))
-        .with_strict(true)
-        .with_module_url(host.module_url.clone());
+    let mut top = FunctionContext::new(&mut module).with_strict(true);
     top.captured_names = unit_capture.captured(unit_capture.unit(), false, false);
     // Hoisted function declarations instantiate during the link-phase
     // init invocation; the evaluation-phase invocation (a separate
@@ -1065,7 +985,7 @@ pub fn compile_module_program(
     }
     top.module_state = Some(state);
 
-    let mut cx = Compiler::new(top, unit_capture);
+    let mut cx = Compiler::new(module, top, unit_capture);
     cx.environment = Some(&environment);
     cx.resolutions = &edges;
     cx.lazy_unit = lazy_unit(options, source_kind, true);
@@ -1119,48 +1039,24 @@ pub fn compile_module_program(
     cx.emit(Op::ReturnUndefined, [], span0);
 
     let lazy = cx.lazy_unit.is_some();
-    cx.finish_entry("module")?;
-    let module_resolutions = if edges.is_empty() {
-        Vec::new()
-    } else {
-        vec![otter_bytecode::ModuleRequests {
-            referrer: host.module_url.clone(),
-            edges,
-        }]
-    };
-    let lazy_environments = if lazy && !environment.imports.is_empty() {
-        vec![environment]
-    } else {
-        Vec::new()
-    };
-
-    let kind = bytecode_source_kind(source_kind);
-
-    let ModuleBuilder {
-        functions,
-        constants,
-        template_sites,
-        ..
-    } = Rc::try_unwrap(module)
-        .expect("module builder should be uniquely owned at finalize")
-        .into_inner();
-
-    let mut bytecode = BytecodeModule {
-        module: host.module_url.clone(),
-        template_sites,
-        source_kind: kind,
-        functions,
-        constants,
-        module_resolutions,
-        module_inits: Vec::new(),
-        lazy_environments,
-        function_source: None,
-    };
-    attach_source_text(&mut bytecode, program.source_text, false, None);
+    let mut bytecode = cx
+        .finish_entry("module")?
+        .finish(host.module_url.clone(), source_kind);
+    if !edges.is_empty() {
+        bytecode
+            .module_resolutions
+            .push(otter_bytecode::ModuleRequests {
+                referrer: host.module_url.clone(),
+                edges,
+            });
+    }
+    if lazy && !environment.imports.is_empty() {
+        bytecode.lazy_environments.push(environment);
+    }
     let mut metadata = CompiledModuleMetadata::span_only_from_bytecode_with_source(
         &bytecode,
         &host.module_url,
-        kind,
+        bytecode.source_kind,
     )?;
     metadata.imports = analysis.imports;
     metadata.exports = analysis.exports;

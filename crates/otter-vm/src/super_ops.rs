@@ -56,7 +56,7 @@ impl Interpreter {
             let key = match op {
                 Op::LoadSuperProperty | Op::SetSuperProperty => VmPropertyKey::atom(
                     context
-                        .property_atom_for_function(active.frame().function_id, operand)
+                        .property_atom(operand)
                         .ok_or(fatal(VmError::InvalidOperand))?,
                 ),
                 Op::LoadSuperElement | Op::SetSuperElement => {

@@ -11,6 +11,7 @@
 //! - [`Op`] — canonical opcode enum and executable operand contracts.
 //! - [`FunctionCode`] / [`WordInstruction`] — authoritative compiler/wire
 //!   wordcode and schema-driven operand access.
+//! - [`TemplatePart`] — one raw and cooked segment of a tagged template.
 //! - [`Instruction`] — logical instructions for constructing fixtures.
 //! - [`Function`] — one compiled function: registers, compiler wordcode,
 //!   spans, scope descriptors, and constants index.
@@ -316,24 +317,11 @@ pub struct Function {
     /// return the module's exports in place of running the body.
     #[serde(default)]
     pub asm_module: bool,
-    /// Byte range into the bytecode source snapshot or the chunk's exact
-    /// linked source for the function / class definition
-    /// (§20.2.3.5 [[SourceText]]). Validated
-    /// at compile time by slicing the source over `source_text_span` (or
-    /// `span` when unset); `None` for synthesized functions with no
-    /// backing source, which `toString` renders in the `NativeFunction`
-    /// form. A range instead of an owned copy: every function shares the
-    /// module-level source snapshot rather than retaining its own slice.
+    /// §20.2.3.5 [[SourceText]] in the shared snapshot or linked source.
+    /// This covers the whole class for a constructor and the definition
+    /// including the key for a method. Synthetic bodies have no source.
     #[serde(default)]
     pub source_text_range: Option<(u32, u32)>,
-    /// Byte range to slice for [[SourceText]] when it differs from the
-    /// executable `span`: a class constructor reports the whole
-    /// `class … {}` definition, and a method / accessor reports its
-    /// `MethodDefinition` (name and `get`/`set`/`*`/`async` prefixes
-    /// included). Compile-internal — consumed before the module is
-    /// serialized.
-    #[serde(skip)]
-    pub source_text_span: Option<(u32, u32)>,
     /// `Some` while the body is not compiled: the record carries the
     /// function's call-visible shape (name, length, kind, strictness) and
     /// a placeholder body, and the first call compiles the real one from
@@ -577,15 +565,21 @@ pub struct ClassHintSite {
     pub class_function_id: u32,
 }
 
-/// One tagged-template call site (§13.2.8.4): cooked strings
-/// (`None` for invalid escape sequences, observed as `undefined`)
-/// plus the raw spellings.
+/// A tagged template stores one segment per quasi, in evaluation order.
+/// Both spellings preserve exact UTF-16, including unpaired surrogates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TemplateSite {
-    /// Exact UTF-16 cooked values; `None` = invalid escape (undefined).
-    pub cooked: Vec<Option<Vec<u16>>>,
-    /// Raw source spellings.
-    pub raw: Vec<String>,
+pub enum TemplatePart {
+    /// The tag sees the same string in both arrays.
+    Verbatim(Vec<u16>),
+    /// A valid escape changes the cooked spelling.
+    Escaped {
+        /// Source spelling after line-ending normalization.
+        raw: Vec<u16>,
+        /// String value after processing escapes.
+        cooked: Vec<u16>,
+    },
+    /// An invalid escape has a raw spelling and an undefined cooked value.
+    Invalid(Vec<u16>),
 }
 
 /// Runtime shape for a materialised `arguments` object.
@@ -874,7 +868,7 @@ pub enum SourceKind {
 /// constant. Longer strings retain only their own external buffer.
 ///
 /// Constant-pool entry referenced by [`Operand::ConstIndex`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "value")]
 pub enum Constant {
     /// String used by an operand that needs a name. The same constant
@@ -969,7 +963,7 @@ pub struct BytecodeModule {
     /// per site, so re-evaluating the same call site hands the tag
     /// the SAME object.
     #[serde(default)]
-    pub template_sites: Vec<TemplateSite>,
+    pub template_sites: Vec<Vec<TemplatePart>>,
     /// JavaScript or TypeScript.
     pub source_kind: SourceKind,
     /// Function table; index 0 is `<main>`.

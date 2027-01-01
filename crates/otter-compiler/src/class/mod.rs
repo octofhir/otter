@@ -281,7 +281,7 @@ fn compile_class_strict(
         let undef_reg = cx.alloc_scratch();
         cx.emit(Op::LoadUndefined, [Operand::Register(undef_reg)], span);
         let key_reg = cx.alloc_scratch();
-        let ctor_key_const = cx.intern_string_constant("constructor");
+        let ctor_key_const = cx.module.intern_name("constructor");
         cx.emit(
             Op::LoadString,
             [
@@ -395,20 +395,6 @@ fn compile_class_strict(
     let ctor_id = ctor_record.function_id;
     if let Some(class_name) = class_name {
         cx.class_hints.declare(class_name, ctor_id);
-    }
-
-    // §20.2.3.5 — a class's `toString` reports the entire class
-    // definition, so the constructor's [[SourceText]] spans the whole
-    // `class … {}` rather than just the (possibly synthesized)
-    // constructor body.
-    {
-        let module = Rc::clone(&cx.top_mut().module);
-        module
-            .borrow_mut()
-            .functions
-            .get_mut(ctor_id as usize)
-            .expect("compiled constructor slot")
-            .source_text_span = Some(span);
     }
 
     let ctor_reg = cx.alloc_scratch();
@@ -561,32 +547,20 @@ fn emit_method(
         Some(reg) => (reg, None),
         None => emit_literal_key(cx, &m.key, method_span)?,
     };
-    cx.next_method_home = if m.r#static {
+    let home = if m.r#static {
         otter_bytecode::SuperBinding::Static
     } else {
         otter_bytecode::SuperBinding::Instance
     };
-    cx.next_fn_lazy_method = Some((
-        otter_bytecode::LazyForm::ClassMethod(lazy_kind),
-        (m.value.span.start, m.value.span.end),
-    ));
-    // §20.2.3.5 — a method's [[SourceText]] is its `MethodDefinition`.
-    // `method_span` matches that for an instance method; for a
-    // static one it would also span the `static` ClassElement
-    // prefix (which is not part of MethodDefinition), so those fall
-    // back to the permitted NativeFunction form.
-    if !m.r#static {
-        cx.next_fn_source_text_span = Some(method_span);
-    }
-    let m_record = compile_function_full(
+    let m_record = compile_function(
         cx,
         name.as_deref().unwrap_or("<computed>"),
-        &m.value.params,
-        &m.value.body,
-        method_span,
-        m.value.r#async,
-        m.value.generator,
-        true,
+        &m.value,
+        FunctionKind::Method {
+            home,
+            form: otter_bytecode::LazyForm::ClassMethod(lazy_kind),
+            definition: method_span,
+        },
     )?;
     let m_reg = cx.alloc_scratch();
     emit_make_callable_object(cx, m_reg, &m_record, method_span);

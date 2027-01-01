@@ -10,9 +10,9 @@
 //! The escape below carries those code units through the parser and restores
 //! them in the compiled module. Literal text is the only place an unpaired
 //! surrogate can legally appear (it is not an identifier character), and every
-//! literal reaches the runtime as a WTF-16 constant, so the two ends of the
+//! literal reaches the runtime as WTF-16 data, so the two ends of the
 //! escape are [`encode_string`] over the source and [`decode_module`] over the
-//! constants.
+//! constants and template sites.
 //!
 //! # Contents
 //! - [`encode_string`] — JS string source to parser-ready UTF-8.
@@ -29,8 +29,8 @@
 //! - `eval_ops` links the source. `lazy_compile` restores first-call literals.
 //! - `function_metadata` decodes only the requested function range.
 
-use crate::wtf16_escape::decode_units;
-use otter_bytecode::{BytecodeModule, Constant};
+use crate::wtf16_escape::{MARKER, decode_units};
+use otter_bytecode::{BytecodeModule, Constant, TemplatePart};
 
 /// Encode a WTF-16 source string as UTF-8 the parser can accept.
 #[must_use]
@@ -61,7 +61,85 @@ pub(crate) fn decode_module(module: &mut BytecodeModule) {
             Constant::Number { .. } | Constant::FunctionId { .. } | Constant::BigInt { .. } => {}
         }
     }
+    for part in module.template_sites.iter_mut().flatten() {
+        let raw = match part {
+            TemplatePart::Verbatim(units) | TemplatePart::Invalid(units) => units,
+            TemplatePart::Escaped { raw, cooked } => {
+                restore_template_cooked(raw, cooked);
+                raw
+            }
+        };
+        let len = decode_units(raw);
+        raw.truncate(len);
+    }
     // Keep the original spelling. All byte spans index the parser input.
+}
+
+/// In an OXC-validated quasi, a Unicode escape can *produce* the marker
+/// without it occurring in the input. Only collapse pairs copied from the
+/// source. Escape widths map raw offsets to cooked offsets, leaving all
+/// interpretation of the JavaScript escapes to the parser.
+fn restore_template_cooked(raw: &[u16], cooked: &mut Vec<u16>) {
+    let Some(last) = raw.iter().rposition(|&unit| unit == MARKER) else {
+        return;
+    };
+    let (mut source, mut read, mut write) = (0, 0, 0);
+    while source <= last {
+        if raw[source] == MARKER {
+            let Some(pair) = cooked.get_mut(read..read + 2) else {
+                return;
+            };
+            if pair.first() != Some(&MARKER) || decode_units(pair) != 1 {
+                return;
+            }
+            cooked[write] = cooked[read];
+            source += 2;
+            read += 2;
+            write += 1;
+            continue;
+        }
+        let mut width = 1;
+        if raw[source] == u16::from(b'\\') {
+            source += 1;
+            match raw[source] {
+                // A non-escape character following a slash is copied.
+                MARKER => continue,
+                0x0a | 0x0d | 0x2028 | 0x2029 => width = 0,
+                c if c == u16::from(b'x') => source += 2,
+                c if c == u16::from(b'u') => {
+                    if raw.get(source + 1) == Some(&u16::from(b'{')) {
+                        let digits = &raw[source + 2..];
+                        let Some(end) = digits.iter().position(|&c| c == u16::from(b'}')) else {
+                            return;
+                        };
+                        if digits[..end]
+                            .iter()
+                            .skip_while(|&&c| c == u16::from(b'0'))
+                            .count()
+                            > 4
+                        {
+                            width = 2;
+                        }
+                        source += end + 2;
+                    } else {
+                        source += 4;
+                    }
+                }
+                _ => {}
+            }
+        }
+        source += 1;
+        if read + width > cooked.len() {
+            return;
+        }
+        if write != read {
+            cooked.copy_within(read..read + width, write);
+        }
+        write += width;
+        read += width;
+    }
+    cooked.copy_within(read.., write);
+    cooked.truncate(cooked.len() - (read - write));
 }
 
 #[cfg(test)]
@@ -84,6 +162,15 @@ mod tests {
             assert!(!wtf16_escape::encode(&source).contains('\u{FFFD}'));
             assert_eq!(round_trip(&source), source);
         }
+    }
+
+    #[test]
+    fn cooked_unicode_escapes_do_not_introduce_source_markers() {
+        let mut raw: Vec<u16> = r"\uE000\uE001".encode_utf16().collect();
+        raw.extend([0xe000, 0xe001]);
+        let mut cooked = vec![0xe000, 0xe001, 0xe000, 0xe001];
+        restore_template_cooked(&raw, &mut cooked);
+        assert_eq!(cooked, [0xe000, 0xe001, 0xd800]);
     }
 
     #[test]

@@ -14,6 +14,7 @@
 //!   pair for a store keyed by the compile input, which leaves that input out.
 //!
 //! # Invariants
+//! - Each template segment carries a single tag and one or two UTF-16 spellings.
 //! - Ordered parameter aliases follow the overflow operands of their body.
 //!   Each record carries an argument index and its storage location.
 //! - Only counted instructions carry a varint length and range tag. Packed register pairs
@@ -42,7 +43,7 @@ use crate::{
     Constant, ExceptionHandler, Function, ImportBinding, LazyEnvironment, LazyForm, LazyFunction,
     LazyMethodKind, MappedArgumentBinding, ModuleInit, ModuleRequestKind, ModuleRequests,
     ModuleResolution, Preparse, ScopeDescriptor, ScopeFlags, ScopeKind, SkippedFunction,
-    SlotDescriptor, SlotKind, SourceKind, SpanTable, TemplateSite,
+    SlotDescriptor, SlotKind, SourceKind, SpanTable, TemplatePart,
     encoding::{op_from_byte, op_to_byte},
     verifier::{BytecodeVerifyError, VerifiedBytecodeModule},
 };
@@ -112,7 +113,9 @@ fn encode_module_into(
     out.bytes(MAGIC);
     out.string(&module.module);
     out.u8(source_kind_tag(module.source_kind));
-    out.seq(&module.template_sites, Writer::template_site);
+    out.seq(&module.template_sites, |out, site| {
+        out.seq(site, Writer::template_part)
+    });
     out.seq(&module.functions, |out, function| {
         out.function(function, &module.module);
     });
@@ -494,21 +497,22 @@ impl Writer {
         }
     }
 
-    fn template_site(&mut self, site: &TemplateSite) {
-        let Some(len) = self.wire_len(site.cooked.len()) else {
-            return;
-        };
-        self.u32(len);
-        for cooked in &site.cooked {
-            if self.has_failed() {
-                break;
+    fn template_part(&mut self, part: &TemplatePart) {
+        match part {
+            TemplatePart::Verbatim(text) => {
+                self.u8(0);
+                self.utf16(text);
             }
-            self.bool(cooked.is_some());
-            if let Some(units) = cooked {
-                self.utf16(units);
+            TemplatePart::Escaped { raw, cooked } => {
+                self.u8(1);
+                self.utf16(raw);
+                self.utf16(cooked);
+            }
+            TemplatePart::Invalid(raw) => {
+                self.u8(2);
+                self.utf16(raw);
             }
         }
-        self.seq(&site.raw, |writer, raw| writer.string(raw));
     }
 
     fn constant(&mut self, constant: &Constant) {
@@ -712,13 +716,6 @@ impl Writer {
             Some(range) => {
                 self.bool(true);
                 self.span(range);
-            }
-            None => self.bool(false),
-        }
-        match function.source_text_span {
-            Some(span) => {
-                self.bool(true);
-                self.span(span);
             }
             None => self.bool(false),
         }
@@ -1023,18 +1020,22 @@ impl<'a> Reader<'a> {
         Some(items)
     }
 
-    fn template_site(&mut self) -> Option<TemplateSite> {
-        let cooked_count = self.count(1)?;
-        let mut cooked = self.vec_with_exact_capacity(cooked_count)?;
-        for _ in 0..cooked_count {
-            cooked.push(if self.bool()? {
-                Some(self.utf16()?)
-            } else {
-                None
+    fn template_site(&mut self) -> Option<Vec<TemplatePart>> {
+        // Every segment needs at least a tag and a UTF-16 length.
+        let count = self.count(5)?;
+        let mut parts = self.vec_with_exact_capacity(count)?;
+        for _ in 0..count {
+            parts.push(match self.u8()? {
+                0 => TemplatePart::Verbatim(self.utf16()?),
+                1 => TemplatePart::Escaped {
+                    raw: self.utf16()?,
+                    cooked: self.utf16()?,
+                },
+                2 => TemplatePart::Invalid(self.utf16()?),
+                _ => return None,
             });
         }
-        let raw = self.seq(Self::string)?;
-        Some(TemplateSite { cooked, raw })
+        Some(parts)
     }
 
     fn constant(&mut self) -> Option<Constant> {
@@ -1251,11 +1252,6 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        let source_text_span = if self.bool()? {
-            Some(self.span()?)
-        } else {
-            None
-        };
         let lazy = if self.bool()? {
             Some(self.lazy_function()?)
         } else {
@@ -1299,7 +1295,6 @@ impl<'a> Reader<'a> {
             ignores_this,
             asm_module,
             source_text_range,
-            source_text_span,
             lazy,
             preparse,
             code,
@@ -1551,10 +1546,13 @@ mod tests {
         }];
         BytecodeModule {
             module: "file:///entry.ts".to_string(),
-            template_sites: vec![TemplateSite {
-                cooked: vec![Some(vec![0x61, 0xd800, 0xfffd, 0xdc00]), None],
-                raw: vec!["a".to_string(), "\\u{}".to_string()],
-            }],
+            template_sites: vec![vec![
+                TemplatePart::Escaped {
+                    raw: vec![0x61],
+                    cooked: vec![0x61, 0xd800, 0xfffd, 0xdc00],
+                },
+                TemplatePart::Invalid("\\u{}".encode_utf16().collect()),
+            ]],
             source_kind: SourceKind::TypeScript,
             functions: vec![Function {
                 id: 0,
@@ -1582,7 +1580,6 @@ mod tests {
                 ignores_this: false,
                 asm_module: false,
                 source_text_range: Some((0, 18)),
-                source_text_span: Some((0, 18)),
                 lazy: None,
                 preparse: None,
                 code: code.finish(),

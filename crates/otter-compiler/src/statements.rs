@@ -411,7 +411,7 @@ fn compile_statement_body(cx: &mut Compiler, stmt: &Statement<'_>) -> Result<(),
                     .get(&source)
                     .unwrap_or(&source.specifier)
                     .clone();
-                let target_const = cx.intern_string_constant(&target);
+                let target_const = cx.module.intern_name(&target);
                 let src = cx.alloc_scratch();
                 cx.emit(
                     Op::ImportNamespace,
@@ -601,7 +601,7 @@ fn sync_annex_b_function(cx: &mut Compiler, f: &oxc_ast::ast::Function<'_>) {
         cx.emit_var_target_store(tmp, name, target, span);
     }
     if mirror {
-        let index = cx.intern_string_constant(name);
+        let index = cx.module.intern_name(name);
         cx.emit(
             Op::DefineGlobalVar,
             [Operand::ConstIndex(index), Operand::Register(tmp)],

@@ -104,7 +104,7 @@ impl MemberReference {
 
     pub(crate) fn delete(
         self,
-        cx: &mut FunctionContext,
+        cx: &mut Compiler,
         dst: u16,
         span: (u32, u32),
     ) -> Result<(), CompileError> {
@@ -132,9 +132,9 @@ impl MemberReference {
     }
 }
 
-impl FunctionContext {
+impl Compiler<'_> {
     pub(crate) fn emit_load_property(&mut self, dst: u16, base: u16, name: &str, span: (u32, u32)) {
-        let key = MemberKey::Named(self.intern_string_constant(name));
+        let key = MemberKey::Named(self.module.intern_name(name));
         MemberReference::Public(base, key).load(self, dst, span);
     }
     pub(crate) fn emit_store_property(
@@ -144,7 +144,7 @@ impl FunctionContext {
         src: u16,
         span: (u32, u32),
     ) {
-        let key = MemberKey::Named(self.intern_string_constant(name));
+        let key = MemberKey::Named(self.module.intern_name(name));
         MemberReference::Public(base, key).store(self, src, span);
     }
 }

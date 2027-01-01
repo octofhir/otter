@@ -232,22 +232,20 @@ impl Interpreter {
         })
     }
 
-    /// The shared slab of the array-literal boilerplate constant `idx` in the
-    /// chunk that owns `function_id`, built once: its strings are allocated
-    /// old, so the slab never holds a young edge and retains immutable elements.
-    pub(crate) fn array_boilerplate_slab(
+    /// Strings in a shared slab are old. A hit needs only the chunk key.
+    fn array_boilerplate_slab(
         &mut self,
         context: &crate::ExecutionContext,
-        function_id: u32,
         idx: u32,
     ) -> Result<crate::array::elements::ElementSlabHandle, VmError> {
         use otter_bytecode::BoilerplateElement;
-        let (key, elements) = context
-            .array_boilerplate_for_function(function_id, idx)
-            .ok_or(VmError::InvalidOperand)?;
+        let key = context.constant_cache_key(idx);
         if let Some(slab) = self.array_boilerplates().get(&key) {
             return Ok(*slab);
         }
+        let elements = context
+            .array_boilerplate(idx)
+            .ok_or(VmError::InvalidOperand)?;
         let scope = otter_gc::HandleScope::new(self.gc_heap.handle_stack());
         let mut values: Vec<Value> = Vec::with_capacity(elements.len());
         for element in elements {
@@ -285,11 +283,10 @@ impl Interpreter {
     pub(crate) fn allocate_boilerplate_in_active_realm(
         &mut self,
         context: &crate::ExecutionContext,
-        function_id: u32,
         idx: u32,
         placement: SitePlacement,
     ) -> Result<Value, VmError> {
-        let slab = self.array_boilerplate_slab(context, function_id, idx)?;
+        let slab = self.array_boilerplate_slab(context, idx)?;
         let array =
             crate::array::from_shared_slab(&mut self.gc_heap, slab, placement, &mut |_| {})?;
         Ok(Value::array(self.register_array_prototype_override(array)?))

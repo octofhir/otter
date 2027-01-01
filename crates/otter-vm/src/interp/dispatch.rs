@@ -487,12 +487,7 @@ impl Interpreter {
                         .map(Value::array)
                 }),
                 Op::NewArrayBoilerplate => self.op_literal(run.publish(pc), view, |vm, _, site| {
-                    vm.allocate_boilerplate_in_active_realm(
-                        context,
-                        function_id,
-                        view.const_word(1),
-                        site,
-                    )
+                    vm.allocate_boilerplate_in_active_realm(context, view.const_word(1), site)
                 }),
                 Op::LoadString | Op::LoadBigInt => self.read_literal(run, view),
                 Op::LogicalNot

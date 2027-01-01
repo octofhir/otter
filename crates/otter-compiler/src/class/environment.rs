@@ -163,7 +163,11 @@ pub(super) fn declare_private_key(
     // `Symbol(...)` call): the runtime marker keeps private access
     // out of Proxy traps and arms the §7.3.28 extensibility check.
     let key_reg = cx.alloc_scratch();
-    let desc = cx.intern_string_constant(&format!("#{name}"));
+    let desc = cx.module.intern_constant(Constant::StringLiteral {
+        utf16: std::iter::once(u16::from(b'#'))
+            .chain(name.encode_utf16())
+            .collect(),
+    });
     cx.emit(
         Op::NewPrivateName,
         [Operand::Register(key_reg), Operand::ConstIndex(desc)],

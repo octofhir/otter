@@ -53,19 +53,14 @@ pub(super) fn compile_constructor(
     let Some(method) = method else {
         return compile_class_body(cx, name, ClassBody::Default(kind), span);
     };
-    compile_function_impl(
+    compile_function(
         cx,
-        FunctionSpec {
-            name,
-            params: &method.value.params,
-            body: method.value.body.as_deref().map(crate::body::Body::Block),
-            span: (method.span.start, method.span.end),
-            is_async: false,
-            is_generator: false,
-            force_strict: true,
-            is_arrow: false,
-            nfe_self: false,
-            constructor: Some(kind),
+        name,
+        &method.value,
+        FunctionKind::Constructor {
+            kind,
+            definition: span,
+            method: (method.span.start, method.span.end),
         },
     )
 }
@@ -78,10 +73,7 @@ pub(super) fn compile_class_body(
     body: ClassBody<'_, '_>,
     span: (u32, u32),
 ) -> Result<ClosureRecord, CompileError> {
-    let module = Rc::clone(&cx.module);
-    let mut child = FunctionContext::new(Rc::clone(&module))
-        .with_strict(true)
-        .with_module_url(cx.module_url.clone());
+    let mut child = FunctionContext::new(&mut cx.module).with_strict(true);
     let default = matches!(body, ClassBody::Default(_));
     let derived = matches!(body, ClassBody::Default(ClassConstructor::Derived));
     child.new_target_allowed = true;
@@ -117,14 +109,14 @@ pub(super) fn compile_class_body(
             has_extension: false,
         },
     );
-    let function_id = module.borrow_mut().push_function(Function {
+    let function_id = cx.module.push_function(Function {
         name: display.into(),
         span,
         is_strict: true,
         is_method: !default,
         has_rest: derived,
         is_derived_constructor: derived,
-        module_url: cx.module_url.as_str().into(),
+        source_text_range: default.then_some(span),
         ..Default::default()
     });
     let result = emit_body(cx, body, span);

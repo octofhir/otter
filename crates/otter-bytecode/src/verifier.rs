@@ -70,7 +70,7 @@ use crate::{
 pub enum BytecodeConstantKind {
     /// WTF-16 string/property/name data.
     String,
-    /// WTF-16 data used only by LoadString.
+    /// WTF-16 data used as a value or a private name description.
     StringLiteral,
     /// IEEE-754 number bits.
     Number,
@@ -714,15 +714,6 @@ pub enum BytecodeVerifyError {
         /// Register the function's first context-held mapped formal names.
         expected: u16,
     },
-    /// A tagged-template site has different cooked and raw arity.
-    TemplateArity {
-        /// Template-site index.
-        site_index: usize,
-        /// Cooked segment count.
-        cooked: usize,
-        /// Raw segment count.
-        raw: usize,
-    },
     /// Source environments or their local import names are not strictly ordered.
     LazyEnvironmentOrder {
         /// Index of the source environment.
@@ -994,14 +985,6 @@ impl std::fmt::Display for BytecodeVerifyError {
                 f,
                 "function {function_index} mapped formals name context registers r{expected} and r{register}"
             ),
-            Self::TemplateArity {
-                site_index,
-                cooked,
-                raw,
-            } => write!(
-                f,
-                "template site {site_index} has {cooked} cooked segments but {raw} raw segments"
-            ),
             Self::LazyEnvironmentOrder { index } => write!(
                 f,
                 "unordered or duplicate source or local name at environment {index}"
@@ -1173,15 +1156,6 @@ fn checked_function_end(
 
 fn admit_module(module: &BytecodeModule, expected_base: u32) -> Result<u32, BytecodeVerifyError> {
     let function_end = checked_function_end(module, expected_base)?;
-    for (site_index, site) in module.template_sites.iter().enumerate() {
-        if site.cooked.len() != site.raw.len() {
-            return Err(BytecodeVerifyError::TemplateArity {
-                site_index,
-                cooked: site.cooked.len(),
-                raw: site.raw.len(),
-            });
-        }
-    }
     for (constant_index, constant) in module.constants.iter().enumerate() {
         if let Constant::FunctionId { index } = constant {
             verify_function_id(*index, expected_base, function_end).map_err(|()| {
@@ -1245,7 +1219,7 @@ fn verify_function(
         .map_err(|_| wordcode_error(VerifyError::FunctionTooLarge))?;
 
     verify_source_span(function_index, "function", function.span)?;
-    if let Some(span) = function.source_text_span {
+    if let Some(span) = function.source_text_range {
         verify_source_span(function_index, "source-text", span)?;
     }
     if !function.spans.verified_in(instruction_count) {
@@ -1393,7 +1367,8 @@ fn verify_function(
                     let expected = expected_constant_kind(op);
                     let actual = BytecodeConstantKind::of(constant);
                     if actual != expected
-                        && !(op == Op::LoadString && actual == BytecodeConstantKind::StringLiteral)
+                        && !(matches!(op, Op::LoadString | Op::NewPrivateName)
+                            && actual == BytecodeConstantKind::StringLiteral)
                     {
                         return Err(BytecodeVerifyError::ConstantKind {
                             function_index,
@@ -1645,7 +1620,6 @@ mod tests {
     use crate::{
         ClassHintSite, FunctionCodeBuilder, MappedArgumentBinding, ModuleInit, Operand,
         ScopeDescriptor, ScopeFlags, ScopeKind, SlotDescriptor, SlotKind, SourceKind, SpanEntry,
-        TemplateSite,
     };
 
     fn module_with(code: crate::FunctionCode) -> BytecodeModule {
@@ -2009,7 +1983,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_pc_span_and_template_shape_are_rejected() {
+    fn metadata_pc_outside_body_is_rejected() {
         let mut module = returning_module();
         module.functions[0].spans = crate::SpanTable::new(&[SpanEntry {
             pc: 1,
@@ -2018,15 +1992,6 @@ mod tests {
         assert!(matches!(
             verify_module(&module),
             Err(BytecodeVerifyError::MetadataPc { .. })
-        ));
-        module.functions[0].spans = crate::SpanTable::default();
-        module.template_sites.push(TemplateSite {
-            cooked: vec![Some(vec![0x78])],
-            raw: Vec::new(),
-        });
-        assert!(matches!(
-            verify_module(&module),
-            Err(BytecodeVerifyError::TemplateArity { .. })
         ));
     }
 

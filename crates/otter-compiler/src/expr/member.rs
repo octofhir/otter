@@ -57,7 +57,7 @@ impl MemberReference {
         };
         let key = match member {
             MemberExpression::StaticMemberExpression(m) => {
-                MemberKey::Named(cx.intern_string_constant(m.property.name.as_str()))
+                MemberKey::Named(cx.module.intern_name(m.property.name.as_str()))
             }
             MemberExpression::ComputedMemberExpression(m) => {
                 MemberKey::Computed(operand(cx, &m.expression)?)

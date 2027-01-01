@@ -200,11 +200,10 @@ impl Interpreter {
         &mut self,
         context: &ExecutionContext,
         stack: &mut ActivationStack,
-        function_id: u32,
         url_idx: u32,
     ) -> Result<Value, VmError> {
         let url = context
-            .string_constant_str_for_function(function_id, url_idx)
+            .string_constant_str(url_idx)
             .ok_or(VmError::InvalidOperand)?;
         let gate = self.evaluate_module(stack, url, EvaluationMode::AllowAsync)?;
         Ok(gate.map_or_else(Value::undefined, Value::promise))

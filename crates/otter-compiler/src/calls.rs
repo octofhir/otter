@@ -104,7 +104,7 @@ pub(crate) fn compile_call(
             && call_arguments_commute_with_method_lookup(cx, &call.arguments)
         {
             let receiver = compile_operand(cx, base, Some(call.span.end), span)?;
-            let name = cx.intern_string_constant(name);
+            let name = cx.module.intern_name(name);
             let ValueList::Dense(args) = compile_arguments(cx, &call.arguments, span)? else {
                 unreachable!("method admission excludes spreads and wide argument lists")
             };

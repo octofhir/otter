@@ -278,7 +278,7 @@ fn normalize_jsx_text(raw: &str) -> Option<String> {
 
 fn load_string(cx: &mut Compiler, value: &str, span: (u32, u32)) -> u16 {
     let dst = cx.alloc_scratch();
-    let idx = cx.intern_string_constant(value);
+    let idx = cx.module.intern_name(value);
     cx.emit(
         Op::LoadString,
         [Operand::Register(dst), Operand::ConstIndex(idx)],

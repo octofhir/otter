@@ -19,6 +19,7 @@
 //!
 //! # Invariants
 //! - All function frames in a unit borrow the same caller chain and import tables.
+//! - The compiler owns the output tables. Nested frames own only body-local state.
 //! - The stack is never empty while lowering.
 //! - A depth counts only scopes that own a context; a function without
 //!   contexts is transparent, and its closure context is its creator's.
@@ -45,6 +46,7 @@ use otter_bytecode::{EvalCallerChain, SlotKind};
 /// without referencing the stack explicitly.
 #[derive(Debug)]
 pub(crate) struct Compiler<'unit> {
+    pub(crate) module: ModuleBuilder<'unit>,
     /// Source bindings are independent of the current function frame.
     pub(crate) environment: Option<&'unit otter_bytecode::LazyEnvironment>,
     /// Preloaded targets available to literal deferred imports.
@@ -54,21 +56,8 @@ pub(crate) struct Compiler<'unit> {
     pub(crate) has_with: bool,
     /// Scopes outside this unit, borrowed for direct eval and lazy bodies.
     pub(crate) eval_chain: Option<&'unit EvalCallerChain>,
-    /// One-shot: the next NAMED FunctionExpression lowering skips its
-    /// §10.2.11 self-name funcEnv binding — §20.2.1.1
-    /// CreateDynamicFunction's `function anonymous(...)` binds nothing.
-    pub(crate) next_fn_expr_no_self_binding: bool,
-    /// Home of the next method. Constructors carry their own class input.
-    pub(crate) next_method_home: otter_bytecode::SuperBinding,
-    /// One-shot byte range for the next compiled function's §20.2.3.5
-    /// [[SourceText]] when it differs from the function-body span.
-    pub(crate) next_fn_source_text_span: Option<(u32, u32)>,
-    /// One-shot: the next compiled function is a method whose body may be
-    /// compiled on first call — its form and the source range of its
-    /// parameters and body.
-    pub(crate) next_fn_lazy_method: Option<(otter_bytecode::LazyForm, (u32, u32))>,
-    /// One-shot: the next compiled function is a named declaration.
-    pub(crate) next_fn_declaration: bool,
+    /// CreateDynamicFunction omits the self binding of the outer expression.
+    pub(crate) dynamic_function: bool,
     /// `Some` when functions of this unit compile their bodies on first
     /// call: the source facts their body compile parses with.
     pub(crate) lazy_unit: Option<LazyUnit>,
@@ -196,22 +185,20 @@ struct WalkState {
     first_extension: Option<u16>,
 }
 
-impl Compiler<'_> {
+impl<'unit> Compiler<'unit> {
     pub(crate) fn new(
+        module: ModuleBuilder<'unit>,
         top: FunctionContext,
         capture: impl Into<Rc<crate::capture::CaptureFacts>>,
     ) -> Self {
         Self {
+            module,
             stack: vec![top],
             has_with: false,
             environment: None,
             resolutions: &[],
             eval_chain: None,
-            next_fn_expr_no_self_binding: false,
-            next_method_home: otter_bytecode::SuperBinding::None,
-            next_fn_source_text_span: None,
-            next_fn_lazy_method: None,
-            next_fn_declaration: false,
+            dynamic_function: false,
             lazy_unit: None,
             suppress_global_mirror: false,
             in_eval: false,

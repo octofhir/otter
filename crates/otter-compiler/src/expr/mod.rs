@@ -467,36 +467,13 @@ fn lower_expression(
             let span = (f.span.start, f.span.end);
             let name =
                 f.id.as_ref()
-                    .map(|id| id.name.as_str().to_string())
-                    .unwrap_or_else(|| inferred_name.unwrap_or("<anonymous>").to_string());
-            // §15.2.5 — a NAMED function expression binds its own name in
-            // a funcEnv the function itself owns (`LoadSelf`), so the name
-            // resolves to the very closure every call. §20.2.1.1
-            // CreateDynamicFunction's `function anonymous(...)` binds
-            // nothing.
-            let dynamic_fn_no_self = std::mem::take(&mut cx.next_fn_expr_no_self_binding);
-            let record = if f.id.is_some() && !dynamic_fn_no_self {
-                compile_named_function_expression(
-                    cx,
-                    &name,
-                    &f.params,
-                    &f.body,
-                    span,
-                    f.r#async,
-                    f.generator,
-                )?
-            } else {
-                compile_function_full(
-                    cx,
-                    &name,
-                    &f.params,
-                    &f.body,
-                    span,
-                    f.r#async,
-                    f.generator,
-                    false,
-                )?
-            };
+                    .map(|id| id.name.as_str())
+                    .or(inferred_name)
+                    .unwrap_or("<anonymous>");
+            // §20.2.1.1. Only the outer expression of CreateDynamicFunction
+            // lacks a self binding. Its nested named expressions bind normally.
+            let self_binding = f.id.is_some() && !(cx.dynamic_function && cx.stack.len() == 1);
+            let record = compile_function(cx, name, f, FunctionKind::Expression { self_binding })?;
             let dst = destination.unwrap_or_else(|| cx.alloc_scratch());
             emit_make_callable(cx, dst, &record, span);
             Ok(dst)
@@ -504,7 +481,7 @@ fn lower_expression(
 
         Expression::ArrowFunctionExpression(a) => {
             let span = (a.span.start, a.span.end);
-            let record = compile_arrow_function(cx, a, inferred_name, span)?;
+            let record = compile_arrow_function(cx, a, inferred_name)?;
             let dst = destination.unwrap_or_else(|| cx.alloc_scratch());
             emit_make_callable(cx, dst, &record, span);
             Ok(dst)

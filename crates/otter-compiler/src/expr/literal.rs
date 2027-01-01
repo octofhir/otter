@@ -32,7 +32,7 @@ pub(crate) fn compile_string_literal_into(
     lit: &StringLiteral<'_>,
     destination: u16,
 ) -> Result<u16, CompileError> {
-    let const_idx = cx.intern_string_literal(lit.value);
+    let const_idx = cx.module.intern_string_literal(lit.value);
     cx.emit(
         Op::LoadString,
         [
@@ -72,7 +72,7 @@ pub(crate) fn compile_bigint_literal(
             span,
         });
     }
-    let const_idx = cx.intern_bigint_constant(&decimal);
+    let const_idx = cx.module.intern_constant(Constant::BigInt { decimal });
     cx.emit(
         Op::LoadBigInt,
         [
@@ -141,7 +141,10 @@ pub(crate) fn compile_regexp_literal(
             span,
         });
     }
-    let const_idx = cx.intern_regexp_constant(&pattern_utf16, &flags_str);
+    let const_idx = cx.module.intern_constant(Constant::RegExp {
+        pattern_utf16,
+        flags: flags_str,
+    });
     cx.emit(
         Op::LoadRegExp,
         [
@@ -185,7 +188,7 @@ pub(crate) fn emit_number_constant(
             span,
         );
     } else {
-        let const_idx = cx.intern_number_constant(value);
+        let const_idx = cx.module.intern_number_constant(value);
         cx.emit(
             Op::LoadNumber,
             [
@@ -210,7 +213,9 @@ pub(super) fn emit_array_constant(
     match value {
         Number { bits } => return emit_number_constant(cx, f64::from_bits(bits), span, dst),
         String { utf16 } => {
-            let index = cx.module.borrow_mut().intern_literal_units(utf16);
+            let index = cx.module.intern_constant(Constant::StringLiteral {
+                utf16: utf16.into(),
+            });
             cx.emit(
                 Op::LoadString,
                 [Operand::Register(dst), Operand::ConstIndex(index)],

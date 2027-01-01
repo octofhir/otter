@@ -428,29 +428,12 @@ impl ExecutionContext {
 
     /// Tagged-template site descriptor (§13.2.8.4).
     #[must_use]
-    pub fn template_site(&self, idx: u32) -> Option<&otter_bytecode::TemplateSite> {
-        self.payload.module.template_sites.get(idx as usize)
-    }
-
-    /// Resolve a tagged-template site in the chunk that owns `function_id`.
-    ///
-    /// Compiled frames may re-enter through an ambient sibling context, while
-    /// template-site indices remain local to the frame's owning chunk.
-    #[must_use]
-    pub(crate) fn template_site_for_function(
-        &self,
-        function_id: u32,
-        idx: u32,
-    ) -> Option<&otter_bytecode::TemplateSite> {
-        self.local_function_index(function_id)?;
-        self.payload.module.template_sites.get(idx as usize)
-    }
-
-    /// Return the stable linked-chunk base that owns `function_id`.
-    #[must_use]
-    pub(crate) fn function_base_for_function(&self, function_id: u32) -> Option<u32> {
-        self.local_function_index(function_id)
-            .map(|_| self.function_base)
+    pub fn template_site(&self, idx: u32) -> Option<&[otter_bytecode::TemplatePart]> {
+        self.payload
+            .module
+            .template_sites
+            .get(idx as usize)
+            .map(Vec::as_slice)
     }
 
     /// Module initialization records for linked module graphs.
@@ -652,17 +635,11 @@ impl ExecutionContext {
         self.payload.atoms.string_constant_str(idx)
     }
 
-    /// Resolve a name operand in the chunk that owns `function_id`.
-    ///
-    /// JIT runtime helpers execute with an ambient caller context, but compiled
-    /// frames may belong to sibling chunks (Node shims, eval chunks, dynamic
-    /// modules). Operand constant indices are local to the function's owning
-    /// chunk, so method/property names must be resolved through that chunk's
-    /// atom table rather than `self.atoms`.
+    /// Check chunk membership for a caller without a bound source.
     #[must_use]
     pub fn string_constant_str_for_function(&self, function_id: u32, idx: u32) -> Option<&str> {
         self.local_function_index(function_id)?;
-        self.payload.atoms.string_constant_str(idx)
+        self.string_constant_str(idx)
     }
 
     /// Resolve a string constant as an atomized property key.
@@ -679,7 +656,7 @@ impl ExecutionContext {
         idx: u32,
     ) -> Option<AtomizedPropertyKey<'_>> {
         self.local_function_index(function_id)?;
-        self.payload.atoms.property_atom(idx)
+        self.property_atom(idx)
     }
 
     /// Read a Number in this chunk, preserving negative zero and NaN.
@@ -746,10 +723,15 @@ impl ExecutionContext {
         idx: u32,
     ) -> Option<((usize, u32), &[otter_bytecode::BoilerplateElement])> {
         self.local_function_index(function_id)?;
-        match self.payload.module.constants.get(idx as usize) {
-            Some(Constant::ArrayBoilerplate { elements }) => {
-                Some((self.constant_cache_key(idx), elements.as_slice()))
-            }
+        Some((self.constant_cache_key(idx), self.array_boilerplate(idx)?))
+    }
+
+    pub(crate) fn array_boilerplate(
+        &self,
+        idx: u32,
+    ) -> Option<&[otter_bytecode::BoilerplateElement]> {
+        match self.payload.module.constants.get(idx as usize)? {
+            Constant::ArrayBoilerplate { elements } => Some(elements),
             _ => None,
         }
     }
@@ -821,7 +803,6 @@ mod tests {
                 needs_arguments: false,
                 arguments_object_kind: ArgumentsObjectKind::Unmapped,
                 source_text_range: None,
-                source_text_span: None,
                 module_url: Default::default(),
                 contains_direct_eval: false,
                 primordial_iteration: false,

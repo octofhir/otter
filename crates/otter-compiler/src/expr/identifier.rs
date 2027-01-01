@@ -78,7 +78,7 @@ pub(crate) fn emit_import_read(
         ImportBinding::Named { target, name } => (
             Op::LoadImportBinding,
             target,
-            Operand::ConstIndex(cx.intern_string_constant(name)),
+            Operand::ConstIndex(cx.module.intern_name(name)),
         ),
         ImportBinding::Namespace { target, deferred } => {
             use otter_bytecode::NamespaceMode;
@@ -90,7 +90,7 @@ pub(crate) fn emit_import_read(
             (Op::ImportNamespace, target, Operand::Imm32(mode as i32))
         }
     };
-    let url = cx.intern_string_constant(target);
+    let url = cx.module.intern_name(target);
     cx.emit(
         op,
         [Operand::Register(dst), Operand::ConstIndex(url), operand],

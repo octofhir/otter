@@ -414,7 +414,7 @@ fn object<'r, 'a: 'r>(
                 (MemberKey::prepare(cx, key, computed, span)?, element, span)
             }
             Property::Shorthand(name, default, span) => (
-                MemberKey::Named(cx.intern_string_constant(name)),
+                MemberKey::Named(cx.module.intern_name(name)),
                 Pattern {
                     target: Target::Shorthand(name),
                     default,

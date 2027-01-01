@@ -119,7 +119,6 @@ pub mod bound_function;
 pub mod cache_ir;
 pub mod class_constructor;
 mod class_ops;
-mod class_value_ops;
 pub mod deopt;
 mod dynamic_function_cache;
 pub mod dynamic_import;

@@ -4,6 +4,7 @@
 //! - `MakeClass` constructs the wrapper and publishes the prototype backlink.
 //! - Shared value kernel for `BindThisValue` over a
 //!   derived constructor's frame-held `this`.
+//! - Fresh private names with shared literal descriptions.
 //! - Value-based class checks and function-name installation.
 //!
 //! # Invariants
@@ -25,6 +26,25 @@ use crate::{
 };
 
 impl Interpreter {
+    /// §6.2.12. Only the description is a literal. Each class evaluation
+    /// allocates a distinct symbol even if the spelling was already cached.
+    pub(crate) fn new_private_name_value(
+        &mut self,
+        context: &ExecutionContext,
+        index: u32,
+    ) -> Result<Value, VmError> {
+        use otter_bytecode::Op;
+        let text = match self.cached_literal(context, index, Op::LoadString)? {
+            Some(value) => value,
+            None => self.materialize_literal(context, index, Op::LoadString)?,
+        };
+        let description = text
+            .as_string(&self.gc_heap)
+            .ok_or(VmError::InvalidOperand)?;
+        let symbol = crate::symbol::JsSymbol::new_private(&mut self.gc_heap, Some(description))?;
+        Ok(Value::symbol(symbol))
+    }
+
     /// §15.7.14. Both entries run with the frame and input queue published.
     /// No guest call or detached stack participates in assembly.
     pub(crate) fn make_class(
@@ -191,14 +211,14 @@ impl Interpreter {
         &mut self,
         context: &ExecutionContext,
         stack: &mut ActivationStack,
-        function_id: u32,
         callee: Value,
         key_value: Value,
         prefix_idx: u32,
     ) -> Result<(), VmError> {
-        let prefix = context.property_atom_for_function(function_id, prefix_idx);
-        let name =
-            self.function_name_spelling(key_value, prefix.as_ref().map_or("", |atom| atom.name()));
+        let prefix = context
+            .string_constant_str(prefix_idx)
+            .ok_or(VmError::InvalidOperand)?;
+        let name = self.function_name_spelling(key_value, prefix);
         let callee = match callee.as_class_constructor() {
             Some(c) => c.ctor(&self.gc_heap),
             None => callee,

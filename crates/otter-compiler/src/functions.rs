@@ -21,7 +21,7 @@
 //! of its first own scope.
 //!
 //! # Contents
-//! - [`compile_function_full`] / [`compile_arrow_function`] — lower one
+//! - [`compile_function`] / [`compile_arrow_function`] — lower one
 //!   function into the module's function table.
 //! - [`compile_function_impl`] — shared function lowering, including the base
 //!   constructor entry before parameter initialization.
@@ -30,7 +30,9 @@
 //! - [`Compiler::finish_body`] publishes the frame in its reserved record.
 //!
 //! # Invariants
-//! - Nested functions are registered in the shared module builder.
+//! - Each call supplies its own definition and home. Nested lowering cannot
+//!   consume another function's source range or declaration kind.
+//! - Lazy and eager functions reserve the same call-visible metadata.
 //! - Every `CreateContext` of the prologue precedes `GeneratorStart`.
 //! - A closure captures exactly the context that was innermost when its
 //!   body was compiled, which is the chain its static depths assume.
@@ -73,136 +75,107 @@ impl ClassConstructor {
     }
 }
 
-/// Everything [`compile_function_impl`] needs about one function.
-pub(crate) struct FunctionSpec<'r, 'a> {
-    pub(crate) name: &'r str,
-    pub(crate) params: &'r oxc_ast::ast::FormalParameters<'a>,
-    pub(crate) body: Option<crate::body::Body<'r, 'a>>,
-    pub(crate) span: (u32, u32),
-    pub(crate) is_async: bool,
-    pub(crate) is_generator: bool,
-    pub(crate) force_strict: bool,
-    pub(crate) is_arrow: bool,
-    /// Named function expression: bind the self name (§15.2.5 funcEnv).
-    pub(crate) nfe_self: bool,
-    /// Present for every class constructor, even one without fields.
-    pub(crate) constructor: Option<ClassConstructor>,
+/// The enclosing syntax owns the name binding, home and definition range.
+/// Method definitions include the key. Their lazy parse starts at the parameters.
+#[derive(Clone, Copy)]
+pub(crate) enum FunctionKind {
+    Declaration,
+    Expression {
+        self_binding: bool,
+    },
+    Method {
+        home: SuperBinding,
+        form: otter_bytecode::LazyForm,
+        definition: (u32, u32),
+    },
+    Constructor {
+        kind: ClassConstructor,
+        definition: (u32, u32),
+        method: (u32, u32),
+    },
+    Arrow,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_function_full(
+pub(crate) fn compile_function(
     parent: &mut Compiler,
     name: &str,
-    params: &oxc_ast::ast::FormalParameters<'_>,
-    body: &Option<oxc_allocator::Box<'_, oxc_ast::ast::FunctionBody<'_>>>,
-    span: (u32, u32),
-    is_async: bool,
-    is_generator: bool,
-    force_strict: bool,
+    node: &oxc_ast::ast::Function<'_>,
+    kind: FunctionKind,
 ) -> Result<ClosureRecord, CompileError> {
     compile_function_impl(
         parent,
-        FunctionSpec {
-            name,
-            params,
-            body: body.as_deref().map(crate::body::Body::Block),
-            span,
-            is_async,
-            is_generator,
-            force_strict,
-            is_arrow: false,
-            nfe_self: false,
-            constructor: None,
-        },
+        name,
+        &node.params,
+        node.body.as_deref().map(crate::body::Body::Block),
+        (node.span.start, node.span.end),
+        node.r#async,
+        node.generator,
+        kind,
     )
 }
 
-/// Compile a named function expression, binding its self name.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_named_function_expression(
-    parent: &mut Compiler,
-    name: &str,
-    params: &oxc_ast::ast::FormalParameters<'_>,
-    body: &Option<oxc_allocator::Box<'_, oxc_ast::ast::FunctionBody<'_>>>,
-    span: (u32, u32),
-    is_async: bool,
-    is_generator: bool,
-) -> Result<ClosureRecord, CompileError> {
-    compile_function_impl(
-        parent,
-        FunctionSpec {
-            name,
-            params,
-            body: body.as_deref().map(crate::body::Body::Block),
-            span,
-            is_async,
-            is_generator,
-            force_strict: false,
-            is_arrow: false,
-            nfe_self: true,
-            constructor: None,
-        },
-    )
-}
-
-/// Compile an arrow function. `() => expr` lowers to one
-/// `Return(expr)`; a block body lowers like any function body.
 pub(crate) fn compile_arrow_function(
     parent: &mut Compiler,
     arrow: &oxc_ast::ast::ArrowFunctionExpression<'_>,
     inferred_name: Option<&str>,
-    span: (u32, u32),
 ) -> Result<ClosureRecord, CompileError> {
     compile_function_impl(
         parent,
-        FunctionSpec {
-            name: inferred_name.unwrap_or("<arrow>"),
-            params: &arrow.params,
-            body: Some(crate::body::Body::Arrow(&arrow.body)),
-            span,
-            is_async: arrow.r#async,
-            is_generator: false,
-            force_strict: false,
-            is_arrow: true,
-            nfe_self: false,
-            constructor: None,
-        },
+        inferred_name.unwrap_or("<arrow>"),
+        &arrow.params,
+        Some(crate::body::Body::Arrow(&arrow.body)),
+        (arrow.span.start, arrow.span.end),
+        arrow.r#async,
+        false,
+        FunctionKind::Arrow,
     )
 }
 
-pub(crate) fn compile_function_impl(
+#[allow(clippy::too_many_arguments)]
+fn compile_function_impl<'r, 'a>(
     parent: &mut Compiler,
-    spec: FunctionSpec<'_, '_>,
+    name: &'r str,
+    params: &'r oxc_ast::ast::FormalParameters<'a>,
+    body: Option<crate::body::Body<'r, 'a>>,
+    node_span: (u32, u32),
+    is_async: bool,
+    is_generator: bool,
+    kind: FunctionKind,
 ) -> Result<ClosureRecord, CompileError> {
-    let FunctionSpec {
-        name,
-        params,
-        body,
-        span,
-        is_async,
-        is_generator,
-        force_strict,
-        is_arrow,
-        nfe_self,
-        constructor,
-    } = spec;
+    use otter_bytecode::LazyForm;
+    let is_arrow = matches!(kind, FunctionKind::Arrow);
+    let is_method = matches!(kind, FunctionKind::Method { .. });
+    let nfe_self = matches!(kind, FunctionKind::Expression { self_binding: true });
     let is_async_generator = is_async && is_generator;
-    let method_home = std::mem::take(&mut parent.next_method_home);
-    let is_method = method_home.allows_property();
-    let class_ctor = constructor.is_some();
-    let super_binding = if let Some(ctor) = &constructor {
-        ctor.home()
-    } else if is_arrow {
-        parent.super_binding
-    } else {
-        method_home
+    let (span, source_text_range, super_binding, force_strict) = match kind {
+        FunctionKind::Constructor {
+            kind,
+            definition,
+            method,
+        } => (method, Some(definition), kind.home(), true),
+        FunctionKind::Method {
+            home,
+            form,
+            definition,
+        } => {
+            let class = matches!(form, LazyForm::ClassMethod(_));
+            // A static element includes the static token outside MethodDefinition.
+            let range = (home != SuperBinding::Static).then_some(definition);
+            (
+                if class { definition } else { node_span },
+                range,
+                home,
+                class,
+            )
+        }
+        FunctionKind::Arrow => (node_span, Some(node_span), parent.super_binding, false),
+        FunctionKind::Expression { .. } | FunctionKind::Declaration => {
+            (node_span, Some(node_span), SuperBinding::None, false)
+        }
     };
+    let class_ctor = matches!(kind, FunctionKind::Constructor { .. });
     let derived_ctor = class_ctor && super_binding.allows_call();
-    let source_text_span = std::mem::take(&mut parent.next_fn_source_text_span);
-    let lazy_method = std::mem::take(&mut parent.next_fn_lazy_method);
     let eager = parent.capture.eager_functions.contains(&span.0);
-    let declaration = std::mem::take(&mut parent.next_fn_declaration);
-    let module = Rc::clone(&parent.top_mut().module);
     let body_has_strict_directive = body.is_some_and(|b| b.has_use_strict_directive());
     let function_is_strict = force_strict || parent.is_strict || body_has_strict_directive;
     // A body that may wait for its first call: the unit compiles lazily, the
@@ -217,28 +190,27 @@ pub(crate) fn compile_function_impl(
         .skips
         .as_ref()
         .is_some_and(|skips| skips.contains(span.0));
-    let lazy_form = match parent.lazy_unit {
-        Some(_) if (skipped || (!eager && !top_level_eager)) && body.is_some() && !class_ctor => {
-            if is_arrow {
+    let lazy_form = if parent.lazy_unit.is_some()
+        && (skipped || (!eager && !top_level_eager))
+        && body.is_some()
+    {
+        match kind {
+            FunctionKind::Arrow => {
                 let (enclosing_async, enclosing_generator) = parent.enclosing_function_kind();
-                Some((
-                    otter_bytecode::LazyForm::Arrow {
-                        enclosing_async,
-                        enclosing_generator,
-                        new_target_allowed: parent.new_target_allowed,
-                        in_field_initializer: parent.in_field_initializer,
-                    },
-                    span,
-                ))
-            } else if is_method {
-                lazy_method
-            } else if declaration {
-                Some((otter_bytecode::LazyForm::FunctionDeclaration, span))
-            } else {
-                Some((otter_bytecode::LazyForm::Function, span))
+                Some(LazyForm::Arrow {
+                    enclosing_async,
+                    enclosing_generator,
+                    new_target_allowed: parent.new_target_allowed,
+                    in_field_initializer: parent.in_field_initializer,
+                })
             }
+            FunctionKind::Method { form, .. } => Some(form),
+            FunctionKind::Declaration => Some(LazyForm::FunctionDeclaration),
+            FunctionKind::Expression { .. } => Some(LazyForm::Function),
+            FunctionKind::Constructor { .. } => None,
         }
-        _ => None,
+    } else {
+        None
     };
     if skipped && lazy_form.is_none() {
         return Err(CompileError::Unsupported {
@@ -248,13 +220,30 @@ pub(crate) fn compile_function_impl(
     }
     // Methods and arrows require unique parameter names even in sloppy code.
     let formals = Formals::analyze(params, function_is_strict, is_method || is_arrow, span)?;
-    if let (Some((form, range)), Some(unit)) = (lazy_form, parent.lazy_unit) {
+    let param_count = u16::try_from(params.items.len()).expect("too many parameters");
+    let mut function = Function {
+        name: name.into(),
+        span,
+        source_text_range,
+        is_strict: function_is_strict,
+        param_count,
+        length: formals.length,
+        has_rest: params.rest.is_some(),
+        is_async,
+        is_generator,
+        is_async_generator,
+        is_method,
+        is_arrow,
+        is_derived_constructor: derived_ctor,
+        ..Default::default()
+    };
+    if let (Some(form), Some(unit)) = (lazy_form, parent.lazy_unit) {
         let preparse = match &parent.skips {
             Some(skips) if skipped => crate::preparse::of_skipped(skips, span.0),
             skips => crate::preparse::collect(&parent.capture, skips.as_deref(), span.0),
         };
-        let lazy = otter_bytecode::LazyFunction {
-            range,
+        function.lazy = Some(otter_bytecode::LazyFunction {
+            range: node_span,
             form,
             outer_strict: parent.is_strict,
             super_binding,
@@ -262,24 +251,14 @@ pub(crate) fn compile_function_impl(
             module_goal: unit.module_goal,
             typescript: unit.typescript,
             jsx: unit.jsx,
-        };
-        return Ok(push_lazy_function(
-            parent,
-            LazyRecord {
-                name,
-                span,
-                source_text_span,
-                is_strict: function_is_strict,
-                params,
-                length: formals.length,
-                is_async,
-                is_generator,
-                is_method,
-                is_arrow,
-                lazy,
-                preparse,
-            },
-        ));
+        });
+        function.preparse = preparse;
+        return Ok(ClosureRecord {
+            function_id: parent.module.push_function(function),
+            ctx: parent.innermost_ctx(),
+            needs_context: true,
+            is_arrow,
+        });
     }
     // Any direct eval inside (nested functions included) can read every
     // binding it can see, so every own binding becomes a slot.
@@ -330,9 +309,7 @@ pub(crate) fn compile_function_impl(
         && facts.is_some_and(capture::ScopeFacts::arguments_forward_only);
     let derived_this = derived_ctor && facts.is_some_and(capture::ScopeFacts::captures_this);
 
-    let mut child = FunctionContext::new(Rc::clone(&module))
-        .with_strict(function_is_strict)
-        .with_module_url(parent.module_url.clone());
+    let mut child = FunctionContext::new(&mut parent.module).with_strict(function_is_strict);
     child.super_binding = super_binding;
     if is_arrow {
         child = child.with_arrow();
@@ -370,39 +347,19 @@ pub(crate) fn compile_function_impl(
     let parent_ctx = parent.innermost_ctx();
     child.closure_context_empty = parent_ctx == CtxReg::Closure && parent.closure_context_empty;
     parent.push(child);
-    let param_count = u16::try_from(params.items.len()).expect("too many parameters");
-    let length = formals.length;
     parent.scratch = param_count;
-    let has_rest = params.rest.is_some();
-
-    let function_id = module.borrow_mut().push_function(Function {
-        name: name.into(),
-        span,
-        source_text_span,
-        is_strict: function_is_strict,
-        param_count,
-        length,
-        has_rest,
-        is_async,
-        is_generator,
-        is_async_generator,
-        is_method,
-        is_arrow,
-        is_derived_constructor: derived_ctor,
-        needs_arguments,
-        asm_module: body.and_then(crate::body::Body::block).is_some_and(|body| {
-            body.directives
-                .iter()
-                .any(|directive| directive.directive.as_str() == "use asm")
-        }),
-        arguments_object_kind: if uses_mapped_arguments {
-            ArgumentsObjectKind::Mapped
-        } else {
-            ArgumentsObjectKind::Unmapped
-        },
-        module_url: parent.module_url.as_str().into(),
-        ..Default::default()
+    function.needs_arguments = needs_arguments;
+    function.asm_module = body.and_then(crate::body::Body::block).is_some_and(|body| {
+        body.directives
+            .iter()
+            .any(|directive| directive.directive.as_str() == "use asm")
     });
+    function.arguments_object_kind = if uses_mapped_arguments {
+        ArgumentsObjectKind::Mapped
+    } else {
+        ArgumentsObjectKind::Unmapped
+    };
+    let function_id = parent.module.push_function(function);
 
     let result = compile_function_scopes(
         parent,
@@ -424,7 +381,7 @@ pub(crate) fn compile_function_impl(
             derived_this,
             body_needs_arguments_object,
             aliased_formals,
-            base_constructor: constructor == Some(ClassConstructor::Base),
+            base_constructor: class_ctor && !derived_ctor,
         },
     );
     let mut child = parent.pop();
@@ -440,7 +397,7 @@ pub(crate) fn compile_function_impl(
         && !is_async_generator
         && let Some(plan) = crate::arguments_elision::analyze(
             &child.code,
-            &module.borrow().constants,
+            &parent.module.constants,
             child.scratch_window(),
             &child.closure_ctx_patches,
         )
@@ -454,65 +411,6 @@ pub(crate) fn compile_function_impl(
         needs_context,
         is_arrow,
     })
-}
-
-/// The call-visible shape of a function whose body compiles on first call.
-struct LazyRecord<'r, 'a> {
-    name: &'r str,
-    span: (u32, u32),
-    source_text_span: Option<(u32, u32)>,
-    is_strict: bool,
-    length: u16,
-    params: &'r oxc_ast::ast::FormalParameters<'a>,
-    is_async: bool,
-    is_generator: bool,
-    is_method: bool,
-    is_arrow: bool,
-    lazy: otter_bytecode::LazyFunction,
-    preparse: Option<Box<otter_bytecode::Preparse>>,
-}
-
-/// Register a lazily compiled function: its call-visible shape and a
-/// placeholder body the first call replaces. Its closure captures the
-/// creator's innermost context whatever the body turns out to read.
-fn push_lazy_function(parent: &mut Compiler, record: LazyRecord<'_, '_>) -> ClosureRecord {
-    let module = Rc::clone(&parent.top_mut().module);
-    let mut code = FunctionCodeBuilder::new();
-    code.push(Op::ReturnUndefined, &[]);
-    let finished = code.finish();
-    let spans = [SpanEntry {
-        pc: 0,
-        span: record.span,
-    }];
-    let function_id = module.borrow_mut().push_function(Function {
-        name: record.name.into(),
-        span: record.span,
-        source_text_span: record.source_text_span,
-        is_strict: record.is_strict,
-        module_url: parent.module_url.as_str().into(),
-        param_count: u16::try_from(record.params.items.len()).expect("too many parameters"),
-        length: record.length,
-        has_rest: record.params.rest.is_some(),
-        is_async: record.is_async,
-        is_generator: record.is_generator,
-        is_async_generator: record.is_async && record.is_generator,
-        is_method: record.is_method,
-        is_arrow: record.is_arrow,
-        // The placeholder only returns undefined. The compiled body
-        // publishes its own receiver requirement when installed.
-        ignores_this: true,
-        lazy: Some(record.lazy),
-        preparse: record.preparse,
-        code: finished,
-        spans: otter_bytecode::SpanTable::new(&spans),
-        ..Default::default()
-    });
-    ClosureRecord {
-        function_id,
-        ctx: parent.innermost_ctx(),
-        needs_context: true,
-        is_arrow: record.is_arrow,
-    }
 }
 
 struct FunctionScopes<'r, 'a> {
@@ -754,7 +652,9 @@ fn emit_make_callable_as(
     // Creating an arrow snapshots this frame's receiver even when the
     // closure has no context slots. An ordinary method binds its own.
     cx.reads_receiver |= record.is_arrow;
-    let function_const = cx.intern_function_id(record.function_id);
+    let function_const = cx.module.intern_constant(Constant::FunctionId {
+        index: record.function_id,
+    });
     // A closure context that is statically `undefined` needs no operand.
     let context_empty = record.ctx == CtxReg::Closure && cx.closure_context_empty;
     if record.needs_context && !context_empty {

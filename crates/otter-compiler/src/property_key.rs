@@ -52,7 +52,7 @@ impl MemberKey {
         span: (u32, u32),
     ) -> Result<Self, CompileError> {
         if let Some(name) = name {
-            return Ok(Self::Named(cx.intern_string_constant(name)));
+            return Ok(Self::Named(cx.module.intern_name(name)));
         }
         let expr = key
             .as_expression()
@@ -107,7 +107,7 @@ pub(crate) fn emit_function_name(
     prefix: &str,
     span: (u32, u32),
 ) {
-    let prefix = cx.intern_string_constant(prefix);
+    let prefix = cx.module.intern_name(prefix);
     cx.emit(
         Op::SetFunctionName,
         [

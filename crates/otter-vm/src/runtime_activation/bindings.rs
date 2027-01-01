@@ -48,14 +48,15 @@ impl RuntimeCall<'_> {
     ) -> Result<Value, CommittedValueError> {
         let (function_id, instruction_pc) =
             self.semantic_source().map_err(CommittedValueError::Fatal)?;
-        let owner = self
+        let entry = self
             .source
             .context
-            .for_function(function_id)
+            .resolve_function(function_id)
             .map_err(|_| CommittedValueError::Fatal(VmError::InvalidOperand))?;
-        let context = &*owner;
-        let function = context
-            .exec_function(function_id)
+        let context = &*entry.owner;
+        let function = entry
+            .body()
+            .map_err(|_| CommittedValueError::Fatal(VmError::InvalidOperand))?
             .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
         let instruction = function
             .instr_at_index(instruction_pc as usize)

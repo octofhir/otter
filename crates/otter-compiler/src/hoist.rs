@@ -1,12 +1,15 @@
 //! Declaration hoisting and lightweight pre-pass helpers.
 //!
 //! # Contents
-//! - var and lexical name collection
+//! - [Declarations] collects var, lexical and function declarations together
 //! - function declaration pre-emission
 //! - Annex B declaration instantiation
 //!
 //! # Invariants
-//! - Pre-passes collect names without emitting unrelated runtime effects.
+//! - Only the direct list contributes lexical names and hoistable functions.
+//!   Nested statements contribute vars to the enclosing variable environment.
+//! - Last declaration wins. Bind every surviving name before compiling a
+//!   body so sibling functions can refer to each other in either order.
 //! - Declarations need no initializing stores: register-backed `var`
 //!   bindings inherit the VM register-window initialization to `undefined`,
 //!   and a context slot starts as `undefined` or the TDZ hole according to
@@ -22,53 +25,95 @@
 use crate::*;
 use oxc_ast::ast::BindingPattern;
 
-/// Walk `stmts` collecting every `var`-declared name reachable
-/// without crossing a function or class boundary. Per ECMA-262
-/// §8.1.6 VarScopedDeclarations, these names belong to the
-/// enclosing function (or script / module) variable environment.
-///
-/// Walks through:
-/// - Block statements (`{ var x; }`).
-/// - `if / else`, `while`, `do-while`, `for(;;)`, `for-in`, `for-of`,
-///   `switch` cases, `try / catch / finally`, labelled statements.
-/// - The init clause of `for(var ... ; ; )` and the head of
-///   `for(var x in/of ...)`.
-///
-/// Stops at function / class declarations: their bodies own their
-/// own variable scope.
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-static-semantics-varscopeddeclarations>
-pub(crate) fn hoist_var_names<'a>(stmts: &[Statement<'a>], out: &mut Vec<String>) {
-    for stmt in stmts {
-        hoist_var_names_in_stmt_at(stmt, out, true);
+/// A direct statement list. Function syntax stays borrowed until every
+/// binding in this scope has been assigned its final storage.
+#[derive(Default)]
+pub(crate) struct Declarations<'s, 'a> {
+    pub(crate) vars: Vec<String>,
+    pub(crate) lexicals: Vec<(String, bool)>,
+    pub(crate) functions: HoistedFunctions<'s, 'a>,
+}
+
+#[derive(Default)]
+pub(crate) struct HoistedFunctions<'s, 'a> {
+    last: HashMap<&'s str, usize>,
+    named: Vec<(&'s str, &'s oxc_ast::ast::Function<'a>)>,
+    default: Option<&'s oxc_ast::ast::Function<'a>>,
+}
+
+impl<'s, 'a: 's> Declarations<'s, 'a> {
+    /// Variable environment. Recurse only for var-scoped names.
+    pub(crate) fn body(stmts: &'s [Statement<'a>]) -> Self {
+        let mut result = Self::default();
+        for stmt in stmts {
+            result.record(stmt, true);
+        }
+        result
+    }
+
+    /// A block or one more switch clause in the current lexical environment.
+    pub(crate) fn block(&mut self, stmts: &'s [Statement<'a>]) {
+        for stmt in stmts {
+            self.record(stmt, false);
+        }
+    }
+
+    fn record(&mut self, stmt: &'s Statement<'a>, variable_scope: bool) {
+        use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind};
+        let mut direct = stmt;
+        while let Statement::LabeledStatement(label) = direct {
+            direct = &label.body;
+        }
+        let function = match direct {
+            Statement::FunctionDeclaration(f) => Some(&**f),
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::FunctionDeclaration(f) => Some(&**f),
+                _ => None,
+            },
+            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(f) => Some(&**f),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(f) = function {
+            if f.declare {
+                return;
+            }
+            if let Some(id) = &f.id {
+                let name = id.name.as_str();
+                self.functions.last.insert(name, self.functions.named.len());
+                self.functions.named.push((name, f));
+                if variable_scope && matches!(direct, Statement::FunctionDeclaration(_)) {
+                    self.vars.push(name.to_owned());
+                }
+            } else if matches!(direct, Statement::ExportDefaultDeclaration(_)) {
+                self.functions.default = Some(f);
+            }
+            return;
+        }
+        if variable_scope {
+            collect_vars(stmt, &mut self.vars);
+        }
+        collect_lexical(stmt, &mut self.lexicals);
     }
 }
 
+/// Nested functions are lexical in their own block. Annex B eligibility
+/// is decided by pre_declare_annex_b_functions.
 fn hoist_var_names_nested<'a>(stmts: &[Statement<'a>], out: &mut Vec<String>) {
     for stmt in stmts {
-        hoist_var_names_in_stmt_at(stmt, out, false);
+        collect_vars(stmt, out);
     }
 }
 
-fn hoist_var_names_in_stmt_at<'a>(stmt: &Statement<'a>, out: &mut Vec<String>, top: bool) {
+fn collect_vars<'a>(stmt: &Statement<'a>, out: &mut Vec<String>) {
     match stmt {
         Statement::VariableDeclaration(d)
             if matches!(d.kind, oxc_ast::ast::VariableDeclarationKind::Var) =>
         {
             for declarator in d.declarations.iter() {
                 collect_pattern_var_names(&declarator.id, out);
-            }
-        }
-        // §8.2.5 VarScopedDeclarations — a *top-level* function
-        // declaration is var-scoped (§10.2.11 step 34). Block-nested
-        // declarations are lexical within their block; the sloppy-mode
-        // §B.3.3 var extension for them runs through
-        // [`pre_declare_annex_b_functions`], which applies the
-        // early-error blockers this indiscriminate walk cannot see.
-        Statement::FunctionDeclaration(f) if top && !f.declare => {
-            if let Some(id) = &f.id {
-                out.push(id.name.as_str().to_string());
             }
         }
         // §16.2.3.7 ExportEntry — `export var x` shares the
@@ -86,13 +131,13 @@ fn hoist_var_names_in_stmt_at<'a>(stmt: &Statement<'a>, out: &mut Vec<String>, t
         }
         Statement::BlockStatement(b) => hoist_var_names_nested(&b.body, out),
         Statement::IfStatement(s) => {
-            hoist_var_names_in_stmt_at(&s.consequent, out, false);
+            collect_vars(&s.consequent, out);
             if let Some(alt) = &s.alternate {
-                hoist_var_names_in_stmt_at(alt, out, false);
+                collect_vars(alt, out);
             }
         }
-        Statement::WhileStatement(s) => hoist_var_names_in_stmt_at(&s.body, out, false),
-        Statement::DoWhileStatement(s) => hoist_var_names_in_stmt_at(&s.body, out, false),
+        Statement::WhileStatement(s) => collect_vars(&s.body, out),
+        Statement::DoWhileStatement(s) => collect_vars(&s.body, out),
         Statement::ForStatement(s) => {
             if let Some(oxc_ast::ast::ForStatementInit::VariableDeclaration(d)) = &s.init
                 && matches!(d.kind, oxc_ast::ast::VariableDeclarationKind::Var)
@@ -101,7 +146,7 @@ fn hoist_var_names_in_stmt_at<'a>(stmt: &Statement<'a>, out: &mut Vec<String>, t
                     collect_pattern_var_names(&declarator.id, out);
                 }
             }
-            hoist_var_names_in_stmt_at(&s.body, out, false);
+            collect_vars(&s.body, out);
         }
         Statement::ForInStatement(s) => {
             if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(d) = &s.left
@@ -111,7 +156,7 @@ fn hoist_var_names_in_stmt_at<'a>(stmt: &Statement<'a>, out: &mut Vec<String>, t
                     collect_pattern_var_names(&declarator.id, out);
                 }
             }
-            hoist_var_names_in_stmt_at(&s.body, out, false);
+            collect_vars(&s.body, out);
         }
         Statement::ForOfStatement(s) => {
             if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(d) = &s.left
@@ -121,7 +166,7 @@ fn hoist_var_names_in_stmt_at<'a>(stmt: &Statement<'a>, out: &mut Vec<String>, t
                     collect_pattern_var_names(&declarator.id, out);
                 }
             }
-            hoist_var_names_in_stmt_at(&s.body, out, false);
+            collect_vars(&s.body, out);
         }
         Statement::SwitchStatement(s) => {
             for case in s.cases.iter() {
@@ -137,11 +182,11 @@ fn hoist_var_names_in_stmt_at<'a>(stmt: &Statement<'a>, out: &mut Vec<String>, t
                 hoist_var_names_nested(&finalizer.body, out);
             }
         }
-        Statement::LabeledStatement(s) => hoist_var_names_in_stmt_at(&s.body, out, false),
+        Statement::LabeledStatement(s) => collect_vars(&s.body, out),
         // §14.11 — `with (expr) stmt` does not open a var scope; its
         // body's `var` declarations hoist to the enclosing function /
         // script scope like any other nested statement.
-        Statement::WithStatement(s) => hoist_var_names_in_stmt_at(&s.body, out, false),
+        Statement::WithStatement(s) => collect_vars(&s.body, out),
         // `function`, `class`, plain expressions, etc. — none
         // contribute var-declared names to this scope.
         _ => {}
@@ -227,61 +272,49 @@ pub(crate) fn pre_declare_var_bindings(
     Ok(())
 }
 
-/// Walk `stmts` collecting every top-level lexical declaration name
-/// — `let x`, `const x`, `class C` — that lives at the current
-/// function / script / module scope. Top-level only: nested blocks,
-/// loop bodies, etc., own their own block scope and aren't touched.
-///
-/// Names are returned with their `const`-ness so the pre-pass can
-/// declare them with the right [`otter_bytecode::SlotKind`].
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-static-semantics-lexicallydeclarednames>
-pub(crate) fn hoist_lexical_names(stmts: &[Statement<'_>], out: &mut Vec<(String, bool)>) {
-    for stmt in stmts {
-        match stmt {
-            Statement::VariableDeclaration(d) if !d.kind.is_var() => {
-                collect_lexical_var_names(d, out);
+fn collect_lexical(stmt: &Statement<'_>, out: &mut Vec<(String, bool)>) {
+    match stmt {
+        Statement::VariableDeclaration(d) if !d.kind.is_var() => {
+            collect_lexical_var_names(d, out);
+        }
+        Statement::ClassDeclaration(c) => {
+            if let Some(id) = &c.id {
+                out.push((id.name.as_str().to_string(), false));
             }
-            Statement::ClassDeclaration(c) => {
+        }
+        // §16.2.3.7 — `export let x` / `export const x` /
+        // `export class C` introduce a fresh module-scope
+        // lexical binding that must be pre-declared in TDZ
+        // before module-init runs, just like any other
+        // top-level lexical name. `export function` is
+        // handled by [`HoistedFunctions`].
+        //
+        // `export var x` is a `var`-scoped binding picked up
+        // by [`collect_vars`]; we explicitly skip
+        // it here so the name doesn't end up double-bound.
+        Statement::ExportDeclaration(decl) => match &decl.declaration {
+            oxc_ast::ast::Declaration::VariableDeclaration(v) if !v.kind.is_var() => {
+                collect_lexical_var_names(v, out);
+            }
+            oxc_ast::ast::Declaration::ClassDeclaration(c) => {
                 if let Some(id) = &c.id {
                     out.push((id.name.as_str().to_string(), false));
                 }
             }
-            // §16.2.3.7 — `export let x` / `export const x` /
-            // `export class C` introduce a fresh module-scope
-            // lexical binding that must be pre-declared in TDZ
-            // before module-init runs, just like any other
-            // top-level lexical name. `export function` is
-            // handled by [`hoist_function_declarations`].
-            //
-            // `export var x` is a `var`-scoped binding picked up
-            // by [`hoist_var_names_in_stmt`]; we explicitly skip
-            // it here so the name doesn't end up double-bound.
-            Statement::ExportDeclaration(decl) => match &decl.declaration {
-                oxc_ast::ast::Declaration::VariableDeclaration(v) if !v.kind.is_var() => {
-                    collect_lexical_var_names(v, out);
-                }
-                oxc_ast::ast::Declaration::ClassDeclaration(c) => {
-                    if let Some(id) = &c.id {
-                        out.push((id.name.as_str().to_string(), false));
-                    }
-                }
-                _ => {}
-            },
-            Statement::ExportDefaultDeclaration(decl) => {
-                if let oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) =
-                    &decl.declaration
-                    && let Some(id) = &c.id
-                {
-                    out.push((id.name.as_str().to_owned(), false));
-                }
-            }
-            // Don't recurse into blocks / control-flow constructs:
-            // those declarations belong to the inner block scope,
-            // not the enclosing function / module body.
             _ => {}
+        },
+        Statement::ExportDefaultDeclaration(decl) => {
+            if let oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) =
+                &decl.declaration
+                && let Some(id) = &c.id
+            {
+                out.push((id.name.as_str().to_owned(), false));
+            }
         }
+        // Don't recurse into blocks / control-flow constructs:
+        // those declarations belong to the inner block scope,
+        // not the enclosing function / module body.
+        _ => {}
     }
 }
 
@@ -299,7 +332,7 @@ pub(crate) fn collect_lexical_var_names(
 }
 
 /// Pre-declare each top-level lexical name from
-/// [`hoist_lexical_names`] so inner function declarations (which
+/// [`collect_lexical`] so inner function declarations (which
 /// hoist *above* the lexical declarations) can resolve their
 /// captures. Bindings start in TDZ — a slot holds the hole from its
 /// context's creation, a register is statically uninitialized — and the
@@ -386,276 +419,133 @@ pub(crate) fn compile_block_statements(
     stmts: &[Statement<'_>],
     span: (u32, u32),
 ) -> Result<Option<u16>, CompileError> {
-    let mut block_lex: Vec<(String, bool)> = Vec::new();
-    hoist_lexical_names(stmts, &mut block_lex);
+    let mut declarations = Declarations::default();
+    declarations.block(stmts);
+    let block_lex = declarations.lexicals;
     let (mut block_captured, nested_eval) = cx.capture.nested_refs_in_statements(stmts);
     if nested_eval {
         block_captured.extend(block_lex.iter().map(|(name, _)| name.clone()));
     }
     pre_declare_block_lexical_bindings(cx, &block_lex, &block_captured, &HashSet::default(), span)?;
-    let saved_hoisted = cx.hoisted_function_names.clone();
-    let result = (|| {
-        hoist_function_declarations(cx, stmts)?;
-        let mut last = None;
-        for inner in stmts {
-            if let Some(r) = compile_statement(cx, inner)? {
-                last = Some(r);
-            }
+    declarations.functions.instantiate(cx)?;
+    let mut last = None;
+    for inner in stmts {
+        if let Some(r) = compile_statement(cx, inner)? {
+            last = Some(r);
         }
-        Ok(last)
-    })();
-    cx.top_mut().hoisted_function_names = saved_hoisted;
-    result
+    }
+    Ok(last)
 }
 
-/// Hoist top-level `function f() {…}` declarations from `stmts` to
-/// the start of the current function / script / module scope, per
-/// ECMA-262 §10.2.11 FunctionDeclarationInstantiation step 30.
-///
-/// # Algorithm
-/// 1. Find every `FunctionDeclaration` in the *direct* statement
-///    list. Per §10.2.11 step 14 the LAST declaration with a given
-///    name wins — earlier siblings are pre-empted at the binding
-///    site (their bytecode still emits because OXC parses each
-///    independently, but only the last store survives).
-/// 2. For each surviving declaration: pre-declare its name, compile
-///    the function body, materialise the closure value, store it
-///    into the binding, and mark the binding initialised. Record the
-///    name in `cx.hoisted_function_names` so the source-position
-///    arm in `compile_statement` becomes a no-op.
-///
-/// Block-nested `FunctionDeclaration`s (`if (true) { function f(){} }`)
-/// are *not* hoisted by this pass — the foundation models them as
-/// block-scoped per the ES strict-mode rule. Annex B sloppy-mode
-/// extensions are out of scope.
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-functiondeclarationinstantiation>
-/// - <https://tc39.es/ecma262/#sec-globaldeclarationinstantiation>
-pub(crate) fn hoist_function_declarations(
-    cx: &mut Compiler,
-    stmts: &[Statement<'_>],
-) -> Result<(), CompileError> {
-    let refs: Vec<&Statement<'_>> = stmts.iter().collect();
-    hoist_function_declarations_from(cx, &refs)
-}
-
-/// Statement-reference variant of [`hoist_function_declarations`]
-/// for callers whose statement list spans several AST nodes (the
-/// switch CaseBlock).
-pub(crate) fn hoist_function_declarations_from(
-    cx: &mut Compiler,
-    stmts: &[&Statement<'_>],
-) -> Result<(), CompileError> {
-    use crate::HashMap;
-    // Resolve each statement to its hoistable `FunctionDeclaration`
-    // payload, including the export-wrapped forms `export function`
-    // and `export default function`. Returns `None` for other
-    // statements and for `function f.declare`-only TS shapes.
-    fn hoistable_function<'b, 'a: 'b>(
-        stmt: &'b Statement<'a>,
-    ) -> Option<&'b oxc_ast::ast::Function<'a>> {
-        match stmt {
-            Statement::FunctionDeclaration(f) if !f.declare => Some(f),
-            Statement::ExportDeclaration(decl) => {
-                if let oxc_ast::ast::Declaration::FunctionDeclaration(f) = &decl.declaration
-                    && !f.declare
-                {
-                    Some(f)
-                } else {
-                    None
-                }
-            }
-            // §15.2 ExportDefaultDeclaration with a
-            // `FunctionDeclaration` payload hoists when the
-            // function carries a binding identifier (per HoistableDeclaration).
-            // Anonymous default functions are evaluated at the
-            // export's source position by the export arm; they
-            // don't introduce a module-scope name.
-            Statement::ExportDefaultDeclaration(decl) => {
-                if let oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) =
-                    &decl.declaration
-                    && !f.declare
-                    && f.id.is_some()
-                {
-                    Some(f)
-                } else {
-                    None
-                }
-            }
-            // Legacy sloppy `l: function f() {}` — the label chain is
-            // transparent for hoisting (§B.3.2 LabelledFunctionDeclaration).
-            Statement::LabeledStatement(labeled) => hoistable_function(&labeled.body),
-            _ => None,
-        }
+impl HoistedFunctions<'_, '_> {
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.last.contains_key(name)
     }
 
-    // Pass 1 — last-occurrence-wins: identify the surviving
-    // declaration index per name.
-    let mut last_idx: HashMap<String, usize> = HashMap::default();
-    for (idx, stmt) in stmts.iter().enumerate() {
-        if let Some(f) = hoistable_function(stmt)
-            && let Some(id) = &f.id
-        {
-            last_idx.insert(id.name.as_str().to_string(), idx);
-        }
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.last.keys().copied()
     }
-    // Pass 2 — pre-declare each surviving name in the current scope
-    // so mutual references between hoisted siblings (and forward
-    // references from inner functions) all resolve before any body
-    // is compiled. The binding is initialised to undefined; the
-    // closure value lands in pass 3.
-    for (idx, stmt) in stmts.iter().enumerate() {
-        let Some(f) = hoistable_function(stmt) else {
-            continue;
-        };
-        let Some(id) = &f.id else {
-            continue;
-        };
-        let name = id.name.as_str().to_string();
-        if last_idx.get(&name) != Some(&idx) {
-            continue;
+
+    /// Allocate every destination first. A closure body may reference a
+    /// sibling declared later. Only surviving declarations are compiled,
+    /// in order of their last occurrence.
+    pub(crate) fn instantiate(self, cx: &mut Compiler) -> Result<(), CompileError> {
+        use crate::compiler::VarTarget;
+        let mut pending = Vec::with_capacity(self.last.len());
+        let top = cx.stack.len() == 1 && cx.scopes.len() == 1;
+        for (index, (name, f)) in self.named.into_iter().enumerate() {
+            if self.last[name] != index {
+                continue;
+            }
+            let span = (f.span.start, f.span.end);
+            let target = if top && cx.script_global_vars.contains(name) {
+                None
+            } else if let Some(eval) = crate::entry::eval_var_function_target(cx, name) {
+                Some(eval)
+            } else {
+                let storage = match cx.lookup_in_current_scope(name) {
+                    Some(info) => info.storage,
+                    None => {
+                        let storage =
+                            cx.declare_binding(name, otter_bytecode::SlotKind::FunctionDecl, span)?;
+                        cx.mark_initialized(name);
+                        storage
+                    }
+                };
+                Some(VarTarget::Own(storage))
+            };
+            pending.push((name, f, target));
         }
-        let span = (f.span.start, f.span.end);
-        // Script global code — the function binding is the global
-        // object property the var pre-pass already declared; no
-        // local binding exists (§16.1.7 step 17).
-        let script_global =
-            cx.stack.len() == 1 && cx.scopes.len() == 1 && cx.script_global_vars.contains(&name);
-        // Only a binding in the *current* scope (a parameter, a
-        // var-hoisted name, a sibling declaration) is reused; an
-        // outer-scope binding must not be captured by a block-level
-        // declaration's instantiation.
-        if !script_global
-            && cx.lookup_in_current_scope(&name).is_none()
-            && crate::entry::eval_var_function_target(cx, &name).is_none()
-        {
-            // Pass 3 stores the closure before any statement runs, so the
-            // binding needs no `undefined` initialization of its own.
-            cx.declare_binding(&name, otter_bytecode::SlotKind::FunctionDecl, span)?;
-            cx.mark_initialized(&name);
-        }
-        cx.top_mut().hoisted_function_names.insert(name);
-    }
-    // Pass 3 — compile each surviving function body and store the
-    // resulting closure into the pre-bound slot. With every name
-    // already declared, mutually-recursive declarations bind
-    // correctly regardless of source order.
-    for (idx, stmt) in stmts.iter().enumerate() {
-        let Some(f) = hoistable_function(stmt) else {
-            continue;
-        };
-        let Some(id) = &f.id else {
-            continue;
-        };
-        let name = id.name.as_str().to_string();
-        if last_idx.get(&name) != Some(&idx) {
-            continue;
-        }
-        let span = (f.span.start, f.span.end);
-        // §10.2.11 — a function *declaration* has no funcEnv self-name
-        // binding: the name inside the body resolves to the enclosing
-        // binding pass 2 pre-declared (or the global object property for
-        // script globals).
-        cx.next_fn_declaration = true;
-        let record = compile_function_full(
-            cx,
-            &name,
-            &f.params,
-            &f.body,
-            span,
-            f.r#async,
-            f.generator,
-            false,
-        )?;
-        let mark = cx.scratch;
-        let tmp = cx.alloc_scratch();
-        emit_make_callable(cx, tmp, &record, span);
-        let script_global =
-            cx.stack.len() == 1 && cx.scopes.len() == 1 && cx.script_global_vars.contains(&name);
-        if script_global {
-            // §16.1.7 step 17 / §19.2.1.3 step 16.a —
-            // CreateGlobalFunctionBinding: the global object property
-            // *is* the binding; eval bindings are deletable.
-            let name_idx = cx.intern_string_constant(&name);
-            let deletable = i32::from(cx.in_eval);
-            cx.emit(
-                Op::DefineGlobalFunction,
-                [
-                    Operand::ConstIndex(name_idx),
-                    Operand::Register(tmp),
-                    Operand::Imm32(deletable),
-                ],
+
+        for (name, f, target) in pending {
+            let span = (f.span.start, f.span.end);
+            cx.next_fn_declaration = true;
+            let record = compile_function_full(
+                cx,
+                name,
+                &f.params,
+                &f.body,
                 span,
-            );
-        } else if let Some(target) = crate::entry::eval_var_function_target(cx, &name) {
-            // A sloppy direct eval's function declaration initializes the
-            // caller's variable-scope binding (§19.2.1.3 step 16).
-            cx.emit_var_target_store(tmp, &name, target, span);
-        } else {
-            let storage = cx
-                .lookup_in_current_scope(&name)
-                .expect("pass 2 pre-declared the binding")
-                .storage;
-            cx.emit_store_storage(tmp, storage, span);
-            // §16.1.7 GlobalDeclarationInstantiation step 17 — a script
-            // top-level function declaration creates an own property on
-            // the global object, so sibling scripts and eval chunks can
-            // resolve it. Mirrors the `var` initializer path in
-            // `compile_statement`. Strict eval bodies keep their own
-            // variable environment (§19.2.1.1) and don't mirror.
-            if cx.stack.len() == 1
-                && cx.scopes.len() == 1
-                && cx.module_state.is_none()
-                && !cx.suppress_global_mirror
-            {
-                let name_idx = cx.intern_string_constant(&name);
+                f.r#async,
+                f.generator,
+                false,
+            )?;
+            let mark = cx.scratch;
+            let tmp = cx.alloc_scratch();
+            emit_make_callable(cx, tmp, &record, span);
+            if let Some(target) = target {
+                cx.emit_var_target_store(tmp, name, target, span);
+                if matches!(target, VarTarget::Own(_))
+                    && top
+                    && cx.module_state.is_none()
+                    && !cx.suppress_global_mirror
+                {
+                    let index = cx.intern_string_constant(name);
+                    cx.emit(
+                        Op::DefineGlobalVar,
+                        [Operand::ConstIndex(index), Operand::Register(tmp)],
+                        span,
+                    );
+                }
+            } else {
+                let index = cx.intern_string_constant(name);
+                let deletable = i32::from(cx.in_eval);
                 cx.emit(
-                    Op::DefineGlobalVar,
-                    [Operand::ConstIndex(name_idx), Operand::Register(tmp)],
+                    Op::DefineGlobalFunction,
+                    [
+                        Operand::ConstIndex(index),
+                        Operand::Register(tmp),
+                        Operand::Imm32(deletable),
+                    ],
                     span,
                 );
             }
+            cx.emit_module_export_mirror(name, tmp, span);
+            cx.reset_scratch(mark);
         }
-        // All names of a hoisted function, including default, resolve to this slot.
-        cx.emit_module_export_mirror(&name, tmp, span);
-        // The closure temporary dies once every store above has read it.
-        cx.reset_scratch(mark);
-    }
-    // §15.2.1.7 / §16.2.1.7.1 — an *anonymous* `export default
-    // function/function*` is a HoistableDeclaration named "default":
-    // it is initialized at instantiation, so `module_env.default` must
-    // hold the closure before any body statement (incl. a self-import
-    // observing it). Compile + mirror it here; the source-position arm
-    // then skips it.
-    for stmt in stmts.iter() {
-        let Statement::ExportDefaultDeclaration(decl) = stmt else {
-            continue;
-        };
-        let oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) = &decl.declaration
-        else {
-            continue;
-        };
-        if f.declare || f.id.is_some() {
-            continue;
+
+        // An anonymous default has no local name. The link phase must
+        // still publish its closure before evaluation starts.
+        if let Some(f) = self.default {
+            let span = (f.span.start, f.span.end);
+            let record = compile_function_full(
+                cx,
+                "default",
+                &f.params,
+                &f.body,
+                span,
+                f.r#async,
+                f.generator,
+                false,
+            )?;
+            let mark = cx.scratch;
+            let tmp = cx.alloc_scratch();
+            emit_make_callable(cx, tmp, &record, span);
+            cx.emit_module_export_default_mirror(tmp, span);
+            cx.reset_scratch(mark);
         }
-        let span = (f.span.start, f.span.end);
-        let record = compile_function_full(
-            cx,
-            "default",
-            &f.params,
-            &f.body,
-            span,
-            f.r#async,
-            f.generator,
-            false,
-        )?;
-        let tmp = cx.alloc_scratch();
-        emit_make_callable(cx, tmp, &record, span);
-        cx.emit_module_export_default_mirror(tmp, span);
-        cx.top_mut().default_function_hoisted = true;
+        Ok(())
     }
-    Ok(())
 }
 
 /// §B.3.3.1/2/3 — pre-declare the sloppy-mode var-scope extension for

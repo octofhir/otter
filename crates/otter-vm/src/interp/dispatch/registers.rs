@@ -2,12 +2,11 @@
 //!
 //! # Contents
 //! - Primitive conversion, literal cells and frame-local reads.
-//! - Checked and unchecked context accesses and global store proofs.
+//! - Checked and unchecked context accesses and derived receiver initialization.
 //!
 //! # Invariants
 //! - Read all inputs before a potentially aliased destination write.
 //! - Publish the instruction PC before any allocating fallback.
-//! - A strict global assignment consults its pre-RHS existence snapshot.
 //!
 //! # See also
 //! [super] owns the PC and [crate::context_ops] owns TDZ and write barriers.
@@ -107,7 +106,12 @@ impl Interpreter {
         let (dst, src, coord) = view.triple();
         let base = run.activation.frame().registers.cells()[src as usize].get();
         let value = self
-            .load_context_slot_value(base, coord as i32, view.op == Op::LoadContextSlotChecked)
+            .load_context_slot_value(
+                base,
+                otter_bytecode::ContextCoord::from_imm32(coord as i32)
+                    .ok_or(Fatal(VmError::InvalidOperand))?,
+                view.op == Op::LoadContextSlotChecked,
+            )
             .map_err(|fault| {
                 run.publish(view.instruction_pc);
                 JavaScript(fault.error(self, run.context))
@@ -130,7 +134,8 @@ impl Interpreter {
         let registers = run.activation.frame().registers.cells();
         self.write_context_slot(
             registers[base as usize].get(),
-            coord as i32,
+            otter_bytecode::ContextCoord::from_imm32(coord as i32)
+                .ok_or(Fatal(VmError::InvalidOperand))?,
             registers[src as usize].get(),
             mode,
         )
@@ -139,36 +144,6 @@ impl Interpreter {
             JavaScript(fault.error(self, run.context))
         })?;
         Ok(OpStep::Next)
-    }
-
-    pub(super) fn global_binding(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        view: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, CommittedValueError> {
-        if view.op == Op::GlobalBindingExists {
-            if self.cached_global_exists(run.function_id, view.direct_word(1)) {
-                return run.write_result(view.first_register(), Value::TRUE);
-            }
-        } else {
-            let &[src, name, mode] = view.wide::<3>().ok_or(Fatal(VmError::InvalidOperand))?;
-            let registers = run.activation.frame().registers.cells();
-            let allowed = if view.op == Op::StoreGlobalChecked {
-                registers[mode as usize].get().as_boolean() == Some(true)
-            } else {
-                mode <= 1
-            };
-            if allowed
-                && self.try_store_global_lexical(
-                    run.function_id,
-                    name,
-                    registers[src as usize].get(),
-                )
-            {
-                return Ok(OpStep::Next);
-            }
-        }
-        self.op_binding(run.publish(view.instruction_pc), view)
     }
 
     pub(super) fn load_value(

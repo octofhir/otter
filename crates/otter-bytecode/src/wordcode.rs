@@ -630,6 +630,28 @@ impl FunctionCodeBuilder {
     }
 }
 
+/// Fixed fields of an instruction, with its overflow slice resolved once.
+/// Index by schema position. Counted tails use [RegisterList] instead.
+#[derive(Clone, Copy)]
+pub struct FixedOperands<'a> {
+    pair: Option<(u16, u16)>,
+    words: &'a [u32],
+}
+
+impl FixedOperands<'_> {
+    /// A verified register, pool index or immediate at a fixed position.
+    /// Only positions backed by an actual field are valid here.
+    #[must_use]
+    pub fn word(self, index: usize) -> u32 {
+        match (self.pair, index) {
+            (Some((first, _)), 0) => u32::from(first),
+            (Some((_, second)), 1) => u32::from(second),
+            (Some(_), _) => self.words[index - 2],
+            (None, _) => self.words[index],
+        }
+    }
+}
+
 /// Borrowed schema-decoded operands over authoritative wordcode.
 #[derive(Clone, Copy)]
 pub struct OperandView<'a> {
@@ -664,6 +686,28 @@ impl<'a> OperandView<'a> {
         self.instruction.op
     }
 
+    /// Resolve the physical fields of a fixed-arity instruction.
+    #[must_use]
+    pub fn fixed(self) -> FixedOperands<'a> {
+        debug_assert!(
+            opcode_schema::opcode_schema(self.op())
+                .operand_shape
+                .fixed()
+                .is_some()
+        );
+        self.fields()
+    }
+
+    fn fields(self) -> FixedOperands<'a> {
+        let inst = self.instruction;
+        FixedOperands {
+            pair: inst.packed_prefix().then(|| inst.register_pair()),
+            words: inst
+                .full_words(self.overflow)
+                .expect("valid operand storage"),
+        }
+    }
+
     /// Visit register operands in declaration order. The index is the first
     /// logical operand of each use. A pair or a consecutive list contributes
     /// one range, while explicit lists retain every occurrence in order.
@@ -674,26 +718,18 @@ impl<'a> OperandView<'a> {
         let inst = self.instruction;
         let shape = opcode_schema::opcode_schema(inst.op).operand_shape;
         let prefix = shape.prefix();
-        let words = inst
-            .full_words(self.overflow)
-            .expect("valid operand storage");
-        let pair = inst.packed_prefix().then(|| inst.register_pair());
+        let fields = self.fields();
         let fixed = prefix.iter().enumerate().filter_map(move |(i, spec)| {
             let access = spec.register_access;
             let width = usize::from(access.width());
             if width == 0 {
                 return None;
             }
-            let start = match (pair, i) {
-                (Some((first, _)), 0) => usize::from(first),
-                (Some((_, second)), 1) => usize::from(second),
-                (Some(_), _) => words[i - 2] as usize,
-                (None, _) => words[i] as usize,
-            };
+            let start = fields.word(i) as usize;
             Some((i, access, start..start + width))
         });
         let tail = shape.variadic().into_iter().flat_map(move |(_, spec)| {
-            let list = inst.register_list(words);
+            let list = inst.register_list(fields.words);
             let count = match list {
                 RegisterList::Consecutive(_) => 1,
                 RegisterList::Words(regs) => regs.len(),

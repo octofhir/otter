@@ -133,9 +133,6 @@ pub(crate) struct FunctionContext {
     /// `LabeledStatement` waiting to be consumed by the next pushed
     /// loop / switch frame.
     pub(crate) pending_label: Option<String>,
-    /// Names that a scope-entry pre-pass already compiled + stored as
-    /// hoisted function declarations.
-    pub(crate) hoisted_function_names: HashSet<String>,
     /// §B.3.3 — block-level function names receiving the sloppy-mode
     /// var-scope extension, mapped to the variable-scope target the
     /// declaration's source position syncs into. The `bool` marks
@@ -145,9 +142,6 @@ pub(crate) struct FunctionContext {
     /// Source span starts of block-level function declarations whose
     /// own path is Annex B eligible.
     pub(crate) annex_b_eligible_spans: crate::HashSet<u32>,
-    /// `true` when an anonymous `export default function/function*` was
-    /// already hoisted at instantiation.
-    pub(crate) default_function_hoisted: bool,
     /// Names of this function's own bindings that some nested function
     /// references or a direct eval may see — populated by the capture
     /// pre-pass. A binding with such a name lives in a context slot.
@@ -211,10 +205,8 @@ impl FunctionContext {
             control: Vec::new(),
             handlers: Vec::new(),
             pending_label: None,
-            hoisted_function_names: HashSet::default(),
             annex_b_var_targets: crate::HashMap::default(),
             annex_b_eligible_spans: crate::HashSet::default(),
-            default_function_hoisted: false,
             captured_names: HashSet::default(),
             arguments_forward_only: false,
             mapped_argument_names: HashSet::default(),

@@ -3,9 +3,10 @@
 use super::*;
 use crate::run_control::{ErrorDetail, RunError};
 use otter_bytecode::{
-    ArgumentBindingStorage, ArgumentsObjectKind, BytecodeModule, Constant, Function, Instruction,
-    MappedArgumentBinding, Op, Operand, ScopeFlags, ScopeKind, SlotDescriptor, SlotKind,
-    SourceKind, SpanEntry,
+    ArgumentBindingStorage, ArgumentsObjectKind, BindingStoreFallback, BytecodeModule, Constant,
+    ContextCoord, Function, Instruction, LookupGlobalMode, LookupRefTarget, MappedArgumentBinding,
+    Op, Operand, ScopeFlags, ScopeKind, SlotDescriptor, SlotKind, SourceKind, SpanEntry,
+    StoreRefMode,
 };
 
 fn coord(depth: u16, slot: u16) -> Operand {
@@ -1053,9 +1054,7 @@ fn the_eval_caller_chain_lists_descriptors_extensions_and_the_var_scope() {
         .create_context_value(&context, function_id, 1, outer)
         .expect("inner context");
     let mut root = interp.persistent_root_insert(inner);
-    interp
-        .declare_eval_var_value(&context, function_id, inner, 0, 1)
-        .expect("eval var");
+    interp.bind_eval_var(inner, "e", 1, None).expect("eval var");
     inner = interp.persistent_root_remove(root).expect("rooted inner");
     root = interp.persistent_root_insert(inner);
 

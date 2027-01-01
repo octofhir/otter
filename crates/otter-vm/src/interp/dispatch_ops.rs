@@ -14,8 +14,7 @@
 //!   shared operands once. Only dispatch advances a successful instruction.
 //! - Class creation, validation, naming and constructor binding.
 //! - Shared frame suspension for generator start, yield and delegation.
-//! - Identifier misses complete with a published stack. The fetch loop owns
-//!   fixed context slots and cache hits. Other bindings use the native schema.
+//! - [super::dispatch] owns identifier probes, bindings and fixed context slots.
 //! - Object definitions and copies consume three values. Dispatch owns the successor.
 //! - Private fields and synchronous module operations share their word decoders
 //!   with compiled frames. Literal placement borrows registers only after
@@ -47,13 +46,11 @@
 #![forbid(unsafe_code)]
 use super::dispatch::OpRun;
 use crate::activation_stack::{DispatchFrame, Transfer};
-use crate::binding_dispatch::BindingSite;
 use crate::frame_state::PendingProtocol;
 use crate::iterator_ops::IteratorStep;
 use crate::iterator_record::{RecordStep, write_iterator_result};
 use crate::runtime_activation::CommittedValueError::{Fatal, JavaScript};
 use crate::*;
-use otter_bytecode::opcode_schema::opcode_schema;
 
 /// Where the dispatch loop continues after one opcode.
 pub(super) enum OpStep {
@@ -767,63 +764,6 @@ impl Interpreter {
                 .map_err(JavaScript)?;
             }
             _ => return Err(JavaScript(VmError::InvalidOperand)),
-        }
-        Ok(OpStep::Next)
-    }
-
-    /// The miss owns the lookup already attempted by the global probe.
-    pub(super) fn read_global(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, CommittedValueError> {
-        let miss = match self.probe_global_identifier(run.function_id, instr.direct_word(1)) {
-            Ok(value) => return run.write_result(instr.first_register(), value),
-            Err(miss) => miss,
-        };
-        run.publish(instr.instruction_pc);
-        use otter_bytecode::opcode_schema::BindingMissing;
-        let missing = match instr.op {
-            Op::LoadGlobalOrThrow => BindingMissing::Throw,
-            Op::LoadGlobalOrUndefined => BindingMissing::Undefined,
-            _ => return Err(JavaScript(VmError::InvalidOperand)),
-        };
-        let value = miss.resolve(self, run.context, run.activation.stack(), missing)?;
-        run.write_result(instr.reg(0), value)
-    }
-
-    /// Bindings read at most two values in schema order. The register
-    /// window remains the root owner and is reacquired after any reentry.
-    #[inline(never)]
-    pub(super) fn op_binding(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        instr: CodeBlockInstruction<'_>,
-    ) -> Result<OpStep, CommittedValueError> {
-        let schema = opcode_schema(instr.op);
-        let site = BindingSite {
-            context: run.context,
-            function_id: run.function_id,
-            instruction: instr,
-        };
-        let input = |operand: Option<u8>| match operand {
-            Some(index) => read_register(run.activation.frame(), instr.reg(usize::from(index))),
-            None => Ok(Value::undefined()),
-        };
-        if let Some(operation) = schema.binding {
-            let [first, second] = operation.value_operands();
-            let value0 = input(first).map_err(Fatal)?;
-            let value1 = input(second).map_err(Fatal)?;
-            let result = site.execute(self, run.activation.stack(), operation, value0, value1)?;
-            if let Some(index) = operation.result_operand() {
-                return run.write_result(instr.reg(usize::from(index)), result);
-            }
-        } else {
-            let declaration = schema
-                .global_declaration
-                .expect("global declaration opcode");
-            let value = input(declaration.value_operands()[0]).map_err(Fatal)?;
-            site.declare(self, run.activation.stack(), declaration, value)?;
         }
         Ok(OpStep::Next)
     }

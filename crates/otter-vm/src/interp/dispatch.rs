@@ -28,6 +28,7 @@
 //! - [super::jit_retraining] for deopt replacement admission.
 //! - [crate::arithmetic_dispatch] for primitive kernels and guest conversion.
 #![forbid(unsafe_code)]
+mod bindings;
 mod calls;
 mod properties;
 mod registers;
@@ -390,7 +391,16 @@ impl Interpreter {
                 Op::LoadArgumentsLength | Op::LoadMappedArgument | Op::LoadArgumentsElement => {
                     self.read_argument(run, view)
                 }
-                Op::LoadGlobalOrThrow | Op::LoadGlobalOrUndefined => self.read_global(run, view),
+                Op::LoadGlobalOrThrow => self.read_global(
+                    run,
+                    view,
+                    otter_bytecode::opcode_schema::BindingMissing::Throw,
+                ),
+                Op::LoadGlobalOrUndefined => self.read_global(
+                    run,
+                    view,
+                    otter_bytecode::opcode_schema::BindingMissing::Undefined,
+                ),
                 Op::GlobalBindingExists | Op::StoreGlobalBinding | Op::StoreGlobalChecked => {
                     self.global_binding(run, view)
                 }
@@ -734,20 +744,21 @@ mod tests {
         module.functions[0].code = code.finish();
         let context = vm.link_module(module, Default::default()).unwrap();
         let fid = context.function_base();
-        vm.declare_global_lex_value(&context, fid, 0, false)
+        vm.declare_global_lex_value(context.string_constant_str(0).unwrap(), false)
             .unwrap();
         // A TDZ miss cannot install a ready value for the later read.
         assert!(vm.run(&context).is_err());
-        vm.init_global_lex_value(&context, fid, 0, Value::number_i32(1))
-            .unwrap();
+        vm.init_global_lex_value(
+            context.string_constant_str(0).unwrap(),
+            Value::number_i32(1),
+        )
+        .unwrap();
         assert_eq!(vm.run(&context).unwrap(), Value::number_i32(1));
-        vm.store_global_binding_value(
-            &context,
+        vm.store_global_binding(
             &mut ActivationStack::new(),
-            fid,
+            crate::binding_dispatch::BindingName::new(&context, fid, 0).unwrap(),
             Value::number_i32(2),
-            0,
-            false,
+            crate::global_ops::GlobalWrite::Sloppy,
         )
         .unwrap();
         assert_eq!(
@@ -781,9 +792,9 @@ mod tests {
         module.functions[0].code = code.finish();
         let context = vm.link_module(module, Default::default()).unwrap();
         let fid = context.function_base();
-        vm.declare_global_lex_value(&context, fid, 0, false)
+        vm.declare_global_lex_value(context.string_constant_str(0).unwrap(), false)
             .unwrap();
-        vm.init_global_lex_value(&context, fid, 0, Value::null())
+        vm.init_global_lex_value(context.string_constant_str(0).unwrap(), Value::null())
             .unwrap();
         for (value, expected) in [
             (Value::null(), Value::number_i32(73)),
@@ -792,13 +803,11 @@ mod tests {
             (Value::boolean(false), Value::undefined()),
             (Value::number_i32(41), Value::number_i32(41)),
         ] {
-            vm.store_global_binding_value(
-                &context,
+            vm.store_global_binding(
                 &mut ActivationStack::new(),
-                fid,
+                crate::binding_dispatch::BindingName::new(&context, fid, 0).unwrap(),
                 value,
-                0,
-                false,
+                crate::global_ops::GlobalWrite::Sloppy,
             )
             .unwrap();
             assert_eq!(vm.run(&context).unwrap(), expected);
@@ -843,10 +852,13 @@ mod tests {
             module.functions[0].code = code.finish();
             let context = vm.link_module(module, Default::default()).unwrap();
             let fid = context.function_base();
-            vm.declare_global_lex_value(&context, fid, 0, is_const)
+            vm.declare_global_lex_value(context.string_constant_str(0).unwrap(), is_const)
                 .unwrap();
-            vm.init_global_lex_value(&context, fid, 0, Value::number_i32(41))
-                .unwrap();
+            vm.init_global_lex_value(
+                context.string_constant_str(0).unwrap(),
+                Value::number_i32(41),
+            )
+            .unwrap();
             for pass in 0..2 {
                 let result = vm.run(&context);
                 let expected = if is_const || missing { 41 } else { 42 + pass };
@@ -863,8 +875,11 @@ mod tests {
                 if pass == 0 {
                     // Force growth between the first read and the next store.
                     for name in 2..33 {
-                        vm.declare_global_lex_value(&context, fid, name, false)
-                            .unwrap();
+                        vm.declare_global_lex_value(
+                            context.string_constant_str(name).unwrap(),
+                            false,
+                        )
+                        .unwrap();
                     }
                 }
             }
@@ -892,17 +907,23 @@ mod tests {
         assert_eq!(vm.run(&context).unwrap(), Value::undefined());
         assert!(vm.probe_global_identifier(fid, 0).is_err());
         let property = Value::number_i32(13);
-        vm.define_global_var_value(&context, &mut ActivationStack::new(), fid, 0, property)
-            .unwrap();
+        vm.define_global_var_value(
+            &context,
+            &mut ActivationStack::new(),
+            context.string_constant_str(0).unwrap(),
+            property,
+        )
+        .unwrap();
         assert_eq!(vm.run(&context).unwrap(), property);
         assert_eq!(vm.probe_global_identifier(fid, 0).ok(), Some(property));
 
-        vm.declare_global_lex_value(&context, fid, 0, false)
+        vm.declare_global_lex_value(context.string_constant_str(0).unwrap(), false)
             .unwrap();
         assert!(vm.probe_global_identifier(fid, 0).is_err());
         assert!(vm.run(&context).is_err());
         let lexical = Value::number_i32(27);
-        vm.init_global_lex_value(&context, fid, 0, lexical).unwrap();
+        vm.init_global_lex_value(context.string_constant_str(0).unwrap(), lexical)
+            .unwrap();
         assert_eq!(vm.run(&context).unwrap(), lexical);
         assert_eq!(vm.probe_global_identifier(fid, 0).ok(), Some(lexical));
     }

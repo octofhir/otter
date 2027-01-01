@@ -196,6 +196,10 @@ impl PrimitiveLiteral {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImmediateDomain {
+    /// Boolean flag on a global binding or declaration.
+    BindingFlag,
+    /// Preflight category of a global declaration.
+    GlobalDeclaration,
     /// Preferred type for object conversion.
     ToPrimitiveHint,
     /// A well-known symbol singleton.
@@ -233,6 +237,8 @@ impl ImmediateDomain {
     #[must_use]
     pub const fn admits(self, value: i32) -> bool {
         match self {
+            Self::BindingFlag => matches!(value, 0 | 1),
+            Self::GlobalDeclaration => GlobalDeclarationKind::from_imm32(value).is_some(),
             Self::ToPrimitiveHint => crate::ToPrimitiveHint::from_index(value as u32).is_some(),
             Self::WellKnown => crate::WellKnown::from_index(value as u32).is_some(),
             Self::ErrorKind => crate::ErrorKind::from_index(value as u32).is_some(),
@@ -1061,6 +1067,31 @@ impl BindingSemantics {
     }
 }
 
+/// Preflight category shared by script lowering and GlobalDeclarationInstantiation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum GlobalDeclarationKind {
+    /// A lexical binding can shadow only a configurable property.
+    Lexical,
+    /// A var binding cannot redeclare a global lexical.
+    Var,
+    /// A function also needs a compatible global property.
+    Function,
+}
+
+impl GlobalDeclarationKind {
+    /// Decode the immediate accepted by ValidateGlobalDecl.
+    #[must_use]
+    pub const fn from_imm32(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Lexical),
+            1 => Some(Self::Var),
+            2 => Some(Self::Function),
+            _ => None,
+        }
+    }
+}
+
 /// Separate global declaration/initialization family.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
@@ -1376,6 +1407,8 @@ const TEMPLATE: OperandSpec = OperandSpec {
     ..COUNT
 };
 
+const BINDING_FLAG: OperandSpec = OperandSpec::immediate(ImmediateDomain::BindingFlag);
+const DECLARATION_KIND: OperandSpec = OperandSpec::immediate(ImmediateDomain::GlobalDeclaration);
 const HINT: OperandSpec = OperandSpec::intrinsic(ImmediateDomain::ToPrimitiveHint);
 const SYMBOL: OperandSpec = OperandSpec::intrinsic(ImmediateDomain::WellKnown);
 const ERROR_KIND: OperandSpec = OperandSpec::intrinsic(ImmediateDomain::ErrorKind);
@@ -2154,7 +2187,7 @@ mod tests {
                     name: n, strict, ..
                 }) => {
                     name(n);
-                    assert_operand(schema, strict, OperandKind::Imm32, RegisterAccess::None);
+                    assert_immediate(schema, strict, ImmediateDomain::BindingFlag);
                 }
                 BindingSemantics::Read(BindingRead::ContextSlot { coord, .. })
                 | BindingSemantics::Write(BindingWrite::ContextSlot { coord, .. })

@@ -165,6 +165,13 @@ fn write_immediate(line: &mut String, domain: ImmediateDomain, value: i32) -> bo
             Some(mode) => write!(line, "{mode:?}"),
             None => return false,
         },
+        ImmediateDomain::BindingFlag => write!(line, "{}", value != 0),
+        ImmediateDomain::GlobalDeclaration => write!(
+            line,
+            "{:?}",
+            crate::opcode_schema::GlobalDeclarationKind::from_imm32(value)
+                .expect("verified declaration")
+        ),
         ImmediateDomain::ScopeIndex => write!(line, "scope:{value}"),
         ImmediateDomain::ContextDepth => write!(line, "d{value}"),
         ImmediateDomain::ContextCoord => match ContextCoord::from_imm32(value) {

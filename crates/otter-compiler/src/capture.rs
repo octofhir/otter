@@ -27,9 +27,9 @@
 //! # Invariants
 //! - Every scope is walked once; a nested scope hands its ancestors only the
 //!   names that escape it. Names are compared by spelling: a nested function
-//!   binding a name as a parameter, `var`, `arguments` or top-level declaration
-//!   hides it from its ancestors; block-level shadowing does not (that only
-//!   over-promotes).
+//!   uses separate visibility for parameters and the body. A body declaration
+//!   cannot hide a reference or write from a parameter initializer. Block
+//!   shadowing may conservatively over-promote an outer binding.
 //! - Each open scope accumulates binding facts in one table. Closing it
 //!   resolves which names escape and publishes sorted facts for lowering.
 //! - The original AST identifies early-call function literals for both lazy-body
@@ -521,7 +521,7 @@ enum FrameKind {
 
 /// Names referenced in the scope, including references escaping nested scopes.
 const REFERENCED: u8 = 1 << 0;
-/// Parameters, top-level declarations and the implicit arguments binding.
+/// Parameters and the implicit arguments binding cover both environments.
 const BOUND: u8 = 1 << 1;
 /// A var declaration at any block depth.
 const VAR: u8 = 1 << 2;
@@ -529,6 +529,11 @@ const VAR: u8 = 1 << 2;
 const ASSIGNED: u8 = 1 << 3;
 /// Referenced by nested code, including class field initializers.
 const NESTED_REFERENCE: u8 = 1 << 4;
+/// Direct lexical or function declaration of the function body.
+const BODY_BOUND: u8 = 1 << 5;
+/// Parameter expressions run before the body environment exists.
+const PARAM_READ: u8 = 1 << 6;
+const PARAM_WRITE: u8 = 1 << 7;
 
 #[derive(Debug)]
 struct Frame {
@@ -546,6 +551,7 @@ struct Frame {
     /// Inside a class field initializer or computed field key.
     field_depth: u32,
     in_params: bool,
+    direct_body: bool,
 }
 
 impl Frame {
@@ -560,11 +566,21 @@ impl Frame {
             in_field_value: false,
             field_depth: 0,
             in_params: false,
+            direct_body: false,
         }
     }
 
     fn mark(&mut self, name: NameId, flags: u8) {
-        *self.names.entry(name).or_default() |= flags;
+        let entry = self.names.entry(name).or_default();
+        *entry |= flags;
+        if self.in_params {
+            if flags & REFERENCED != 0 {
+                *entry |= PARAM_READ;
+            }
+            if flags & ASSIGNED != 0 {
+                *entry |= PARAM_WRITE;
+            }
+        }
     }
 }
 
@@ -604,7 +620,14 @@ impl Builder<'_> {
 
     fn own_pattern(&mut self, pattern: &BindingPattern<'_>) {
         if self.top().class_depth == 0 {
-            for_each_bound_identifier(pattern, &mut |name, _| self.own(name));
+            for_each_bound_identifier(pattern, &mut |name, _| {
+                let id = self.facts.intern(name);
+                let frame = self.top();
+                frame.facts.own.push(id);
+                if frame.in_params {
+                    frame.mark(id, BOUND);
+                }
+            });
         }
     }
 
@@ -641,38 +664,8 @@ impl Builder<'_> {
         self.top().in_params = true;
         self.visit_formal_parameters(params);
         self.top().in_params = false;
-        // Every name the parameter list declares covers the whole function.
-        let frame = self.top();
-        for &name in &frame.facts.own {
-            *frame.names.entry(name).or_default() |= BOUND;
-        }
         if kind == FrameKind::Function {
-            frame.mark(ARGUMENTS, BOUND);
-        }
-        for stmt in body.statements() {
-            match stmt {
-                Statement::VariableDeclaration(declaration) => {
-                    for declarator in &declaration.declarations {
-                        for_each_bound_identifier(&declarator.id, &mut |name, _| {
-                            let id = self.facts.intern(name);
-                            self.top().mark(id, BOUND);
-                        });
-                    }
-                }
-                Statement::FunctionDeclaration(function) => {
-                    if let Some(id) = &function.id {
-                        let id = self.facts.intern(&id.name);
-                        self.top().mark(id, BOUND);
-                    }
-                }
-                Statement::ClassDeclaration(class) => {
-                    if let Some(id) = &class.id {
-                        let id = self.facts.intern(&id.name);
-                        self.top().mark(id, BOUND);
-                    }
-                }
-                _ => {}
-            }
+            self.top().mark(ARGUMENTS, BOUND);
         }
         body.visit(self);
         if let Some((_, facts)) = skipped {
@@ -723,12 +716,15 @@ impl Builder<'_> {
         let mut frame = self.frames.pop().expect("scope frame");
         let parent = self.top();
         let is_static_block = frame.kind == FrameKind::StaticBlock;
-        let bound = if is_static_block { BOUND } else { BOUND | VAR };
+        let bound = if is_static_block {
+            BOUND
+        } else {
+            BOUND | BODY_BOUND | VAR
+        };
         let escape_eval = frame.facts.nested_eval
-            && frame
-                .names
-                .get(&EVAL)
-                .is_none_or(|flags| flags & bound == 0);
+            && frame.names.get(&EVAL).is_none_or(|flags| {
+                flags & bound == 0 || (flags & BOUND == 0 && flags & PARAM_READ != 0)
+            });
         let mut inner = Vec::new();
         let mut escape = Vec::new();
         let mut assigned = Vec::new();
@@ -744,15 +740,19 @@ impl Builder<'_> {
             if flags & ASSIGNED != 0 {
                 assigned.push(name);
             }
-            if flags & bound == 0 {
-                if flags & REFERENCED != 0 {
-                    escape.push(name);
-                    parent_flags |= REFERENCED | NESTED_REFERENCE;
-                }
-                if flags & ASSIGNED != 0 {
-                    escape_writes.push(name);
-                    parent_flags |= ASSIGNED;
-                }
+            let body_visible = flags & bound == 0;
+            let parameter_visible = flags & BOUND == 0;
+            if (body_visible && flags & REFERENCED != 0)
+                || (parameter_visible && flags & PARAM_READ != 0)
+            {
+                escape.push(name);
+                parent_flags |= REFERENCED | NESTED_REFERENCE;
+            }
+            if (body_visible && flags & ASSIGNED != 0)
+                || (parameter_visible && flags & PARAM_WRITE != 0)
+            {
+                escape_writes.push(name);
+                parent_flags |= ASSIGNED;
             }
             if parent_flags != 0 {
                 parent.mark(name, parent_flags);
@@ -811,6 +811,7 @@ impl Builder<'_> {
         frame.in_field_value = false;
         frame.field_depth = 0;
         frame.in_params = false;
+        frame.direct_body = false;
         self.spare_frames.push(frame);
     }
 
@@ -823,6 +824,10 @@ impl Builder<'_> {
 
     fn note_write(&mut self, name: &str, at: u32) {
         let id = self.facts.intern(name);
+        self.record_write(id, at);
+    }
+
+    fn record_write(&mut self, id: NameId, at: u32) {
         self.facts.writes.push((id, at));
         let frame = self.top();
         frame.grouped_initializers.remove(&id);
@@ -932,7 +937,38 @@ impl<'a> Visit<'a> for Builder<'_> {
 
     fn visit_function_body(&mut self, it: &oxc_ast::ast::FunctionBody<'a>) {
         early!(self, blocks.enter_function_body(it));
+        self.top().direct_body = true;
         walk::walk_function_body(self, it);
+        self.top().direct_body = false;
+    }
+
+    fn visit_statement(&mut self, stmt: &Statement<'a>) {
+        // Mark only the direct list. A nested block can shadow a binding
+        // for part of the body without hiding it from other statements.
+        let direct = std::mem::take(&mut self.top().direct_body);
+        if direct {
+            let mut bind = |name: &str| {
+                let id = self.facts.intern(name);
+                self.top().mark(id, BODY_BOUND);
+            };
+            match stmt {
+                // Its declarators collect all binding facts together.
+                Statement::VariableDeclaration(_) => self.top().direct_body = true,
+                Statement::FunctionDeclaration(f) => {
+                    if let Some(id) = &f.id {
+                        bind(&id.name);
+                    }
+                }
+                Statement::ClassDeclaration(c) => {
+                    if let Some(id) = &c.id {
+                        bind(&id.name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk::walk_statement(self, stmt);
+        self.top().direct_body = direct;
     }
 
     fn visit_method_definition(&mut self, it: &oxc_ast::ast::MethodDefinition<'a>) {
@@ -1068,26 +1104,33 @@ impl<'a> Visit<'a> for Builder<'_> {
     }
 
     fn visit_variable_declaration(&mut self, it: &oxc_ast::ast::VariableDeclaration<'a>) {
-        if it.kind.is_var() {
-            for declarator in &it.declarations {
-                for_each_bound_identifier(&declarator.id, &mut |name, _| {
-                    let id = self.facts.intern(name);
-                    self.top().mark(id, VAR);
-                });
-            }
-        }
         if it.kind == oxc_ast::ast::VariableDeclarationKind::AwaitUsing {
             self.note_await();
         }
         early!(self, strict.enter_variable_declaration(it));
-        walk::walk_variable_declaration(self, it);
+        let direct = self.top().direct_body;
+        let var = it.kind.is_var();
+        for it in &it.declarations {
+            for_each_bound_identifier(&it.id, &mut |name, _| {
+                let id = self.facts.intern(name);
+                let frame = self.top();
+                if frame.class_depth == 0 {
+                    frame.facts.own.push(id);
+                }
+                if var {
+                    frame.mark(id, VAR);
+                } else if direct {
+                    frame.mark(id, BODY_BOUND);
+                }
+                if it.init.is_some() {
+                    self.record_write(id, it.span.start);
+                }
+            });
+            self.visit_variable_declarator(it);
+        }
     }
 
     fn visit_variable_declarator(&mut self, it: &oxc_ast::ast::VariableDeclarator<'a>) {
-        self.own_pattern(&it.id);
-        if it.init.is_some() {
-            for_each_bound_identifier(&it.id, &mut |name, _| self.note_write(name, it.span.start));
-        }
         walk::walk_variable_declarator(self, it);
         // Keep a grouped initializer cold until this frame also calls its name.
         if let (

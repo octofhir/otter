@@ -897,7 +897,7 @@ opcodes! {
     /// `undefined`. An existing own property is left untouched, so
     /// re-declaration (sibling scripts, Annex B extensions over a
     /// pre-existing global) never resets a live value.
-    DeclareGlobalVar => "DECLARE_GLOBAL_VAR", Fixed(&[CONST, IMM]), Fallthrough;
+    DeclareGlobalVar => "DECLARE_GLOBAL_VAR", Fixed(&[CONST, BINDING_FLAG]), Fallthrough;
 
     /// Read an identifier with no static binding that a sloppy direct eval
     /// may have introduced (§9.1.2.1 GetIdentifierReference). Operands:
@@ -946,7 +946,7 @@ opcodes! {
     /// writable + enumerable data property (else `TypeError`,
     /// §9.1.1.4.16 CanDeclareGlobalFunction) and only receives the
     /// new value. Scripts pass `deletable = 0`, eval bodies `1`.
-    DefineGlobalFunction => "DEFINE_GLOBAL_FUNCTION", Fixed(&[CONST, R, IMM]), Fallthrough;
+    DefineGlobalFunction => "DEFINE_GLOBAL_FUNCTION", Fixed(&[CONST, R, BINDING_FLAG]), Fallthrough;
 
     /// §9.1.1.4 CreateMutableBinding / CreateImmutableBinding on the
     /// global *declarative* record. Operands: `ConstIndex(name),
@@ -957,7 +957,7 @@ opcodes! {
     /// restricted global property (existing non-configurable own
     /// property of the global object) raises `SyntaxError`. The
     /// fresh cell starts as the TDZ hole.
-    DeclareGlobalLex => "DECLARE_GLOBAL_LEX", Fixed(&[CONST, IMM]), Fallthrough;
+    DeclareGlobalLex => "DECLARE_GLOBAL_LEX", Fixed(&[CONST, BINDING_FLAG]), Fallthrough;
 
     /// §9.1.1.4 global-environment `SetMutableBinding`. Operands:
     /// `Register(value), ConstIndex(name), Imm32(strict)`.
@@ -967,7 +967,7 @@ opcodes! {
     /// then the object record: an existing property receives the
     /// value; an absent one is a `ReferenceError` in strict mode and
     /// a fresh global property otherwise.
-    StoreGlobalBinding => "STORE_GLOBAL_BINDING", Fixed(&[R, CONST, IMM]), Fallthrough;
+    StoreGlobalBinding => "STORE_GLOBAL_BINDING", Fixed(&[R, CONST, BINDING_FLAG]), Fallthrough;
 
     /// §9.1.1.4 global-declarative `InitializeBinding` — write the
     /// initializer value through a lexical cell created by
@@ -986,7 +986,7 @@ opcodes! {
     /// created on a non-extensible global), 2 = function (SyntaxError
     /// on an existing lexical; TypeError per §9.1.1.4.16
     /// CanDeclareGlobalFunction).
-    ValidateGlobalDecl => "VALIDATE_GLOBAL_DECL", Fixed(&[CONST, IMM]), Fallthrough;
+    ValidateGlobalDecl => "VALIDATE_GLOBAL_DECL", Fixed(&[CONST, DECLARATION_KIND]), Fallthrough;
 
     /// `r<dst> = ToObject(r<src>)` per §7.1.18. Primitives wrap in
     /// their `%X.prototype%` body with the matching internal data

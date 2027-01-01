@@ -19,24 +19,27 @@ use crate::HashSet;
 
 use oxc_ast::ast::SwitchCase;
 
-use crate::{capture::CaptureFacts, hoist::hoist_lexical_names};
+use crate::{capture::CaptureFacts, hoist::Declarations};
 
-pub(crate) fn checked_lexical_names(
+/// Collect each clause once. Only its newly appended declarations need
+/// checking against references in the other clauses.
+pub(crate) fn declarations<'s, 'a>(
     capture: &CaptureFacts,
-    cases: &[SwitchCase<'_>],
-) -> HashSet<String> {
+    cases: &'s [SwitchCase<'a>],
+) -> (Declarations<'s, 'a>, HashSet<String>) {
     let mut checked = HashSet::default();
+    let mut declarations = Declarations::default();
     for (declaration_case, case) in cases.iter().enumerate() {
-        let mut names = Vec::new();
-        hoist_lexical_names(&case.consequent, &mut names);
-        for (name, _) in names {
+        let start = declarations.lexicals.len();
+        declarations.block(&case.consequent);
+        for (name, _) in &declarations.lexicals[start..] {
             if cases.iter().enumerate().any(|(index, other)| {
                 index != declaration_case
-                    && capture.references_in_range(&name, (other.span.start, other.span.end))
+                    && capture.references_in_range(name, (other.span.start, other.span.end))
             }) {
-                checked.insert(name);
+                checked.insert(name.clone());
             }
         }
     }
-    checked
+    (declarations, checked)
 }

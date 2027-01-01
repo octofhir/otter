@@ -76,13 +76,10 @@ pub(super) fn emit_static_initializer(
     let result: Result<(), CompileError> = (|| {
         match init {
             StaticInitializer::Block(body) => {
-                let mut var_names: Vec<String> = Vec::new();
-                hoist_var_names(body, &mut var_names);
-                pre_declare_var_bindings(parent, &var_names, span)?;
-                let mut lex_names: Vec<(String, bool)> = Vec::new();
-                hoist_lexical_names(body, &mut lex_names);
-                pre_declare_lexical_bindings(parent, &lex_names, span)?;
-                hoist_function_declarations(parent, body)?;
+                let declarations = Declarations::body(body);
+                pre_declare_var_bindings(parent, &declarations.vars, span)?;
+                pre_declare_lexical_bindings(parent, &declarations.lexicals, span)?;
+                declarations.functions.instantiate(parent)?;
                 for stmt in body {
                     compile_discarded_statement(parent, stmt)?;
                 }

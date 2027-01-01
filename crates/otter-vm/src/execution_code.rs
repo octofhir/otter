@@ -112,6 +112,11 @@ impl<'a> CodeBlockInstruction<'a> {
     }
 
     #[inline]
+    pub(crate) fn fixed(self) -> otter_bytecode::wordcode::FixedOperands<'a> {
+        self.code.wordcode().operands(self.source).fixed()
+    }
+
+    #[inline]
     pub(crate) fn wide<const N: usize>(self) -> Option<&'a [u32; N]> {
         self.code.wordcode().wide_operands(self.source)
     }

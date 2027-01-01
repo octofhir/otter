@@ -63,11 +63,7 @@ impl RuntimeCall<'_> {
             .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
         let operation = select(opcode_schema(instruction.op))
             .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-        let site = BindingSite {
-            context,
-            function_id,
-            instruction,
-        };
+        let site = BindingSite::new(context, function_id, instruction);
         let vm = self.vm.get_mut();
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         execute(vm, self.stack.get_mut(), site, operation)

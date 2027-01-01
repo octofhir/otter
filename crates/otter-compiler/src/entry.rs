@@ -4,6 +4,7 @@
 //! - source parsing entry points ([`compile_script_source`],
 //!   [`compile_eval_source`], [`compile_module_program`])
 //! - borrowed AST lowering of script, eval, and module bodies
+//! - shared declarations and ordered global preflight before instantiation
 //! - direct-eval variable-environment targets and step-3 conflict checks
 //! - module metadata assembly
 //!
@@ -728,8 +729,11 @@ fn compile_program_parts(
     top.new_target_allowed = new_target_allowed;
     top.contains_direct_eval = unit_capture.unit_contains_eval();
 
-    let mut top_level_vars: Vec<String> = Vec::new();
-    hoist_var_names(program.body, &mut top_level_vars);
+    let Declarations {
+        vars: top_level_vars,
+        lexicals: top_level_lex,
+        functions,
+    } = Declarations::body(program.body);
     // §19.2.1.3 step 3 — var/lexical conflicts against the caller chain.
     if !main_is_strict && let Some(chain) = caller_chain {
         if flags.forbid_var_arguments && top_level_vars.iter().any(|name| name == "arguments") {
@@ -784,43 +788,39 @@ fn compile_program_parts(
     // function bindings on the global object's environment record.
     // Script bindings are non-configurable; eval bindings are deletable.
     let program_span = program.span;
-    let mut top_level_lex = Vec::new();
-    hoist_lexical_names(program.body, &mut top_level_lex);
+    let mut global_lexicals = Vec::new();
+    let mut global_vars = Vec::new();
     if global_var_bindings {
-        cx.script_global_vars = top_level_vars.iter().cloned().collect();
-        // §16.1.7 steps 1–12 / §19.2.1.3 steps 5–11 — validate every
-        // declared name before any binding is created so a failing
-        // script instantiates nothing: lexicals first, then function
-        // declarations, then plain vars.
-        let function_names: HashSet<String> = top_level_hoistable_function_names(program.body)
-            .into_iter()
-            .collect();
-        let mut seen: HashSet<&str> = HashSet::default();
-        let mut validations: Vec<(&str, i32)> = Vec::new();
+        use otter_bytecode::opcode_schema::GlobalDeclarationKind;
+        // Validation must finish before the first binding is installed.
+        // Retain its constant operands for the later creation phase.
+        let validate = |cx: &mut Compiler, name: &str, kind: GlobalDeclarationKind| {
+            let index = cx.intern_string_constant(name);
+            cx.emit(
+                Op::ValidateGlobalDecl,
+                [Operand::ConstIndex(index), Operand::Imm32(kind as i32)],
+                program_span,
+            );
+            index
+        };
         if !eval_mode {
-            for (name, _) in &top_level_lex {
-                if seen.insert(name.as_str()) {
-                    validations.push((name.as_str(), 0));
+            for (name, is_const) in &top_level_lex {
+                if cx.script_global_lexicals.insert(name.clone()) {
+                    let index = validate(&mut cx, name, GlobalDeclarationKind::Lexical);
+                    global_lexicals.push((index, *is_const));
                 }
             }
         }
-        for name in &top_level_vars {
-            if seen.insert(name.as_str()) {
-                let kind = if function_names.contains(name.as_str()) {
-                    2
-                } else {
-                    1
-                };
-                validations.push((name.as_str(), kind));
+        for name in top_level_vars {
+            if cx.script_global_vars.contains(&name) {
+                continue;
             }
-        }
-        for (name, kind) in validations {
-            let name_idx = cx.intern_string_constant(name);
-            cx.emit(
-                Op::ValidateGlobalDecl,
-                [Operand::ConstIndex(name_idx), Operand::Imm32(kind)],
-                program_span,
-            );
+            if functions.contains(&name) {
+                validate(&mut cx, &name, GlobalDeclarationKind::Function);
+            } else {
+                global_vars.push(validate(&mut cx, &name, GlobalDeclarationKind::Var));
+            }
+            cx.script_global_vars.insert(name);
         }
     } else if function_var_env {
         // §19.2.1.3 steps 16–17 — a name the caller's variable scope does
@@ -843,18 +843,12 @@ fn compile_program_parts(
     // on the realm's global declarative record (§16.1.7 step 15); eval
     // lexicals stay private to the eval body (§19.2.1.1).
     if !eval_mode {
-        cx.script_global_lexicals = top_level_lex.iter().map(|(name, _)| name.clone()).collect();
-        let mut declared: HashSet<&str> = HashSet::default();
-        for (name, is_const) in &top_level_lex {
-            if !declared.insert(name.as_str()) {
-                continue;
-            }
-            let name_idx = cx.intern_string_constant(name);
+        for (name_idx, is_const) in global_lexicals {
             cx.emit(
                 Op::DeclareGlobalLex,
                 [
                     Operand::ConstIndex(name_idx),
-                    Operand::Imm32(i32::from(*is_const)),
+                    Operand::Imm32(i32::from(is_const)),
                 ],
                 program_span,
             );
@@ -864,27 +858,16 @@ fn compile_program_parts(
     }
     // §10.2.11 step 30 — top-level function declarations hoist so calls
     // before the source-level declaration resolve to the function value.
-    hoist_function_declarations(&mut cx, program.body)?;
-    if global_var_bindings {
-        let function_names: HashSet<String> = top_level_hoistable_function_names(program.body)
-            .into_iter()
-            .collect();
-        let mut declared: HashSet<&str> = HashSet::default();
-        for name in &top_level_vars {
-            if !declared.insert(name.as_str()) || function_names.contains(name.as_str()) {
-                continue;
-            }
-            // §9.1.1.4.17 CreateGlobalVarBinding(name, configurable).
-            let name_idx = cx.intern_string_constant(name);
-            cx.emit(
-                Op::DeclareGlobalVar,
-                [
-                    Operand::ConstIndex(name_idx),
-                    Operand::Imm32(i32::from(eval_mode)),
-                ],
-                program_span,
-            );
-        }
+    functions.instantiate(&mut cx)?;
+    for index in global_vars {
+        cx.emit(
+            Op::DeclareGlobalVar,
+            [
+                Operand::ConstIndex(index),
+                Operand::Imm32(i32::from(eval_mode)),
+            ],
+            program_span,
+        );
     }
 
     // §8.4 — the program completion register (spec `V`).
@@ -1021,9 +1004,9 @@ pub fn compile_module_program(
     // init invocation; the evaluation-phase invocation (a separate
     // frame over the same module context) must observe the same closure
     // values, so their bindings live in module-scope slots.
-    for name in top_level_hoistable_function_names(&program.body) {
-        top.captured_names.insert(name);
-    }
+    let declarations = Declarations::body(&program.body);
+    top.captured_names
+        .extend(declarations.functions.names().map(str::to_owned));
     top.contains_direct_eval = unit_capture.unit_contains_eval();
 
     let mut edges = Vec::with_capacity(host.resolved_imports.len());
@@ -1124,16 +1107,9 @@ pub fn compile_module_program(
 
     // §16.2.1.7. Before lexical and function declarations, the only
     // source bindings in this scope are the hoisted vars.
-    let mut module_vars = Vec::new();
-    hoist_var_names(&program.body, &mut module_vars);
-    pre_declare_var_bindings(&mut cx, &module_vars, span0)?;
-    let mut module_lex: Vec<(String, bool)> = Vec::new();
-    hoist_lexical_names(&program.body, &mut module_lex);
-    pre_declare_lexical_bindings(&mut cx, &module_lex, span0)?;
-    // §10.2.11 step 30 — top-level function declarations hoist to
-    // the module scope so cross-references work regardless of
-    // source order.
-    hoist_function_declarations(&mut cx, &program.body)?;
+    pre_declare_var_bindings(&mut cx, &declarations.vars, span0)?;
+    pre_declare_lexical_bindings(&mut cx, &declarations.lexicals, span0)?;
+    declarations.functions.instantiate(&mut cx)?;
     // Link phase ends here — the body belongs to evaluation.
     cx.emit(Op::ReturnUndefined, [], span0);
     cx.patch_branch_to_here(eval_phase_jump);
@@ -1193,45 +1169,6 @@ pub fn compile_module_program(
     metadata.exports = analysis.exports;
     metadata.named_imports = analysis.named_imports;
     Ok(CompiledModule::new(bytecode, metadata))
-}
-
-/// Names of top-level hoistable function declarations — plain
-/// declarations, `export function`, and named `export default
-/// function`. §16.2.1.7 InitializeEnvironment instantiates these
-/// during the link phase.
-fn top_level_hoistable_function_names(stmts: &[Statement<'_>]) -> Vec<String> {
-    let mut out = Vec::new();
-    for stmt in stmts {
-        let f = match stmt {
-            Statement::FunctionDeclaration(f) if !f.declare => Some(&**f),
-            Statement::ExportDeclaration(decl) => {
-                if let oxc_ast::ast::Declaration::FunctionDeclaration(f) = &decl.declaration
-                    && !f.declare
-                {
-                    Some(&**f)
-                } else {
-                    None
-                }
-            }
-            Statement::ExportDefaultDeclaration(decl) => {
-                if let oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) =
-                    &decl.declaration
-                    && !f.declare
-                {
-                    Some(&**f)
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        if let Some(f) = f
-            && let Some(id) = &f.id
-        {
-            out.push(id.name.as_str().to_string());
-        }
-    }
-    out
 }
 
 /// §16.2.1 — reject `ImportDeclaration` / `ExportDeclaration` in any

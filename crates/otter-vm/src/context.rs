@@ -381,22 +381,24 @@ pub(crate) fn set_extension(
     .expect("context has no extension slot");
 }
 
-/// First eval extension holding `name` among the contexts at hops
-/// `[0, depth)` from `context`, innermost first.
-///
-/// Only a scope whose descriptor sets `has_extension` ever carries an
-/// extension, so every non-`undefined` extension field on the walk is an
-/// extension-capable scope.
+/// The first matching extension or the context reached at the static
+/// boundary. A global lookup can legitimately exhaust the context chain.
+pub(crate) enum Lookup {
+    Extension(crate::eval_env::Entry),
+    Outer(Option<ContextHandle>),
+}
+
+/// Probe only [0, depth). The declaring context is returned on a miss
+/// so callers never walk the same links a second time.
 #[must_use]
-pub(crate) fn probe_extensions(
+pub(crate) fn lookup(
     heap: &GcHeap,
-    context: Option<ContextHandle>,
+    mut current: Option<ContextHandle>,
     depth: u16,
     name: &str,
-) -> Option<EvalExtensionHandle> {
-    let mut current = context;
+) -> Lookup {
     for _ in 0..depth {
-        let handle = current?;
+        let Some(handle) = current else { break };
         let (extension, parent) = heap.read_resident(handle, |body| {
             (
                 ContextBody::extension_word(body).as_eval_extension(),
@@ -404,13 +406,13 @@ pub(crate) fn probe_extensions(
             )
         });
         if let Some(extension) = extension
-            && crate::eval_env::extension_has(heap, extension, name)
+            && let Some(entry) = crate::eval_env::Entry::find(heap, extension, name)
         {
-            return Some(extension);
+            return Lookup::Extension(entry);
         }
         current = parent;
     }
-    None
+    Lookup::Outer(current)
 }
 
 #[cfg(test)]

@@ -17,8 +17,9 @@
 //!
 //! # Invariants
 //! - `names[i]` labels `values[i]`; names are unique, and deletion compacts
-//!   both vectors in lockstep. No compiled code holds a positional index:
-//!   every access is by name.
+//!   both vectors in lockstep. An [Entry] is consumed in the same
+//!   noncollecting operation. A saved reference retains only the extension,
+//!   since its right-hand side can remove or shift any binding.
 //! - Every value store records the write barrier on the extension.
 //! - An extension holds no parent, no cells, and no sequence numbers: scope
 //!   order comes from the context chain that owns it.
@@ -86,38 +87,39 @@ pub(crate) fn alloc_extension_with_roots(
     )
 }
 
-/// Whether `extension` binds `name`.
-#[must_use]
-pub(crate) fn extension_has(heap: &GcHeap, extension: EvalExtensionHandle, name: &str) -> bool {
-    heap.read_payload(extension, |body| body.position(name).is_some())
+/// A single lookup result. Consume before any mutation, allocation or
+/// guest execution. Only the extension itself may enter a saved reference.
+pub(crate) struct Entry {
+    owner: EvalExtensionHandle,
+    index: usize,
 }
 
-/// The value `extension` binds to `name`.
-#[must_use]
-pub(crate) fn extension_get(
-    heap: &GcHeap,
-    extension: EvalExtensionHandle,
-    name: &str,
-) -> Option<Value> {
-    heap.read_payload(extension, |body| {
-        body.position(name).map(|i| body.values[i])
-    })
-}
+impl Entry {
+    pub(crate) fn find(heap: &GcHeap, owner: EvalExtensionHandle, name: &str) -> Option<Self> {
+        let index = heap.read_payload(owner, |body| body.position(name))?;
+        Some(Self { owner, index })
+    }
 
-/// Overwrite an existing binding. Returns `false` when `name` is absent.
-pub(crate) fn extension_set_existing(
-    heap: &mut GcHeap,
-    extension: EvalExtensionHandle,
-    name: &str,
-    value: Value,
-) -> bool {
-    let Some(index) = heap.read_payload(extension, |body| body.position(name)) else {
-        return false;
-    };
-    heap.store_with(extension, value, index, |body, value, index| {
-        body.values[index] = value
-    });
-    true
+    pub(crate) fn reference(self) -> Value {
+        Value::eval_extension(self.owner)
+    }
+
+    pub(crate) fn read(self, heap: &GcHeap) -> Value {
+        heap.read_payload(self.owner, |body| body.values[self.index])
+    }
+
+    pub(crate) fn write(self, heap: &mut GcHeap, value: Value) {
+        heap.store_with(self.owner, value, self.index, |body, value, index| {
+            body.values[index] = value;
+        });
+    }
+
+    pub(crate) fn delete(self, heap: &mut GcHeap) {
+        heap.edit_current(self.owner, self.index, |body, index| {
+            body.names.remove(index);
+            body.values.remove(index);
+        });
+    }
 }
 
 /// Set `name` to `value`, creating the binding when absent.
@@ -155,22 +157,6 @@ pub(crate) fn extension_insert_absent(
     })
 }
 
-/// Remove `name`. Returns whether a binding was removed.
-pub(crate) fn extension_remove(
-    heap: &mut GcHeap,
-    extension: EvalExtensionHandle,
-    name: &str,
-) -> bool {
-    heap.edit_current(extension, name, |body, name| match body.position(name) {
-        Some(index) => {
-            body.names.remove(index);
-            body.values.remove(index);
-            true
-        }
-        None => false,
-    })
-}
-
 /// Names currently bound, in insertion order.
 #[must_use]
 pub(crate) fn extension_names(heap: &GcHeap, extension: EvalExtensionHandle) -> Vec<String> {
@@ -185,33 +171,24 @@ mod tests {
     fn bindings_insert_set_and_delete_by_name() {
         let mut heap = GcHeap::new().expect("heap");
         let extension = alloc_extension_with_roots(&mut heap, &mut |_| {}).expect("extension");
-        assert!(!extension_has(&heap, extension, "x"));
+        assert!(Entry::find(&heap, extension, "x").is_none());
         assert!(extension_insert_absent(&mut heap, extension, "x"));
         assert!(!extension_insert_absent(&mut heap, extension, "x"));
-        assert_eq!(
-            extension_get(&heap, extension, "x"),
-            Some(Value::undefined())
-        );
-        assert!(extension_set_existing(
-            &mut heap,
-            extension,
-            "x",
-            Value::number_i32(7)
-        ));
-        assert!(!extension_set_existing(
-            &mut heap,
-            extension,
-            "y",
-            Value::number_i32(8)
-        ));
+        let x = Entry::find(&heap, extension, "x").unwrap();
+        assert_eq!(x.read(&heap), Value::undefined());
+        Entry::find(&heap, extension, "x")
+            .unwrap()
+            .write(&mut heap, Value::number_i32(7));
+        assert!(Entry::find(&heap, extension, "y").is_none());
         extension_set_or_insert(&mut heap, extension, "y", Value::number_i32(9));
         assert_eq!(extension_names(&heap, extension), vec!["x", "y"]);
-        assert!(extension_remove(&mut heap, extension, "x"));
-        assert!(!extension_remove(&mut heap, extension, "x"));
-        assert_eq!(extension_get(&heap, extension, "x"), None);
+        Entry::find(&heap, extension, "x")
+            .unwrap()
+            .delete(&mut heap);
+        assert!(Entry::find(&heap, extension, "x").is_none());
         assert_eq!(
-            extension_get(&heap, extension, "y"),
-            Some(Value::number_i32(9))
+            Entry::find(&heap, extension, "y").unwrap().read(&heap),
+            Value::number_i32(9)
         );
     }
 
@@ -226,8 +203,10 @@ mod tests {
         let mut roots = |visitor: &mut otter_gc::BodyTracer<'_>| root.trace_body(visitor);
         heap.collect_minor_with_roots(&mut roots).expect("scavenge");
         let extension = root.as_eval_extension().expect("extension survives");
-        let held = extension_get(&heap, extension, "o")
-            .and_then(Value::as_object)
+        let held = Entry::find(&heap, extension, "o")
+            .unwrap()
+            .read(&heap)
+            .as_object()
             .expect("value survives");
         assert_eq!(
             heap.debug_header_tag(held),

@@ -40,12 +40,24 @@ pub(crate) enum SlotFault {
 
 impl SlotFault {
     #[cold]
-    pub(super) fn uninitialized(vm: &Interpreter, target: ContextHandle, slot: u16) -> Self {
+    pub(crate) fn uninitialized(vm: &Interpreter, target: ContextHandle, slot: u16) -> Self {
         let (function_id, scope_index) = context::scope_identity(&vm.gc_heap, target);
         Self::Uninitialized {
             function_id,
             scope_index,
             slot,
+        }
+    }
+
+    #[cold]
+    pub(crate) fn committed(
+        self,
+        vm: &Interpreter,
+        context: &ExecutionContext,
+    ) -> crate::CommittedValueError {
+        match self {
+            Self::InvalidOperand => crate::CommittedValueError::Fatal(VmError::InvalidOperand),
+            _ => crate::CommittedValueError::JavaScript(self.error(vm, context)),
         }
     }
 
@@ -94,10 +106,9 @@ impl Interpreter {
     pub(crate) fn load_context_slot_value(
         &self,
         ctx: Value,
-        coord: i32,
+        coord: ContextCoord,
         checked: bool,
     ) -> Result<Value, SlotFault> {
-        let coord = ContextCoord::from_imm32(coord).ok_or(SlotFault::InvalidOperand)?;
         let base = ctx.as_context().ok_or(SlotFault::InvalidOperand)?;
         crate::heap_read::inspect(&self.gc_heap, base, |mut pin| {
             for _ in 0..coord.depth {
@@ -143,24 +154,34 @@ impl Interpreter {
     pub(crate) fn write_context_slot(
         &mut self,
         ctx: Value,
-        coord: i32,
+        coord: ContextCoord,
         value: Value,
         mode: SlotWrite,
     ) -> Result<(), SlotFault> {
-        let coord = ContextCoord::from_imm32(coord).ok_or(SlotFault::InvalidOperand)?;
         let target = self.context_target(ctx, coord)?;
+        self.write_resolved_slot(target, coord.slot, value, mode)
+    }
+
+    /// An eval lookup already reached its declaring environment.
+    pub(crate) fn write_resolved_slot(
+        &mut self,
+        target: ContextHandle,
+        slot: u16,
+        value: Value,
+        mode: SlotWrite,
+    ) -> Result<(), SlotFault> {
         if mode != SlotWrite::Unchecked {
-            let current = context::read_slot(&self.gc_heap, target, coord.slot)
-                .ok_or(SlotFault::InvalidOperand)?;
+            let current =
+                context::read_slot(&self.gc_heap, target, slot).ok_or(SlotFault::InvalidOperand)?;
             match (mode, current.is_hole()) {
                 (SlotWrite::Checked, true) => {
-                    return Err(SlotFault::uninitialized(self, target, coord.slot));
+                    return Err(SlotFault::uninitialized(self, target, slot));
                 }
                 (SlotWrite::BindThis, false) => return Err(SlotFault::AlreadyBound),
                 _ => {}
             }
         }
-        context::write_slot(&mut self.gc_heap, target, coord.slot, value)
+        context::write_slot(&mut self.gc_heap, target, slot, value)
             .then_some(())
             .ok_or(SlotFault::InvalidOperand)
     }

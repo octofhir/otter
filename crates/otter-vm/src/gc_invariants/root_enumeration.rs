@@ -233,7 +233,8 @@ fn context_root_survives_force_gc() {
     );
     let extension = context::extension(interp.gc_heap(), outer).expect("extension survives");
     assert_eq!(
-        eval_env::extension_get(interp.gc_heap(), extension, "e"),
+        eval_env::Entry::find(interp.gc_heap(), extension, "e")
+            .map(|entry| entry.read(interp.gc_heap())),
         Some(Value::number_i32(3))
     );
 

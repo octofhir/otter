@@ -561,6 +561,14 @@ fn parameter_expressions_get_separate_scopes() {
         [(0, "b".to_string())]
     );
 
+    // The inner body variable is not visible during parameter evaluation.
+    let shadow =
+        compile("function outer(q) { return function inner(x = q) { var q = 3; return x; }; }");
+    assert_eq!(
+        slot_accesses(&shadow, "inner", Op::LoadContextSlot),
+        [(0, "q".to_string())]
+    );
+
     let sloppy = compile("function g(a = eval('var z = 1')) { return z; }");
     let g = function(&sloppy, "g");
     assert_eq!(g.scopes[0].kind, ScopeKind::Callee);

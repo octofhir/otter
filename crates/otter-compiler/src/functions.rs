@@ -307,12 +307,14 @@ pub(crate) fn compile_function_impl(
         && !is_generator
         && facts.is_some_and(capture::ScopeFacts::reads_dot_arguments);
     // Reuse the same declarations for instantiation, Annex B and conflicts.
-    let mut lexical_names = Vec::new();
-    if let Some(body) = body {
-        hoist_lexical_names(body.statements(), &mut lexical_names);
-    }
-    let lexical_arguments =
-        !formals.has_expressions && lexical_names.iter().any(|(name, _)| name == "arguments");
+    let declarations = body
+        .map(|body| Declarations::body(body.statements()))
+        .unwrap_or_default();
+    let lexical_arguments = !formals.has_expressions
+        && declarations
+            .lexicals
+            .iter()
+            .any(|(name, _)| name == "arguments");
     let body_needs_arguments_object = !is_arrow
         && !lexical_arguments
         && (facts.is_some_and(capture::ScopeFacts::uses_arguments) || contains_direct_eval);
@@ -445,7 +447,7 @@ pub(crate) fn compile_function_impl(
                 && !name.is_empty()
                 && !formals.contains(name),
             formals,
-            lexical_names,
+            declarations,
             params_eval,
             body_eval,
             derived_this,
@@ -552,7 +554,7 @@ struct FunctionScopes<'r, 'a> {
     function_is_strict: bool,
     self_binding: bool,
     formals: Formals<'r>,
-    lexical_names: Vec<(String, bool)>,
+    declarations: Declarations<'r, 'a>,
     params_eval: bool,
     body_eval: bool,
     derived_this: bool,
@@ -703,13 +705,12 @@ fn compile_function_scopes(
     let mut ends_with_return = false;
     // A concise arrow body returned above: what is left is a block.
     if let Some(body) = f.body.and_then(crate::body::Body::block) {
-        let mut var_names: Vec<String> = Vec::new();
-        hoist_var_names(&body.statements, &mut var_names);
+        let var_names = f.declarations.vars;
         pre_declare_annex_b_functions(
             parent,
             &body.statements,
             Some(&f.formals.names),
-            &f.lexical_names,
+            &f.declarations.lexicals,
             span,
         )?;
         pre_declare_var_bindings(parent, &var_names, span)?;
@@ -734,10 +735,10 @@ fn compile_function_scopes(
                 parent.emit_store_storage(tmp, body_info.storage, span);
             }
         }
-        let lex_names = f.lexical_names;
+        let lex_names = f.declarations.lexicals;
         validate_no_param_lexical_conflict(&f.formals, &lex_names, span)?;
         pre_declare_lexical_bindings(parent, &lex_names, span)?;
-        hoist_function_declarations(parent, &body.statements)?;
+        f.declarations.functions.instantiate(parent)?;
         if f.is_generator {
             parent.emit(Op::GeneratorStart, [], span);
         }

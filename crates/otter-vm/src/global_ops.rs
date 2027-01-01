@@ -26,7 +26,7 @@
 //!   only own bindings and calls an own setter with the global receiver.
 //!   A missing declaration never inherits a prototype setter.
 //! - Bindings a sloppy direct eval creates live in context eval extensions and
-//!   resolve through the `Lookup*` family in [`crate::context_ops`], which
+//!   resolve through the `Lookup*` family in [`crate::binding_dispatch`], which
 //!   falls back to these global-record helpers.
 //!
 //! # See also
@@ -35,15 +35,38 @@
 
 #![forbid(unsafe_code)]
 
+use crate::binding_dispatch::BindingName;
 use crate::gc_trace::RootCell;
 use crate::native_abi::CommittedValueError;
-use otter_bytecode::opcode_schema::BindingMissing;
+use otter_bytecode::opcode_schema::{BindingMissing, GlobalDeclarationKind};
 use smallvec::SmallVec;
 
 use crate::{
     ExecutionContext, Interpreter, Value, VmError, VmPropertyKey,
     activation_stack::ActivationStack, object,
 };
+
+/// Assignment policy after evaluating the reference and its RHS.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GlobalWrite {
+    Sloppy,
+    Strict,
+    Unresolvable,
+}
+
+impl GlobalWrite {
+    pub(crate) fn assignment(strict: bool) -> Self {
+        if strict { Self::Strict } else { Self::Sloppy }
+    }
+
+    pub(crate) fn checked(existed: Value) -> Result<Self, CommittedValueError> {
+        match existed.as_boolean() {
+            Some(true) => Ok(Self::Strict),
+            Some(false) => Ok(Self::Unresolvable),
+            None => Err(CommittedValueError::Fatal(VmError::InvalidOperand)),
+        }
+    }
+}
 
 /// One probe covers both global environment records. An unusually large
 /// lexical table still resolves by name beyond the cacheable ordinal range.
@@ -123,26 +146,33 @@ impl GlobalLoadMiss {
         stack: &mut ActivationStack,
         missing: BindingMissing,
     ) -> Result<Value, CommittedValueError> {
-        let (function_id, name_idx) = self.site;
-        if let Some(realm_id) = self.foreign {
-            return vm
-                .with_host_realm_id(realm_id, |interp| {
-                    Ok(interp.load_global_identifier(
-                        stack,
-                        context,
-                        function_id,
-                        name_idx,
-                        missing,
-                    ))
-                })
-                .map_err(CommittedValueError::Fatal)?;
+        let name = BindingName::new(context, self.site.0, self.site.1)?;
+        self.resolve_name(vm, stack, name, missing)
+    }
+
+    pub(crate) fn resolve_name(
+        self,
+        vm: &mut Interpreter,
+        stack: &mut ActivationStack,
+        name: BindingName<'_>,
+        missing: BindingMissing,
+    ) -> Result<Value, CommittedValueError> {
+        debug_assert_eq!(name.site, self.site);
+        let mut read = |vm: &mut Interpreter| {
+            vm.load_global_binding_name(
+                Some(name.context),
+                stack,
+                name.text,
+                missing,
+                Some(self.site),
+            )
+        };
+        match self.foreign {
+            Some(realm) => vm
+                .with_host_realm_id(realm, |vm| Ok(read(vm)))
+                .map_err(CommittedValueError::Fatal)?,
+            None => read(vm),
         }
-        let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        // Includes named TDZ errors for a cached but uninitialized cell.
-        vm.load_global_binding_name(Some(context), stack, name, missing, Some(self.site))
     }
 }
 
@@ -321,14 +351,9 @@ impl Interpreter {
         &mut self,
         context: &ExecutionContext,
         stack: &mut ActivationStack,
-        function_id: u32,
-        name_idx: u32,
+        name: &str,
         value: Value,
     ) -> Result<(), CommittedValueError> {
-        let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
         // §9.1.1.4.18 SetMutableBinding shape — an existing own
         // property keeps its attributes (enumerability,
         // configurability) and only receives the new value; a
@@ -384,14 +409,9 @@ impl Interpreter {
     /// when absent; an existing own property is left untouched.
     pub(crate) fn declare_global_var_value(
         &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        name_idx: u32,
+        name: &str,
         configurable: bool,
     ) -> Result<(), VmError> {
-        let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)?;
         self.check_global_lexical_collision(name)?;
         let key = self.atomized_key(name);
         if self.own_property_slot(self.global_this(), key).is_none() {
@@ -429,15 +449,10 @@ impl Interpreter {
     /// and only receives the new value.
     pub(crate) fn define_global_function_value(
         &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        name_idx: u32,
+        name: &str,
         value: Value,
         deletable: bool,
     ) -> Result<(), VmError> {
-        let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)?;
         let key = self.atomized_key(name);
         let slot = self.global_function_slot(key)?;
         let descriptor = object::PartialPropertyDescriptor {
@@ -510,14 +525,9 @@ impl Interpreter {
     /// validation.
     pub(crate) fn declare_global_lex_value(
         &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        name_idx: u32,
+        name: &str,
         is_const: bool,
     ) -> Result<(), VmError> {
-        let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)?;
         let shadowed = self.check_global_lexical_declaration(name)?;
         let cell = crate::alloc_upvalue(&mut self.gc_heap, Value::hole())?;
         self.global_lexicals_mut()
@@ -541,39 +551,26 @@ impl Interpreter {
     /// environment before any binding is created.
     pub(crate) fn validate_global_decl_value(
         &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        name_idx: u32,
-        kind: i32,
+        name: &str,
+        kind: GlobalDeclarationKind,
     ) -> Result<(), VmError> {
-        let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)?;
         match kind {
-            0 => {
-                self.check_global_lexical_declaration(name)?;
-            }
-            1 => self.check_global_lexical_collision(name)?,
-            _ => {
+            GlobalDeclarationKind::Lexical => self.check_global_lexical_declaration(name).map(drop),
+            GlobalDeclarationKind::Var => self.check_global_lexical_collision(name),
+            GlobalDeclarationKind::Function => {
                 self.check_global_lexical_collision(name)?;
-                self.global_function_slot(self.atomized_key(name))?;
+                self.global_function_slot(self.atomized_key(name)).map(drop)
             }
         }
-        Ok(())
     }
 
     /// `Op::InitGlobalLex` — §9.1.1.4 InitializeBinding on the
     /// global declarative record.
     pub(crate) fn init_global_lex_value(
         &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        name_idx: u32,
+        name: &str,
         value: Value,
     ) -> Result<(), VmError> {
-        let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)?;
         let cell = self
             .global_lexicals()
             .get(name)
@@ -583,110 +580,57 @@ impl Interpreter {
         Ok(())
     }
 
-    /// `Op::GlobalBindingExists` — snapshot whether the global
-    /// environment can currently resolve `name` (script lexicals, then
-    /// the global object including its prototype chain).
-    pub(crate) fn global_binding_exists_value(
+    /// HasBinding observes lexical presence, including an uninitialized cell.
+    /// No read of the binding or getter is performed.
+    pub(crate) fn global_binding_exists(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        function_id: u32,
-        name_idx: u32,
+        name: &str,
     ) -> Result<Value, CommittedValueError> {
-        if let Some(realm_id) = self.foreign_function_realm(function_id) {
-            return self
-                .with_host_realm_id(realm_id, |interp| {
-                    Ok(interp.global_binding_exists_value(stack, context, function_id, name_idx))
-                })
-                .map_err(CommittedValueError::Fatal)?;
+        if self.global_lexicals().contains_key(name) {
+            return Ok(Value::TRUE);
         }
-        let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        if self.global_lexicals().contains_key(name)
-            || object::get_own_descriptor(self.global_this(), &self.gc_heap, name).is_some()
-        {
-            return Ok(Value::boolean(true));
-        }
-        // §9.1.1.4.1 HasBinding is HasProperty(globalObject, N), so a
-        // proxy standing in as the global's prototype answers through
-        // its `has` trap — the non-reentrant chain walk cannot.
-        let receiver = Value::object(self.global_this());
-        let key = VmPropertyKey::String(name);
-        let exists = self.ordinary_has_property_value(stack, Some(context), receiver, &key, 0)?;
-        Ok(Value::boolean(exists))
+        self.global_object_has(stack, context, name)
+            .map(Value::boolean)
     }
 
-    /// `Op::StoreGlobalChecked` — §6.2.5.6 PutValue over a strict
-    /// unresolvable reference: the ReferenceError keys off the
-    /// existence snapshot taken BEFORE the RHS ran, so a RHS side
-    /// effect creating the property does not legitimize the store.
-    pub(crate) fn store_global_checked_value(
+    /// HasProperty may call a proxy. An own descriptor proves presence
+    /// without invoking getters or consulting the prototype chain.
+    fn global_object_has(
         &mut self,
-        context: &ExecutionContext,
         stack: &mut ActivationStack,
-        function_id: u32,
-        value: Value,
-        name_idx: u32,
-        existed: bool,
-    ) -> Result<(), CommittedValueError> {
-        if let Some(realm_id) = self.foreign_function_realm(function_id) {
-            return self
-                .with_host_realm_id(realm_id, |interp| {
-                    Ok(interp.store_global_checked_value(
-                        context,
-                        stack,
-                        function_id,
-                        value,
-                        name_idx,
-                        existed,
-                    ))
-                })
-                .map_err(CommittedValueError::Fatal)?;
+        context: &ExecutionContext,
+        name: &str,
+    ) -> Result<bool, CommittedValueError> {
+        if object::get_own_descriptor(self.global_this(), &self.gc_heap, name).is_some() {
+            return Ok(true);
         }
-        if !existed {
-            let name = context
-                .string_constant_str_for_function(function_id, name_idx)
-                .ok_or(VmError::InvalidOperand)
-                .map_err(CommittedValueError::Fatal)?;
+        let receiver = Value::object(self.global_this());
+        self.ordinary_has_property_value(
+            stack,
+            Some(context),
+            receiver,
+            &VmPropertyKey::String(name),
+            0,
+        )
+    }
+
+    /// PutValue snapshots an unresolvable strict reference before the RHS.
+    /// A later property creation cannot make that reference resolvable.
+    pub(crate) fn store_global_binding(
+        &mut self,
+        stack: &mut ActivationStack,
+        binding: BindingName<'_>,
+        value: Value,
+        policy: GlobalWrite,
+    ) -> Result<(), CommittedValueError> {
+        let name = binding.text;
+        if policy == GlobalWrite::Unresolvable {
             return Err(CommittedValueError::JavaScript(
-                self.err_undefined_ident((name.to_string()).into()),
+                self.err_undefined_ident(name.into()),
             ));
         }
-        self.store_global_binding_value(context, stack, function_id, value, name_idx, true)
-    }
-
-    /// `Op::StoreGlobalBinding` — §9.1.1.4 global-environment
-    /// SetMutableBinding: declarative record first, then the object
-    /// record.
-    pub(crate) fn store_global_binding_value(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        function_id: u32,
-        value: Value,
-        name_idx: u32,
-        strict: bool,
-    ) -> Result<(), CommittedValueError> {
-        if let Some(realm_id) = self.foreign_function_realm(function_id) {
-            return self
-                .with_host_realm_id(realm_id, |interp| {
-                    Ok(interp.store_global_binding_value(
-                        context,
-                        stack,
-                        function_id,
-                        value,
-                        name_idx,
-                        strict,
-                    ))
-                })
-                .map_err(CommittedValueError::Fatal)?;
-        }
-        let name = context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
         if let Some((index, _, (cell, is_const))) = self.global_lexicals().get_full(name) {
             let cell = cell.get();
             if *is_const {
@@ -702,25 +646,29 @@ impl Interpreter {
             self.cached_roots_mut()
                 .realm
                 .global_bindings
-                .record_lexical((function_id, name_idx), index);
+                .record_lexical(binding.site, index);
             crate::store_upvalue(&mut self.gc_heap, cell, value);
             return Ok(());
         }
+        let strict = policy == GlobalWrite::Strict;
+        let context = binding.context;
+        // HasProperty can invoke user code. Keep the RHS rooted across it
+        // and reacquire the global receiver after it returns.
+        let value = if strict {
+            self.with_handle_scope(|vm, scope| {
+                let rhs = vm.scoped_value(scope, value);
+                if !vm.global_object_has(stack, context, name)? {
+                    return Err(CommittedValueError::JavaScript(
+                        vm.err_undefined_ident(name.into()),
+                    ));
+                }
+                Ok(vm.escape_scoped(rhs))
+            })?
+        } else {
+            value
+        };
         let receiver = Value::object(self.global_this());
         let key = VmPropertyKey::String(name);
-        // §9.1.1.4.18 object-record SetMutableBinding — strict mode
-        // rejects writes to a binding that does not exist. Existence is
-        // §9.1.1.4.1 HasBinding, i.e. HasProperty on the global object,
-        // so a proxy standing in as its prototype answers through the
-        // `has` trap.
-        if strict
-            && object::get_own_descriptor(self.global_this(), &self.gc_heap, name).is_none()
-            && !self.ordinary_has_property_value(stack, Some(context), receiver, &key, 0)?
-        {
-            return Err(CommittedValueError::JavaScript(
-                self.err_undefined_ident((name.to_string()).into()),
-            ));
-        }
         if !self.ordinary_set_data_value(stack, context, receiver, &key, value, receiver, 0)?
             && strict
         {

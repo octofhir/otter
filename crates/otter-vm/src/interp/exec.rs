@@ -1007,13 +1007,18 @@ mod tests {
         let after_fid = after.function_base();
         assert_eq!(after_fid, second_evicted + 1);
 
-        vm.declare_global_lex_value(&before, before_fid, 0, false)
+        vm.declare_global_lex_value(before.string_constant_str(0).unwrap(), false)
             .unwrap();
-        vm.init_global_lex_value(&before, before_fid, 0, Value::boolean(true))
+        vm.init_global_lex_value(before.string_constant_str(0).unwrap(), Value::boolean(true))
             .unwrap();
         let mut stack = ActivationStack::new();
-        vm.define_global_var_value(&before, &mut stack, before_fid, 1, Value::boolean(false))
-            .unwrap();
+        vm.define_global_var_value(
+            &before,
+            &mut stack,
+            before.string_constant_str(1).unwrap(),
+            Value::boolean(false),
+        )
+        .unwrap();
         let mut global = vm.global_this();
         vm.migrate_slow_to_fast(&mut global);
         vm.cached_roots().realm.global_this.set(global);

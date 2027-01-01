@@ -11,18 +11,14 @@
 //!   closure.
 //! - Noncollecting [slot] access with deferred diagnostics: `LoadContextSlot[Checked]`, `StoreContextSlot[Checked]`,
 //!   `BindThisContextSlot`, with descriptor-named TDZ errors.
-//! - Eval-extension lookups: `LoadLookupSlot`, `StoreLookupSlot`,
-//!   `DeleteLookupSlot`, `Load/Typeof/Store/DeleteLookupGlobal`,
-//!   `ResolveLookupRef` / `StoreRef`, `DeclareEvalVar`, `StoreVarScope`.
+//! - Creation and initialization of eval variables in the selected var scope.
 //! - [`Interpreter::eval_caller_chain`] — the descriptor chain a direct eval
 //!   compiles against.
 //!
 //! # Invariants
 //! - A context operand holds a context value or `undefined`; anything else is
 //!   an invalid (unverified) operand.
-//! - `Lookup*` probes the extensions of the contexts at hops `[0, depth)`
-//!   only, innermost first; the declaring context's own extension is never
-//!   probed for a slot target.
+//! - Eval extension allocation keeps the selected owner in a traced handle.
 //! - Every allocating kernel re-reads each context it still needs from a
 //!   traced location after the allocation: a pending body field, a traced
 //!   register, or a local registered with the allocation's roots.
@@ -30,19 +26,14 @@
 //!
 //! # See also
 //! - [`crate::context`] — the context body and its heap helpers.
-//! - [`crate::eval_env`] — eval extensions.
+//! - [`crate::binding_dispatch`] resolves eval references through [`crate::context::lookup`].
 //! - [`crate::eval_ops`] — direct eval, which consumes the caller chain.
 
 mod slot;
 pub(crate) use slot::{SlotFault, SlotWrite};
 
-use crate::native_abi::CommittedValueError;
-use otter_bytecode::{
-    BindingStoreFallback, ContextCoord, EvalCallerChain, EvalCallerScope, LookupGlobalMode,
-    LookupRefTarget, ScopeDescriptor, SharedScope, StoreRefMode, opcode_schema::BindingMissing,
-};
+use otter_bytecode::{EvalCallerChain, EvalCallerScope, ScopeDescriptor, SharedScope};
 
-use crate::activation_stack::ActivationStack;
 use crate::context::{self, ContextHandle, ContextShape};
 use crate::eval_env;
 use crate::{ActiveFrameMut, ExecutionContext, Interpreter, Value, VmError};
@@ -65,14 +56,6 @@ pub(crate) fn context_operand(value: Value) -> Result<Option<ContextHandle>, VmE
 /// Decode a context operand that must name a context (a slot target exists).
 fn required_context(value: Value) -> Result<ContextHandle, VmError> {
     value.as_context().ok_or(VmError::InvalidOperand)
-}
-
-fn decode_coord(coord: i32) -> Result<ContextCoord, VmError> {
-    ContextCoord::from_imm32(coord).ok_or(VmError::InvalidOperand)
-}
-
-fn decode_depth(depth: i32) -> Result<u16, VmError> {
-    u16::try_from(depth).map_err(|_| VmError::InvalidOperand)
 }
 
 /// Run `f` over the descriptor of `(function_id, scope_index)`, resolving the
@@ -233,362 +216,37 @@ impl Interpreter {
         Ok(Value::closure(closure))
     }
 
-    // ------------------------------------------------------------------
-    // Slot access
-    // ------------------------------------------------------------------
-
-    /// Assignment to a slot binding under its store `fallback`
-    /// (§9.1.1.1.5 SetMutableBinding): an uninitialized binding is a
-    /// `ReferenceError` before mutability is consulted.
-    fn store_slot_with_fallback(
+    /// Declare or initialize a variable in the eval variable environment.
+    /// The walk selects its owner before allocation. Only that owner and the
+    /// initializer need to stay live, even when the original chain moves.
+    pub(crate) fn bind_eval_var(
         &mut self,
-        context: &ExecutionContext,
-        target: ContextHandle,
-        slot: u16,
-        fallback: BindingStoreFallback,
-        value: Value,
+        ctx: Value,
         name: &str,
+        depth: u16,
+        initial: Option<Value>,
     ) -> Result<(), VmError> {
-        if fallback == BindingStoreFallback::ImmutableIgnore {
-            return Ok(());
-        }
-        let current =
-            context::read_slot(&self.gc_heap, target, slot).ok_or(VmError::InvalidOperand)?;
-        if current.is_hole() {
-            return Err(SlotFault::uninitialized(self, target, slot).error(self, context));
-        }
-        match fallback {
-            BindingStoreFallback::Mutable => {
-                context::write_slot(&mut self.gc_heap, target, slot, value)
-                    .then_some(())
-                    .ok_or(VmError::InvalidOperand)
-            }
-            BindingStoreFallback::ImmutableThrow => {
-                Err(self.err_type(format!("Assignment to constant variable '{name}'.").into()))
-            }
-            BindingStoreFallback::ImmutableIgnore => Ok(()),
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Eval-extension lookups
-    // ------------------------------------------------------------------
-
-    fn lookup_name(
-        context: &ExecutionContext,
-        function_id: u32,
-        name_idx: u32,
-    ) -> Result<&str, VmError> {
-        context
-            .string_constant_str_for_function(function_id, name_idx)
-            .ok_or(VmError::InvalidOperand)
-    }
-
-    /// `LoadLookupSlot` value core: an extension hit at hops `[0, depth)`,
-    /// else the TDZ-checked slot.
-    pub(crate) fn load_lookup_slot_value(
-        &self,
-        context: &ExecutionContext,
-        function_id: u32,
-        ctx: Value,
-        name_idx: u32,
-        coord: i32,
-    ) -> Result<Value, VmError> {
-        let decoded = decode_coord(coord)?;
-        let name = Self::lookup_name(context, function_id, name_idx)?;
-        let base = required_context(ctx)?;
-        if let Some(extension) =
-            context::probe_extensions(&self.gc_heap, Some(base), decoded.depth, name)
+        let owner = context::walk(&self.gc_heap, required_context(ctx)?, depth)
+            .ok_or(VmError::InvalidOperand)?;
+        let (extension, initial) = if let Some(existing) = context::extension(&self.gc_heap, owner)
         {
-            return eval_env::extension_get(&self.gc_heap, extension, name)
-                .ok_or(VmError::InvalidOperand);
-        }
-        self.load_context_slot_value(ctx, coord, true)
-            .map_err(|fault| fault.error(self, context))
-    }
-
-    /// `StoreLookupSlot` value core: an extension hit writes the entry, a
-    /// miss applies `fallback` to the slot.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn store_lookup_slot_value(
-        &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        ctx: Value,
-        name_idx: u32,
-        coord: i32,
-        fallback: i32,
-        value: Value,
-    ) -> Result<(), VmError> {
-        let coord = decode_coord(coord)?;
-        let fallback = BindingStoreFallback::from_imm32(fallback).ok_or(VmError::InvalidOperand)?;
-        let name = Self::lookup_name(context, function_id, name_idx)?;
-        let base = required_context(ctx)?;
-        if let Some(extension) =
-            context::probe_extensions(&self.gc_heap, Some(base), coord.depth, name)
-        {
-            eval_env::extension_set_existing(&mut self.gc_heap, extension, name, value);
-            return Ok(());
-        }
-        let target =
-            context::walk(&self.gc_heap, base, coord.depth).ok_or(VmError::InvalidOperand)?;
-        self.store_slot_with_fallback(context, target, coord.slot, fallback, value, name)
-    }
-
-    /// `DeleteLookupSlot` value core: an extension hit is removed (`true`);
-    /// a miss leaves the declarative slot intact (`false`).
-    pub(crate) fn delete_lookup_slot_value(
-        &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        ctx: Value,
-        name_idx: u32,
-        depth: i32,
-    ) -> Result<Value, VmError> {
-        let depth = decode_depth(depth)?;
-        let name = Self::lookup_name(context, function_id, name_idx)?;
-        let removed = context::probe_extensions(&self.gc_heap, context_operand(ctx)?, depth, name)
-            .is_some_and(|extension| {
-                eval_env::extension_remove(&mut self.gc_heap, extension, name)
-            });
-        Ok(Value::boolean(removed))
-    }
-
-    /// `LoadLookupGlobal` / `TypeofLookupGlobal` value core.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn load_lookup_global_value(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        function_id: u32,
-        ctx: Value,
-        name_idx: u32,
-        depth: i32,
-        missing: BindingMissing,
-    ) -> Result<Value, CommittedValueError> {
-        let depth = decode_depth(depth).map_err(CommittedValueError::Fatal)?;
-        let name = Self::lookup_name(context, function_id, name_idx)
-            .map_err(CommittedValueError::Fatal)?;
-        if let Some(extension) = context::probe_extensions(
-            &self.gc_heap,
-            context_operand(ctx).map_err(CommittedValueError::Fatal)?,
-            depth,
-            name,
-        ) {
-            return eval_env::extension_get(&self.gc_heap, extension, name)
-                .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand));
-        }
-        self.load_global_identifier(stack, context, function_id, name_idx, missing)
-    }
-
-    /// `StoreLookupGlobal` value core.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn store_lookup_global_value(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        function_id: u32,
-        ctx: Value,
-        name_idx: u32,
-        mode: i32,
-        value: Value,
-    ) -> Result<(), CommittedValueError> {
-        let mode = LookupGlobalMode::from_imm32(mode)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        let name = Self::lookup_name(context, function_id, name_idx)
-            .map_err(CommittedValueError::Fatal)?;
-        if let Some(extension) = context::probe_extensions(
-            &self.gc_heap,
-            context_operand(ctx).map_err(CommittedValueError::Fatal)?,
-            mode.depth,
-            name,
-        ) {
-            eval_env::extension_set_existing(&mut self.gc_heap, extension, name, value);
-            return Ok(());
-        }
-        self.store_global_binding_value(context, stack, function_id, value, name_idx, mode.strict)
-    }
-
-    /// `DeleteLookupGlobal` value core: an extension hit is removed, else
-    /// the global delete runs (a global lexical yields `false`).
-    pub(crate) fn delete_lookup_global_value(
-        &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        ctx: Value,
-        name_idx: u32,
-        depth: i32,
-    ) -> Result<Value, VmError> {
-        let depth = decode_depth(depth)?;
-        let name = Self::lookup_name(context, function_id, name_idx)?;
-        if let Some(extension) =
-            context::probe_extensions(&self.gc_heap, context_operand(ctx)?, depth, name)
-        {
-            let removed = eval_env::extension_remove(&mut self.gc_heap, extension, name);
-            return Ok(Value::boolean(removed));
-        }
-        let removed = if self.global_lexicals().contains_key(name) {
-            // A global declarative binding is an Environment Record binding,
-            // not a configurable property: `delete identifier` is `false`.
-            false
+            (existing, initial)
         } else {
-            crate::object::delete(&mut self.global_this(), &mut self.gc_heap, name)?
+            self.with_handle_scope(|vm, scope| {
+                let owner = vm.scoped_value(scope, Value::context(owner));
+                let initial = initial.map(|value| vm.scoped_value(scope, value));
+                let extension = eval_env::alloc_extension_with_roots(&mut vm.gc_heap, &mut |_| {})
+                    .map_err(crate::oom_to_vm)?;
+                let owner = required_context(vm.escape_scoped(owner))?;
+                context::set_extension(&mut vm.gc_heap, owner, extension);
+                Ok::<_, VmError>((extension, initial.map(|root| vm.escape_scoped(root))))
+            })?
         };
-        Ok(Value::boolean(removed))
-    }
-
-    /// `ResolveLookupRef` value core (§13.15.2: the reference base resolves
-    /// before the right-hand side runs). Yields the extension holding the
-    /// name, else the slot's target context, else `undefined` (global).
-    pub(crate) fn resolve_lookup_ref_value(
-        &self,
-        context: &ExecutionContext,
-        function_id: u32,
-        ctx: Value,
-        name_idx: u32,
-        target: i32,
-    ) -> Result<Value, VmError> {
-        let target = LookupRefTarget::from_imm32(target);
-        let name = Self::lookup_name(context, function_id, name_idx)?;
-        let base = context_operand(ctx)?;
-        if let Some(extension) =
-            context::probe_extensions(&self.gc_heap, base, target.depth(), name)
-        {
-            return Ok(Value::eval_extension(extension));
-        }
-        match target {
-            LookupRefTarget::Slot(coord) => {
-                let base = base.ok_or(VmError::InvalidOperand)?;
-                let target = context::walk(&self.gc_heap, base, coord.depth)
-                    .ok_or(VmError::InvalidOperand)?;
-                Ok(Value::context(target))
-            }
-            LookupRefTarget::Global { .. } => Ok(Value::undefined()),
-        }
-    }
-
-    /// `StoreRef` value core: PutValue through the base
-    /// [`Self::resolve_lookup_ref_value`] produced.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn store_ref_value(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        function_id: u32,
-        reference: Value,
-        name_idx: u32,
-        mode: i32,
-        value: Value,
-    ) -> Result<(), CommittedValueError> {
-        let mode = StoreRefMode::from_imm32(mode)
-            .ok_or(VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        let name = Self::lookup_name(context, function_id, name_idx)
-            .map_err(CommittedValueError::Fatal)?;
-        if let Some(extension) = reference.as_eval_extension() {
-            if eval_env::extension_set_existing(&mut self.gc_heap, extension, name, value) {
-                return Ok(());
-            }
-            // §9.1.1.1.5 step 1: the right-hand side deleted the binding.
-            if mode.strict {
-                return Err(CommittedValueError::JavaScript(
-                    self.err_undefined_ident(name.into()),
-                ));
-            }
+        if let Some(value) = initial {
             eval_env::extension_set_or_insert(&mut self.gc_heap, extension, name, value);
-            return Ok(());
+        } else {
+            eval_env::extension_insert_absent(&mut self.gc_heap, extension, name);
         }
-        if let Some(target) = reference.as_context() {
-            let slot = mode
-                .slot
-                .ok_or(VmError::InvalidOperand)
-                .map_err(CommittedValueError::Fatal)?;
-            return self
-                .store_slot_with_fallback(context, target, slot, mode.fallback, value, name)
-                .map_err(CommittedValueError::JavaScript);
-        }
-        if reference.is_undefined() {
-            return self.store_global_binding_value(
-                context,
-                stack,
-                function_id,
-                value,
-                name_idx,
-                mode.strict,
-            );
-        }
-        Err(CommittedValueError::Fatal(VmError::InvalidOperand))
-    }
-
-    /// The eval extension of the context at hop `var_depth` from `*ctx`,
-    /// created when absent. `*ctx` and `*value` are rooted across the
-    /// extension allocation and re-read after it.
-    fn var_scope_extension(
-        &mut self,
-        ctx: &mut Value,
-        value: &mut Value,
-        var_depth: u16,
-    ) -> Result<eval_env::EvalExtensionHandle, VmError> {
-        let target = context::walk(&self.gc_heap, required_context(*ctx)?, var_depth)
-            .ok_or(VmError::InvalidOperand)?;
-        if let Some(extension) = context::extension(&self.gc_heap, target) {
-            return Ok(extension);
-        }
-        let ctx_slot: *mut Value = ctx;
-        let value_slot: *mut Value = value;
-        let extension = eval_env::alloc_extension_with_roots(&mut self.gc_heap, &mut |visitor| {
-            // SAFETY: both locals outlive the allocation and are rewritten in
-            // place by the collector.
-            unsafe {
-                (*ctx_slot).trace_body(visitor);
-                (*value_slot).trace_body(visitor);
-            }
-        })
-        .map_err(crate::oom_to_vm)?;
-        // The chain may have moved: walk again from the rewritten root.
-        let target = context::walk(&self.gc_heap, required_context(*ctx)?, var_depth)
-            .ok_or(VmError::InvalidOperand)?;
-        context::set_extension(&mut self.gc_heap, target, extension);
-        Ok(extension)
-    }
-
-    /// `DeclareEvalVar` value core: create `name = undefined` in the var
-    /// scope's extension unless it already binds the name.
-    pub(crate) fn declare_eval_var_value(
-        &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        ctx: Value,
-        name_idx: u32,
-        var_depth: i32,
-    ) -> Result<(), VmError> {
-        let var_depth = decode_depth(var_depth)?;
-        let name = Self::lookup_name(context, function_id, name_idx)?;
-        let mut ctx = ctx;
-        let mut unused = Value::undefined();
-        let extension = self.var_scope_extension(&mut ctx, &mut unused, var_depth)?;
-        eval_env::extension_insert_absent(&mut self.gc_heap, extension, name);
-        Ok(())
-    }
-
-    /// `StoreVarScope` value core: set-or-create `name` in the var scope's
-    /// extension.
-    pub(crate) fn store_var_scope_value(
-        &mut self,
-        context: &ExecutionContext,
-        function_id: u32,
-        ctx: Value,
-        name_idx: u32,
-        var_depth: i32,
-        value: Value,
-    ) -> Result<(), VmError> {
-        let var_depth = decode_depth(var_depth)?;
-        let name = Self::lookup_name(context, function_id, name_idx)?;
-        let mut ctx = ctx;
-        let mut value = value;
-        let extension = self.var_scope_extension(&mut ctx, &mut value, var_depth)?;
-        eval_env::extension_set_or_insert(&mut self.gc_heap, extension, name, value);
         Ok(())
     }
 

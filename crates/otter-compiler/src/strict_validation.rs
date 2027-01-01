@@ -5,11 +5,9 @@
 //! pipeline, so they surface as a `SyntaxError` with phase `parse`.
 //!
 //! # Contents
-//! - [`EarlyErrors`] — the strict-mode ([`StrictValidator`]) and block-lexical
-//!   ([`BlockLexicalValidator`]) passes of one compile unit as node hooks. The
-//!   unit's single analysis walk ([`crate::capture::CaptureFacts::of_checked_unit`])
-//!   feeds them every node, so validating costs no walk of its own.
-//! - [DeclarationScope] selects module, body, switch or block binding rules.
+//! - [EarlyErrors] checks syntax as [crate::capture] visits each node.
+//! - Capture records declarations and reports their conflicts here.
+//! - [ControlValidator] checks label boundaries and static-block restrictions.
 //! - The same walk checks `super` and `new.target` at their lexical owner.
 //! - The active lexical binding also owns the class `arguments` restriction.
 //!
@@ -32,44 +30,30 @@
 //! - ECMA-262 §10.2.10 ClassBody is always strict mode code:
 //!   <https://tc39.es/ecma262/#sec-strict-mode-code>
 
-use crate::hoist::{for_each_bound_identifier, for_each_var};
 use std::collections::BTreeMap;
 
 use otter_syntax::{SourceGoal, SyntaxDiagnostic};
 use oxc_ast::ast::{
-    ArrowFunctionExpression, AwaitExpression, BindingIdentifier, BindingPattern, BlockStatement,
-    Class, ClassElement, DoWhileStatement, Expression, ForInStatement, ForOfStatement,
-    ForStatement, ForStatementLeft, FormalParameters, Function, IdentifierReference, IfStatement,
-    LabeledStatement, MethodDefinitionKind, NumericLiteral, PropertyKey, Statement, StaticBlock,
-    StringLiteral, Super, SwitchStatement, UnaryExpression, UnaryOperator, VariableDeclaration,
-    VariableDeclarationKind, WhileStatement, YieldExpression,
+    ArrowFunctionExpression, BindingIdentifier, BindingPattern, Class, ClassElement,
+    DoWhileStatement, Expression, ForInStatement, ForOfStatement, ForStatement, ForStatementLeft,
+    Function, IdentifierReference, IfStatement, LabeledStatement, MethodDefinitionKind,
+    NumericLiteral, PropertyKey, Statement, StringLiteral, Super, UnaryExpression, UnaryOperator,
+    VariableDeclarationKind, WhileStatement,
 };
-use oxc_ast_visit::Visit;
 use oxc_span::Span;
-use oxc_syntax::scope::ScopeFlags;
 
 use crate::CompileError;
 
-/// The strict-mode and block-lexical early errors of one compile unit that
-/// `oxc_parser` does not raise, collected as hooks of the unit's single
-/// analysis walk ([`crate::capture::CaptureFacts::of_checked_unit`]).
-///
-/// The walk feeds both passes every node; [`Self::finish`] reports them in
-/// the order the language defines no preference for but the compiler keeps
-/// stable: strict-mode errors, then block-level lexical errors.
+/// Syntax and scope diagnostics of a single capture walk.
 pub(crate) struct EarlyErrors {
     pub(crate) strict: StrictValidator,
-    pub(crate) blocks: BlockLexicalValidator,
+    pub(crate) blocks: ControlValidator,
 }
 
 impl EarlyErrors {
-    /// Passes over a unit whose prologue is `directives` and whose top-level
-    /// statement list is `body`. `force_strict` in `context` lets direct-eval
-    /// callers inherit the caller's strictness without rewriting the source.
     pub(crate) fn new(
         directives: &[oxc_ast::ast::Directive<'_>],
-        body: &[oxc_ast::ast::Statement<'_>],
-        context: EarlyErrorContext<'_>,
+        context: EarlyErrorContext,
     ) -> Self {
         let source_strict = context.source_strict;
         let mut strict = StrictValidator {
@@ -88,21 +72,29 @@ impl EarlyErrors {
             diagnostics: Vec::new(),
         };
         strict.check_directive_prologue(directives, source_strict);
-        let mut blocks = BlockLexicalValidator {
-            strict_stack: vec![source_strict],
-            label_stack: Vec::new(),
-            in_static_block: false,
-            label_scopes: Vec::new(),
-            diagnostics: Vec::new(),
-        };
-        // Module functions are lexical, just like functions in strict
-        // blocks. A script or function body hoists them as vars.
-        if let Some(imports) = context.module_imports {
-            blocks.check_statement_list(body.iter(), DeclarationScope::Module(imports));
-        } else {
-            blocks.check_statement_list(body.iter(), DeclarationScope::Body);
+        Self {
+            strict,
+            blocks: ControlValidator::default(),
         }
-        Self { strict, blocks }
+    }
+
+    pub(crate) fn is_strict(&self) -> bool {
+        self.strict.is_strict()
+    }
+
+    pub(crate) fn declaration_error(
+        &mut self,
+        code: &str,
+        name: &str,
+        reason: &str,
+        span: Option<Span>,
+    ) {
+        self.blocks.diagnostics.push(SyntaxDiagnostic {
+            code: code.to_owned(),
+            message: format!("SyntaxError: `{name}` {reason}"),
+            range: span.map(|span| (span.start, span.end)),
+            help: None,
+        });
     }
 
     /// The strict-mode early errors (§12.9.3.1, §15.7 and the rest that
@@ -132,9 +124,7 @@ fn diagnostics_result(diagnostics: Vec<SyntaxDiagnostic>) -> Result<(), CompileE
 
 /// What the code around a validated body allows.
 #[derive(Debug, Clone, Default)]
-pub struct EarlyErrorContext<'a> {
-    /// Module imports occupy the module's lexical scope before declarations.
-    pub module_imports: Option<&'a [otter_bytecode::ImportBinding]>,
+pub struct EarlyErrorContext {
     /// The body is strict from its first token.
     pub source_strict: bool,
     /// The top-level grammar that rejects new.target, if any.
@@ -219,33 +209,6 @@ impl StrictValidator {
                 ),
             });
         }
-    }
-
-    /// §15.2.1 / §15.3.1 / §15.4.1 — a parameter list that may not bind
-    /// a name twice, and strict code's `eval` / `arguments` formals.
-    fn check_duplicate_formals(&mut self, params: &FormalParameters<'_>, unique: bool) {
-        let strict = self.is_strict();
-        let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
-        collect_param_bound_names(params, &mut |name, span| {
-            if strict && (name == "eval" || name == "arguments") {
-                self.diagnostics.push(SyntaxDiagnostic {
-                    code: "STRICT_RESTRICTED_FORMAL".to_string(),
-                    message: format!(
-                        "SyntaxError: `{name}` may not be a parameter name in strict mode (§15.2.1)"
-                    ),
-                    range: Some((span.start, span.end)),
-                    help: None,
-                });
-            }
-            if seen.insert(name, span).is_some() && unique {
-                self.diagnostics.push(SyntaxDiagnostic {
-                    code: "DUPLICATE_FORMAL".to_string(),
-                    message: format!("SyntaxError: duplicate parameter name `{name}` (§15.2.1)"),
-                    range: Some((span.start, span.end)),
-                    help: None,
-                });
-            }
-        });
     }
 
     /// §15.7.1 AllPrivateNamesValid — `#name` must be declared by an
@@ -476,86 +439,6 @@ impl StrictValidator {
         });
     }
 
-    /// Flag a `FunctionDeclaration` (possibly labelled) appearing as the
-    /// body of an *iteration* statement. Per §13.7.x.1 this is a Syntax
-    /// Error in both strict and sloppy modes — unlike the `IfStatement`
-    /// arm, Annex B does not relax it for iteration statements.
-    /// §14.7.5.1 ForIn/OfHeadEvaluation early error — when the head
-    /// declares `let`/`const` bindings, it is a Syntax Error if any of
-    /// their BoundNames also appears in the VarDeclaredNames of the
-    /// loop body (e.g. `for (let x of []) { var x; }`).
-    fn flag_for_head_lexical_var_conflict(
-        &mut self,
-        left: &ForStatementLeft<'_>,
-        body: &Statement<'_>,
-        context_label: &str,
-    ) {
-        let ForStatementLeft::VariableDeclaration(decl) = left else {
-            return;
-        };
-        self.flag_head_decl_lexical_var_conflict(decl, body, context_label);
-    }
-
-    /// Shared core for §14.7.4.1 (C-style `for`) and §14.7.5.1
-    /// (`for-in` / `for-of`): when the head declares `let` / `const`
-    /// bindings, none of their BoundNames may appear in the
-    /// VarDeclaredNames of the loop body.
-    fn flag_head_decl_lexical_var_conflict(
-        &mut self,
-        decl: &oxc_ast::ast::VariableDeclaration<'_>,
-        body: &Statement<'_>,
-        context_label: &str,
-    ) {
-        if !matches!(
-            decl.kind,
-            VariableDeclarationKind::Let | VariableDeclarationKind::Const
-        ) {
-            return;
-        }
-        let mut lex_names: Vec<&str> = Vec::new();
-        let mut duplicates: Vec<(String, oxc_span::Span)> = Vec::new();
-        for declarator in &decl.declarations {
-            for_each_bound_identifier(&declarator.id, &mut |name, span| {
-                if lex_names.contains(&name) {
-                    duplicates.push((name.to_string(), span));
-                }
-                lex_names.push(name);
-            });
-        }
-        // §14.7.4.1 / §14.7.5.1 — the head's BoundNames contain no
-        // duplicate entries (`for (let [z, z] = [0, 1]; ; )`).
-        for (name, span) in duplicates {
-            self.diagnostics.push(SyntaxDiagnostic {
-                code: "FOR_HEAD_DUPLICATE_BINDING".to_string(),
-                message: format!(
-                    "SyntaxError: `{name}` is bound twice in a `{context_label}` head (§14.7.4.1)"
-                ),
-                range: Some((span.start, span.end)),
-                help: Some(format!("rename one of the two `{name}` bindings")),
-            });
-        }
-        if lex_names.is_empty() {
-            return;
-        }
-        let mut conflicts: Vec<(String, oxc_span::Span)> = Vec::new();
-        for_each_var(body, &mut |name, span| {
-            if lex_names.contains(&name) {
-                conflicts.push((name.to_string(), span));
-            }
-        });
-        for (name, span) in conflicts {
-            self.diagnostics.push(SyntaxDiagnostic {
-                code: "FOR_HEAD_LEXICAL_VAR_CONFLICT".to_string(),
-                message: format!(
-                    "SyntaxError: `{name}` is declared both as a `{context_label}` lexical \
-                     binding and as a `var` in the loop body (§14.7.5.1)"
-                ),
-                range: Some((span.start, span.end)),
-                help: Some(format!("rename one of the two `{name}` declarations")),
-            });
-        }
-    }
-
     /// §13.6.1 IfStatement Static Semantics: Early Errors — it is a
     /// Syntax Error if `IsLabelledFunction(Statement)` is true for
     /// either branch, in *both* modes. Annex B §B.3.2 relaxes only a
@@ -648,86 +531,6 @@ impl StrictValidator {
     }
 }
 
-/// ECMA-262 §15.1.3 IsSimpleParameterList.
-///
-/// A FormalParameterList is "simple" iff every entry is a bare
-/// `BindingIdentifier` with no initializer and no rest parameter is
-/// present. Anything else — `{a}`, `[b]`, `x = 1`, `...rest`, an
-/// AssignmentPattern wrapper — produces `false`.
-///
-/// The result drives §15.2.1 / §15.3.1 / §15.4.1 / §15.6.1 early
-/// errors: a function with a `"use strict"` directive in its body
-/// must have a simple parameter list, otherwise the directive
-/// cannot consistently apply to default-value / destructuring
-/// initialization that runs before the body.
-fn is_simple_parameter_list(params: &FormalParameters<'_>) -> bool {
-    if params.rest.is_some() {
-        return false;
-    }
-    params.items.iter().all(|p| {
-        p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
-    })
-}
-
-fn collect_param_bound_names<'a, F>(params: &'a FormalParameters<'a>, emit: &mut F)
-where
-    F: FnMut(&'a str, oxc_span::Span),
-{
-    for param in &params.items {
-        for_each_bound_identifier(&param.pattern, emit);
-    }
-    if let Some(rest) = &params.rest {
-        for_each_bound_identifier(&rest.rest.argument, emit);
-    }
-}
-
-/// Parameter and catch conflicts exempt all function declarations,
-/// including async and generator declarations.
-fn collect_lex_decl_names<'a, F>(stmts: &'a [Statement<'a>], emit: &mut F)
-where
-    F: FnMut(&'a str, Span, bool),
-{
-    for mut stmt in stmts {
-        while let Statement::LabeledStatement(label) = stmt {
-            stmt = &label.body;
-        }
-        let function = matches!(stmt, Statement::FunctionDeclaration(_));
-        collect_block_lex_decl_names(stmt, &mut |name, span, _| emit(name, span, function));
-    }
-}
-
-struct ContainsYieldScanner {
-    found: Option<Span>,
-}
-
-impl<'a> Visit<'a> for ContainsYieldScanner {
-    fn visit_yield_expression(&mut self, it: &YieldExpression<'a>) {
-        if self.found.is_none() {
-            self.found = Some(it.span);
-        }
-    }
-
-    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
-    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
-    fn visit_static_block(&mut self, _: &StaticBlock<'a>) {}
-}
-
-struct ContainsAwaitScanner {
-    found: Option<Span>,
-}
-
-impl<'a> Visit<'a> for ContainsAwaitScanner {
-    fn visit_await_expression(&mut self, it: &AwaitExpression<'a>) {
-        if self.found.is_none() {
-            self.found = Some(it.span);
-        }
-    }
-
-    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
-    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
-    fn visit_static_block(&mut self, _: &StaticBlock<'a>) {}
-}
-
 /// Return the source span of a `FunctionDeclaration` when `body` is
 /// that exact AST shape (rather than e.g. a `BlockStatement` or a
 /// `LabeledStatement` that wraps one). Used by the strict-mode body
@@ -791,79 +594,51 @@ impl StrictValidator {
         }
     }
 
+    pub(crate) fn parameter_await(&mut self, span: Span, arrow: bool) {
+        self.diagnostics.push(SyntaxDiagnostic {
+            code: if arrow {
+                "ARROW_PARAMS_CONTAIN_AWAIT"
+            } else {
+                "ASYNC_FUNCTION_PARAMS_CONTAIN_AWAIT"
+            }
+            .into(),
+            message: "SyntaxError: parameter initializers cannot contain an AwaitExpression".into(),
+            range: Some((span.start, span.end)),
+            help: Some("move `await` out of the parameter list".into()),
+        });
+    }
+
+    pub(crate) fn parameter_yield(&mut self, span: Span, arrow: bool) {
+        self.diagnostics.push(SyntaxDiagnostic {
+            code: if arrow {
+                "ARROW_PARAMS_CONTAIN_YIELD"
+            } else {
+                "GENERATOR_FUNCTION_PARAMS_CONTAIN_YIELD"
+            }
+            .into(),
+            message: "SyntaxError: parameter initializers cannot contain a YieldExpression".into(),
+            range: Some((span.start, span.end)),
+            help: Some("move `yield` out of the parameter list".into()),
+        });
+    }
+
     pub(crate) fn enter_function<'a>(
         &mut self,
         it: &Function<'a>,
         method: Option<MethodDefinitionKind>,
+        formals: &crate::Formals,
     ) {
-        let body_strict = it
-            .body
-            .as_ref()
-            .is_some_and(|b| b.has_use_strict_directive());
+        let body_strict = formals.body_strict;
         // §15.2.1 FunctionDeclaration / §15.3.1 FunctionExpression
         // Static Semantics: Early Errors — a `"use strict"` directive
         // is forbidden inside a function whose FormalParameterList is
         // non-simple (rest parameter, default initializer, or
         // destructuring pattern). The directive itself would be a
         // SyntaxError so we flag at the function span.
-        if body_strict && !is_simple_parameter_list(&it.params) {
+        if body_strict && !formals.simple {
             self.flag_non_simple_use_strict(it.span);
         }
-        if it.r#async {
-            let mut await_scanner = ContainsAwaitScanner { found: None };
-            await_scanner.visit_formal_parameters(&it.params);
-            if let Some(span) = await_scanner.found {
-                self.diagnostics.push(SyntaxDiagnostic {
-                    code: "ASYNC_FUNCTION_PARAMS_CONTAIN_AWAIT".to_string(),
-                    message: "SyntaxError: async function parameters must not contain an AwaitExpression (§15.8.1)"
-                        .to_string(),
-                    range: Some((span.start, span.end)),
-                    help: Some("move `await` out of the parameter list".to_string()),
-                });
-            }
-        }
-        if it.generator {
-            let mut yield_scanner = ContainsYieldScanner { found: None };
-            yield_scanner.visit_formal_parameters(&it.params);
-            if let Some(span) = yield_scanner.found {
-                self.diagnostics.push(SyntaxDiagnostic {
-                    code: "GENERATOR_FUNCTION_PARAMS_CONTAIN_YIELD".to_string(),
-                    message: "SyntaxError: generator function parameters must not contain a YieldExpression (§15.5.1)"
-                        .to_string(),
-                    range: Some((span.start, span.end)),
-                    help: Some("move `yield` out of the parameter list".to_string()),
-                });
-            }
-        }
         let inner_strict = self.is_strict() || body_strict;
-        // §15.2.1 / §15.4.1 — duplicate formals are an early error in
-        // strict code, in methods, and with a non-simple parameter list.
-        self.check_duplicate_formals(
-            &it.params,
-            inner_strict || method.is_some() || !is_simple_parameter_list(&it.params),
-        );
-        if let Some(body) = it.body.as_ref() {
-            let mut param_names: BTreeMap<&str, Span> = BTreeMap::new();
-            collect_param_bound_names(&it.params, &mut |name, span| {
-                param_names.entry(name).or_insert(span);
-            });
-            // A function body's top-level function declarations are
-            // var-scoped (§10.2.11), so only `let` / `const` / `class` clash.
-            collect_lex_decl_names(&body.statements, &mut |name, span, is_fn| {
-                if !is_fn && param_names.contains_key(name) {
-                    self.diagnostics.push(SyntaxDiagnostic {
-                        code: "FUNCTION_PARAM_LEXICAL_REDECLARATION".to_string(),
-                        message: format!(
-                            "SyntaxError: function parameter `{name}` conflicts with a lexical declaration in the body (§15.2.1)"
-                        ),
-                        range: Some((span.start, span.end)),
-                        help: Some(
-                            "rename either the parameter or the lexical declaration".to_string(),
-                        ),
-                    });
-                }
-            });
-        }
         if let Some(body) = it.body.as_deref() {
             let outer_strict = self.is_strict();
             self.check_directive_prologue(&body.directives, outer_strict);
@@ -882,61 +657,18 @@ impl StrictValidator {
         self.strict_stack.pop();
     }
 
-    pub(crate) fn enter_arrow_function_expression<'a>(&mut self, it: &ArrowFunctionExpression<'a>) {
-        let body_strict = it.body.has_use_strict_directive();
+    pub(crate) fn enter_arrow_function_expression<'a>(
+        &mut self,
+        it: &ArrowFunctionExpression<'a>,
+        formals: &crate::Formals,
+    ) {
+        let body_strict = formals.body_strict;
         // §15.4.1 ArrowFunction / §15.6.1 AsyncArrowFunction Static
         // Semantics: Early Errors — same `"use strict"` /
         // non-simple-params restriction applies.
-        if body_strict && !is_simple_parameter_list(&it.params) {
+        if body_strict && !formals.simple {
             self.flag_non_simple_use_strict(it.span);
         }
-        let mut yield_scanner = ContainsYieldScanner { found: None };
-        yield_scanner.visit_formal_parameters(&it.params);
-        if let Some(span) = yield_scanner.found {
-            self.diagnostics.push(SyntaxDiagnostic {
-                code: "ARROW_PARAMS_CONTAIN_YIELD".to_string(),
-                message:
-                    "SyntaxError: ArrowParameters must not contain a YieldExpression (§15.4.1)"
-                        .to_string(),
-                range: Some((span.start, span.end)),
-                help: Some("move `yield` out of the arrow parameter list".to_string()),
-            });
-        }
-        let mut await_scanner = ContainsAwaitScanner { found: None };
-        await_scanner.visit_formal_parameters(&it.params);
-        if let Some(span) = await_scanner.found {
-            self.diagnostics.push(SyntaxDiagnostic {
-                code: "ARROW_PARAMS_CONTAIN_AWAIT".to_string(),
-                message:
-                    "SyntaxError: ArrowParameters must not contain an AwaitExpression (§15.4.1)"
-                        .to_string(),
-                range: Some((span.start, span.end)),
-                help: Some("move `await` out of the arrow parameter list".to_string()),
-            });
-        }
-        let mut param_names: BTreeMap<&str, Span> = BTreeMap::new();
-        collect_param_bound_names(&it.params, &mut |name, span| {
-            param_names.entry(name).or_insert(span);
-        });
-        collect_lex_decl_names(
-            crate::body::Body::Arrow(&it.body).statements(),
-            &mut |name, span, is_fn| {
-                if !is_fn && param_names.contains_key(name) {
-                    self.diagnostics.push(SyntaxDiagnostic {
-                    code: "ARROW_PARAM_LEXICAL_REDECLARATION".to_string(),
-                    message: format!(
-                        "SyntaxError: arrow parameter `{name}` conflicts with a lexical declaration in the body (§15.4.1)"
-                    ),
-                    range: Some((span.start, span.end)),
-                    help: Some(
-                        "rename either the parameter or the lexical declaration".to_string(),
-                    ),
-                });
-                }
-            },
-        );
-        // §15.3.1 — ArrowParameters never allow duplicates.
-        self.check_duplicate_formals(&it.params, true);
         let inner_strict = self.is_strict() || body_strict;
         self.strict_stack.push(inner_strict);
     }
@@ -983,7 +715,7 @@ impl StrictValidator {
         });
     }
 
-    pub(crate) fn leave_static_block<'a>(&mut self, _it: &StaticBlock<'a>) {
+    pub(crate) fn leave_static_block(&mut self) {
         self.bindings.pop();
     }
 
@@ -1050,17 +782,10 @@ impl StrictValidator {
 
     pub(crate) fn enter_for_statement<'a>(&mut self, it: &ForStatement<'a>) {
         self.flag_iteration_function_body(&it.body, "for");
-        // §14.7.4.1 — `for (LexicalDeclaration ; ; ) Statement`: the
-        // head's BoundNames must not appear in the VarDeclaredNames
-        // of the body (`for (let x; ; ) { var x; }`).
-        if let Some(oxc_ast::ast::ForStatementInit::VariableDeclaration(decl)) = &it.init {
-            self.flag_head_decl_lexical_var_conflict(decl, &it.body, "for");
-        }
     }
 
     pub(crate) fn enter_for_in_statement<'a>(&mut self, it: &ForInStatement<'a>) {
         self.flag_iteration_function_body(&it.body, "for-in");
-        self.flag_for_head_lexical_var_conflict(&it.left, &it.body, "for-in");
         // §13.7.5.1 ForIn/OfHeadEvaluation early error: ForBinding
         // declarators in a `for-in` head must not carry an
         // Initializer. Annex B §B.3.5 relaxes this for `for (var x =
@@ -1072,7 +797,6 @@ impl StrictValidator {
 
     pub(crate) fn enter_for_of_statement<'a>(&mut self, it: &ForOfStatement<'a>) {
         self.flag_iteration_function_body(&it.body, "for-of");
-        self.flag_for_head_lexical_var_conflict(&it.left, &it.body, "for-of");
         // §13.7.5.1 — `for-of` heads never permit Initializer on
         // any variant of ForBinding, regardless of strict mode.
         self.flag_for_head_initializer(&it.left, "for-of");
@@ -1111,36 +835,6 @@ impl StrictValidator {
                     ),
                     range: Some((it.label.span.start, it.label.span.end)),
                     help: Some("rename the label".to_string()),
-                });
-            }
-        }
-    }
-
-    pub(crate) fn enter_catch_clause<'a>(&mut self, it: &oxc_ast::ast::CatchClause<'a>) {
-        // §14.15.1 Try Statement Static Semantics: Early Errors — it
-        // is a Syntax Error if any element of the BoundNames of
-        // CatchParameter also occurs in the LexicallyDeclaredNames of
-        // Block (`catch (x) { let x; }`, `catch (e) { function e(){} }`).
-        // Annex B §B.3.5 relaxes only the VarDeclaredNames rule, so
-        // lexical clashes are rejected in both modes.
-        if let Some(param) = &it.param {
-            let mut param_names: Vec<&str> = Vec::new();
-            for_each_bound_identifier(&param.pattern, &mut |name, _| param_names.push(name));
-            let mut conflicts: Vec<(String, Span)> = Vec::new();
-            collect_lex_decl_names(&it.body.body, &mut |name, span, _is_fn| {
-                if param_names.contains(&name) {
-                    conflicts.push((name.to_string(), span));
-                }
-            });
-            for (name, span) in conflicts {
-                self.diagnostics.push(SyntaxDiagnostic {
-                    code: "CATCH_PARAM_LEXICAL_CONFLICT".to_string(),
-                    message: format!(
-                        "SyntaxError: `{name}` is bound both by the catch parameter and \
-                         by a lexical declaration in the catch block (§14.15.1)"
-                    ),
-                    range: Some((span.start, span.end)),
-                    help: Some(format!("rename one of the two `{name}` bindings")),
                 });
             }
         }
@@ -1204,38 +898,6 @@ impl StrictValidator {
                     help: Some(
                         "rename the reference; strict-mode reserved words may not be \
                          used as identifier references"
-                            .to_string(),
-                    ),
-                });
-            }
-        }
-    }
-
-    pub(crate) fn enter_variable_declaration<'a>(&mut self, it: &VariableDeclaration<'a>) {
-        // §13.3.1.1 LexicalDeclaration early error — `let` is not a
-        // legal BoundName of a `let` / `const` declaration in any mode
-        // (`var let` stays legal in sloppy code).
-        if matches!(
-            it.kind,
-            VariableDeclarationKind::Let | VariableDeclarationKind::Const
-        ) {
-            let mut offenders: Vec<oxc_span::Span> = Vec::new();
-            for declarator in &it.declarations {
-                for_each_bound_identifier(&declarator.id, &mut |name, span| {
-                    if name == "let" {
-                        offenders.push(span);
-                    }
-                });
-            }
-            for span in offenders {
-                self.diagnostics.push(SyntaxDiagnostic {
-                    code: "LEXICAL_BINDING_NAMED_LET".to_string(),
-                    message: "SyntaxError: `let` is not a valid name for a `let` / `const` \
-                              binding (§13.3.1.1)"
-                        .to_string(),
-                    range: Some((span.start, span.end)),
-                    help: Some(
-                        "rename the binding; `let` is reserved as a lexical binding name"
                             .to_string(),
                     ),
                 });
@@ -1561,17 +1223,9 @@ fn is_legacy_numeric_form(raw: &str) -> bool {
     bytes[1].is_ascii_digit()
 }
 
-/// Block-level lexical early errors (§14.2.1, §14.12.1).
-///
-/// For every `Block` and switch `CaseBlock`, the
-/// `LexicallyDeclaredNames` of its statement list (`let` / `const` /
-/// `using` / `class` plus block-level function, generator, and async
-/// function declarations) must be duplicate-free and disjoint from the
-/// statement list's `VarDeclaredNames`. Annex B §B.3.3.1 relaxes
-/// exactly one case: two plain (non-async, non-generator) function
-/// declarations may share a name in sloppy mode.
-pub(crate) struct BlockLexicalValidator {
-    strict_stack: Vec<bool>,
+/// Labels, statement positions and static-block restrictions.
+#[derive(Default)]
+pub(crate) struct ControlValidator {
     /// §8.4.1 ContainsDuplicateLabels — the chain of label names
     /// currently enclosing the visit position. Cleared across
     /// function boundaries (labels do not cross them).
@@ -1584,201 +1238,6 @@ pub(crate) struct BlockLexicalValidator {
     /// scope, restored when it closes.
     label_scopes: Vec<(Vec<String>, bool)>,
     diagnostics: Vec<SyntaxDiagnostic>,
-}
-
-#[derive(Clone, Copy)]
-enum DeclarationScope<'a> {
-    Body,
-    Block,
-    Module(&'a [otter_bytecode::ImportBinding]),
-    Switch,
-}
-
-impl BlockLexicalValidator {
-    fn strict(&self) -> bool {
-        *self
-            .strict_stack
-            .last()
-            .expect("strict stack starts non-empty")
-    }
-
-    /// Only script and function bodies (including static blocks) hoist
-    /// direct functions as vars. A whole switch shares one lexical scope.
-    /// Collect direct names first so var-only scopes need no subtree scan.
-    fn check_statement_list<'a, 'b>(
-        &mut self,
-        stmts: impl Iterator<Item = &'b Statement<'a>> + Clone,
-        scope: DeclarationScope<'_>,
-    ) where
-        'a: 'b,
-    {
-        let strict = self.strict();
-        let top_level = matches!(scope, DeclarationScope::Body);
-        // name → is the first declaration a plain function declaration?
-        let mut lex_seen: BTreeMap<&str, bool> = BTreeMap::new();
-        if let DeclarationScope::Module(imports) = scope {
-            for binding in imports {
-                if lex_seen.insert(&binding.local, false).is_some() {
-                    self.diagnostics.push(SyntaxDiagnostic {
-                        code: "MODULE_DUPLICATE_LEXICAL_DECL".into(),
-                        message: format!(
-                            "SyntaxError: duplicate module import `{}` (§16.2.1)",
-                            binding.local
-                        ),
-                        range: None,
-                        help: Some("assign each imported binding a distinct local name".into()),
-                    });
-                }
-            }
-        }
-        for stmt in stmts.clone() {
-            if top_level && matches!(stmt, Statement::FunctionDeclaration(_)) {
-                continue;
-            }
-            collect_block_lex_decl_names(stmt, &mut |name, span, plain_fn| {
-                match lex_seen.entry(name) {
-                    std::collections::btree_map::Entry::Occupied(first) => {
-                        // Annex B §B.3.3.1 — duplicate *plain* function
-                        // declarations are tolerated in sloppy mode.
-                        if strict || !(*first.get() && plain_fn) {
-                            let (code, message) = match scope {
-                                DeclarationScope::Module(_) => (
-                                    "MODULE_DUPLICATE_LEXICAL_DECL",
-                                    format!(
-                                        "SyntaxError: duplicate module lexical declaration `{name}` (§16.2.1)"
-                                    ),
-                                ),
-                                DeclarationScope::Switch => (
-                                    "SWITCH_DUPLICATE_LEXICAL_DECL",
-                                    format!(
-                                        "SyntaxError: `{name}` already lexically declared earlier in this switch (§14.12.1)"
-                                    ),
-                                ),
-                                _ => (
-                                    "BLOCK_DUPLICATE_LEXICAL_DECL",
-                                    format!(
-                                        "SyntaxError: duplicate lexical declaration `{name}` in block (§14.2.1)"
-                                    ),
-                                ),
-                            };
-                            self.diagnostics.push(SyntaxDiagnostic {
-                                code: code.into(),
-                                message,
-                                range: Some((span.start, span.end)),
-                                help: Some(
-                                    "lexical declarations must have unique names in their scope"
-                                        .into(),
-                                ),
-                            });
-                        }
-                    }
-                    std::collections::btree_map::Entry::Vacant(slot) => {
-                        slot.insert(plain_fn);
-                    }
-                }
-            });
-        }
-        if lex_seen.is_empty() {
-            return;
-        }
-        for stmt in stmts {
-            if top_level
-                && let Statement::FunctionDeclaration(func) = stmt
-                && let Some(id) = &func.id
-                && lex_seen.contains_key(id.name.as_str())
-            {
-                let name = id.name.as_str();
-                self.diagnostics.push(SyntaxDiagnostic {
-                    code: "BLOCK_LEXICAL_VAR_CONFLICT".to_string(),
-                    message: format!(
-                        "SyntaxError: lexical declaration `{name}` conflicts with a \
-                         function declaration at the same top level (§16.1.1)"
-                    ),
-                    range: Some((id.span.start, id.span.end)),
-                    help: None,
-                });
-            }
-            for_each_var(stmt, &mut |name, span| {
-                if lex_seen.contains_key(name) {
-                    let (code, message) = match scope {
-                        DeclarationScope::Module(_) => (
-                            "MODULE_LEXICAL_VAR_CONFLICT",
-                            format!(
-                                "SyntaxError: module lexical declaration `{name}` conflicts with a `var` declaration (§16.2.1)"
-                            ),
-                        ),
-                        DeclarationScope::Switch => (
-                            "SWITCH_LEXICAL_VAR_CLASH",
-                            format!(
-                                "SyntaxError: lexical declaration of `{name}` conflicts with a `var` declaration in the same switch CaseBlock (§14.12.1)"
-                            ),
-                        ),
-                        _ => (
-                            "BLOCK_LEXICAL_VAR_CONFLICT",
-                            format!(
-                                "SyntaxError: lexical declaration `{name}` conflicts with a `var` declaration in the same block (§14.2.1)"
-                            ),
-                        ),
-                    };
-                    self.diagnostics.push(SyntaxDiagnostic {
-                        code: code.into(),
-                        message,
-                        range: Some((span.start, span.end)),
-                        help: Some(
-                            "rename either the lexical declaration or the `var` declaration"
-                                .to_string(),
-                        ),
-                    });
-                }
-            });
-        }
-    }
-}
-
-/// `LexicallyDeclaredNames` contribution of one block-level statement
-/// (§14.2.6): `let` / `const` / `using` declarators, `class` names,
-/// and hoistable declaration names. The closure also receives whether
-/// the declaration is a *plain* function declaration (the only shape
-/// Annex B §B.3.3.1 exempts from the duplicate rule).
-fn collect_block_lex_decl_names<'a, F>(stmt: &'a Statement<'a>, emit: &mut F)
-where
-    F: FnMut(&'a str, Span, bool),
-{
-    use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind as DefaultDecl};
-    let mut declaration = |decl: &'a oxc_ast::ast::VariableDeclaration<'a>| {
-        if !decl.kind.is_var() {
-            for declarator in &decl.declarations {
-                for_each_bound_identifier(&declarator.id, &mut |name, span| {
-                    emit(name, span, false)
-                });
-            }
-        }
-    };
-    let id = match stmt {
-        Statement::VariableDeclaration(decl) => return declaration(decl),
-        Statement::FunctionDeclaration(func) => {
-            if let Some(id) = &func.id {
-                emit(id.name.as_str(), id.span, !func.r#async && !func.generator);
-            }
-            return;
-        }
-        Statement::ClassDeclaration(cls) => cls.id.as_ref(),
-        Statement::ExportDeclaration(export) => match &export.declaration {
-            Declaration::VariableDeclaration(decl) => return declaration(decl),
-            Declaration::FunctionDeclaration(func) => func.id.as_ref(),
-            Declaration::ClassDeclaration(cls) => cls.id.as_ref(),
-            _ => None,
-        },
-        Statement::ExportDefaultDeclaration(export) => match &export.declaration {
-            DefaultDecl::FunctionDeclaration(func) => func.id.as_ref(),
-            DefaultDecl::ClassDeclaration(cls) => cls.id.as_ref(),
-            _ => None,
-        },
-        _ => None,
-    };
-    if let Some(id) = id {
-        emit(id.name.as_str(), id.span, false);
-    }
 }
 
 /// §13.3 — `ImportCall` is a `CallExpression`, never a `MemberExpression`,
@@ -1804,7 +1263,7 @@ fn new_callee_reaches_import_call(mut callee: &Expression<'_>) -> Option<(u32, u
 /// Node hooks of the pass, driven by the unit's one analysis walk
 /// (`crate::capture`): each `enter_*` runs before the node's children are
 /// walked and each `leave_*` after.
-impl BlockLexicalValidator {
+impl ControlValidator {
     pub(crate) fn enter_new_expression<'a>(&mut self, it: &oxc_ast::ast::NewExpression<'a>) {
         if let Some(range) = new_callee_reaches_import_call(&it.callee) {
             self.diagnostics.push(SyntaxDiagnostic {
@@ -1816,13 +1275,6 @@ impl BlockLexicalValidator {
                 help: Some("wrap the import() call in parentheses".to_string()),
             });
         }
-    }
-
-    pub(crate) fn enter_function_body<'a>(&mut self, it: &oxc_ast::ast::FunctionBody<'a>) {
-        // §10.2.11 — a function body's top-level StatementList obeys
-        // the duplicate-lexical / lexical-var rules with hoistable
-        // declarations on the var side (§8.2.6).
-        self.check_statement_list(it.statements.iter(), DeclarationScope::Body);
     }
 
     pub(crate) fn enter_labeled_statement<'a>(&mut self, it: &oxc_ast::ast::LabeledStatement<'a>) {
@@ -1869,16 +1321,8 @@ impl BlockLexicalValidator {
         }
     }
 
-    pub(crate) fn enter_static_block<'a>(&mut self, it: &oxc_ast::ast::StaticBlock<'a>) {
-        // §15.7.4 — the static-block body is its own statement list
-        // (duplicate lexicals, lexical/var conflicts) and may not
-        // contain `await` outside a nested function.
-        self.check_statement_list(it.body.iter(), DeclarationScope::Body);
+    pub(crate) fn enter_static_block(&mut self) {
         self.enter_label_scope(true);
-    }
-
-    pub(crate) fn leave_static_block<'a>(&mut self, _it: &oxc_ast::ast::StaticBlock<'a>) {
-        self.leave_label_scope();
     }
 
     pub(crate) fn enter_await_expression<'a>(&mut self, it: &oxc_ast::ast::AwaitExpression<'a>) {
@@ -1893,60 +1337,15 @@ impl BlockLexicalValidator {
         }
     }
 
-    pub(crate) fn enter_block_statement<'a>(&mut self, it: &BlockStatement<'a>) {
-        self.check_statement_list(it.body.iter(), DeclarationScope::Block);
-    }
-
-    pub(crate) fn enter_switch_statement<'a>(&mut self, it: &SwitchStatement<'a>) {
-        // §14.12.1 — the CaseBlock's LexicallyDeclaredNames are the
-        // union across every case consequent.
-        self.check_statement_list(
-            it.cases.iter().flat_map(|case| case.consequent.iter()),
-            DeclarationScope::Switch,
-        );
-    }
-
-    pub(crate) fn enter_function<'a>(&mut self, it: &Function<'a>) {
-        let body_strict = it
-            .body
-            .as_ref()
-            .is_some_and(|b| b.has_use_strict_directive());
-        let inner_strict = self.strict() || body_strict;
-        self.strict_stack.push(inner_strict);
+    pub(crate) fn enter_function(&mut self) {
         self.enter_label_scope(false);
     }
-
-    pub(crate) fn leave_function<'a>(&mut self, _it: &Function<'a>) {
-        self.leave_label_scope();
-        self.strict_stack.pop();
-    }
-
     pub(crate) fn enter_arrow_function_expression<'a>(&mut self, it: &ArrowFunctionExpression<'a>) {
-        let body_strict = crate::body::Body::Arrow(&it.body).has_use_strict_directive();
-        let inner_strict = self.strict() || body_strict;
-        self.strict_stack.push(inner_strict);
         // An async arrow's `await` is its own, whatever block the arrow sits
         // in: a static block's restriction stops at the arrow (§15.7.1
         // ContainsAwait does not look into an AsyncArrowFunction).
         let in_static_block = !it.r#async && self.in_static_block;
         self.enter_label_scope(in_static_block);
-    }
-
-    pub(crate) fn leave_arrow_function_expression<'a>(
-        &mut self,
-        _it: &ArrowFunctionExpression<'a>,
-    ) {
-        self.leave_label_scope();
-        self.strict_stack.pop();
-    }
-
-    pub(crate) fn enter_class<'a>(&mut self, _it: &Class<'a>) {
-        // §10.2.10 — class bodies are always strict mode code.
-        self.strict_stack.push(true);
-    }
-
-    pub(crate) fn leave_class(&mut self) {
-        self.strict_stack.pop();
     }
 
     /// Open a scope labels do not cross (a function, arrow or static block),
@@ -1957,7 +1356,7 @@ impl BlockLexicalValidator {
         self.label_scopes.push((labels, outer_static));
     }
 
-    fn leave_label_scope(&mut self) {
+    pub(crate) fn leave_label_scope(&mut self) {
         if let Some((labels, outer_static)) = self.label_scopes.pop() {
             self.label_stack = labels;
             self.in_static_block = outer_static;

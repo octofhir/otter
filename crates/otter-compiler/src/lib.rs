@@ -45,7 +45,6 @@
 //! - [`otter_bytecode::opcode_schema`] for binding-family wire semantics.
 //!
 
-mod annex_b;
 mod arguments_elision;
 mod assignment;
 mod binding_emit;

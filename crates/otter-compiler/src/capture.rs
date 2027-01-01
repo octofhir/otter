@@ -16,6 +16,7 @@
 //!   and element reads; for the whole unit, the source position of every
 //!   identifier reference, write and direct eval, answering "does this range mention
 //!   `x`" by binary search.
+//! - [declarations] records each scope’s bindings and Annex B candidates.
 //! - Retained eval nodes use the capture walk's existing function indices.
 //! - Block and loop lowering query the same reference and eval positions.
 //! - Object literals needing a home slot for a method's lexical super or eval.
@@ -47,14 +48,16 @@ use crate::hoist::for_each_bound_identifier;
 
 use crate::lazy::Target;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BindingPattern, Class, Expression, FormalParameters, Function,
-    Statement,
+    ArrowFunctionExpression, BindingPattern, Class, Expression, Function, Statement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-type NameId = u32;
+mod declarations;
+use declarations::Kind;
+pub(crate) use declarations::{Declarations, Lexical, function_at};
+pub(crate) type NameId = u32;
 
 /// Capture-relevant facts of one scope: a function body, a class static
 /// block, or the compile unit's top level.
@@ -93,6 +96,7 @@ struct ReceiverFacts {
 
 #[derive(Debug, Default)]
 pub(crate) struct ScopeFacts {
+    pub(crate) formals: crate::Formals,
     /// Names declared at any block depth of the scope's own code (parameters,
     /// declarations, catch parameters, function and class names).
     own: Vec<NameId>,
@@ -198,6 +202,7 @@ pub(crate) struct CaptureFacts {
     /// its bytes again.
     ids: hashbrown::HashTable<NameId>,
     scopes: FxHashMap<usize, ScopeFacts>,
+    declarations: FxHashMap<usize, Declarations>,
     unit: ScopeFacts,
     /// Start offsets of every identifier reference, per name, ascending.
     references: Vec<Vec<u32>>,
@@ -245,7 +250,7 @@ impl CaptureFacts {
         stmts: &[Statement<'_>],
         skips: Option<&crate::preparse::SkipTable>,
     ) -> Self {
-        Self::analyze(stmts, skips, None, None).0
+        Self::analyze(stmts, skips, None, None, None).0
     }
 
     /// Analyze the top-level statements of one compile unit and, in the same
@@ -254,9 +259,10 @@ impl CaptureFacts {
     pub(crate) fn of_checked_unit<'a>(
         stmts: &[Statement<'a>],
         targets: Option<&mut Vec<Target<'a, 'a>>>,
+        imports: Option<&[otter_bytecode::ImportBinding]>,
         early: crate::strict_validation::EarlyErrors,
     ) -> (Self, crate::strict_validation::EarlyErrors) {
-        let (facts, early) = Self::analyze(stmts, None, Some(early), targets);
+        let (facts, early) = Self::analyze(stmts, None, Some(early), targets, imports);
         (facts, early.expect("the walk returns the passes it ran"))
     }
 
@@ -265,6 +271,7 @@ impl CaptureFacts {
         skips: Option<&crate::preparse::SkipTable>,
         early: Option<crate::strict_validation::EarlyErrors>,
         targets: Option<&mut Vec<Target<'a, 'a>>>,
+        imports: Option<&[otter_bytecode::ImportBinding]>,
     ) -> (Self, Option<crate::strict_validation::EarlyErrors>) {
         let mut builder = Builder {
             targets,
@@ -275,9 +282,19 @@ impl CaptureFacts {
         builder.facts.intern("arguments");
         builder.facts.intern("eval");
         builder.frames.push(Frame::new(FrameKind::Unit, 0));
-        for stmt in stmts {
-            builder.visit_statement(stmt);
+        builder.open(
+            declarations::key(stmts),
+            if imports.is_some() {
+                Kind::Module
+            } else {
+                Kind::Body
+            },
+        );
+        for binding in imports.into_iter().flatten() {
+            builder.import(&binding.local);
         }
+        builder.walk_list(stmts, 0);
+        builder.close();
         let mut unit = builder.frames.pop().expect("unit frame");
         unit.facts.inner = IdSet::of(
             unit.names
@@ -362,11 +379,8 @@ impl CaptureFacts {
             .collect()
     }
 
-    /// Whether the scope's code, or a nested scope not binding it, may assign
-    /// `name`.
-    pub(crate) fn assigned(&self, scope: &ScopeFacts, name: &str) -> bool {
-        self.id_of(name)
-            .is_some_and(|id| scope.assigned.contains(&id))
+    pub(crate) fn assigned_formal(&self, scope: &ScopeFacts) -> bool {
+        scope.formals.names().any(|id| scope.assigned.contains(&id))
     }
 
     /// Whether a function nested in the scope references `name`.
@@ -441,7 +455,7 @@ impl CaptureFacts {
     }
 
     /// The id of `name`, if the unit names it.
-    fn id_of(&self, name: &str) -> Option<NameId> {
+    pub(crate) fn id_of(&self, name: &str) -> Option<NameId> {
         self.find(
             std::hash::BuildHasher::hash_one(&oxc_str::IdentBuildHasher, name),
             name,
@@ -454,7 +468,7 @@ impl CaptureFacts {
             .copied()
     }
 
-    fn intern(&mut self, name: &str) -> NameId {
+    pub(crate) fn intern(&mut self, name: &str) -> NameId {
         self.intern_hashed(
             std::hash::BuildHasher::hash_one(&oxc_str::IdentBuildHasher, name),
             name,
@@ -483,7 +497,7 @@ impl CaptureFacts {
     }
 }
 
-const ARGUMENTS: NameId = 0;
+pub(crate) const ARGUMENTS: NameId = 0;
 const EVAL: NameId = 1;
 
 fn any_within(sorted: &[u32], (start, end): (u32, u32)) -> bool {
@@ -531,7 +545,9 @@ struct Frame {
     /// Inside a class field initializer or computed field key.
     field_depth: u32,
     in_params: bool,
-    direct_body: bool,
+    // Parameter-only restrictions stop at nested function and static-block frames.
+    forbid_await: bool,
+    forbid_yield: bool,
 }
 
 impl Frame {
@@ -546,7 +562,8 @@ impl Frame {
             in_field_value: false,
             field_depth: 0,
             in_params: false,
-            direct_body: false,
+            forbid_await: false,
+            forbid_yield: false,
         }
     }
 
@@ -570,6 +587,10 @@ struct Builder<'s, 'a> {
     targets: Option<&'s mut Vec<Target<'a, 'a>>>,
     facts: CaptureFacts,
     frames: Vec<Frame>,
+    declarations: Vec<declarations::Scope>,
+    var_serial: u32,
+    lexical_clause: Option<u32>,
+    iteration_write: bool,
     /// Reset at the start of a with body and merged into enclosing bodies.
     captures_with: bool,
     /// Start of the `arguments` reference that is the object of the member
@@ -600,36 +621,27 @@ impl<'arena> Builder<'_, 'arena> {
         }
     }
 
-    fn own_pattern(&mut self, pattern: &BindingPattern<'_>) {
-        if self.top().class_depth == 0 {
-            for_each_bound_identifier(pattern, &mut |name, _| {
-                let id = self.facts.intern(name);
-                let frame = self.top();
-                frame.facts.own.push(id);
-                if frame.in_params {
-                    frame.mark(id, BOUND);
-                }
-            });
-        }
-    }
-
-    fn enter_function(
+    fn walk_callable(
         &mut self,
-        kind: FrameKind,
-        params: &FormalParameters<'arena>,
+        target: Target<'_, 'arena>,
+        formals: crate::Formals,
         body: crate::body::Body<'_, 'arena>,
-    ) {
-        self.enter_function_with(kind, params, body, None);
-    }
-
-    fn enter_function_with(
-        &mut self,
-        kind: FrameKind,
-        params: &FormalParameters<'arena>,
-        body: crate::body::Body<'_, 'arena>,
+        blank: Option<(u32, u32)>,
         skipped: Option<(u32, crate::preparse::SkippedFacts<'_>)>,
     ) {
-        let frame = self.fresh_frame(kind, body.key());
+        self.open_function_node(target, blank, skipped.is_some(), body.key());
+        let (kind, params, forbid_await, forbid_yield) = match target {
+            Target::Function(f) => (FrameKind::Function, &f.params, f.r#async, f.generator),
+            Target::Arrow(a) => (FrameKind::Arrow, &a.params, true, true),
+        };
+        let mut frame = self.fresh_frame(kind, body.key());
+        frame.forbid_await = forbid_await;
+        frame.forbid_yield = forbid_yield;
+        for id in formals.names() {
+            frame.facts.own.push(id);
+            frame.mark(id, BOUND);
+        }
+        frame.facts.formals = formals;
         self.frames.push(frame);
         // A skipped body's references to names around it sit at the
         // function's start: every range query that covers the function
@@ -668,6 +680,7 @@ impl<'arena> Builder<'_, 'arena> {
         let span = body.span();
         let start = params.span.start.min(span.start);
         self.exit((start, span.end));
+        self.function_stack.pop();
     }
 
     /// Allocate one index for the capture facts and optional retained AST node.
@@ -808,7 +821,6 @@ impl<'arena> Builder<'_, 'arena> {
         frame.in_field_value = false;
         frame.field_depth = 0;
         frame.in_params = false;
-        frame.direct_body = false;
         self.spare_frames.push(frame);
     }
 
@@ -875,8 +887,17 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
             .method_value
             .filter(|(start, _)| *start == it.span.start)
             .map(|(_, kind)| kind);
-        early!(self, strict.enter_function(it, method));
-        early!(self, blocks.enter_function(it));
+        let formals = crate::Formals::analyze(
+            &it.params,
+            it.body
+                .as_ref()
+                .is_some_and(|body| body.has_use_strict_directive()),
+            method.is_some(),
+            &mut self.facts,
+            self.early.as_mut(),
+        );
+        early!(self, strict.enter_function(it, method, &formals));
+        early!(self, blocks.enter_function());
         if let Some(id) = &it.id {
             early!(self, strict.enter_binding_identifier(id));
             self.own(&id.name);
@@ -895,77 +916,41 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
             } else {
                 crate::preparse::blank_range(body)
             };
-            self.open_function_node(
+            self.walk_callable(
                 Target::Function(it),
-                blank,
-                skipped.is_some(),
-                crate::body::Body::Block(body).key(),
-            );
-            self.enter_function_with(
-                FrameKind::Function,
-                &it.params,
+                formals,
                 crate::body::Body::Block(body),
+                blank,
                 skipped,
             );
-            self.function_stack.pop();
         }
-        early!(self, blocks.leave_function(it));
+        early!(self, blocks.leave_label_scope());
         early!(self, strict.leave_function(it));
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        early!(self, strict.enter_arrow_function_expression(it));
-        early!(self, blocks.enter_arrow_function_expression(it));
-        self.open_function_node(
-            Target::Arrow(it),
-            None,
-            false,
-            crate::body::Body::Arrow(&it.body).key(),
-        );
-        self.enter_function(
-            FrameKind::Arrow,
+        let formals = crate::Formals::analyze(
             &it.params,
-            crate::body::Body::Arrow(&it.body),
+            it.body.has_use_strict_directive(),
+            true,
+            &mut self.facts,
+            self.early.as_mut(),
         );
-        self.function_stack.pop();
-        early!(self, blocks.leave_arrow_function_expression(it));
+        early!(self, strict.enter_arrow_function_expression(it, &formals));
+        early!(self, blocks.enter_arrow_function_expression(it));
+        self.walk_callable(
+            Target::Arrow(it),
+            formals,
+            crate::body::Body::Arrow(&it.body),
+            None,
+            None,
+        );
+        early!(self, blocks.leave_label_scope());
         early!(self, strict.leave_arrow_function_expression(it));
     }
 
     fn visit_function_body(&mut self, it: &oxc_ast::ast::FunctionBody<'a>) {
-        early!(self, blocks.enter_function_body(it));
-        self.top().direct_body = true;
-        walk::walk_function_body(self, it);
-        self.top().direct_body = false;
-    }
-
-    fn visit_statement(&mut self, stmt: &Statement<'a>) {
-        // Mark only the direct list. A nested block can shadow a binding
-        // for part of the body without hiding it from other statements.
-        let direct = std::mem::take(&mut self.top().direct_body);
-        if direct {
-            let mut bind = |name: &str| {
-                let id = self.facts.intern(name);
-                self.top().mark(id, BODY_BOUND);
-            };
-            match stmt {
-                // Its declarators collect all binding facts together.
-                Statement::VariableDeclaration(_) => self.top().direct_body = true,
-                Statement::FunctionDeclaration(f) => {
-                    if let Some(id) = &f.id {
-                        bind(&id.name);
-                    }
-                }
-                Statement::ClassDeclaration(c) => {
-                    if let Some(id) = &c.id {
-                        bind(&id.name);
-                    }
-                }
-                _ => {}
-            }
-        }
-        walk::walk_statement(self, stmt);
-        self.top().direct_body = direct;
+        self.list(&it.statements, Kind::Body);
     }
 
     fn visit_method_definition(&mut self, it: &oxc_ast::ast::MethodDefinition<'a>) {
@@ -1025,24 +1010,21 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
 
     fn visit_static_block(&mut self, it: &oxc_ast::ast::StaticBlock<'a>) {
         early!(self, strict.enter_static_block());
-        early!(self, blocks.enter_static_block(it));
+        early!(self, blocks.enter_static_block());
         let frame = self.fresh_frame(
             FrameKind::StaticBlock,
             std::ptr::from_ref(&it.body) as usize,
         );
         self.frames.push(frame);
-        for stmt in &it.body {
-            self.visit_statement(stmt);
-        }
+        self.list(&it.body, Kind::Body);
         self.exit((it.span.start, it.span.end));
-        early!(self, blocks.leave_static_block(it));
-        early!(self, strict.leave_static_block(it));
+        early!(self, blocks.leave_label_scope());
+        early!(self, strict.leave_static_block());
     }
 
     fn visit_class(&mut self, it: &Class<'a>) {
         self.captures_with = true;
         early!(self, strict.enter_class());
-        early!(self, blocks.enter_class(it));
         if let Some(id) = &it.id {
             self.own(&id.name);
         }
@@ -1062,7 +1044,6 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
         self.visit_class_body(&it.body);
         early!(self, strict.leave_class_body());
         self.top().class_depth -= 1;
-        early!(self, blocks.leave_class());
         early!(self, strict.leave_class());
     }
 
@@ -1084,18 +1065,6 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
         );
     }
 
-    fn visit_formal_parameters(&mut self, it: &FormalParameters<'a>) {
-        if let Some(rest) = &it.rest {
-            self.own_pattern(&rest.rest.argument);
-        }
-        walk::walk_formal_parameters(self, it);
-    }
-
-    fn visit_formal_parameter(&mut self, it: &oxc_ast::ast::FormalParameter<'a>) {
-        self.own_pattern(&it.pattern);
-        walk::walk_formal_parameter(self, it);
-    }
-
     fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
         early!(self, strict.enter_binding_identifier(it));
     }
@@ -1104,11 +1073,28 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
         if it.kind == oxc_ast::ast::VariableDeclarationKind::AwaitUsing {
             self.note_await();
         }
-        early!(self, strict.enter_variable_declaration(it));
-        let direct = self.top().direct_body;
+        let lexical = matches!(
+            it.kind,
+            oxc_ast::ast::VariableDeclarationKind::Let
+                | oxc_ast::ast::VariableDeclarationKind::Const
+        );
+        let clause = self.lexical_clause.take();
+        let iteration = std::mem::take(&mut self.iteration_write);
+        let constant = !matches!(it.kind, oxc_ast::ast::VariableDeclarationKind::Let);
         let var = it.kind.is_var();
         for it in &it.declarations {
-            for_each_bound_identifier(&it.id, &mut |name, _| {
+            for_each_bound_identifier(&it.id, &mut |name, span| {
+                if lexical
+                    && name == "let"
+                    && let Some(early) = &mut self.early
+                {
+                    early.declaration_error(
+                        "LEXICAL_BINDING_NAMED_LET",
+                        name,
+                        "is reserved in a lexical declaration",
+                        Some(span),
+                    );
+                }
                 let id = self.facts.intern(name);
                 let frame = self.top();
                 if frame.class_depth == 0 {
@@ -1116,10 +1102,11 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
                 }
                 if var {
                     frame.mark(id, VAR);
-                } else if direct {
-                    frame.mark(id, BODY_BOUND);
+                    self.record_var(id, span, false);
+                } else if let Some(clause) = clause {
+                    self.lexical(id, span, constant, clause);
                 }
-                if it.init.is_some() {
+                if iteration || it.init.is_some() {
                     self.record_write(id, it.span.start);
                 }
             });
@@ -1143,18 +1130,31 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
     }
 
     fn visit_block_statement(&mut self, it: &oxc_ast::ast::BlockStatement<'a>) {
-        early!(self, blocks.enter_block_statement(it));
-        walk::walk_block_statement(self, it);
+        self.list(&it.body, Kind::Block);
     }
 
     fn visit_switch_statement(&mut self, it: &oxc_ast::ast::SwitchStatement<'a>) {
-        early!(self, blocks.enter_switch_statement(it));
-        walk::walk_switch_statement(self, it);
+        self.visit_expression(&it.discriminant);
+        self.open(declarations::key(&it.cases), Kind::Switch);
+        for (index, case) in it.cases.iter().enumerate() {
+            if let Some(test) = &case.test {
+                self.visit_expression(test);
+            }
+            self.walk_list(&case.consequent, index as u32);
+        }
+        self.close();
     }
 
     fn visit_if_statement(&mut self, it: &oxc_ast::ast::IfStatement<'a>) {
         early!(self, strict.enter_if_statement(it));
-        walk::walk_if_statement(self, it);
+        self.visit_expression(&it.test);
+        for branch in std::iter::once(&it.consequent).chain(it.alternate.iter()) {
+            if matches!(branch, Statement::FunctionDeclaration(_)) {
+                self.list(std::slice::from_ref(branch), Kind::Block);
+            } else {
+                self.visit_statement(branch);
+            }
+        }
     }
 
     fn visit_while_statement(&mut self, it: &oxc_ast::ast::WhileStatement<'a>) {
@@ -1169,34 +1169,35 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
 
     fn visit_for_statement(&mut self, it: &oxc_ast::ast::ForStatement<'a>) {
         early!(self, strict.enter_for_statement(it));
+        let scope = matches!(&it.init,
+            Some(oxc_ast::ast::ForStatementInit::VariableDeclaration(decl)) if self.head(decl, false));
         walk::walk_for_statement(self, it);
+        if scope {
+            self.close();
+        }
     }
 
     fn visit_for_in_statement(&mut self, it: &oxc_ast::ast::ForInStatement<'a>) {
-        if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) = &it.left {
-            for declarator in &declaration.declarations {
-                for_each_bound_identifier(&declarator.id, &mut |name, _| {
-                    self.note_write(name, declarator.span.start)
-                });
-            }
-        }
+        let scope = matches!(&it.left,
+            oxc_ast::ast::ForStatementLeft::VariableDeclaration(decl) if self.head(decl, true));
         early!(self, strict.enter_for_in_statement(it));
         walk::walk_for_in_statement(self, it);
+        if scope {
+            self.close();
+        }
     }
 
     fn visit_for_of_statement(&mut self, it: &oxc_ast::ast::ForOfStatement<'a>) {
-        if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) = &it.left {
-            for declarator in &declaration.declarations {
-                for_each_bound_identifier(&declarator.id, &mut |name, _| {
-                    self.note_write(name, declarator.span.start)
-                });
-            }
-        }
+        let scope = matches!(&it.left,
+            oxc_ast::ast::ForStatementLeft::VariableDeclaration(decl) if self.head(decl, true));
         if it.r#await {
             self.note_await();
         }
         early!(self, strict.enter_for_of_statement(it));
         walk::walk_for_of_statement(self, it);
+        if scope {
+            self.close();
+        }
     }
 
     fn visit_labeled_statement(&mut self, it: &oxc_ast::ast::LabeledStatement<'a>) {
@@ -1222,8 +1223,16 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
     }
 
     fn visit_catch_clause(&mut self, it: &oxc_ast::ast::CatchClause<'a>) {
-        early!(self, strict.enter_catch_clause(it));
-        walk::walk_catch_clause(self, it);
+        let simple = it
+            .param
+            .as_ref()
+            .is_some_and(|p| matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
+        self.open(std::ptr::from_ref(it) as usize, Kind::Catch { simple });
+        if let Some(param) = &it.param {
+            self.visit_catch_parameter(param);
+        }
+        self.walk_list(&it.body.body, 0);
+        self.close();
     }
 
     fn visit_simple_assignment_target(&mut self, it: &oxc_ast::ast::SimpleAssignmentTarget<'a>) {
@@ -1263,7 +1272,21 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
         walk::walk_unary_expression(self, it);
     }
 
+    fn visit_yield_expression(&mut self, it: &oxc_ast::ast::YieldExpression<'a>) {
+        let frame = self.top();
+        if frame.in_params && std::mem::take(&mut frame.forbid_yield) {
+            let arrow = frame.kind == FrameKind::Arrow;
+            early!(self, strict.parameter_yield(it.span, arrow));
+        }
+        walk::walk_yield_expression(self, it);
+    }
+
     fn visit_await_expression(&mut self, it: &oxc_ast::ast::AwaitExpression<'a>) {
+        let frame = self.top();
+        if frame.in_params && std::mem::take(&mut frame.forbid_await) {
+            let arrow = frame.kind == FrameKind::Arrow;
+            early!(self, strict.parameter_await(it.span, arrow));
+        }
         self.note_await();
         early!(self, blocks.enter_await_expression(it));
         walk::walk_await_expression(self, it);
@@ -1280,7 +1303,13 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
     }
 
     fn visit_catch_parameter(&mut self, it: &oxc_ast::ast::CatchParameter<'a>) {
-        self.own_pattern(&it.pattern);
+        for_each_bound_identifier(&it.pattern, &mut |name, span| {
+            let id = self.facts.intern(name);
+            self.catch_binding(id, span);
+            if self.top().class_depth == 0 {
+                self.top().facts.own.push(id);
+            }
+        });
         walk::walk_catch_parameter(self, it);
     }
 

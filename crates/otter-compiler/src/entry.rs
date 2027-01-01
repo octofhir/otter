@@ -535,7 +535,8 @@ pub(crate) fn eval_var_declaration_target(
 /// descriptors carry every binding such an eval can see.
 fn check_eval_var_conflicts(
     chain: &EvalCallerChain,
-    var_names: &[String],
+    unit: &capture::CaptureFacts,
+    declarations: &capture::Declarations,
     span: (u32, u32),
 ) -> Result<(), CompileError> {
     use otter_bytecode::{ScopeKind, SlotKind};
@@ -548,7 +549,8 @@ fn check_eval_var_conflicts(
             continue;
         }
         let is_var_scope = chain.var_depth == Some(hop as u32);
-        for name in var_names {
+        for var in &declarations.vars {
+            let name = unit.name(var.name);
             let Some(index) = scope.descriptor.slot_index(name) else {
                 continue;
             };
@@ -656,11 +658,10 @@ fn compile_program_parts(
             .prepared
             .as_deref_mut()
             .map(|index| &mut index.targets),
+        None,
         strict_validation::EarlyErrors::new(
             program.directives,
-            program.body,
             strict_validation::EarlyErrorContext {
-                module_imports: None,
                 source_strict: force_strict || program.strict_directive,
                 new_target_restriction: (!new_target_allowed)
                     .then_some(otter_syntax::SourceGoal::Script),
@@ -695,20 +696,22 @@ fn compile_program_parts(
     top.new_target_allowed = new_target_allowed;
     top.contains_direct_eval = unit_capture.unit_contains_eval();
 
-    let Declarations {
-        vars: top_level_vars,
-        lexicals: top_level_lex,
-        functions,
-    } = Declarations::body(program.body);
+    let unit = Rc::new(unit_capture);
+    let declarations = unit.declarations(program.body);
     // §19.2.1.3 step 3 — var/lexical conflicts against the caller chain.
     if !main_is_strict && let Some(chain) = caller_chain {
-        if flags.forbid_var_arguments && top_level_vars.iter().any(|name| name == "arguments") {
+        if flags.forbid_var_arguments
+            && declarations
+                .vars
+                .iter()
+                .any(|var| unit.name(var.name) == "arguments")
+        {
             return Err(CompileError::Unsupported {
                 node: "SyntaxError: eval body may not var-declare 'arguments' here".to_string(),
                 span: program.span,
             });
         }
-        check_eval_var_conflicts(chain, &top_level_vars, program.span)?;
+        check_eval_var_conflicts(chain, &unit, declarations, program.span)?;
     }
 
     // §19.2.1.1 — a nested direct eval inside this eval body inherits
@@ -720,7 +723,7 @@ fn compile_program_parts(
     }
     // A script `<main>` and an indirect eval run with no closure context.
     top.closure_context_empty = caller_chain.is_none();
-    let mut cx = Compiler::new(module, top, unit_capture);
+    let mut cx = Compiler::new(module, top, Rc::clone(&unit));
     cx.lazy_unit = lazy;
     cx.suppress_global_mirror = eval_mode && (main_is_strict || function_var_env);
     cx.in_eval = eval_mode;
@@ -768,40 +771,33 @@ fn compile_program_parts(
             index
         };
         if !eval_mode {
-            for (name, is_const) in &top_level_lex {
-                if cx.script_global_lexicals.insert(name.clone()) {
-                    let index = validate(&mut cx, name, GlobalDeclarationKind::Lexical);
-                    global_lexicals.push((index, *is_const));
-                }
+            for binding in &declarations.lexicals {
+                let name = unit.name(binding.name);
+                cx.script_global_lexicals.insert(name.to_owned());
+                let index = validate(&mut cx, name, GlobalDeclarationKind::Lexical);
+                global_lexicals.push((index, binding.constant));
             }
         }
-        for name in top_level_vars {
-            if cx.script_global_vars.contains(&name) {
-                continue;
-            }
-            if functions.contains(&name) {
-                validate(&mut cx, &name, GlobalDeclarationKind::Function);
+        for var in &declarations.vars {
+            let name = unit.name(var.name);
+            if var.function {
+                validate(&mut cx, name, GlobalDeclarationKind::Function);
             } else {
-                global_vars.push(validate(&mut cx, &name, GlobalDeclarationKind::Var));
+                global_vars.push(validate(&mut cx, name, GlobalDeclarationKind::Var));
             }
-            cx.script_global_vars.insert(name);
+            cx.script_global_vars.insert(name.to_owned());
         }
     } else if function_var_env {
-        // §19.2.1.3 steps 16–17 — a name the caller's variable scope does
-        // not bind statically becomes a deletable binding of its eval
-        // extension; a statically bound one is re-bound in place.
-        let mut seen: HashSet<&str> = HashSet::default();
-        for name in &top_level_vars {
-            if seen.insert(name.as_str()) {
-                eval_var_declaration_target(&mut cx, name, program_span);
-            }
+        // Sloppy eval binds in the caller's variable environment.
+        for var in &declarations.vars {
+            eval_var_declaration_target(&mut cx, unit.name(var.name), program_span);
         }
     } else {
-        pre_declare_var_bindings(&mut cx, &top_level_vars, program_span)?;
+        pre_declare_var_bindings(&mut cx, declarations, program_span)?;
     }
     // §B.3.3.2/3 — sloppy script / eval bodies extend the variable
     // scope with block-level function declaration names.
-    pre_declare_annex_b_functions(&mut cx, program.body, None, &top_level_lex, program_span)?;
+    pre_declare_annex_b_functions(&mut cx, declarations, program_span)?;
     // §10.2.11 step 33 — pre-declare top-level `let` / `const` /
     // `class` names with TDZ. Script global code instead declares them
     // on the realm's global declarative record (§16.1.7 step 15); eval
@@ -818,11 +814,11 @@ fn compile_program_parts(
             );
         }
     } else {
-        pre_declare_lexical_bindings(&mut cx, &top_level_lex, program_span)?;
+        pre_declare_lexical_bindings(&mut cx, &declarations.lexicals, program_span)?;
     }
     // §10.2.11 step 30 — top-level function declarations hoist so calls
     // before the source-level declaration resolve to the function value.
-    functions.instantiate(&mut cx)?;
+    declarations.instantiate(&mut cx, program.body)?;
     for index in global_vars {
         cx.emit(
             Op::DeclareGlobalVar,
@@ -901,11 +897,10 @@ pub fn compile_module_program(
     let (unit_capture, mut early) = capture::CaptureFacts::of_checked_unit(
         &program.body,
         None,
+        Some(&analysis.bindings),
         strict_validation::EarlyErrors::new(
             &program.directives,
-            &program.body,
             strict_validation::EarlyErrorContext {
-                module_imports: Some(&analysis.bindings),
                 source_strict: true,
                 new_target_restriction: Some(otter_syntax::SourceGoal::Module),
                 private_names: Some(crate::HashSet::default()),
@@ -936,10 +931,15 @@ pub fn compile_module_program(
     // init invocation; the evaluation-phase invocation (a separate
     // frame over the same module context) must observe the same closure
     // values, so their bindings live in module-scope slots.
-    let declarations = Declarations::body(&program.body);
-    top.captured_names
-        .extend(declarations.functions.names().map(str::to_owned));
-    top.contains_direct_eval = unit_capture.unit_contains_eval();
+    let unit = Rc::new(unit_capture);
+    let declarations = unit.declarations(&program.body);
+    top.captured_names.extend(
+        declarations
+            .functions
+            .iter()
+            .filter_map(|site| site.name.map(|id| unit.name(id).to_owned())),
+    );
+    top.contains_direct_eval = unit.unit_contains_eval();
 
     let requests = otter_bytecode::ModuleRequests {
         referrer: module_url.to_owned(),
@@ -960,7 +960,7 @@ pub fn compile_module_program(
     }
     top.module_state = Some(state);
 
-    let mut cx = Compiler::new(module, top, unit_capture);
+    let mut cx = Compiler::new(module, top, Rc::clone(&unit));
     cx.requests = Some(&requests);
     cx.lazy_unit = lazy_unit(options, source_kind, true);
     // The module scope's context (descriptor 0) is allocated by the runtime
@@ -998,9 +998,9 @@ pub fn compile_module_program(
 
     // §16.2.1.7. Before lexical and function declarations, the only
     // source bindings in this scope are the hoisted vars.
-    pre_declare_var_bindings(&mut cx, &declarations.vars, span0)?;
+    pre_declare_var_bindings(&mut cx, declarations, span0)?;
     pre_declare_lexical_bindings(&mut cx, &declarations.lexicals, span0)?;
-    declarations.functions.instantiate(&mut cx)?;
+    declarations.instantiate(&mut cx, &program.body)?;
     // Link phase ends here — the body belongs to evaluation.
     cx.emit(Op::ReturnUndefined, [], span0);
     cx.patch_branch_to_here(eval_phase_jump);

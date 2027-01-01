@@ -56,12 +56,6 @@ impl<'r, 'a> Body<'r, 'a> {
         self.block().map_or(&[], |body| body.statements.as_slice())
     }
 
-    /// Whether the block opens with a `"use strict"` directive.
-    pub(crate) fn has_use_strict_directive(self) -> bool {
-        self.block()
-            .is_some_and(FunctionBody::has_use_strict_directive)
-    }
-
     /// The body's source span.
     pub(crate) fn span(self) -> Span {
         match self {

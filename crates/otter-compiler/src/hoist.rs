@@ -1,10 +1,9 @@
-//! Declaration hoisting and lightweight pre-pass helpers.
+//! Instantiate the declarations collected during capture.
 //!
 //! # Contents
-//! - [Declarations] collects var, lexical and function declarations together
-//! - [for_each_var] walks var declarations for both validation and hoisting.
-//! - function declaration pre-emission
-//! - Annex B declaration instantiation
+//! - [Declarations] emits var, lexical and hoisted function bindings.
+//! - [instantiate_switch] selects storage for cross-clause references.
+//! - [pre_declare_annex_b_functions] binds eligible web-legacy sites.
 //!
 //! # Invariants
 //! - Only the direct list contributes lexical names and hoistable functions.
@@ -21,167 +20,12 @@
 //!   clause bindings retain register storage when nothing else observes them.
 //!
 //! # See also
-//! - `entry` and `statements`
+//! - [crate::capture] records the declaration order and surviving functions.
 
 use crate::*;
 use oxc_ast::ast::BindingPattern;
 
-/// A direct statement list. Function syntax stays borrowed until every
-/// binding in this scope has been assigned its final storage.
-#[derive(Default)]
-pub(crate) struct Declarations<'s, 'a> {
-    pub(crate) vars: Vec<String>,
-    pub(crate) lexicals: Vec<(String, bool)>,
-    pub(crate) functions: HoistedFunctions<'s, 'a>,
-}
-
-#[derive(Default)]
-pub(crate) struct HoistedFunctions<'s, 'a> {
-    last: HashMap<&'s str, usize>,
-    named: Vec<(&'s str, &'s oxc_ast::ast::Function<'a>)>,
-    default: Option<&'s oxc_ast::ast::Function<'a>>,
-}
-
-impl<'s, 'a: 's> Declarations<'s, 'a> {
-    /// Variable environment. Recurse only for var-scoped names.
-    pub(crate) fn body(stmts: &'s [Statement<'a>]) -> Self {
-        let mut result = Self::default();
-        for stmt in stmts {
-            result.record(stmt, true);
-        }
-        result
-    }
-
-    /// A block or one more switch clause in the current lexical environment.
-    pub(crate) fn block(&mut self, stmts: &'s [Statement<'a>]) {
-        for stmt in stmts {
-            self.record(stmt, false);
-        }
-    }
-
-    fn record(&mut self, stmt: &'s Statement<'a>, variable_scope: bool) {
-        use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind};
-        let mut direct = stmt;
-        while let Statement::LabeledStatement(label) = direct {
-            direct = &label.body;
-        }
-        let function = match direct {
-            Statement::FunctionDeclaration(f) => Some(&**f),
-            Statement::ExportDeclaration(export) => match &export.declaration {
-                Declaration::FunctionDeclaration(f) => Some(&**f),
-                _ => None,
-            },
-            Statement::ExportDefaultDeclaration(export) => match &export.declaration {
-                ExportDefaultDeclarationKind::FunctionDeclaration(f) => Some(&**f),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(f) = function {
-            if f.declare {
-                return;
-            }
-            if let Some(id) = &f.id {
-                let name = id.name.as_str();
-                self.functions.last.insert(name, self.functions.named.len());
-                self.functions.named.push((name, f));
-                if variable_scope && matches!(direct, Statement::FunctionDeclaration(_)) {
-                    self.vars.push(name.to_owned());
-                }
-            } else if matches!(direct, Statement::ExportDefaultDeclaration(_)) {
-                self.functions.default = Some(f);
-            }
-            return;
-        }
-        if variable_scope {
-            for_each_var(stmt, &mut |name, _| self.vars.push(name.to_owned()));
-        }
-        collect_lexical(stmt, &mut self.lexicals);
-    }
-}
-
-/// VarDeclaredNames follows control flow, but stops at nested functions
-/// and classes. Loop heads and exported declarations belong to the same
-/// variable environment as the enclosing statement list.
-pub(crate) fn for_each_var<'s>(
-    stmt: &'s Statement<'_>,
-    emit: &mut impl FnMut(&'s str, oxc_span::Span),
-) {
-    use oxc_ast::ast::{Declaration, ForStatementInit, ForStatementLeft};
-
-    fn declaration<'s>(
-        decl: &'s oxc_ast::ast::VariableDeclaration<'_>,
-        emit: &mut impl FnMut(&'s str, oxc_span::Span),
-    ) {
-        if decl.kind.is_var() {
-            for declarator in &decl.declarations {
-                for_each_bound_identifier(&declarator.id, emit);
-            }
-        }
-    }
-
-    match stmt {
-        Statement::VariableDeclaration(d) => declaration(d, emit),
-        Statement::ExportDeclaration(export) => {
-            if let Declaration::VariableDeclaration(d) = &export.declaration {
-                declaration(d, emit);
-            }
-        }
-        Statement::BlockStatement(block) => for_each_var_in_list(&block.body, emit),
-        Statement::IfStatement(s) => {
-            for_each_var(&s.consequent, emit);
-            if let Some(alt) = &s.alternate {
-                for_each_var(alt, emit);
-            }
-        }
-        Statement::WhileStatement(s) => for_each_var(&s.body, emit),
-        Statement::DoWhileStatement(s) => for_each_var(&s.body, emit),
-        Statement::ForStatement(s) => {
-            if let Some(ForStatementInit::VariableDeclaration(d)) = &s.init {
-                declaration(d, emit);
-            }
-            for_each_var(&s.body, emit);
-        }
-        Statement::ForInStatement(s) => {
-            if let ForStatementLeft::VariableDeclaration(d) = &s.left {
-                declaration(d, emit);
-            }
-            for_each_var(&s.body, emit);
-        }
-        Statement::ForOfStatement(s) => {
-            if let ForStatementLeft::VariableDeclaration(d) = &s.left {
-                declaration(d, emit);
-            }
-            for_each_var(&s.body, emit);
-        }
-        Statement::SwitchStatement(s) => {
-            for case in &s.cases {
-                for_each_var_in_list(&case.consequent, emit);
-            }
-        }
-        Statement::TryStatement(s) => {
-            for_each_var_in_list(&s.block.body, emit);
-            if let Some(handler) = &s.handler {
-                for_each_var_in_list(&handler.body.body, emit);
-            }
-            if let Some(finalizer) = &s.finalizer {
-                for_each_var_in_list(&finalizer.body, emit);
-            }
-        }
-        Statement::LabeledStatement(s) => for_each_var(&s.body, emit),
-        Statement::WithStatement(s) => for_each_var(&s.body, emit),
-        _ => {}
-    }
-}
-
-fn for_each_var_in_list<'s>(
-    stmts: &'s [Statement<'_>],
-    emit: &mut impl FnMut(&'s str, oxc_span::Span),
-) {
-    for stmt in stmts {
-        for_each_var(stmt, emit);
-    }
-}
+use crate::capture::{Declarations, Lexical, function_at};
 
 /// Visit BoundNames (§8.2.1) in declaration order and report ContainsExpression
 /// (§15.1.2). A default or computed key must never short-circuit later names.
@@ -230,11 +74,13 @@ pub(crate) fn collect_pattern_var_names(pattern: &BindingPattern<'_>, out: &mut 
 /// parameter list, `arguments`) are skipped — §10.2.11 step 27.
 pub(crate) fn pre_declare_var_bindings(
     cx: &mut Compiler,
-    names: &[String],
+    declarations: &Declarations,
     span: (u32, u32),
 ) -> Result<(), CompileError> {
+    let unit = Rc::clone(&cx.capture);
     let mut undefined = None;
-    for name in names {
+    for var in &declarations.vars {
+        let name = unit.name(var.name);
         if cx.lookup_in_current_scope(name).is_some() {
             continue;
         }
@@ -262,88 +108,16 @@ pub(crate) fn pre_declare_var_bindings(
     Ok(())
 }
 
-fn collect_lexical(stmt: &Statement<'_>, out: &mut Vec<(String, bool)>) {
-    match stmt {
-        Statement::VariableDeclaration(d) if !d.kind.is_var() => {
-            collect_lexical_var_names(d, out);
-        }
-        Statement::ClassDeclaration(c) => {
-            if let Some(id) = &c.id {
-                out.push((id.name.as_str().to_string(), false));
-            }
-        }
-        // §16.2.3.7 — `export let x` / `export const x` /
-        // `export class C` introduce a fresh module-scope
-        // lexical binding that must be pre-declared in TDZ
-        // before module-init runs, just like any other
-        // top-level lexical name. `export function` is
-        // handled by [`HoistedFunctions`].
-        //
-        // `export var x` is a `var`-scoped binding picked up
-        // by [`collect_vars`]; we explicitly skip
-        // it here so the name doesn't end up double-bound.
-        Statement::ExportDeclaration(decl) => match &decl.declaration {
-            oxc_ast::ast::Declaration::VariableDeclaration(v) if !v.kind.is_var() => {
-                collect_lexical_var_names(v, out);
-            }
-            oxc_ast::ast::Declaration::ClassDeclaration(c) => {
-                if let Some(id) = &c.id {
-                    out.push((id.name.as_str().to_string(), false));
-                }
-            }
-            _ => {}
-        },
-        Statement::ExportDefaultDeclaration(decl) => {
-            if let oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) =
-                &decl.declaration
-                && let Some(id) = &c.id
-            {
-                out.push((id.name.as_str().to_owned(), false));
-            }
-        }
-        // Don't recurse into blocks / control-flow constructs:
-        // those declarations belong to the inner block scope,
-        // not the enclosing function / module body.
-        _ => {}
-    }
-}
-
-/// Include destructured bindings in the same TDZ as plain declarations.
-pub(crate) fn collect_lexical_var_names(
-    d: &oxc_ast::ast::VariableDeclaration<'_>,
-    out: &mut Vec<(String, bool)>,
-) {
-    let is_const = !matches!(d.kind, oxc_ast::ast::VariableDeclarationKind::Let);
-    for declarator in &d.declarations {
-        for_each_bound_identifier(&declarator.id, &mut |name, _| {
-            out.push((name.to_owned(), is_const))
-        });
-    }
-}
-
-/// Pre-declare each top-level lexical name from
-/// [`collect_lexical`] so inner function declarations (which
-/// hoist *above* the lexical declarations) can resolve their
-/// captures. Bindings start in TDZ — a slot holds the hole from its
-/// context's creation, a register is statically uninitialized — and the
-/// source-level `let` / `const` / `class` arm flips them to initialized.
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-functiondeclarationinstantiation>
-///   step 33 (CreateMutableBinding for `let`, CreateImmutableBinding
-///   for `const`).
+/// Allocate lexical bindings in source order. Each starts in its TDZ.
 pub(crate) fn pre_declare_lexical_bindings(
     cx: &mut Compiler,
-    names: &[(String, bool)],
+    names: &[Lexical],
     span: (u32, u32),
 ) -> Result<(), CompileError> {
-    for (name, is_const) in names {
-        if cx.lookup_in_current_scope(name).is_some() {
-            // Already pre-declared in this scope (a var-hoist clash is an
-            // early error surfaced elsewhere).
-            continue;
-        }
-        cx.declare_binding(name, lexical_kind(*is_const), span)?;
+    let unit = Rc::clone(&cx.capture);
+    for binding in names {
+        let name = unit.name(binding.name);
+        cx.declare_binding(name, lexical_kind(binding.constant), span)?;
     }
     Ok(())
 }
@@ -368,24 +142,17 @@ pub(crate) fn instantiate_switch(
     let (Some(first), Some(last)) = (cases.first(), cases.last()) else {
         return Ok(());
     };
-    let mut declarations = Declarations::default();
-    for case in cases {
-        declarations.block(&case.consequent);
-        for (name, is_const) in declarations.lexicals.drain(..) {
-            if cx.lookup_in_current_scope(&name).is_some() {
-                continue;
-            }
-            let checked = cx.captured_names.contains(&name)
-                || cx
-                    .capture
-                    .references_in_range(&name, (first.span.start, case.span.start))
-                || cx
-                    .capture
-                    .references_in_range(&name, (case.span.end, last.span.end));
-            cx.declare_storage(&name, lexical_kind(is_const), span, checked, None)?;
-        }
+    let unit = Rc::clone(&cx.capture);
+    let declarations = unit.switch_declarations(cases);
+    for binding in &declarations.lexicals {
+        let case = &cases[binding.clause as usize];
+        let name = unit.name(binding.name);
+        let checked = cx.captured_names.contains(name)
+            || unit.references_in_range(name, (first.span.start, case.span.start))
+            || unit.references_in_range(name, (case.span.end, last.span.end));
+        cx.declare_storage(name, lexical_kind(binding.constant), span, checked, None)?;
     }
-    declarations.functions.instantiate(cx)
+    declarations.instantiate_from(cx, |clause, index| &cases[clause].consequent[index])
 }
 
 /// §14.2.3 — lower a statement list as a Block: enter a scope of `kind`,
@@ -399,7 +166,8 @@ pub(crate) fn compile_block_body(
 ) -> Result<(), CompileError> {
     let mark = cx.scratch;
     cx.enter_scope(kind);
-    let result = compile_block_statements(cx, stmts, span);
+    let unit = Rc::clone(&cx.capture);
+    let result = compile_block_statements(cx, stmts, unit.declarations(stmts), span);
     cx.exit_scope();
     cx.reset_scratch(mark);
     result
@@ -410,38 +178,49 @@ pub(crate) fn compile_block_body(
 pub(crate) fn compile_block_statements(
     cx: &mut Compiler,
     stmts: &[Statement<'_>],
+    declarations: &Declarations,
     span: (u32, u32),
 ) -> Result<(), CompileError> {
-    let mut declarations = Declarations::default();
-    declarations.block(stmts);
     pre_declare_lexical_bindings(cx, &declarations.lexicals, span)?;
-    declarations.functions.instantiate(cx)?;
+    declarations.instantiate(cx, stmts)?;
     for stmt in stmts {
         compile_statement(cx, stmt)?;
     }
     Ok(())
 }
 
-impl HoistedFunctions<'_, '_> {
-    pub(crate) fn contains(&self, name: &str) -> bool {
-        self.last.contains_key(name)
+impl Declarations {
+    pub(crate) fn instantiate(
+        &self,
+        cx: &mut Compiler,
+        stmts: &[Statement<'_>],
+    ) -> Result<(), CompileError> {
+        self.instantiate_from(cx, |_, index| &stmts[index])
     }
 
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        self.last.keys().copied()
-    }
-
-    /// Allocate every destination first. A closure body may reference a
-    /// sibling declared later. Only surviving declarations are compiled,
-    /// in order of their last occurrence.
-    pub(crate) fn instantiate(self, cx: &mut Compiler) -> Result<(), CompileError> {
+    /// Allocate all sibling destinations before lowering any closure.
+    /// The capture walk already resolved last-declaration wins.
+    fn instantiate_from<'s, 'a: 's>(
+        &self,
+        cx: &mut Compiler,
+        statement: impl Fn(usize, usize) -> &'s Statement<'a>,
+    ) -> Result<(), CompileError> {
         use crate::compiler::VarTarget;
-        let mut pending = Vec::with_capacity(self.last.len());
+        if self.functions.is_empty() {
+            return Ok(());
+        }
+        let unit = Rc::clone(&cx.capture);
+        let mut pending = Vec::with_capacity(self.functions.len());
+        let mut default = None;
         let top = cx.stack.len() == 1 && cx.scopes.len() == 1;
-        for (index, (name, f)) in self.named.into_iter().enumerate() {
-            if self.last[name] != index {
+        for site in &self.functions {
+            let f = function_at(statement(site.clause as usize, site.statement as usize))
+                .expect("function site belongs to its analyzed statement list");
+            let Some(id) = site.name else {
+                default = Some(f);
                 continue;
-            }
+            };
+            let name = unit.name(id);
             let span = (f.span.start, f.span.end);
             let target = if top && cx.script_global_vars.contains(name) {
                 None
@@ -501,7 +280,7 @@ impl HoistedFunctions<'_, '_> {
 
         // An anonymous default has no local name. The link phase must
         // still publish its closure before evaluation starts.
-        if let Some(f) = self.default {
+        if let Some(f) = default {
             let span = (f.span.start, f.span.end);
             let record = compile_function(
                 cx,
@@ -528,28 +307,22 @@ impl HoistedFunctions<'_, '_> {
 /// functions the formal names and `arguments` also block them.
 pub(crate) fn pre_declare_annex_b_functions(
     cx: &mut Compiler,
-    stmts: &[Statement<'_>],
-    formals: Option<&[&str]>,
-    lexicals: &[(String, bool)],
+    declarations: &Declarations,
     span: (u32, u32),
 ) -> Result<(), CompileError> {
-    if cx.is_strict {
+    if cx.is_strict || declarations.annex.is_empty() {
         return Ok(());
     }
-    let mut blocked: HashSet<String> = lexicals.iter().map(|(name, _)| name.clone()).collect();
-    if let Some(names) = formals {
-        blocked.extend(names.iter().map(|&name| name.to_owned()));
-        blocked.insert("arguments".to_string());
-    }
-    let (candidates, eligible_spans) =
-        crate::annex_b::collect_annex_b_candidates_spanned(stmts, &blocked);
-    if candidates.is_empty() {
-        return Ok(());
-    }
-    cx.annex_b_eligible_spans.extend(eligible_spans);
+    let unit = Rc::clone(&cx.capture);
     let global_mirror =
         cx.stack.len() == 1 && cx.module_state.is_none() && !cx.suppress_global_mirror;
-    for name in candidates {
+    for &(id, position) in &declarations.annex {
+        let name = unit.name(id);
+        cx.annex_b_eligible_spans.insert(position);
+        if cx.annex_b_var_targets.contains_key(name) {
+            continue;
+        }
+        let name = name.to_owned();
         // §B.3.2.3 — a caller binding between a direct eval and its
         // variable scope blocks the extension.
         if cx.stack.len() == 1 && cx.in_eval && crate::entry::eval_annex_b_blocked(cx, &name) {

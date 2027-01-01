@@ -3,7 +3,7 @@
 //! # Contents
 //! - simple and rest parameter compilation
 //! - parameter defaults through normal expression and guarded eval lowering
-//! - one ordered binding list for validation, declaration and argument mapping
+//! - [Formals] records binding order and incoming registers during capture.
 //! - mapped arguments binding metadata
 //!
 //! # Invariants
@@ -13,7 +13,8 @@
 //!   slots of the parameter scope's context.
 //!
 //! # See also
-//! - `functions` for function body lowering
+//! - [crate::capture] records one layout per function, including lazy bodies.
+//! - [crate::functions] consumes that layout during lowering.
 
 use crate::*;
 use oxc_ast::ast::{BindingPattern, FormalParameters};
@@ -21,88 +22,94 @@ use oxc_ast::ast::{BindingPattern, FormalParameters};
 /// FunctionDeclarationInstantiation uses first-declaration order for storage,
 /// but the last incoming register for each duplicate sloppy parameter.
 /// Pattern leaves, rest and defaults require initialization by lowering.
-pub(crate) struct Formals<'r> {
-    pub names: Vec<&'r str>,
-    registers: HashMap<&'r str, Option<u16>>,
+#[derive(Debug, Default)]
+pub(crate) struct Formals {
+    registers: indexmap::IndexMap<capture::NameId, Option<u16>, rustc_hash::FxBuildHasher>,
     pub simple: bool,
     pub has_expressions: bool,
     pub length: u16,
+    pub body_strict: bool,
 }
 
-impl<'r> Formals<'r> {
-    pub fn analyze(
-        params: &'r FormalParameters<'_>,
-        strict: bool,
+impl Formals {
+    /// Resolve BoundNames once. A later default can make an earlier
+    /// duplicate invalid, so report duplicates after the last parameter.
+    pub(crate) fn analyze(
+        params: &FormalParameters<'_>,
+        body_strict: bool,
         unique: bool,
-        span: (u32, u32),
-    ) -> Result<Self, CompileError> {
-        let mut names = Vec::new();
-        let mut registers = HashMap::default();
+        unit: &mut capture::CaptureFacts,
+        mut early: Option<&mut strict_validation::EarlyErrors>,
+    ) -> Self {
+        let mut result = Self {
+            simple: params.rest.is_none(),
+            length: params.items.len() as u16,
+            body_strict,
+            ..Default::default()
+        };
+        let strict = body_strict || early.as_ref().is_some_and(|e| e.is_strict());
         let mut duplicate = None;
-        let mut restricted = None;
-        let mut simple = params.rest.is_none();
-        let mut has_expressions = false;
-        let mut length = None;
-        let count = u16::try_from(params.items.len()).expect("too many parameters");
-        let mut bind = |name: &'r str, register| {
-            if strict && matches!(name, "eval" | "arguments") {
-                restricted.get_or_insert(name);
+        let mut bind = |name: &str, span, register| {
+            if strict
+                && matches!(name, "eval" | "arguments")
+                && let Some(early) = &mut early
+            {
+                early.declaration_error(
+                    "STRICT_RESTRICTED_FORMAL",
+                    name,
+                    "is not a valid parameter in strict code",
+                    Some(span),
+                );
             }
-            if registers.insert(name, register).is_none() {
-                names.push(name);
-            } else {
-                duplicate.get_or_insert(name);
+            let id = unit.intern(name);
+            if result.registers.insert(id, register).is_some() {
+                duplicate.get_or_insert((id, span));
             }
         };
-        for (ordinal, param) in params.items.iter().enumerate() {
-            let ordinal = ordinal as u16;
+        for (index, param) in params.items.iter().enumerate() {
+            let index = index as u16;
             if param.initializer.is_none()
                 && let BindingPattern::BindingIdentifier(id) = &param.pattern
             {
-                bind(id.name.as_str(), Some(ordinal));
+                bind(id.name.as_str(), id.span, Some(index));
                 continue;
             }
-            simple = false;
-            // Nested defaults and computed keys split the parameter and body
-            // environments, but only a top-level default ends Function.length.
+            result.simple = false;
             if param.initializer.is_some()
                 || matches!(param.pattern, BindingPattern::AssignmentPattern(_))
             {
-                length.get_or_insert(ordinal);
-                has_expressions = true;
+                result.length = result.length.min(index);
+                result.has_expressions = true;
             }
-            has_expressions |=
-                for_each_bound_identifier(&param.pattern, &mut |name, _| bind(name, None));
+            result.has_expressions |=
+                for_each_bound_identifier(&param.pattern, &mut |name, span| bind(name, span, None));
         }
         if let Some(rest) = &params.rest {
-            has_expressions |=
-                for_each_bound_identifier(&rest.rest.argument, &mut |name, _| bind(name, None));
+            result.has_expressions |=
+                for_each_bound_identifier(&rest.rest.argument, &mut |name, span| {
+                    bind(name, span, None)
+                });
         }
-        if let Some(name) = restricted {
-            return Err(CompileError::Unsupported {
-                node: format!("restricted formal parameter name `{name}` in strict function"),
-                span,
-            });
-        }
-        if (strict || unique || !simple)
-            && let Some(name) = duplicate
+        if (strict || unique || !result.simple)
+            && let Some((id, span)) = duplicate
+            && let Some(early) = early
         {
-            return Err(CompileError::Unsupported {
-                node: format!("redeclaration of `{name}` in same scope"),
-                span,
-            });
+            early.declaration_error(
+                "DUPLICATE_FORMAL",
+                unit.name(id),
+                "is a duplicate parameter",
+                Some(span),
+            );
         }
-        Ok(Self {
-            names,
-            registers,
-            simple,
-            has_expressions,
-            length: length.unwrap_or(count),
-        })
+        result
     }
 
-    pub fn contains(&self, name: &str) -> bool {
-        self.registers.contains_key(name)
+    pub(crate) fn contains(&self, name: capture::NameId) -> bool {
+        self.registers.contains_key(&name)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = capture::NameId> + '_ {
+        self.registers.keys().copied()
     }
 
     /// Declare all bindings before any initializer runs (§10.2.11 steps 21–26).
@@ -115,9 +122,11 @@ impl<'r> Formals<'r> {
         let kind = otter_bytecode::SlotKind::Param {
             checked: self.has_expressions,
         };
-        for &name in &self.names {
+        let unit = Rc::clone(&parent.capture);
+        for (&id, &register) in &self.registers {
+            let name = unit.name(id);
             let needs_slot = mapped || parent.captured_names.contains(name);
-            parent.declare_storage(name, kind, span, needs_slot, self.registers[name])?;
+            parent.declare_storage(name, kind, span, needs_slot, register)?;
         }
         Ok(())
     }
@@ -134,14 +143,17 @@ impl<'r> Formals<'r> {
     ) -> Result<Option<otter_bytecode::ArgumentReadSource>, CompileError> {
         debug_assert!(!mapped || self.simple);
         let mut source = Some(otter_bytecode::ArgumentReadSource::Actuals);
-        let duplicates = self.simple && self.names.len() != params.items.len();
+        let duplicates = self.simple && self.registers.len() != params.items.len();
         for (ordinal, param) in params.items.iter().enumerate() {
             let ordinal = ordinal as u16;
             if param.initializer.is_none()
                 && let BindingPattern::BindingIdentifier(id) = &param.pattern
             {
                 let name = id.name.as_str();
-                if duplicates && self.registers[name] != Some(ordinal) {
+                if duplicates
+                    && self.registers[&parent.capture.id_of(name).expect("analyzed parameter")]
+                        != Some(ordinal)
+                {
                     continue;
                 }
                 let storage = parent

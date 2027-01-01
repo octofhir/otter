@@ -34,9 +34,12 @@ pub(crate) fn compile_for_statement(
         let mark = cx.scratch;
         if let ForStatementInit::VariableDeclaration(decl) = init {
             if !decl.kind.is_var() {
-                let mut names = Vec::new();
-                collect_lexical_var_names(decl, &mut names);
-                pre_declare_lexical_bindings(cx, &names, (decl.span.start, decl.span.end))?;
+                let unit = Rc::clone(&cx.capture);
+                pre_declare_lexical_bindings(
+                    cx,
+                    unit.loop_lexicals(decl),
+                    (decl.span.start, decl.span.end),
+                )?;
             }
             compile_variable_declaration(cx, decl)?;
             if decl.kind == VariableDeclarationKind::Let
@@ -114,8 +117,9 @@ pub(crate) fn compile_for_of_statement(
 
     // §14.7.5.12 ForIn/OfHeadEvaluation — the right-hand side runs with
     // the head's `let` / `const` names in their TDZ.
-    let head_names = per_iteration_head_names(&s.left);
-    let iterable_reg = compile_head_rhs(cx, &head_names, &s.right, span)?;
+    let unit = Rc::clone(&cx.capture);
+    let head_names = per_iteration_head_names(&unit, &s.left);
+    let iterable_reg = compile_head_rhs(cx, head_names, &s.right, span)?;
     let iter_reg = cx.open_iterator(iterable_reg, is_for_await, span);
     let async_next = is_for_await.then(|| {
         let next = cx.alloc_scratch();
@@ -149,7 +153,7 @@ pub(crate) fn compile_for_of_statement(
     };
 
     cx.enter_iterator_scope();
-    compile_iteration(cx, &head_names, &s.left, value_reg, &s.body, span)?;
+    compile_iteration(cx, head_names, &s.left, value_reg, &s.body, span)?;
     emit_backedge(cx, loop_top, span);
     cx.finish_iterator_scope(
         iter_reg,
@@ -163,19 +167,16 @@ pub(crate) fn compile_for_of_statement(
     Ok(())
 }
 
-/// The `(name, is_const)` leaves of a `for (let … of …)` /
-/// `for (const … in …)` head. `var` and AssignmentTarget heads bind no
-/// per-iteration names and return nothing.
-fn per_iteration_head_names(head: &oxc_ast::ast::ForStatementLeft<'_>) -> Vec<(String, bool)> {
-    use oxc_ast::ast::ForStatementLeft;
-    let ForStatementLeft::VariableDeclaration(decl) = head else {
-        return Vec::new();
-    };
-    let mut names = Vec::new();
-    if !decl.kind.is_var() {
-        collect_lexical_var_names(decl, &mut names);
+fn per_iteration_head_names<'u>(
+    unit: &'u capture::CaptureFacts,
+    head: &oxc_ast::ast::ForStatementLeft<'_>,
+) -> &'u [capture::Lexical] {
+    match head {
+        oxc_ast::ast::ForStatementLeft::VariableDeclaration(decl) if !decl.kind.is_var() => {
+            unit.loop_lexicals(decl)
+        }
+        _ => &[],
     }
-    names
 }
 
 /// Snapshot enumerable names once and skip deleted keys at iteration time.
@@ -199,8 +200,9 @@ pub(crate) fn compile_for_in_statement(
     // §14.7.5.12 — evaluate the RHS in the head TDZ. Nullish values
     // skip enumeration. One ToObject supplies both the snapshot and the
     // live deletion checks, even when the body reassigns the RHS binding.
-    let head_names = per_iteration_head_names(&s.left);
-    let rhs = compile_head_rhs(cx, &head_names, &s.right, span)?;
+    let unit = Rc::clone(&cx.capture);
+    let head_names = per_iteration_head_names(&unit, &s.left);
+    let rhs = compile_head_rhs(cx, head_names, &s.right, span)?;
     let nullish = cx.emit_branch_placeholder(Op::JumpIfNullish, Some(rhs), span);
     let receiver = cx.alloc_scratch();
     cx.emit(
@@ -265,7 +267,7 @@ pub(crate) fn compile_for_in_statement(
     let skip_jmp = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(present_reg), span);
     cx.patch_branch(skip_jmp, loop_top);
 
-    compile_iteration(cx, &head_names, &s.left, value_reg, &s.body, span)?;
+    compile_iteration(cx, head_names, &s.left, value_reg, &s.body, span)?;
     emit_backedge(cx, loop_top, span);
     cx.patch_branch_to_here(exit_jmp);
     cx.patch_branch_to_here(nullish);
@@ -279,7 +281,7 @@ pub(crate) fn compile_for_in_statement(
 /// observe takes a slot of that scope's hole-initialized context.
 fn compile_head_rhs(
     cx: &mut Compiler,
-    names: &[(String, bool)],
+    names: &[capture::Lexical],
     rhs: &Expression<'_>,
     span: (u32, u32),
 ) -> Result<u16, CompileError> {
@@ -290,7 +292,9 @@ fn compile_head_rhs(
     let rhs_eval = cx.capture.expression_contains_eval(rhs);
     cx.enter_scope(otter_bytecode::ScopeKind::ForHead);
     let result = (|| {
-        for (name, is_const) in names {
+        let unit = Rc::clone(&cx.capture);
+        for binding in names {
+            let name = unit.name(binding.name);
             if cx.lookup_in_current_scope(name).is_some() {
                 continue;
             }
@@ -299,7 +303,7 @@ fn compile_head_rhs(
                     || cx
                         .capture
                         .references_in_range(name, (range.start, range.end)));
-            cx.declare_storage(name, lexical_kind(*is_const), span, observed, None)?;
+            cx.declare_storage(name, lexical_kind(binding.constant), span, observed, None)?;
         }
         compile_expr(cx, rhs, span)
     })();
@@ -311,7 +315,7 @@ fn compile_head_rhs(
 /// before compiling the body, retaining the declared slots and contexts.
 fn compile_iteration(
     cx: &mut Compiler,
-    names: &[(String, bool)],
+    names: &[capture::Lexical],
     head: &oxc_ast::ast::ForStatementLeft<'_>,
     src: u16,
     body: &Statement<'_>,

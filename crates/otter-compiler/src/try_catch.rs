@@ -96,25 +96,19 @@ fn compile_catch_clause(
     // a slot) is created here, after the unwinder filled `exc_reg`.
     cx.enter_scope(otter_bytecode::ScopeKind::Catch);
     let result = (|| {
+        let unit = Rc::clone(&cx.capture);
+        let declarations = unit.catch_declarations(handler);
         if let Some(param) = &handler.param {
             let simple = matches!(
                 param.pattern,
                 oxc_ast::ast::BindingPattern::BindingIdentifier(_)
             );
-            let mut error = None;
-            for_each_bound_identifier(&param.pattern, &mut |name, _| {
-                if error.is_none() {
-                    error = cx
-                        .declare_binding(
-                            name,
-                            otter_bytecode::SlotKind::CatchParam { simple },
-                            span,
-                        )
-                        .err();
-                }
-            });
-            if let Some(error) = error {
-                return Err(error);
+            for &name in &declarations.catch {
+                cx.declare_binding(
+                    unit.name(name),
+                    otter_bytecode::SlotKind::CatchParam { simple },
+                    span,
+                )?;
             }
             Pattern::binding(&param.pattern, BindingMode::Initialize)
                 .bind_value(cx, exc_reg, span)?;
@@ -122,7 +116,7 @@ fn compile_catch_clause(
         // §14.2.3 BlockDeclarationInstantiation of the catch Block — its
         // lexical names and functions bind in the same scope as the
         // parameter.
-        compile_block_statements(cx, &handler.body.body, span)
+        compile_block_statements(cx, &handler.body.body, declarations, span)
     })();
     cx.exit_scope();
     result

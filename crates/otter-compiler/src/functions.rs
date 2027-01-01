@@ -106,7 +106,12 @@ pub(crate) fn compile_function(
         parent,
         name,
         &node.params,
-        node.body.as_deref().map(crate::body::Body::Block),
+        crate::body::Body::Block(node.body.as_deref().ok_or_else(|| {
+            CompileError::Unsupported {
+                node: "function without an implementation".into(),
+                span: (node.span.start, node.span.end),
+            }
+        })?),
         (node.span.start, node.span.end),
         node.r#async,
         node.generator,
@@ -123,7 +128,7 @@ pub(crate) fn compile_arrow_function(
         parent,
         inferred_name.unwrap_or("<arrow>"),
         &arrow.params,
-        Some(crate::body::Body::Arrow(&arrow.body)),
+        crate::body::Body::Arrow(&arrow.body),
         (arrow.span.start, arrow.span.end),
         arrow.r#async,
         false,
@@ -136,7 +141,7 @@ fn compile_function_impl<'r, 'a>(
     parent: &mut Compiler,
     name: &'r str,
     params: &'r oxc_ast::ast::FormalParameters<'a>,
-    body: Option<crate::body::Body<'r, 'a>>,
+    body: crate::body::Body<'r, 'a>,
     node_span: (u32, u32),
     is_async: bool,
     is_generator: bool,
@@ -176,8 +181,10 @@ fn compile_function_impl<'r, 'a>(
     let class_ctor = matches!(kind, FunctionKind::Constructor { .. });
     let derived_ctor = class_ctor && super_binding.allows_call();
     let eager = parent.capture.eager_functions.contains(&span.0);
-    let body_has_strict_directive = body.is_some_and(|b| b.has_use_strict_directive());
-    let function_is_strict = force_strict || parent.is_strict || body_has_strict_directive;
+    let unit = Rc::clone(&parent.capture);
+    let facts = unit.function(body);
+    let formals = &facts.formals;
+    let function_is_strict = force_strict || parent.is_strict || formals.body_strict;
     // A body that may wait for its first call: the unit compiles lazily, the
     // function is not run as soon as it is created, and nothing about it
     // needs the creating frame (constructors and their field initializers).
@@ -190,10 +197,7 @@ fn compile_function_impl<'r, 'a>(
         .skips
         .as_ref()
         .is_some_and(|skips| skips.contains(span.0));
-    let lazy_form = if parent.lazy_unit.is_some()
-        && (skipped || (!eager && !top_level_eager))
-        && body.is_some()
-    {
+    let lazy_form = if parent.lazy_unit.is_some() && (skipped || (!eager && !top_level_eager)) {
         match kind {
             FunctionKind::Arrow => {
                 let (enclosing_async, enclosing_generator) = parent.enclosing_function_kind();
@@ -218,9 +222,10 @@ fn compile_function_impl<'r, 'a>(
             span,
         });
     }
-    // Methods and arrows require unique parameter names even in sloppy code.
-    let formals = Formals::analyze(params, function_is_strict, is_method || is_arrow, span)?;
-    let param_count = u16::try_from(params.items.len()).expect("too many parameters");
+    let param_count = u16::try_from(params.items.len()).map_err(|_| CompileError::Unsupported {
+        node: "too many formal parameters".into(),
+        span,
+    })?;
     let mut function = Function {
         name: name.into(),
         span,
@@ -262,33 +267,25 @@ fn compile_function_impl<'r, 'a>(
     }
     // Any direct eval inside (nested functions included) can read every
     // binding it can see, so every own binding becomes a slot.
-    let unit = Rc::clone(&parent.capture);
-    let facts = body.map(|b| unit.function(b));
-    let contains_direct_eval = facts.is_some_and(|facts| unit.contains_eval(facts));
+    let contains_direct_eval = unit.contains_eval(facts);
     // A sloppy direct eval in the function's OWN code creates `var`s in the
     // variable environment: that scope anchors the eval extension.
-    let params_eval = formals.has_expressions
-        && !function_is_strict
-        && facts.is_some_and(capture::ScopeFacts::params_eval);
-    let body_eval = !function_is_strict && facts.is_some_and(capture::ScopeFacts::body_eval);
+    let params_eval = formals.has_expressions && !function_is_strict && facts.params_eval();
+    let body_eval = !function_is_strict && facts.body_eval();
     let legacy_arguments_observable = !is_arrow
         && !function_is_strict
         && !is_method
         && !is_async
         && !is_generator
-        && facts.is_some_and(capture::ScopeFacts::reads_dot_arguments);
-    // Reuse the same declarations for instantiation, Annex B and conflicts.
-    let declarations = body
-        .map(|body| Declarations::body(body.statements()))
-        .unwrap_or_default();
+        && facts.reads_dot_arguments();
+    let declarations = unit.declarations(body.statements());
     let lexical_arguments = !formals.has_expressions
         && declarations
             .lexicals
             .iter()
-            .any(|(name, _)| name == "arguments");
-    let body_needs_arguments_object = !is_arrow
-        && !lexical_arguments
-        && (facts.is_some_and(capture::ScopeFacts::uses_arguments) || contains_direct_eval);
+            .any(|binding| binding.name == capture::ARGUMENTS);
+    let body_needs_arguments_object =
+        !is_arrow && !lexical_arguments && (facts.uses_arguments() || contains_direct_eval);
     let needs_arguments = body_needs_arguments_object || legacy_arguments_observable;
     let uses_mapped_arguments =
         body_needs_arguments_object && !function_is_strict && formals.simple;
@@ -299,15 +296,10 @@ fn compile_function_impl<'r, 'a>(
     // a separate object from the activation's actual arguments, so it
     // observes no alias.
     let aliased_formals = uses_mapped_arguments
-        && (contains_direct_eval
-            || facts.is_none_or(|facts| {
-                facts.arguments_escapes()
-                    || formals.names.iter().any(|name| unit.assigned(facts, name))
-            }));
-    let arguments_forward_only = body_needs_arguments_object
-        && !contains_direct_eval
-        && facts.is_some_and(capture::ScopeFacts::arguments_forward_only);
-    let derived_this = derived_ctor && facts.is_some_and(capture::ScopeFacts::captures_this);
+        && (contains_direct_eval || facts.arguments_escapes() || unit.assigned_formal(facts));
+    let arguments_forward_only =
+        body_needs_arguments_object && !contains_direct_eval && facts.arguments_forward_only();
+    let derived_this = derived_ctor && facts.captures_this();
 
     let mut child = FunctionContext::new(&mut parent.module).with_strict(function_is_strict);
     child.super_binding = super_binding;
@@ -317,7 +309,7 @@ fn compile_function_impl<'r, 'a>(
             child.this_binding = ThisBinding::Outer;
         }
         child.in_field_initializer = parent.in_field_initializer;
-        child.binds_arguments = formals.contains("arguments");
+        child.binds_arguments = formals.contains(capture::ARGUMENTS);
     } else {
         // §10.2.11 — every non-arrow function's variable environment
         // binds `arguments`.
@@ -328,19 +320,14 @@ fn compile_function_impl<'r, 'a>(
     child.is_async = is_async;
     child.is_generator = is_generator;
     child.proper_tail_calls = !is_async && !is_generator && !class_ctor;
-    let mut self_name_referenced = false;
-    if let Some(facts) = facts {
-        child.captured_names = unit.captured(
-            facts,
-            !is_arrow || child.binds_arguments,
-            contains_direct_eval,
-        );
-
-        let self_name_in_inner = contains_direct_eval || unit.inner_references(facts, name);
-        self_name_referenced = contains_direct_eval || unit.references(facts, name);
-        if nfe_self && self_name_in_inner {
-            child.captured_names.insert(name.to_string());
-        }
+    child.captured_names = unit.captured(
+        facts,
+        !is_arrow || child.binds_arguments,
+        contains_direct_eval,
+    );
+    let self_name_referenced = nfe_self && (contains_direct_eval || unit.references(facts, name));
+    if nfe_self && (contains_direct_eval || unit.inner_references(facts, name)) {
+        child.captured_names.insert(name.to_owned());
     }
     child.contains_direct_eval = contains_direct_eval;
     child.arguments_forward_only = arguments_forward_only;
@@ -349,7 +336,7 @@ fn compile_function_impl<'r, 'a>(
     parent.push(child);
     parent.scratch = param_count;
     function.needs_arguments = needs_arguments;
-    function.asm_module = body.and_then(crate::body::Body::block).is_some_and(|body| {
+    function.asm_module = body.block().is_some_and(|body| {
         body.directives
             .iter()
             .any(|directive| directive.directive.as_str() == "use asm")
@@ -373,7 +360,7 @@ fn compile_function_impl<'r, 'a>(
             self_binding: nfe_self
                 && self_name_referenced
                 && !name.is_empty()
-                && !formals.contains(name),
+                && !unit.id_of(name).is_some_and(|id| formals.contains(id)),
             formals,
             declarations,
             params_eval,
@@ -416,13 +403,13 @@ fn compile_function_impl<'r, 'a>(
 struct FunctionScopes<'r, 'a> {
     name: &'r str,
     params: &'r oxc_ast::ast::FormalParameters<'a>,
-    body: Option<crate::body::Body<'r, 'a>>,
+    body: crate::body::Body<'r, 'a>,
     span: (u32, u32),
     is_generator: bool,
     function_is_strict: bool,
     self_binding: bool,
-    formals: Formals<'r>,
-    declarations: Declarations<'r, 'a>,
+    formals: &'r Formals,
+    declarations: &'r capture::Declarations,
     params_eval: bool,
     body_eval: bool,
     derived_this: bool,
@@ -542,7 +529,7 @@ fn compile_function_scopes(
         .initialize(parent, f.params, f.aliased_formals, span)?;
     parent.in_param_init = false;
     crate::type_hints::annotate_formal_parameters(parent, f.params);
-    if let Some(expression) = f.body.and_then(crate::body::Body::expression) {
+    if let Some(expression) = f.body.expression() {
         let inner_span = {
             let span = oxc_span::GetSpan::span(expression);
             (span.start, span.end)
@@ -570,25 +557,16 @@ fn compile_function_scopes(
     }
     let mut ends_with_return = false;
     // A concise arrow body returned above: what is left is a block.
-    if let Some(body) = f.body.and_then(crate::body::Body::block) {
-        let var_names = f.declarations.vars;
-        pre_declare_annex_b_functions(
-            parent,
-            &body.statements,
-            Some(&f.formals.names),
-            &f.declarations.lexicals,
-            span,
-        )?;
-        pre_declare_var_bindings(parent, &var_names, span)?;
+    if let Some(body) = f.body.block() {
+        pre_declare_annex_b_functions(parent, f.declarations, span)?;
+        pre_declare_var_bindings(parent, f.declarations, span)?;
         // §10.2.11 step 28.f — with parameter expressions, a body `var`
         // naming a parameter-environment binding starts with that
         // binding's current value.
         if f.formals.has_expressions {
-            let mut seen: crate::HashSet<&str> = crate::HashSet::default();
-            for name in &var_names {
-                if !seen.insert(name.as_str()) {
-                    continue;
-                }
+            let unit = Rc::clone(&parent.capture);
+            for var in &f.declarations.vars {
+                let name = unit.name(var.name);
                 let Some(param_info) = parent.scopes[param_scope].bindings.get(name).copied()
                 else {
                     continue;
@@ -601,10 +579,8 @@ fn compile_function_scopes(
                 parent.emit_store_storage(tmp, body_info.storage, span);
             }
         }
-        let lex_names = f.declarations.lexicals;
-        validate_no_param_lexical_conflict(&f.formals, &lex_names, span)?;
-        pre_declare_lexical_bindings(parent, &lex_names, span)?;
-        f.declarations.functions.instantiate(parent)?;
+        pre_declare_lexical_bindings(parent, &f.declarations.lexicals, span)?;
+        f.declarations.instantiate(parent, &body.statements)?;
         if f.is_generator {
             parent.emit(Op::GeneratorStart, [], span);
         }
@@ -688,31 +664,4 @@ fn emit_make_callable_as(
             span,
         );
     }
-}
-
-/// §10.2.11 / §15.2.1 — it is a Syntax Error if any element of the
-/// BoundNames of FormalParameters also occurs in the
-/// LexicallyDeclaredNames of the function body.
-fn validate_no_param_lexical_conflict(
-    params: &Formals<'_>,
-    lex_names: &[(String, bool)],
-    span: (u32, u32),
-) -> Result<(), CompileError> {
-    for (name, _) in lex_names {
-        if params.contains(name) {
-            let message = format!(
-                "SyntaxError: lexical declaration `{name}` shadows a formal parameter (§15.2.1)"
-            );
-            return Err(CompileError::Syntax {
-                messages: vec![message.clone()],
-                diagnostics: vec![crate::SyntaxDiagnostic {
-                    code: "PARAM_LEXICAL_CONFLICT".to_string(),
-                    message,
-                    range: Some(span),
-                    help: None,
-                }],
-            });
-        }
-    }
-    Ok(())
 }

@@ -148,10 +148,11 @@ fn emit_body(
             emit_instance_elements(cx, fields, brand, span)?
         }
         ClassBody::Block(statements) => {
-            let declarations = Declarations::body(statements);
-            pre_declare_var_bindings(cx, &declarations.vars, span)?;
+            let unit = Rc::clone(&cx.capture);
+            let declarations = unit.declarations(statements);
+            pre_declare_var_bindings(cx, declarations, span)?;
             pre_declare_lexical_bindings(cx, &declarations.lexicals, span)?;
-            declarations.functions.instantiate(cx)?;
+            declarations.instantiate(cx, statements)?;
             for stmt in statements {
                 compile_statement(cx, stmt)?;
             }

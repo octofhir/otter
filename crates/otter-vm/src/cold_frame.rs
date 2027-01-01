@@ -64,7 +64,7 @@ impl ColdFrameIdx {
 ///
 /// Ordinary synchronous frames allocate this record only for uncommon work,
 /// including interpreted retraining after deopt. Suspension ownership
-/// (`async_state` / `generator_owner`) lives here with the rest of the uncommon
+/// (`SuspensionOwner`) lives here with the rest of the uncommon
 /// control-flow state instead of inflating every hot [`crate::Frame`].
 #[derive(Debug, Default, Clone)]
 pub struct ColdFrame {
@@ -83,15 +83,34 @@ pub struct ColdFrame {
     pub(crate) protocol: Option<PendingProtocol>,
 }
 
+impl otter_gc::GcStore for ColdFrame {
+    fn visit_gc_edges(&self, visit: &mut (impl FnMut(otter_gc::GcEdge) + ?Sized)) {
+        match &self.suspension {
+            Some(SuspensionOwner::Async(promise)) => promise.body_handle().visit_gc_edges(visit),
+            Some(SuspensionOwner::Generator(owner)) => owner.visit_gc_edges(visit),
+            None => {}
+        }
+        if let Some(value) = self.protocol_value() {
+            value.visit_gc_edges(visit);
+        }
+    }
+}
+
 impl ColdFrame {
+    fn protocol_value(&self) -> Option<&crate::Value> {
+        match &self.protocol {
+            Some(
+                PendingProtocol::ToPrimitive { obj: value, .. }
+                | PendingProtocol::IteratorNext {
+                    iterator: value, ..
+                },
+            ) => Some(value),
+            Some(PendingProtocol::GetIterator { .. }) | None => None,
+        }
+    }
+
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
-        if let Some(
-            PendingProtocol::ToPrimitive { obj: value, .. }
-            | PendingProtocol::IteratorNext {
-                iterator: value, ..
-            },
-        ) = &self.protocol
-        {
+        if let Some(value) = self.protocol_value() {
             crate::code_liveness::visit_value(value, visitor);
         }
     }

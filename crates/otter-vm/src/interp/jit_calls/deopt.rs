@@ -128,7 +128,7 @@ impl Interpreter {
             let count = &mut self.work_budget_stats.optimized_inline_yields;
             *count = count.saturating_add(1);
             if let Err(error) = self.yield_reconstructed_loop(osr) {
-                self.release_prepared_inputs(stack);
+                stack.discard_prepared();
                 self.frame_release_cold(native);
                 return Err(error);
             }

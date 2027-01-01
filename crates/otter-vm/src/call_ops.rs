@@ -320,7 +320,7 @@ impl Interpreter {
                 completion
             }
         };
-        self.release_prepared_inputs(stack);
+        stack.discard_prepared();
         self.leave_sync_reentry();
         Some(self.finish_trampoline(context, completion, || {
             // SAFETY: the execution owns its error slot through this return.

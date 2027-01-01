@@ -338,7 +338,8 @@ pub use js_surface::{
     ConstructorSpec, JsSurfaceError, MethodSpec, NamespaceBuilder, NamespaceSpec, ObjectBuilder,
     PropertySpec,
 };
-pub use microtask::{Microtask, MicrotaskKind, MicrotaskQueue};
+pub(crate) use microtask::MicrotaskKind;
+pub use microtask::{Microtask, MicrotaskQueue};
 pub use native_abi::Frame;
 pub use native_function::{
     NativeCall, NativeError, NativeFastFn, NativeFn, NativeFunction, VmIntrinsicFunction,

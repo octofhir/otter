@@ -24,8 +24,8 @@
 //! - <https://tc39.es/ecma262/#sec-promise-objects>
 //! - [GC API](../../../docs/book/src/engine/gc-api.md)
 
-use crate::Value;
 use crate::execution_context::ExecutionContext;
+use crate::{Value, frame_state::FrameEdges};
 impl crate::heap_read::RootData for ReactionKind {}
 
 use crate::heap_read::CurrentMutation as _;
@@ -68,14 +68,14 @@ impl crate::pelt::PeltField for PromiseState {
 
 /// One registration owns both outcomes. Only settlement chooses the
 /// §27.2.1.6 reaction that becomes a job.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct PromiseReaction {
     pub(crate) handler: PromiseReactionHandler,
     context: Option<ExecutionContext>,
     pub(crate) async_context: Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) enum PromiseReactionHandler {
     Then {
         capability: PromiseCapability,
@@ -85,7 +85,7 @@ pub(crate) enum PromiseReactionHandler {
         reject_realm_id: u32,
     },
     Await {
-        parked: crate::generator::ParkedFrame,
+        frame: Box<crate::PreparedCall>,
         await_dst: u16,
         realm_id: u32,
     },
@@ -100,9 +100,7 @@ impl crate::pelt::PeltField for PromiseReaction {
                 on_rejected,
                 ..
             } => {
-                capability.promise.trace_body(visitor);
-                capability.resolve.trace_body(visitor);
-                capability.reject.trace_body(visitor);
+                capability.trace_slots(visitor);
                 if let Some(value) = on_fulfilled {
                     value.trace_body(visitor);
                 }
@@ -110,8 +108,8 @@ impl crate::pelt::PeltField for PromiseReaction {
                     value.trace_body(visitor);
                 }
             }
-            PromiseReactionHandler::Await { parked, .. } => {
-                visitor.handle(parked);
+            PromiseReactionHandler::Await { frame, .. } => {
+                frame.trace_slots(visitor);
             }
         }
         self.async_context.trace_body(visitor);
@@ -131,8 +129,8 @@ impl otter_gc::GcStore for PromiseReaction {
                 on_fulfilled.visit_gc_edges(visitor);
                 on_rejected.visit_gc_edges(visitor);
             }
-            PromiseReactionHandler::Await { parked, .. } => {
-                parked.visit_gc_edges(visitor);
+            PromiseReactionHandler::Await { frame, .. } => {
+                frame.visit_gc_edges(visitor);
             }
         }
         self.async_context.visit_gc_edges(visitor);
@@ -175,6 +173,18 @@ pub struct PromiseCapability {
 }
 
 impl PromiseCapability {
+    pub(crate) fn trace_slots(&mut self, visitor: &mut impl FrameEdges) {
+        visitor.value(&mut self.promise);
+        visitor.value(&mut self.resolve);
+        visitor.value(&mut self.reject);
+    }
+
+    pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
+        for value in [&self.promise, &self.resolve, &self.reject] {
+            crate::code_liveness::visit_value(value, visitor);
+        }
+    }
+
     /// Native settlement needs no callable when its functions never escape.
     #[must_use]
     pub fn is_bare(&self) -> bool {
@@ -289,20 +299,19 @@ impl PromiseBody {
         }
         for reaction in &self.reactions {
             crate::code_liveness::visit_value(&reaction.async_context, visitor);
-            if let PromiseReactionHandler::Then {
-                capability,
-                on_fulfilled,
-                on_rejected,
-                ..
-            } = &reaction.handler
-            {
-                for value in [&capability.promise, &capability.resolve, &capability.reject]
-                    .into_iter()
-                    .chain(on_fulfilled)
-                    .chain(on_rejected)
-                {
-                    crate::code_liveness::visit_value(value, visitor);
+            match &reaction.handler {
+                PromiseReactionHandler::Then {
+                    capability,
+                    on_fulfilled,
+                    on_rejected,
+                    ..
+                } => {
+                    capability.visit_function_ids(visitor);
+                    for value in on_fulfilled.iter().chain(on_rejected) {
+                        crate::code_liveness::visit_value(value, visitor);
+                    }
                 }
+                PromiseReactionHandler::Await { frame, .. } => frame.visit_function_ids(visitor),
             }
         }
         if let Some(value) = &self.prototype_override {
@@ -381,15 +390,19 @@ impl JsPromiseHandle {
     }
 
     #[cfg(test)]
-    pub(crate) fn debug_reactions(&self, heap: &otter_gc::GcHeap) -> Vec<PromiseReaction> {
-        heap.read_payload(self.inner, |body| body.reactions.clone())
+    pub(crate) fn debug_reactions<R>(
+        &self,
+        heap: &otter_gc::GcHeap,
+        read: impl FnOnce(&[PromiseReaction]) -> R,
+    ) -> R {
+        heap.read_payload(self.inner, |body| read(&body.reactions))
     }
 
     /// Attach explicit parked-frame reactions for `await`.
     pub(crate) fn perform_async_resume_then(
         &self,
         heap: &mut otter_gc::GcHeap,
-        parked: crate::generator::ParkedFrame,
+        frame: Box<crate::PreparedCall>,
         await_dst: u16,
         context: Option<ExecutionContext>,
         async_context: Value,
@@ -399,7 +412,7 @@ impl JsPromiseHandle {
             heap,
             PromiseReaction {
                 handler: PromiseReactionHandler::Await {
-                    parked,
+                    frame,
                     await_dst,
                     realm_id,
                 },
@@ -430,7 +443,7 @@ impl JsPromiseHandle {
             otter_gc::gc_field!(PromiseBody, is_handled),
             true,
         );
-        new_promise_reaction_job(heap, reaction, kind, value)
+        Some(reaction.into_job(kind, value))
     }
 
     /// Take the queue once, before creating any jobs. A second
@@ -458,7 +471,7 @@ impl JsPromiseHandle {
         PromiseSettleJobs {
             jobs: reactions
                 .into_iter()
-                .filter_map(|r| new_promise_reaction_job(heap, r, kind, value))
+                .map(|reaction| reaction.into_job(kind, value))
                 .collect(),
             unhandled_rejection: newly_unhandled.then_some(*self),
         }
@@ -519,23 +532,6 @@ impl JsPromiseHandle {
         self.inner == other.inner
     }
 
-    /// PerformPromiseThen's settled-promise step for a reaction about to be
-    /// queued directly: mark the promise handled and return its result with
-    /// `true` for fulfillment, or `None` while it is pending.
-    pub(crate) fn handle_settled(&self, heap: &mut otter_gc::GcHeap) -> Option<(Value, bool)> {
-        heap.edit_current(self.inner, (), |body, ()| match body.state {
-            PromiseState::Pending => None,
-            PromiseState::Fulfilled(value) => {
-                body.is_handled = true;
-                Some((value, true))
-            }
-            PromiseState::Rejected(reason) => {
-                body.is_handled = true;
-                Some((reason, false))
-            }
-        })
-    }
-
     pub(crate) fn body_handle(&self) -> otter_gc::Gc<PromiseBody> {
         self.inner
     }
@@ -549,79 +545,62 @@ impl JsPromiseHandle {
     }
 }
 
-/// ECMA-262 §27.2.2.1 `NewPromiseReactionJob(reaction, argument)`.
-///
-/// Turns a queued [`PromiseReaction`] record into a [`Microtask`] the
-/// drain can run. Spec returns a `{ [[Job]], [[Realm]] }` record;
-/// Otter stores `[[Realm]]` separately from the admitted source context
-/// and returns the job directly.
-///
-/// The async-resume reaction variants are Otter extensions that
-/// settle a parked frame instead of invoking a JS callable. They
-/// follow the same enqueue-to-microtask contract so the host
-/// observes them in FIFO order alongside ordinary reactions.
-///
-/// Returns `None` when the reaction's parked frame has already been
-/// consumed (e.g. a duplicate settlement raced the drain); the
-/// caller skips the empty job.
-#[must_use]
-fn new_promise_reaction_job(
-    heap: &mut otter_gc::GcHeap,
-    reaction: PromiseReaction,
-    outcome: ReactionKind,
-    value: Value,
-) -> Option<Microtask> {
-    let fulfilled = outcome == ReactionKind::Fulfill;
-    let (realm_id, callee, result_capability, kind) = match reaction.handler {
-        PromiseReactionHandler::Then {
-            capability,
-            on_fulfilled,
-            on_rejected,
-            fulfill_realm_id,
-            reject_realm_id,
-        } => {
-            let (realm, handler, settler) = if fulfilled {
-                (fulfill_realm_id, on_fulfilled, capability.resolve)
-            } else {
-                (reject_realm_id, on_rejected, capability.reject)
-            };
-            let target = (!capability.promise.is_undefined()).then_some(capability);
-            match handler {
-                Some(h) => (realm, h, target, MicrotaskKind::Call),
-                None if target.as_ref().is_some_and(PromiseCapability::is_bare) => (
-                    realm,
-                    Value::undefined(),
-                    target,
-                    MicrotaskKind::PassThrough { fulfilled },
-                ),
-                None => (realm, settler, None, MicrotaskKind::Call),
+impl PromiseReaction {
+    /// §27.2.2.1 NewPromiseReactionJob. Settlement consumes each
+    /// registration exactly once, including its owned continuation.
+    fn into_job(self, side: ReactionKind, value: Value) -> Microtask {
+        let outcome = match side {
+            ReactionKind::Fulfill => Ok(value),
+            ReactionKind::Reject => Err(value),
+        };
+        let (realm_id, kind) = match self.handler {
+            PromiseReactionHandler::Then {
+                capability,
+                on_fulfilled,
+                on_rejected,
+                fulfill_realm_id,
+                reject_realm_id,
+            } => {
+                let (realm, handler, settler) = match side {
+                    ReactionKind::Fulfill => (fulfill_realm_id, on_fulfilled, capability.resolve),
+                    ReactionKind::Reject => (reject_realm_id, on_rejected, capability.reject),
+                };
+                let target = (!capability.promise.is_undefined()).then_some(capability);
+                let kind = match (handler, target) {
+                    (None, Some(capability)) if capability.is_bare() => {
+                        MicrotaskKind::PassThrough {
+                            capability,
+                            outcome,
+                        }
+                    }
+                    (handler, target) => MicrotaskKind::Call {
+                        callee: handler.unwrap_or(settler),
+                        args: smallvec::smallvec![value],
+                        capability: handler.and(target),
+                    },
+                };
+                (realm, kind)
             }
-        }
-        PromiseReactionHandler::Await {
-            parked,
-            await_dst,
-            realm_id,
-        } => {
-            let (frame, cold) = crate::generator::take_parked_frame(parked, heap)?;
-            let kind = MicrotaskKind::AsyncResume {
+            PromiseReactionHandler::Await {
                 frame,
-                cold,
                 await_dst,
-                fulfilled,
-            };
-            (realm_id, Value::undefined(), None, kind)
+                realm_id,
+            } => (
+                realm_id,
+                MicrotaskKind::AsyncResume {
+                    frame,
+                    await_dst,
+                    outcome,
+                },
+            ),
+        };
+        Microtask {
+            context: self.context,
+            realm_id,
+            kind,
+            async_context: self.async_context,
         }
-    };
-    Some(Microtask {
-        callee,
-        this_value: Value::undefined(),
-        args: smallvec::smallvec![value],
-        context: reaction.context,
-        realm_id,
-        result_capability,
-        kind,
-        async_context: reaction.async_context,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -791,12 +770,7 @@ mod tests {
         // A handler-less reaction on a
         // bare capability settles that capability's promise directly.
         assert!(
-            matches!(job.kind, MicrotaskKind::PassThrough { fulfilled: true })
-                && job.callee.is_undefined()
-                && job
-                    .result_capability
-                    .as_ref()
-                    .is_some_and(PromiseCapability::is_bare),
+            matches!(job.kind, MicrotaskKind::PassThrough { capability, outcome: Ok(_) } if capability.is_bare()),
             "handler-less reaction on a bare capability passes its value through"
         );
         let cap = cap_for(&mut heap);
@@ -852,7 +826,10 @@ mod tests {
             .jobs
             .iter()
             .map(|job| {
-                job.callee
+                let MicrotaskKind::Call { callee, .. } = job.kind else {
+                    panic!("expected resolver")
+                };
+                callee
                     .as_number()
                     .and_then(|n| n.as_smi())
                     .expect("tagged resolve")

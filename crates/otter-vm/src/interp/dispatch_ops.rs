@@ -164,11 +164,11 @@ impl Interpreter {
                 value,
             )
         };
-        let (parked, cold) = self
+        let parked = self
             .suspend_activation(run.activation)
             .map_err(JavaScript)?;
         let stack = run.activation.stack();
-        owner.park(&mut self.gc_heap, parked, cold, suspension);
+        owner.park(&mut self.gc_heap, parked, suspension);
         let context = run.context;
         if matches!(suspension, Suspension::Start) {
             // Resolve the prototype only after FunctionDeclarationInstantiation.

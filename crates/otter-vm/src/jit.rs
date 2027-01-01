@@ -3478,7 +3478,6 @@ mod layout_tests {
         let internal =
             [
                 crate::upvalue::UPVALUE_CELL_TYPE_TAG,
-                crate::generator::PARKED_FRAME_BODY_TYPE_TAG,
                 crate::context::CONTEXT_BODY_TYPE_TAG,
                 crate::eval_env::EVAL_EXTENSION_BODY_TYPE_TAG,
                 crate::object::ACCESSOR_CELL_TYPE_TAG,

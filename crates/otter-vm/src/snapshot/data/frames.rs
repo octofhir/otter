@@ -19,9 +19,9 @@ use super::{
     Encoder, Field, INVALID, Interpreter, LIMIT, Local, NativeError, NativeScope, Reader, Value,
 };
 use crate::{
-    ExecutionContext, JsPromiseHandle,
+    ExecutionContext, JsPromiseHandle, PreparedCall,
     cold_frame::ColdFrame,
-    frame_state::{ParkedFrameState, SuspensionOwner},
+    frame_state::SuspensionOwner,
     microtask::{Microtask, MicrotaskKind},
     native_abi::VmFrameHeader,
 };
@@ -222,28 +222,29 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
 pub(super) fn capture(
     vm: &Interpreter,
     encoder: &mut Encoder,
-    frame: &ParkedFrameState,
-    cold: &ColdFrame,
+    frame: &PreparedCall,
     dst: u16,
     fulfilled: Option<bool>,
 ) -> Result<JsPromiseHandle, &'static str> {
-    let Some(SuspensionOwner::Async(promise)) = cold.suspension else {
+    let Some(SuspensionOwner::Async(promise)) = frame.cold.as_ref().and_then(|c| c.suspension)
+    else {
         return Err(UNSUPPORTED);
     };
-    capture_frame(vm, encoder, frame, cold, dst, None, fulfilled)?;
+    capture_frame(vm, encoder, frame, dst, None, fulfilled)?;
     Ok(promise)
 }
 
 fn capture_frame(
     vm: &Interpreter,
     encoder: &mut Encoder,
-    frame: &ParkedFrameState,
-    cold: &ColdFrame,
+    frame: &PreparedCall,
     dst: u16,
     kind_dst: Option<u16>,
     fulfilled: Option<bool>,
 ) -> Result<(), &'static str> {
-    if cold.protocol.is_some()
+    let cold = frame.cold.as_ref().ok_or(UNSUPPORTED)?;
+    if !matches!(frame.resume, crate::prepared_call::ResumeInput::Restored)
+        || cold.protocol.is_some()
         || cold.osr_origin.is_some()
         || cold.yield_on_optimized_exit
         || cold.tier_retraining.is_some()
@@ -265,7 +266,10 @@ fn capture_frame(
         },
     )
     .ok_or("function has no matching supported suspension site")?;
-    let (regs, args) = frame.checkpoint_inputs();
+    let (regs, args) = (
+        frame.initial_registers.as_slice(),
+        frame.arguments.as_slice(),
+    );
     if frame.header.function_id != target.header.function_id
         || kind_dst != target.kind_dst
         || dst != target.dst
@@ -421,29 +425,18 @@ impl Resume<'_> {
             callee,
             Op::Await,
             environments,
-            |vm, target, frame| {
-                let cold = ColdFrame {
+            |vm, target, mut frame| {
+                frame.cold = Some(ColdFrame {
                     suspension: Some(SuspensionOwner::Async(
                         vm.escape_scoped(result).as_promise().ok_or_else(mismatch)?,
                     )),
                     ..ColdFrame::default()
-                };
+                });
                 let Some(fulfilled) = self.fulfilled else {
-                    let parked = crate::generator::alloc_parked_frame(
-                        vm.gc_heap_mut(),
-                        frame,
-                        Some(Box::new(cold)),
-                    )
-                    .map_err(|error| NativeError::OutOfMemory {
-                        name: "async checkpoint",
-                        requested_bytes: error.requested_bytes(),
-                        heap_limit_bytes: error.heap_limit_bytes(),
-                    })?;
-                    // Parking can move the awaited Promise. Read its traced shell again.
                     let parent = vm.escape_scoped(input).as_promise().ok_or_else(mismatch)?;
                     let outcome = parent.perform_async_resume_then(
                         vm.gc_heap_mut(),
-                        parked,
+                        frame,
                         target.dst,
                         Some(target.context),
                         Value::undefined(),
@@ -454,18 +447,13 @@ impl Resume<'_> {
                 };
                 let value = vm.escape_scoped(input);
                 vm.microtasks_mut().enqueue(Microtask {
-                    callee: Value::undefined(),
-                    this_value: Value::undefined(),
-                    args: smallvec::smallvec![value],
                     context: Some(target.context),
                     realm_id: 0,
-                    result_capability: None,
                     async_context: Value::undefined(),
                     kind: MicrotaskKind::AsyncResume {
-                        frame: Box::new(frame),
-                        cold: Some(Box::new(cold)),
+                        frame,
                         await_dst: target.dst,
-                        fulfilled,
+                        outcome: if fulfilled { Ok(value) } else { Err(value) },
                     },
                 });
                 Ok(())
@@ -480,7 +468,7 @@ impl Resume<'_> {
         callee: Local<'s>,
         suspension: Op,
         environments: &mut bindings::Environments<'_, 's>,
-        install: impl FnOnce(&mut Interpreter, Site, ParkedFrameState) -> Result<(), NativeError>,
+        install: impl FnOnce(&mut Interpreter, Site, Box<PreparedCall>) -> Result<(), NativeError>,
     ) -> Result<(), NativeError> {
         let mismatch = || NativeError::TypeError {
             name: "frame checkpoint",
@@ -562,15 +550,12 @@ impl Resume<'_> {
             if let Some(delegate) = &target.delegate {
                 delegate.restore(vm, &mut registers)?;
             }
-            let frame = ParkedFrameState::from_inputs(
+            let frame = PreparedCall::checkpoint(
                 target.header,
-                registers,
-                args.into_iter().map(|v| vm.escape_scoped(v)).collect(),
                 vm.escape_scoped(callee),
                 receiver,
-                Value::undefined(),
-                crate::JsObject::null(),
-                None,
+                registers,
+                args.into_iter().map(|v| vm.escape_scoped(v)).collect(),
             );
             install(vm, target, frame)
         })

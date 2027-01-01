@@ -2262,13 +2262,13 @@ pub(crate) fn resolve_promise(
         let realm_id = interp.reaction_realm(Some(then_raw), interp.active_realm_id)?;
         let async_context = interp.async_context();
         let job = crate::microtask::Microtask {
-            callee: then_raw,
-            this_value: interp.escape_scoped(resolution),
-            args: smallvec![interp.escape_scoped(promise)],
             context: job_context,
             realm_id,
-            result_capability: None,
-            kind: crate::microtask::MicrotaskKind::ResolveThenable,
+            kind: crate::microtask::MicrotaskKind::ResolveThenable {
+                then: then_raw,
+                thenable: interp.escape_scoped(resolution),
+                promise: interp.escape_scoped(promise),
+            },
             async_context,
         };
         interp.microtasks_mut().enqueue(job);

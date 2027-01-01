@@ -17,7 +17,7 @@
 //! - [`crate::activation_stack`] for the non-owning activation view.
 //! - [`crate::native_abi::call_trampoline`] for active storage.
 //! - [`crate::gc_trace::HeapRoots`] owns the publication state.
-//! - [`crate::frame_state::ParkedFrameState`] for suspended storage.
+//! - [`crate::PreparedCall`] for suspended storage.
 
 #![allow(unused_imports)]
 use crate::frame_state::SuspensionOwner;
@@ -241,42 +241,21 @@ impl Interpreter {
 
     /// Await and yield resume after the instruction. Complete the logical
     /// activation once and copy while its physical windows are still rooted.
-    /// The caller must immediately publish both parts to the continuation.
+    /// The caller immediately publishes the image to its next owner.
     pub(crate) fn suspend_activation(
         &mut self,
         active: &mut crate::activation_stack::DispatchFrame<'_>,
-    ) -> Result<
-        (
-            crate::frame_state::ParkedFrameState,
-            Option<Box<cold_frame::ColdFrame>>,
-        ),
-        VmError,
-    > {
+    ) -> Result<Box<crate::PreparedCall>, VmError> {
         active.frame_mut().advance_pc()?;
-        let frame = active.complete();
-        let cold = self.frame_detach_cold(frame);
-        Ok((self.park_active_frame(frame), cold))
+        Ok(self.park_active_frame(active.complete()))
     }
 
-    /// Copy a cold-detached activation while its native extent remains published.
-    pub(crate) fn park_active_frame(
-        &mut self,
-        frame: &Frame,
-    ) -> crate::frame_state::ParkedFrameState {
-        assert!(
-            frame.cold.is_none(),
-            "detach cold ownership before suspension"
-        );
-        crate::frame_state::ParkedFrameState::copy_from_active(frame)
-    }
-
-    pub(crate) fn prepared_attach_cold(
-        &mut self,
-        call: &mut crate::PreparedCall,
-        cold: cold_frame::ColdFrame,
-    ) {
-        assert!(call.cold.is_none());
-        call.cold = Some(self.cold_frames_mut().attach(cold));
+    pub(crate) fn park_active_frame(&mut self, frame: &mut Frame) -> Box<crate::PreparedCall> {
+        let cold = frame
+            .cold
+            .take()
+            .map(|index| self.cold_frames_mut().detach(index));
+        crate::PreparedCall::suspend(frame, cold)
     }
 
     #[inline]
@@ -545,19 +524,6 @@ impl Interpreter {
         }
     }
 
-    /// Detach `frame`'s cold record out of the pool, returning it as
-    /// an owned [`Box`] so the caller can store it alongside the
-    /// parked frame (async await, generator yield). Returns `None`
-    /// when the frame had no cold state.
-    #[inline]
-    pub(crate) fn frame_detach_cold(
-        &mut self,
-        frame: &mut Frame,
-    ) -> Option<Box<cold_frame::ColdFrame>> {
-        let idx = frame.cold.take()?;
-        Some(Box::new(self.cold_frames_mut().detach(idx)))
-    }
-
     #[inline]
     pub(crate) fn cold_frames_mut(&mut self) -> &mut cold_frame::ColdFramePool {
         &mut self
@@ -675,12 +641,12 @@ mod tests {
         ]);
         let completed = crate::native_abi::NativeFrameFlags::COMPLETED;
         frame.header.flags = frame.header.flags.with(completed);
-        let parked = interp.park_active_frame(&frame);
+        let parked = interp.park_active_frame(&mut frame);
         assert!(frame.header.flags.contains(completed));
         assert!(!parked.header.flags.contains(completed));
         frame.registers.copy_from_slice(&[Value::UNDEFINED; 3]);
-        assert_eq!(parked.debug_register(1), Some(Value::number_i32(11)));
-        let resumed = parked.into_prepared();
+        assert_eq!(parked.initial_registers[1], Value::number_i32(11));
+        let resumed = parked;
         assert_eq!(resumed.initial_registers[2], Value::number_i32(13));
         assert_eq!(resumed.packet().initial_register_count, 3);
         assert!(matches!(

@@ -296,9 +296,7 @@ fn generator_source_and_disposed_realm_admission_are_not_suppressed_by_throw_clo
         let frame = vm
             .test_frame_for_function(&function)
             .expect("parked fixture frame");
-        let parked = vm.park_active_frame(&frame);
-        let generator = crate::generator::JsGenerator::new(vm.gc_heap_mut(), parked)
-            .expect("generator state allocation");
+        let generator = crate::test_support::suspended_generator(&mut vm, frame, false);
         let root = vm.persistent_root_insert(Value::generator(generator));
         if disposed_realm {
             assert!(vm.dispose_host_realm(realm));

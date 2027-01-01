@@ -155,7 +155,7 @@ pub(crate) extern "C" fn interpreter_entry(ptr: *mut JitCtx) -> NativeResultPair
         ),
     };
     let _ = vm.take_pending_uncaught_throw();
-    vm.release_prepared_inputs(active.stack());
+    active.stack().discard_prepared();
     vm.frame_release_cold(active.frame_mut());
     // SAFETY: this entry owns error delivery until it returns.
     if let Some(slot) = unsafe { (*ptr).error.as_mut() } {

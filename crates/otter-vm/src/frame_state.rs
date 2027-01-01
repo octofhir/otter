@@ -5,7 +5,7 @@
 //! protocol ladders live in the lazily attached cold record.
 //!
 //! # Contents
-//! - Active register windows and owned parked-frame snapshots.
+//! - Active register windows and suspension owners.
 //! - One continuation for iterator and primitive calls.
 //! - Frame GC slot tracing.
 //!
@@ -15,7 +15,7 @@
 //! - Every active frame owns one attached [`RegisterWindow`].
 //! - Parked states own copied register snapshots and no active frame pointers.
 //!   Completion belongs to the popped physical record, never the saved state.
-//! - GC-bearing frame and parked-state fields are visited by their tracers.
+//! - The detached image and its cold state live in [`crate::PreparedCall`].
 //! - Every frame is constructed with its exact SELF: the closure (or bare
 //!   function value) being executed. There is no default; context-reading
 //!   bytecode (`LoadClosureContext`, `LoadSelf`) reads it directly.
@@ -52,8 +52,6 @@
 
 #![forbid(unsafe_code)]
 
-use smallvec::SmallVec;
-
 use otter_bytecode::Function;
 
 use crate::{
@@ -67,11 +65,6 @@ use crate::{
 /// reconstructs interpreter registers at this stride.
 pub(crate) const REGISTER_SLOT_BYTES: usize = std::mem::size_of::<Value>();
 const _: () = assert!(REGISTER_SLOT_BYTES == 8);
-
-/// Owned register values of a suspended frame. This type deliberately cannot
-/// expose a [`RegisterWindow`]: parked state is independent of the native stack.
-#[derive(Debug)]
-pub struct OwnedRegisterSnapshot(SmallVec<[Value; 8]>);
 
 /// One enumeration for pending allocation, relocation and remembered writes.
 /// The visitor cannot retain a reference to a field beyond the call.
@@ -109,31 +102,6 @@ impl FrameEdges for otter_gc::RootTrace<'_> {
             Self::Relocate(pass) => handle.relocate_root(pass),
         }
     }
-}
-
-impl OwnedRegisterSnapshot {
-    fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
-        for value in &self.0 {
-            crate::code_liveness::visit_value(value, visitor);
-        }
-    }
-}
-
-/// GC-traceable off-stack frame ownership used by generators and async await.
-/// It owns copied values independently of the published native stack.
-#[derive(Debug)]
-pub struct ParkedFrameState {
-    pub header: VmFrameHeader,
-    registers: OwnedRegisterSnapshot,
-    arguments: SmallVec<[Value; 8]>,
-    pub self_value: Value,
-    pub this_value: Value,
-    pub new_target_value: Value,
-    pub arguments_object: crate::JsObject,
-    pub(crate) construct_layout: crate::constructor_layout::ConstructorLayout,
-    pub(crate) derived_this_context: crate::context::ContextHandle,
-    pub(crate) construct_receiver: Value,
-    pub return_register: Option<u16>,
 }
 
 impl std::ops::Deref for Frame {
@@ -210,125 +178,5 @@ impl Frame {
         frame.registers = window;
         frame.set_return_register(return_register);
         frame
-    }
-}
-
-impl ParkedFrameState {
-    /// Copy a published activation into owned suspension data.
-    #[must_use]
-    pub(crate) fn copy_from_active(frame: &Frame) -> Self {
-        let view = crate::ActiveFrameRef::from_frame(frame);
-        let count = view.incoming_argument_count();
-        let arguments = (0..count)
-            .map(|index| {
-                view.incoming_argument(index)
-                    .expect("published argument bounds")
-            })
-            .collect();
-        let mut parked = Self::from_inputs(
-            frame.header,
-            frame.registers.values().collect(),
-            arguments,
-            frame.self_value(),
-            frame.this_value(),
-            frame.new_target(),
-            frame
-                .arguments_object()
-                .unwrap_or_else(crate::object::JsObject::null),
-            frame.return_register(),
-        );
-        if frame.is_construct() {
-            parked.construct_layout = frame.construct_layout.get();
-            parked.derived_this_context = frame.derived_this_context.get();
-            parked.construct_receiver = frame.construct_receiver.get();
-        }
-        parked
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn from_inputs(
-        mut header: VmFrameHeader,
-        registers: SmallVec<[Value; 8]>,
-        arguments: SmallVec<[Value; 8]>,
-        self_value: Value,
-        this_value: Value,
-        new_target_value: Value,
-        arguments_object: crate::JsObject,
-        return_register: Option<u16>,
-    ) -> Self {
-        // Suspension pops the physical extent before saving it. Its completion
-        // bit hides that extent from its caller, not the future continuation.
-        header.flags = header
-            .flags
-            .without(crate::native_abi::NativeFrameFlags::COMPLETED);
-        Self {
-            header,
-            registers: OwnedRegisterSnapshot(registers),
-            arguments,
-            self_value,
-            this_value,
-            new_target_value,
-            arguments_object,
-            construct_layout: crate::constructor_layout::ConstructorLayout::null(),
-            derived_this_context: crate::context::ContextHandle::null(),
-            construct_receiver: Value::UNDEFINED,
-            return_register,
-        }
-    }
-
-    /// Borrow the detached register window and actuals during immutable capture.
-    pub(crate) fn checkpoint_inputs(&self) -> (&[Value], &[Value]) {
-        (&self.registers.0, &self.arguments)
-    }
-
-    /// Resume the saved register image with independent incoming actuals.
-    pub(crate) fn into_prepared(self) -> crate::PreparedCall {
-        crate::PreparedCall {
-            header: self.header,
-            self_value: self.self_value,
-            this_value: self.this_value,
-            new_target_value: self.new_target_value,
-            arguments_object: self.arguments_object,
-            construct_layout: self.construct_layout,
-            derived_this_context: self.derived_this_context,
-            construct_receiver: self.construct_receiver,
-            return_register: self.return_register,
-            cold: None,
-            arguments: self.arguments,
-            initial_registers: self.registers.0,
-            resume: crate::prepared_call::ResumeInput::Restored,
-        }
-    }
-
-    pub(crate) fn trace_slots(&mut self, visitor: &mut (impl FrameEdges + ?Sized)) {
-        for value in self.registers.0.iter_mut().chain(&mut self.arguments) {
-            visitor.value(value);
-        }
-        visitor.value(&mut self.self_value);
-        visitor.value(&mut self.this_value);
-        visitor.value(&mut self.new_target_value);
-        visitor.value(&mut self.construct_receiver);
-        visitor.handle(&mut self.derived_this_context);
-        visitor.handle(&mut self.construct_layout);
-        visitor.handle(&mut self.arguments_object);
-    }
-
-    pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
-        visitor(self.header.function_id);
-        self.registers.visit_function_ids(visitor);
-        for value in &self.arguments {
-            crate::code_liveness::visit_value(value, visitor);
-        }
-        crate::code_liveness::visit_value(&self.self_value, visitor);
-        crate::code_liveness::visit_value(&self.this_value, visitor);
-        crate::code_liveness::visit_value(&self.new_target_value, visitor);
-        crate::code_liveness::visit_value(&self.construct_receiver, visitor);
-        // The active source and real SELF above are semantic code roots.
-        // construct_layout.base_function_id is deliberately not visited.
-    }
-
-    #[cfg(test)]
-    pub(crate) fn debug_register(&self, index: usize) -> Option<Value> {
-        self.registers.0.get(index).copied()
     }
 }

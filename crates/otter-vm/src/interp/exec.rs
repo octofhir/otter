@@ -313,16 +313,13 @@ impl Interpreter {
     /// microtask queue with no allocation in between.
     pub(crate) fn enqueue_finalization_cleanup(&mut self) {
         for job in crate::weak_refs::take_finalization_jobs(&mut self.gc_heap) {
-            let mut args = SmallVec::new();
-            args.push(job.held_value);
             self.microtasks_mut().enqueue(Microtask {
-                callee: job.cleanup_callback,
-                this_value: Value::undefined(),
-                args,
                 context: job.context,
                 realm_id: job.realm_id,
-                result_capability: None,
-                kind: MicrotaskKind::FinalizationCallback,
+                kind: MicrotaskKind::FinalizationCallback {
+                    callback: job.cleanup_callback,
+                    held_value: job.held_value,
+                },
                 async_context: job.async_context,
             });
         }
@@ -596,11 +593,11 @@ impl Interpreter {
                 // Capture RunError and its source diagnostics inside the
                 // owning realm; the realm boundary itself carries VmError.
                 let outcome = vm.with_host_realm_id(realm_id, |vm| {
-                    let context = task.context.clone();
-                    let outcome = vm.invoke_microtask(context.as_ref(), task);
+                    let context = task.context.as_ref();
+                    let outcome = vm.invoke_microtask(context, task.kind);
                     Ok(match outcome {
                         Ok(()) => Ok(()),
-                        Err(error) => vm.report_microtask_failure(context.as_ref(), error, report),
+                        Err(error) => vm.report_microtask_failure(context, error, report),
                     })
                 });
                 vm.set_async_context(vm.escape_scoped(ambient));
@@ -686,11 +683,11 @@ impl Interpreter {
         })
     }
 
-    /// Ordinary jobs open a rooted turn. Async jobs restore their parked frame.
-    pub(crate) fn invoke_microtask(
+    /// Dispatch one job inside its admitted realm and rooted runtime turn.
+    fn invoke_microtask(
         &mut self,
         context: Option<&ExecutionContext>,
-        task: Microtask,
+        kind: MicrotaskKind,
     ) -> Result<(), RunError> {
         // Reaction-mode rejection forwarding (§27.2.1.3.2) reads the
         // abrupt completion's [[Value]] from `pending_uncaught_throw`
@@ -701,80 +698,70 @@ impl Interpreter {
         self.clear_throw_provenance();
         self.uncaught_from_promise_rejection = false;
         let _ = self.take_error_detail();
-        // Async-resume tasks bypass callee resolution entirely:
-        // the parked frame replaces a fresh callee invocation,
-        // so route them to `run_async_resume` directly.
-        if let MicrotaskKind::AsyncResume {
-            frame,
-            cold,
-            await_dst,
-            fulfilled,
-        } = task.kind
-        {
-            let value = task.args.into_iter().next().unwrap_or(Value::undefined());
-            let context = self
-                .function_context(context, frame.header.function_id)
-                .map_err(RunError::bare)?;
-            return self.run_async_resume(&context, frame, cold, await_dst, fulfilled, value);
-        }
-        // No GC between dequeue and dispatch. The activation owns the call
-        // operands once staged. Only the downstream capability must survive
-        // the call and any later allocation while converting a thrown error.
         let mut stack = ActivationStack::new();
         self.with_runtime_turn(&mut stack, |turn| {
             let (vm, stack) = turn.into_parts();
-            vm.invoke_microtask_rooted(context, task, stack)
-        })
-    }
-
-    /// Pass-through and thenable jobs transfer their operands immediately.
-    /// A reaction handler can run arbitrary JS before downstream settlement.
-    fn invoke_microtask_rooted(
-        &mut self,
-        context: Option<&ExecutionContext>,
-        task: Microtask,
-        stack: &mut ActivationStack,
-    ) -> Result<(), RunError> {
-        let callee = task.callee;
-        let this_value = task.this_value;
-        let args: SmallVec<[Value; 8]> = task.args.into_iter().collect();
-        let argument = args.first().copied().unwrap_or(Value::UNDEFINED);
-        match task.kind {
-            MicrotaskKind::AsyncResume { .. } => {
-                return Err(RunError::bare(VmError::InvalidOperand));
-            }
-            MicrotaskKind::Call | MicrotaskKind::FinalizationCallback => {}
-            MicrotaskKind::PassThrough { fulfilled } => {
-                let outcome = if fulfilled {
-                    Ok(argument)
-                } else {
-                    Err(argument)
-                };
-                return self.settle_microtask_capability(
-                    context,
-                    stack,
-                    task.result_capability,
+            match kind {
+                MicrotaskKind::AsyncResume {
+                    frame,
+                    await_dst,
                     outcome,
-                );
-            }
-            MicrotaskKind::ResolveThenable => {
-                return crate::promise_dispatch::run_resolve_thenable_job(
-                    self, stack, context, argument, this_value, callee,
+                } => {
+                    let context = vm
+                        .function_context(context, frame.function_id)
+                        .map_err(RunError::bare)?;
+                    vm.run_async_resume(stack, &context, *frame, await_dst, outcome)
+                }
+                MicrotaskKind::PassThrough {
+                    capability,
+                    outcome,
+                } => vm.settle_microtask_capability(context, stack, Some(capability), outcome),
+                MicrotaskKind::ResolveThenable {
+                    promise,
+                    thenable,
+                    then,
+                } => promise_dispatch::run_resolve_thenable_job(
+                    vm, stack, context, promise, thenable, then,
                 )
                 .map_err(|error| RunError {
                     error,
-                    frames: self.take_uncaught_frames_or_snapshot(context),
-                    detail: self.take_error_detail(),
-                });
+                    frames: vm.take_uncaught_frames_or_snapshot(context),
+                    detail: vm.take_error_detail(),
+                }),
+                MicrotaskKind::Call {
+                    callee,
+                    args,
+                    capability,
+                } => vm.invoke_job_callback(context, stack, callee, args, capability),
+                MicrotaskKind::FinalizationCallback {
+                    callback,
+                    held_value,
+                } => vm.invoke_job_callback(
+                    context,
+                    stack,
+                    callback,
+                    smallvec::smallvec![held_value],
+                    None,
+                ),
             }
-        }
+        })
+    }
+
+    /// A handler can run arbitrary JS before its downstream promise settles.
+    fn invoke_job_callback(
+        &mut self,
+        context: Option<&ExecutionContext>,
+        stack: &mut ActivationStack,
+        callee: Value,
+        args: SmallVec<[Value; 8]>,
+        capability: Option<PromiseCapability>,
+    ) -> Result<(), RunError> {
         self.with_handle_scope(|vm, scope| {
-            let capability = task
-                .result_capability
+            let capability = capability
                 .as_ref()
                 .map(|cap| promise_dispatch::CapabilityHandles::park(vm, scope, cap));
             let reload = |vm: &Interpreter| capability.map(|handles| handles.current(vm));
-            match vm.run_callable_sync_rooted(stack, context, &callee, this_value, args) {
+            match vm.run_callable_sync_rooted(stack, context, &callee, Value::UNDEFINED, args) {
                 Ok(value) => vm.settle_microtask_capability(context, stack, reload(vm), Ok(value)),
                 Err(error) => {
                     if capability.is_some()

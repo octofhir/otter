@@ -48,48 +48,46 @@ pub(super) fn capture(
     let mut parents = VecDeque::new();
     encoder.output.len(queue.len());
     for task in queue.iter() {
-        if task.realm_id != 0
-            || !task.this_value.is_undefined()
-            || !task.async_context.is_undefined()
-        {
+        if task.realm_id != 0 || !task.async_context.is_undefined() {
             return Err(UNSUPPORTED);
         }
-        if let MicrotaskKind::AsyncResume {
-            frame,
-            cold,
-            await_dst,
-            fulfilled,
-        } = &task.kind
-        {
-            let ([argument], None, Some(cold)) = (
-                task.args.as_slice(),
-                &task.result_capability,
-                cold.as_deref(),
-            ) else {
-                return Err(UNSUPPORTED);
-            };
-            encoder.string(binding(vm, &frames, frame.self_value)?)?;
-            encoder.output.u8(2);
-            encoder.values += 2;
-            let promise = frames::capture(vm, encoder, frame, cold, *await_dst, Some(*fulfilled))?;
-            if !encoder.results.insert(promise.raw()) {
-                return Err(UNSUPPORTED);
+        let (callee, args, capability) = match &task.kind {
+            MicrotaskKind::AsyncResume {
+                frame,
+                await_dst,
+                outcome,
+            } => {
+                encoder.string(binding(vm, &frames, frame.self_value)?)?;
+                encoder.output.u8(2);
+                encoder.values += 2;
+                if encoder.values > super::MAX_VALUES {
+                    return Err(LIMIT);
+                }
+                let promise =
+                    frames::capture(vm, encoder, frame, *await_dst, Some(outcome.is_ok()))?;
+                if !encoder.results.insert(promise.raw()) {
+                    return Err(UNSUPPORTED);
+                }
+                parents.push_back(promise);
+                let (Ok(argument) | Err(argument)) = outcome;
+                encoder.value(vm, *argument)?;
+                encoder.value(vm, Value::promise(promise))?;
+                continue;
             }
-            parents.push_back(promise);
-            encoder.value(vm, *argument)?;
-            encoder.value(vm, Value::promise(promise))?;
-            continue;
-        }
-        if !matches!(task.kind, MicrotaskKind::Call) {
-            return Err(UNSUPPORTED);
-        }
-        match (task.args.as_slice(), &task.result_capability) {
+            MicrotaskKind::Call {
+                callee,
+                args,
+                capability,
+            } => (*callee, args.as_slice(), capability),
+            _ => return Err(UNSUPPORTED),
+        };
+        match (args, capability) {
             ([], None) => {
-                encoder.string(binding(vm, &calls, task.callee)?)?;
+                encoder.string(binding(vm, &calls, callee)?)?;
                 encoder.output.u8(0);
             }
             ([argument], Some(cap)) if cap.is_bare() && cap.reject.is_undefined() => {
-                encoder.string(binding(vm, reactions, task.callee)?)?;
+                encoder.string(binding(vm, reactions, callee)?)?;
                 let promise = cap.promise.as_promise().ok_or(UNSUPPORTED)?;
                 if !encoder.results.insert(promise.raw()) {
                     return Err(UNSUPPORTED);
@@ -118,20 +116,13 @@ pub(super) fn capture(
                     }
                     let child = match &subscription.handler {
                         PromiseReactionHandler::Await {
-                            parked,
+                            frame,
                             await_dst,
                             realm_id: 0,
                         } => {
                             encoder.output.u8(2);
-                            crate::generator::inspect_parked_frame(
-                                *parked,
-                                vm.gc_heap(),
-                                |frame, cold| {
-                                    encoder.string(binding(vm, &frames, frame.self_value)?)?;
-                                    frames::capture(vm, encoder, frame, cold, *await_dst, None)
-                                },
-                            )
-                            .ok_or(UNSUPPORTED)??
+                            encoder.string(binding(vm, &frames, frame.self_value)?)?;
+                            frames::capture(vm, encoder, frame, *await_dst, None)?
                         }
                         PromiseReactionHandler::Then {
                             capability,

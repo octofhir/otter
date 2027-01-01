@@ -2275,7 +2275,6 @@ fn register_vm_layouts(heap: &mut otter_gc::GcHeap) {
         crate::context::ContextBody,
         crate::eval_env::EvalExtensionBody,
         crate::generator::GeneratorBody,
-        crate::generator::ParkedFrameBody,
         crate::intl::payload::IntlBody,
         crate::iterator_state::IteratorBody,
         crate::native_function::NativeFunctionBody,

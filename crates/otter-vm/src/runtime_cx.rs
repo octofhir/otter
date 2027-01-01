@@ -1601,13 +1601,13 @@ impl<'rt> NativeCtx<'rt> {
             })?;
         let async_context = self.cx.interp.async_context();
         self.cx.interp.microtasks_mut().enqueue(crate::Microtask {
-            callee,
-            this_value: Value::undefined(),
-            args: args.into_iter().collect(),
             context,
             realm_id,
-            result_capability,
-            kind: crate::microtask::MicrotaskKind::Call,
+            kind: crate::MicrotaskKind::Call {
+                callee,
+                args: args.into_iter().collect(),
+                capability: result_capability,
+            },
             async_context,
         });
         Ok(())

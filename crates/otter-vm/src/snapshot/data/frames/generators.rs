@@ -14,7 +14,7 @@
 
 use super::super::functions;
 use super::{ColdFrame, Encoder, Interpreter, Local, NativeError, NativeScope, Resume, Value};
-use crate::generator::JsGenerator;
+use crate::generator::{GeneratorState, JsGenerator, ParkedState, Suspension};
 
 const INVALID: &str = "expected an ordinary synchronous generator at yield";
 
@@ -106,16 +106,14 @@ pub(in crate::snapshot::data) fn capture(
     functions: &[(&str, Value)],
 ) -> Result<(), &'static str> {
     iterator.with_body(vm.gc_heap(), |body| {
-        if body.is_async
-            || body.done
-            || body.expando.is_some()
-            || body.resume_dst == JsGenerator::RESUME_DST_NONE
-            || body.yielded.is_some()
-        {
+        if body.is_async || body.expando.is_some() {
             return Err(INVALID);
         }
-        let frame = body.frame.as_deref().ok_or(INVALID)?;
-        let cold = body.cold.as_deref().ok_or(INVALID)?;
+        let GeneratorState::Suspended(ParkedState {
+            frame,
+            suspension: Suspension::Yield {kind_dst, value_dst, yielded: None, ..},
+        }) = &body.state else { return Err(INVALID) };
+        let cold = frame.cold.as_ref().ok_or(INVALID)?;
         if !matches!(cold.suspension, Some(crate::frame_state::SuspensionOwner::Generator(g)) if g.ptr_eq(&iterator))
         {
             return Err(INVALID);
@@ -125,9 +123,8 @@ pub(in crate::snapshot::data) fn capture(
             vm,
             encoder,
             frame,
-            cold,
-            body.resume_dst,
-            Some(body.resume_kind_dst),
+            *value_dst,
+            Some(*kind_dst),
             None,
         )
     })
@@ -168,22 +165,21 @@ pub(in crate::snapshot::data) fn install<'s>(
         callee,
         super::Op::Yield,
         environments,
-        |vm, site, frame| {
+        |vm, site, mut frame| {
             let iterator = vm
                 .escape_scoped(owner)
                 .as_generator()
                 .ok_or_else(mismatch)?;
             let kind = site.kind_dst.ok_or_else(mismatch)?;
-            let cold = ColdFrame {
+            frame.cold = Some(ColdFrame {
                 suspension: Some(crate::frame_state::SuspensionOwner::Generator(iterator)),
                 ..ColdFrame::default()
-            };
+            });
             // Publish the traced frame before the receiver allocates its prototype.
             iterator.park(
                 vm.gc_heap_mut(),
                 frame,
-                Some(Box::new(cold)),
-                crate::generator::Suspension::Yield {
+                Suspension::Yield {
                     kind_dst: kind,
                     value_dst: site.dst,
                     delegating: site.delegate.is_some(),

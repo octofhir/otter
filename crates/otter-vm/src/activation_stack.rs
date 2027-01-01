@@ -592,15 +592,22 @@ impl ActivationStack {
     pub(crate) fn enter_frame(
         &mut self,
         delivery: &Delivery,
-    ) -> (Option<crate::prepared_call::ResumeInput>, bool) {
+    ) -> (
+        Option<crate::prepared_call::ResumeInput>,
+        Option<crate::cold_frame::ColdFrame>,
+        bool,
+    ) {
         self.inputs.update(|inputs| {
             if inputs.call.is_none() {
                 inputs.staged.clear();
             }
-            let input = match delivery {
-                Delivery::New => inputs.pending.pop_front().map(|call| call.resume),
-                Delivery::Resume => None,
-                _ => return (None, false),
+            let (input, cold) = match delivery {
+                Delivery::New => match inputs.pending.pop_front() {
+                    Some(call) => (Some(call.resume), call.cold),
+                    None => (None, None),
+                },
+                Delivery::Resume => (None, None),
+                _ => return (None, None, false),
             };
             let waiting = !inputs.pending.is_empty();
             debug_assert!(
@@ -610,7 +617,7 @@ impl ActivationStack {
                         None | Some(crate::prepared_call::ResumeInput::Restored)
                     )
             );
-            (input, waiting)
+            (input, cold, waiting)
         })
     }
 
@@ -753,7 +760,7 @@ impl RootStorage for QueuedInputs {
     fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
         let inputs = self;
         for call in &inputs.pending {
-            call.mark(visit);
+            call.visit_gc_edges(visit);
         }
         if let Some(call) = &inputs.call {
             call.callee.visit_gc_edges(visit);
@@ -785,19 +792,14 @@ impl RootStorage for QueuedInputs {
     }
 }
 
-impl Interpreter {
-    /// Release the unentered suffix in one queue borrow. The native frame
-    /// owns the cold record of any input already claimed by the trampoline.
-    pub(crate) fn release_prepared_inputs(&mut self, stack: &mut ActivationStack) {
-        stack.inputs.update(|inputs| {
-            for call in inputs.pending.drain(..) {
-                if let Some(index) = call.cold {
-                    self.cold_frames_mut().release(index);
-                }
-            }
-        });
+impl ActivationStack {
+    /// Unentered continuations still own their detached records.
+    pub(crate) fn discard_prepared(&mut self) {
+        self.inputs.update(|inputs| inputs.pending.clear());
     }
+}
 
+impl Interpreter {
     /// An active turn already traces the native chain and the input queue.
     /// Otherwise the queue is the sole owner of staged inputs. Publishing
     /// its storage keeps the detached stack itself out of the collector.

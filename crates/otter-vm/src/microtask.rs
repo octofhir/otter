@@ -36,7 +36,7 @@
 //! - Disposed-origin jobs are consumed without invoking JavaScript.
 //!
 //! # Contents
-//! - [`Microtask`] — task record (callee + this + inline args).
+//! - [`Microtask`] — job metadata and exactly one typed payload.
 //! - [`MicrotaskQueue`] — sync deque + drain state.
 //! - `globals` — core `queueMicrotask` spec and bootstrap installer.
 //!
@@ -57,106 +57,44 @@ use smallvec::SmallVec;
 use crate::Value;
 use crate::execution_context::ExecutionContext;
 
-/// One queued microtask.
-///
-/// Args use a 4-element inline `SmallVec` so the typical
-/// `Promise.resolve().then(fn)` (1 arg) and `queueMicrotask(fn)`
-/// (0 args) shapes never allocate.
-///
-/// The default [`MicrotaskKind::Call`] dispatch invokes `callee`
-/// with `args`. The [`MicrotaskKind::AsyncResume`] kind is the
-/// async-await suspension point's settlement vehicle: when the
-/// awaited promise settles, the runtime parks the suspended frame
-/// onto a fresh microtask. The drain restores that activation
-/// at the successor of `Op::Await` or delivers a rejection there.
+/// Scheduling metadata is common to every job. Operands belong exclusively
+/// to the selected operation and move directly to the dispatcher.
 #[derive(Debug)]
 pub struct Microtask {
-    /// Function value to invoke. Must satisfy `is_callable` for
-    /// [`MicrotaskKind::Call`] tasks; ignored entirely for the
-    /// async-resume kind.
-    pub callee: Value,
-    /// `this` binding for the call. Spec microtasks have
-    /// `undefined`; embedder-injected callbacks may bind otherwise.
-    pub this_value: Value,
-    /// Arguments. 0–4 inline; 5+ heap. For
-    /// [`MicrotaskKind::AsyncResume`] the slot at index 0 carries
-    /// the resolved value (fulfilment) or rejection reason.
-    pub args: SmallVec<[Value; 4]>,
-    /// Admitted source context. A native-only job may carry `None`; bytecode
-    /// dispatch resolves its exact callable FunctionID through CodeSpace.
-    /// Parked frames retain their own source context.
-    pub context: Option<ExecutionContext>,
-    /// Job realm selected at admission, independent of the callable source
-    /// chunk and the realm active when the queue is drained.
-    pub realm_id: u32,
-    /// Optional `{resolve, reject}` capability to settle with the
-    /// task's outcome. Promise reaction jobs use this so the
-    /// handler's return value flows into the next promise in the
-    /// chain (and a thrown error rejects it). `None` for plain
-    /// `queueMicrotask(fn)` callbacks.
-    pub result_capability: Option<crate::PromiseCapability>,
-    /// What flavour of work this task represents. Defaults to
-    /// [`MicrotaskKind::Call`] (the `queueMicrotask(fn, args...)`
-    /// shape). `Op::Await` enqueues [`MicrotaskKind::AsyncResume`]
-    /// to wake a parked async frame.
-    pub kind: MicrotaskKind,
-    /// Async context captured when this task was queued. The drain restores it
-    /// around the task, so a store entered before an `await` is still current
-    /// when the continuation runs.
-    pub async_context: Value,
+    pub(crate) context: Option<ExecutionContext>,
+    pub(crate) realm_id: u32,
+    pub(crate) async_context: Value,
+    pub(crate) kind: MicrotaskKind,
 }
 
-/// What a queued microtask actually does when the drain reaches
-/// it. The default `Call` is `queueMicrotask(callee, args...)` — a
-/// plain top-level invocation with optional reaction-mode
-/// settlement. `AsyncResume` is the await-suspension settlement
-/// vehicle: instead of calling `callee`, the drain re-pushes the
-/// parked frame, writes the resolution value into the await's
-/// destination register (or throws into the frame on rejection),
-/// and runs the activation until it suspends or settles its promise.
 #[derive(Debug)]
-#[non_exhaustive]
-pub enum MicrotaskKind {
-    /// `queueMicrotask(callee, args...)`. Default for both plain
-    /// `queueMicrotask` calls and promise-reaction handlers.
-    Call,
-    /// A reaction without a handler on a bare capability: settle the
-    /// capability's promise with `args[0]` as fulfillment (`true`) or
-    /// rejection reason.
-    PassThrough {
-        /// Which side of the reaction ran.
-        fulfilled: bool,
+pub(crate) enum MicrotaskKind {
+    /// Ordinary callbacks and reaction handlers enter with undefined this.
+    Call {
+        callee: Value,
+        args: SmallVec<[Value; 8]>,
+        capability: Option<crate::PromiseCapability>,
     },
-    /// §27.2.2.2 PromiseResolveThenableJob: `callee` is `then`,
-    /// `this_value` the thenable and `args[0]` the promise to resolve. The
-    /// resolving functions are created only when `then` is not the
-    /// built-in one on a pristine promise.
-    ResolveThenable,
-    /// Host cleanup callback queued after a `FinalizationRegistry`
-    /// cell's target was found dead by GC. Dispatch is identical to
-    /// [`Self::Call`], but the distinct kind keeps finalization jobs
-    /// visible to tests and future host scheduling policy.
-    FinalizationCallback,
-    /// Resume a parked async frame. `frame` was popped off the
-    /// active stack at the matching `Op::Await`; the drain rebuilds
-    /// a fresh stack containing only this frame and continues
-    /// execution from the next pc.
+    /// Handler-less reactions settle the downstream promise directly.
+    PassThrough {
+        capability: crate::PromiseCapability,
+        outcome: Result<Value, Value>,
+    },
+    /// §27.2.2.2 PromiseResolveThenableJob.
+    ResolveThenable {
+        then: Value,
+        thenable: Value,
+        promise: Value,
+    },
+    FinalizationCallback {
+        callback: Value,
+        held_value: Value,
+    },
+    /// §27.7.5.3 Await. Rejection is injected at the suspension PC.
     AsyncResume {
-        /// Owned parked state consumed to create the active frame. Boxed so the
-        /// `Microtask` stays small in the common-case `Call` enqueue path.
-        frame: Box<crate::frame_state::ParkedFrameState>,
-        /// Detached cold record extracted from the interpreter pool
-        /// at suspend time. The drain re-attaches it before pushing
-        /// the frame back onto the stack. `None` when the parked
-        /// frame had no cold state.
-        cold: Option<Box<crate::cold_frame::ColdFrame>>,
-        /// Register inside `frame` that receives the awaited
-        /// value on the fulfilled path.
+        frame: Box<crate::PreparedCall>,
         await_dst: u16,
-        /// `true` when the awaited promise fulfilled. `false`
-        /// rejects: the resume path immediately unwinds with
-        /// `args[0]` as the thrown value.
-        fulfilled: bool,
+        outcome: Result<Value, Value>,
     },
 }
 
@@ -272,55 +210,111 @@ impl MicrotaskQueue {
 
 impl Microtask {
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
-        for value in [&self.callee, &self.this_value, &self.async_context] {
-            crate::code_liveness::visit_value(value, visitor);
-        }
-        for value in &self.args {
-            crate::code_liveness::visit_value(value, visitor);
-        }
-        if let Some(capability) = &self.result_capability {
-            crate::code_liveness::visit_value(&capability.promise, visitor);
-            crate::code_liveness::visit_value(&capability.resolve, visitor);
-            crate::code_liveness::visit_value(&capability.reject, visitor);
-        }
-        match &self.kind {
-            MicrotaskKind::Call
-            | MicrotaskKind::FinalizationCallback
-            | MicrotaskKind::PassThrough { .. }
-            | MicrotaskKind::ResolveThenable => {}
-            MicrotaskKind::AsyncResume { frame, cold, .. } => {
-                frame.visit_function_ids(visitor);
-                if let Some(cold) = cold {
-                    cold.visit_function_ids(visitor);
+        use crate::code_liveness::visit_value;
+        visit_value(&self.async_context, visitor);
+        let capability = match &self.kind {
+            MicrotaskKind::Call {
+                callee,
+                args,
+                capability,
+            } => {
+                visit_value(callee, visitor);
+                for value in args {
+                    visit_value(value, visitor);
                 }
+                capability.as_ref()
             }
+            MicrotaskKind::PassThrough {
+                capability,
+                outcome: Ok(value) | Err(value),
+            } => {
+                visit_value(value, visitor);
+                Some(capability)
+            }
+            MicrotaskKind::ResolveThenable {
+                then,
+                thenable,
+                promise,
+            } => {
+                for value in [then, thenable, promise] {
+                    visit_value(value, visitor);
+                }
+                None
+            }
+            MicrotaskKind::FinalizationCallback {
+                callback,
+                held_value,
+            } => {
+                visit_value(callback, visitor);
+                visit_value(held_value, visitor);
+                None
+            }
+            MicrotaskKind::AsyncResume {
+                frame,
+                outcome: Ok(value) | Err(value),
+                ..
+            } => {
+                frame.visit_function_ids(visitor);
+                visit_value(value, visitor);
+                None
+            }
+        };
+        if let Some(capability) = capability {
+            capability.visit_function_ids(visitor);
         }
     }
 
-    /// Trace every GC-bearing value slot held by this queued task.
     pub(crate) fn trace_roots(&mut self, visitor: &mut otter_gc::RootTrace<'_>) {
-        visitor.value(&mut self.callee);
-        visitor.value(&mut self.this_value);
         visitor.value(&mut self.async_context);
-        for arg in &mut self.args {
-            visitor.value(arg);
-        }
-        if let Some(capability) = &mut self.result_capability {
-            visitor.value(&mut capability.promise);
-            visitor.value(&mut capability.resolve);
-            visitor.value(&mut capability.reject);
-        }
-        match &mut self.kind {
-            MicrotaskKind::Call
-            | MicrotaskKind::FinalizationCallback
-            | MicrotaskKind::PassThrough { .. }
-            | MicrotaskKind::ResolveThenable => {}
-            MicrotaskKind::AsyncResume { frame, cold, .. } => {
-                frame.trace_slots(visitor);
-                if let Some(c) = cold {
-                    c.trace_cold_slots(visitor);
+        let capability = match &mut self.kind {
+            MicrotaskKind::Call {
+                callee,
+                args,
+                capability,
+            } => {
+                visitor.value(callee);
+                for value in args {
+                    visitor.value(value);
                 }
+                capability.as_mut()
             }
+            MicrotaskKind::PassThrough {
+                capability,
+                outcome: Ok(value) | Err(value),
+            } => {
+                visitor.value(value);
+                Some(capability)
+            }
+            MicrotaskKind::ResolveThenable {
+                then,
+                thenable,
+                promise,
+            } => {
+                for value in [then, thenable, promise] {
+                    visitor.value(value);
+                }
+                None
+            }
+            MicrotaskKind::FinalizationCallback {
+                callback,
+                held_value,
+            } => {
+                visitor.value(callback);
+                visitor.value(held_value);
+                None
+            }
+            MicrotaskKind::AsyncResume {
+                frame,
+                outcome: Ok(value) | Err(value),
+                ..
+            } => {
+                frame.trace_slots(visitor);
+                visitor.value(value);
+                None
+            }
+        };
+        if let Some(capability) = capability {
+            capability.trace_slots(visitor);
         }
     }
 }
@@ -345,15 +339,22 @@ mod tests {
 
     fn task_for(n: i32) -> Microtask {
         Microtask {
-            callee: Value::number_i32(n),
-            this_value: Value::undefined(),
-            args: SmallVec::new(),
             context: None,
             realm_id: 0,
-            result_capability: None,
             async_context: Value::undefined(),
-            kind: MicrotaskKind::Call,
+            kind: MicrotaskKind::Call {
+                callee: Value::number_i32(n),
+                args: SmallVec::new(),
+                capability: None,
+            },
         }
+    }
+
+    fn tag(task: Microtask) -> Value {
+        let MicrotaskKind::Call { callee, .. } = task.kind else {
+            panic!("expected callback")
+        };
+        callee
     }
 
     #[test]
@@ -366,7 +367,7 @@ mod tests {
         assert_eq!(batch_len, 3);
         let mut order: Vec<i32> = Vec::new();
         while let Some(task) = q.next_in_flight() {
-            order.push(task.callee.as_number().unwrap().as_smi().unwrap());
+            order.push(tag(task).as_number().unwrap().as_smi().unwrap());
         }
         assert_eq!(order, vec![1, 2, 3]);
         q.end_drain();
@@ -382,14 +383,14 @@ mod tests {
         let _ = q.begin_drain().unwrap();
         // Driver executes task 1, then aborts the drain (error path).
         let first = q.next_in_flight().unwrap();
-        assert_eq!(first.callee.as_number().unwrap().as_smi().unwrap(), 1);
+        assert_eq!(tag(first).as_number().unwrap().as_smi().unwrap(), 1);
         q.end_drain();
         // Tasks 2 and 3 must survive, in order, for the next drain.
         let next_len = q.begin_drain().unwrap();
         assert_eq!(next_len, 2);
         let mut order: Vec<i32> = Vec::new();
         while let Some(task) = q.next_in_flight() {
-            order.push(task.callee.as_number().unwrap().as_smi().unwrap());
+            order.push(tag(task).as_number().unwrap().as_smi().unwrap());
         }
         assert_eq!(order, vec![2, 3]);
         q.end_drain();
@@ -405,13 +406,13 @@ mod tests {
         assert!(q.has_pending_sync());
         q.end_drain();
         assert!(q.begin_step());
-        assert_eq!(q.next_in_flight().unwrap().callee, Value::number_i32(1));
+        assert_eq!(tag(q.next_in_flight().unwrap()), Value::number_i32(1));
         assert!(q.next_in_flight().is_none());
         assert!(!q.begin_step());
         assert_eq!(q.next_generation(), 2);
         assert!(!q.has_pending_sync());
-        assert_eq!(q.next_in_flight().unwrap().callee, Value::number_i32(2));
-        assert_eq!(q.next_in_flight().unwrap().callee, Value::number_i32(3));
+        assert_eq!(tag(q.next_in_flight().unwrap()), Value::number_i32(2));
+        assert_eq!(tag(q.next_in_flight().unwrap()), Value::number_i32(3));
         q.end_drain();
         assert!(!q.has_any_pending());
     }
@@ -440,7 +441,7 @@ mod tests {
         let next_len = q.begin_drain().unwrap();
         assert_eq!(next_len, 1);
         let next = q.next_in_flight().unwrap();
-        assert_eq!(next.callee.as_number().unwrap().as_smi().unwrap(), 2);
+        assert_eq!(tag(next).as_number().unwrap().as_smi().unwrap(), 2);
         q.end_drain();
     }
 
@@ -471,15 +472,15 @@ mod tests {
         assert_eq!(q.checkpoint_jobs().unwrap().len(), burst);
         assert_eq!(q.begin_drain(), Some(burst));
         for _ in 1..burst {
-            assert_eq!(q.next_in_flight().unwrap().callee, Value::number_i32(1));
+            assert_eq!(tag(q.next_in_flight().unwrap()), Value::number_i32(1));
         }
-        assert_eq!(q.next_in_flight().unwrap().callee, Value::number_i32(2));
+        assert_eq!(tag(q.next_in_flight().unwrap()), Value::number_i32(2));
         assert!(q.checkpoint_jobs().is_none());
         q.end_drain();
         assert_eq!(q.checkpoint_jobs().unwrap().capacity(), 0);
         q.enqueue(task_for(3));
         assert!(q.begin_step());
-        assert_eq!(q.next_in_flight().unwrap().callee, Value::number_i32(3));
+        assert_eq!(tag(q.next_in_flight().unwrap()), Value::number_i32(3));
         q.end_drain();
         assert!(q.checkpoint_jobs().unwrap().capacity() > 0);
     }

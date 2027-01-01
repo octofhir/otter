@@ -613,7 +613,7 @@ fn own_derived_context_root_moves_and_survives_park_tier_and_exact_recursion_mat
         outer.enter_interpreter(),
         "same-record deopt/tier transition retains identity"
     );
-    let restored = crate::frame_state::ParkedFrameState::copy_from_active(&outer).into_prepared();
+    let restored = crate::PreparedCall::suspend(&outer, None);
     assert_eq!(restored.derived_this_context, owned);
     assert_eq!(restored.packet().derived_this_context, owned);
 

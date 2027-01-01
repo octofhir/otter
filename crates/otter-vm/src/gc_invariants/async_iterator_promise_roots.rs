@@ -2,14 +2,10 @@
 
 use crate::heap_read::CurrentMutation as _;
 use crate::heap_read::CurrentPayload as _;
-use smallvec::smallvec;
 
 use crate::generator::GENERATOR_BODY_TYPE_TAG;
 use crate::promise::PROMISE_BODY_TYPE_TAG;
-use crate::test_support::{
-    promise_fulfill_reaction_count, promise_fulfill_reaction_debug,
-    promise_has_object_fulfill_capability,
-};
+use crate::test_support::promise_has_object_fulfill_capability;
 use crate::{ITERATOR_STATE_TYPE_TAG, Interpreter, IteratorState, Value};
 use otter_bytecode::Function;
 
@@ -106,39 +102,6 @@ fn deep_promise_chain_is_reaped_when_unrooted() {
         baseline,
         "unrooted deep promise chain should be reclaimed"
     );
-}
-
-#[test]
-fn pending_promise_microtask_payload_roots_until_drained() {
-    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    let payload = crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("object");
-    interp.microtasks_mut().enqueue(crate::Microtask {
-        callee: Value::undefined(),
-        this_value: Value::undefined(),
-        args: smallvec![Value::object(payload)],
-        context: None,
-        realm_id: 0,
-        result_capability: None,
-        async_context: Value::undefined(),
-        kind: crate::MicrotaskKind::Call,
-    });
-
-    let _ = payload;
-    interp.force_gc().expect("force GC");
-
-    let _ = interp
-        .microtasks_mut()
-        .begin_drain()
-        .expect("outer drain batch");
-    let task = interp
-        .microtasks_mut()
-        .next_in_flight()
-        .expect("queued task");
-    assert!(
-        task.args.first().is_some_and(|v| v.is_object()),
-        "pending microtask payload must root object"
-    );
-    interp.microtasks_mut().end_drain();
 }
 
 #[test]
@@ -283,9 +246,7 @@ fn generator_and_parked_frame_roots_register_values() {
     let mut frame = interp.test_frame_for_function(&function).expect("frame");
     let object = crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("object");
     frame.registers.set(0, Value::object(object)).unwrap();
-    let frame = interp.park_active_frame(&frame);
-    let generator =
-        crate::generator::JsGenerator::new(interp.gc_heap_mut(), frame).expect("generator");
+    let generator = crate::test_support::suspended_generator(&mut interp, frame, false);
     let mut global = interp.global_this();
     interp
         .create_data_property(&mut global, "generator", Value::generator(generator))
@@ -300,44 +261,11 @@ fn generator_and_parked_frame_roots_register_values() {
         panic!("expected rooted generator after force_gc")
     };
     generator.with_body(interp.gc_heap(), |body| {
-        let frame = body.frame.as_ref().expect("saved frame");
-        assert!(frame.debug_register(0).is_some_and(Value::is_object));
+        let crate::generator::GeneratorState::Suspended(state) = &body.state else {
+            panic!("missing image")
+        };
+        assert!(state.frame.initial_registers[0].is_object());
     });
-
-    let mut parked_frame = interp
-        .test_frame_for_function(&function)
-        .expect("parked frame");
-    let parked_object =
-        crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("object");
-    parked_frame
-        .registers
-        .set(0, Value::object(parked_object))
-        .unwrap();
-    let parked_frame = interp.park_active_frame(&parked_frame);
-    let parked = crate::generator::alloc_parked_frame(interp.gc_heap_mut(), parked_frame, None)
-        .expect("park");
-    let promise = crate::JsPromiseHandle::pending(interp.gc_heap_mut()).expect("promise");
-    promise.perform_async_resume_then(interp.gc_heap_mut(), parked, 0, None, Value::undefined(), 0);
-    let mut global = interp.global_this();
-    interp
-        .create_data_property(&mut global, "awaitPromise", Value::promise(promise))
-        .expect("rooted awaitPromise property construction");
-
-    let _ = parked_object;
-    interp.force_gc().expect("force GC");
-    let global = interp.global_this();
-    let rooted = crate::object::get(global, interp.gc_heap(), "awaitPromise")
-        .expect("await promise root survives force_gc");
-    let Some(promise) = rooted.as_promise() else {
-        panic!("expected rooted await promise after force_gc")
-    };
-    let reaction_count = promise_fulfill_reaction_count(promise, interp.gc_heap());
-    assert!(
-        reaction_count > 0,
-        "pending await reaction must retain parked frame body; fulfill reaction count={}, handlers={:?}",
-        reaction_count,
-        promise_fulfill_reaction_debug(promise, interp.gc_heap())
-    );
 }
 
 #[test]
@@ -372,10 +300,7 @@ fn promise_iterator_generator_cycles_reclaimed_when_unrooted() {
 
     let function = empty_function();
     let frame = interp.test_frame_for_function(&function).expect("frame");
-    let frame = interp.park_active_frame(&frame);
-    let generator =
-        crate::generator::JsGenerator::new(interp.gc_heap_mut(), frame).expect("generator");
-    generator.install_owner_on_frame(interp.gc_heap_mut());
+    let generator = crate::test_support::suspended_generator(&mut interp, frame, false);
 
     let _ = promise;
     let _ = iter;

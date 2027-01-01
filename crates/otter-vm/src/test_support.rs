@@ -114,24 +114,24 @@ pub fn promise_has_object_fulfill_capability(
     heap: &otter_gc::GcHeap,
 ) -> bool {
     promise
-        .debug_reactions(heap)
-        .iter()
-        .any(|reaction| matches!(&reaction.handler, crate::promise::PromiseReactionHandler::Then {capability, ..} if capability.promise.is_object()))
+        .debug_reactions(heap, |reactions| reactions.iter()
+        .any(|reaction| matches!(&reaction.handler, crate::promise::PromiseReactionHandler::Then {capability, ..} if capability.promise.is_object())))
 }
 
-pub fn promise_fulfill_reaction_count(promise: JsPromiseHandle, heap: &otter_gc::GcHeap) -> usize {
-    promise.debug_reactions(heap).len()
-}
-
-pub fn promise_fulfill_reaction_debug(
-    promise: JsPromiseHandle,
-    heap: &otter_gc::GcHeap,
-) -> Vec<String> {
-    promise
-        .debug_reactions(heap)
-        .iter()
-        .map(|reaction| format!("{:?}", reaction.handler))
-        .collect()
+/// A fixture enters the same suspended-start state as GeneratorStart.
+pub(crate) fn suspended_generator(
+    vm: &mut crate::Interpreter,
+    mut frame: FrameFixture,
+    is_async: bool,
+) -> crate::generator::JsGenerator {
+    let generator =
+        crate::generator::JsGenerator::new_for_running_activation(vm.gc_heap_mut(), is_async)
+            .unwrap();
+    vm.frame_ensure_cold(&mut frame).suspension =
+        Some(crate::frame_state::SuspensionOwner::Generator(generator));
+    let image = vm.park_active_frame(&mut frame);
+    generator.park(vm.gc_heap_mut(), image, crate::generator::Suspension::Start);
+    generator
 }
 
 pub fn native_function_captures(native: NativeFunction, heap: &otter_gc::GcHeap) -> Vec<Value> {

@@ -114,9 +114,13 @@ pub(crate) fn interpreter_turn(
     let depth = active.depth();
     let top_idx = depth.checked_sub(1).ok_or(VmError::InvalidOperand)?;
     let entering = matches!(delivery, Delivery::New);
-    let (input, waiting) = active.stack().enter_frame(&delivery);
+    let (input, cold, waiting) = active.stack().enter_frame(&delivery);
     if entering && depth as u64 > limit {
         return Ok(Transfer::DepthLimit);
+    }
+    if let Some(cold) = cold {
+        debug_assert!(active.frame().cold.is_none());
+        active.frame_mut().cold = Some(vm.cold_frames_mut().attach(cold));
     }
     if waiting {
         // Reconstruction validated the chain before publication. The caller
@@ -185,7 +189,7 @@ pub(crate) fn interpreter_turn(
         }
         Delivery::Overflow(error) => {
             // A probe can reject a child before it claims its input packet.
-            vm.release_prepared_inputs(active.stack());
+            active.stack().discard_prepared();
             vm.abandon_child(active.frame_mut());
             Some(Operation(JavaScript(error)))
         }
@@ -365,7 +369,7 @@ fn terminal_failure(
     result: NativeResultPair,
 ) -> Transfer {
     let _ = vm.take_pending_uncaught_throw();
-    vm.release_prepared_inputs(active.stack());
+    active.stack().discard_prepared();
     vm.frame_release_cold(active.frame_mut());
     Transfer::Complete(result)
 }

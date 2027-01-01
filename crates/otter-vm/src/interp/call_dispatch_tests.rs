@@ -356,7 +356,7 @@ fn depth_refusal_releases_the_entire_unentered_chain_before_the_caller_catches()
                 if index == 0 {
                     packet.return_register = None;
                 }
-                packet.cold = Some(vm.cold_frames_mut().acquire());
+                packet.cold = Some(crate::cold_frame::ColdFrame::default());
                 chain.push_back(packet);
             }
             stack.publish_chain(chain);

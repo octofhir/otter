@@ -12,21 +12,22 @@
 //! requests can borrow registers from a suspended caller.
 //! Its buffers stay rooted until the trampoline has copied them. Ordinary
 //! calls seed formals directly from actuals; register seeds are reserved for
-//! restored or explicitly initialized entry state. Cold identity is transferred
-//! exactly once to the frame created by the trampoline. Only a new invocation
+//! restored or explicitly initialized entry state. A detached cold record stays in the
+//! image until a physical activation claims it. Rejected inputs simply drop. Only a new invocation
 //! binds formals. Parked frames and inlined exits already
 //! own their formals and entry effects, including at PC zero.
 //!
 //! # See also
 //! - [`crate::native_abi::CallRequest`] for the machine-readable packet.
 //! - [`crate::activation_stack::ActivationStack`] for request publication.
-//! - [`crate::frame_state::ParkedFrameState`] for suspended ownership.
+//! - [`crate::frame_state`] for suspension owners and GC visitors.
 
 #![forbid(unsafe_code)]
 
 use crate::{
     CodeBlock, JsObject, Value, VmError,
-    cold_frame::ColdFrameIdx,
+    cold_frame::ColdFrame,
+    frame_state::FrameEdges,
     native_abi::{CallRequest, NativeFrameFlags, VmFrameHeader},
 };
 use otter_gc::{GcEdge, GcStore, RootRelocator};
@@ -61,7 +62,7 @@ pub(crate) struct PreparedCall {
     pub(crate) derived_this_context: crate::context::ContextHandle,
     pub(crate) construct_receiver: Value,
     pub(crate) return_register: Option<u16>,
-    pub(crate) cold: Option<ColdFrameIdx>,
+    pub(crate) cold: Option<ColdFrame>,
     pub(crate) arguments: SmallVec<[Value; 8]>,
     pub(crate) initial_registers: SmallVec<[Value; 8]>,
     pub(crate) resume: ResumeInput,
@@ -74,8 +75,26 @@ impl PreparedCall {
         self_value: Value,
         this_value: Value,
     ) -> Self {
+        Self::new(
+            VmFrameHeader::interpreter(function.id, function.register_count),
+            self_value,
+            this_value,
+            return_register,
+            ResumeInput::Call {
+                parameters: function.param_count,
+            },
+        )
+    }
+
+    fn new(
+        header: VmFrameHeader,
+        self_value: Value,
+        this_value: Value,
+        return_register: Option<u16>,
+        resume: ResumeInput,
+    ) -> Self {
         Self {
-            header: VmFrameHeader::interpreter(function.id, function.register_count),
+            header,
             self_value,
             this_value,
             new_target_value: Value::UNDEFINED,
@@ -87,10 +106,52 @@ impl PreparedCall {
             cold: None,
             arguments: SmallVec::new(),
             initial_registers: SmallVec::new(),
-            resume: ResumeInput::Call {
-                parameters: function.param_count,
-            },
+            resume,
         }
+    }
+
+    /// Capture while both native windows are published. Completion is a
+    /// property of the popped extent, never of the resumed activation.
+    pub(crate) fn suspend(frame: &crate::Frame, cold: Option<ColdFrame>) -> Box<Self> {
+        debug_assert!(frame.cold.is_none());
+        let mut header = frame.header;
+        header.flags = header.flags.without(NativeFrameFlags::COMPLETED);
+        let view = crate::ActiveFrameRef::from_frame(frame);
+        Box::new(Self {
+            header,
+            self_value: frame.self_value(),
+            this_value: frame.this_value(),
+            new_target_value: frame.new_target(),
+            arguments_object: frame.arguments_object().unwrap_or_else(JsObject::null),
+            construct_layout: frame.construct_layout.get(),
+            derived_this_context: frame.derived_this_context.get(),
+            construct_receiver: frame.construct_receiver.get(),
+            return_register: frame.return_register(),
+            cold,
+            arguments: view
+                .actuals_after(0)
+                .iter()
+                .map(std::cell::Cell::get)
+                .collect(),
+            initial_registers: frame.registers.values().collect(),
+            resume: ResumeInput::Restored,
+        })
+    }
+
+    /// Rehydrate an authorized snapshot after the receiving VM has checked
+    /// its source, instruction layout and slot count.
+    pub(crate) fn checkpoint(
+        header: VmFrameHeader,
+        callee: Value,
+        receiver: Value,
+        registers: SmallVec<[Value; 8]>,
+        arguments: SmallVec<[Value; 8]>,
+    ) -> Box<Self> {
+        Box::new(Self {
+            initial_registers: registers,
+            arguments,
+            ..Self::new(header, callee, receiver, None, ResumeInput::Restored)
+        })
     }
 
     /// Build a continuation at the instruction that owns the next effect.
@@ -103,16 +164,17 @@ impl PreparedCall {
         registers: SmallVec<[Value; 8]>,
     ) -> Self {
         debug_assert_eq!(registers.len(), usize::from(function.register_count));
-        let mut call = Self::for_code_block(
-            function,
-            Some(destination),
+        let mut header = VmFrameHeader::interpreter(function.id, function.register_count);
+        header.pc = pc;
+        let mut call = Self::new(
+            header,
             bindings.callee,
             bindings.receiver,
+            Some(destination),
+            ResumeInput::Restored,
         );
-        call.set_new_target(bindings.new_target);
-        call.pc = pc;
+        call.new_target_value = bindings.new_target;
         call.initial_registers = registers;
-        call.resume = ResumeInput::Restored;
         call
     }
 
@@ -133,7 +195,8 @@ impl PreparedCall {
             initial_registers: self.initial_registers.as_ptr(),
             initial_register_count: self.initial_registers.len() as u32,
             return_destination: self.return_register.map_or(u32::MAX, u32::from),
-            cold: self.cold,
+            // The interpreter claims cold state only after successful entry.
+            cold: None,
             arguments_object: self.arguments_object,
             construct_layout: self.construct_layout,
             derived_this_context: self.derived_this_context,
@@ -146,14 +209,12 @@ impl PreparedCall {
     }
 
     pub(crate) fn seed_register(&mut self, register: u16, value: Value) -> Result<(), VmError> {
-        if register >= self.header.register_count {
-            return Err(VmError::InvalidOperand);
-        }
-        let index = usize::from(register);
-        if self.initial_registers.len() <= index {
-            self.initial_registers.resize(index + 1, Value::UNDEFINED);
-        }
-        self.initial_registers[index] = value;
+        // Only a restored image accepts resume values. Missing registers
+        // indicate corrupt suspension data, never an instruction to grow it.
+        *self
+            .initial_registers
+            .get_mut(usize::from(register))
+            .ok_or(VmError::InvalidOperand)? = value;
         Ok(())
     }
 
@@ -171,10 +232,15 @@ impl PreparedCall {
                 | NativeFrameFlags::DERIVED_CONSTRUCTOR,
         );
     }
+}
 
-    pub(crate) fn mark(&self, visit: &mut dyn FnMut(GcEdge)) {
+impl GcStore for PreparedCall {
+    fn visit_gc_edges(&self, visit: &mut (impl FnMut(GcEdge) + ?Sized)) {
         if let ResumeInput::Throw(value) = &self.resume {
             value.visit_gc_edges(visit);
+        }
+        if let Some(cold) = &self.cold {
+            cold.visit_gc_edges(visit);
         }
         self.self_value.visit_gc_edges(visit);
         self.this_value.visit_gc_edges(visit);
@@ -187,21 +253,49 @@ impl PreparedCall {
             value.visit_gc_edges(visit);
         }
     }
+}
 
+impl PreparedCall {
     pub(crate) fn relocate(&mut self, relocator: &mut RootRelocator<'_>) {
+        self.trace_slots(&mut otter_gc::RootTrace::Relocate(relocator.reborrow()));
+    }
+
+    pub(crate) fn trace_slots(&mut self, visitor: &mut (impl FrameEdges + ?Sized)) {
         if let ResumeInput::Throw(value) = &mut self.resume {
-            value.relocate_root(relocator);
+            visitor.value(value);
         }
-        self.self_value.relocate_root(relocator);
-        self.this_value.relocate_root(relocator);
-        self.new_target_value.relocate_root(relocator);
-        self.construct_receiver.relocate_root(relocator);
-        self.derived_this_context.relocate_root(relocator);
-        self.construct_layout.relocate_root(relocator);
-        self.arguments_object.relocate_root(relocator);
-        for value in self.arguments.iter_mut().chain(&mut self.initial_registers) {
-            value.relocate_root(relocator);
+        if let Some(cold) = &mut self.cold {
+            cold.trace_cold_slots(visitor);
         }
+        for value in self.initial_registers.iter_mut().chain(&mut self.arguments) {
+            visitor.value(value);
+        }
+        visitor.value(&mut self.self_value);
+        visitor.value(&mut self.this_value);
+        visitor.value(&mut self.new_target_value);
+        visitor.value(&mut self.construct_receiver);
+        visitor.handle(&mut self.derived_this_context);
+        visitor.handle(&mut self.construct_layout);
+        visitor.handle(&mut self.arguments_object);
+    }
+
+    pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
+        visitor(self.header.function_id);
+        if let Some(cold) = &self.cold {
+            cold.visit_function_ids(visitor);
+        }
+        if let ResumeInput::Throw(value) = &self.resume {
+            crate::code_liveness::visit_value(value, visitor);
+        }
+        for value in self.initial_registers.iter().chain(&self.arguments).chain([
+            &self.self_value,
+            &self.this_value,
+            &self.new_target_value,
+            &self.construct_receiver,
+        ]) {
+            crate::code_liveness::visit_value(value, visitor);
+        }
+        // Constructor layout describes allocation, not a live source function.
     }
 }
 

@@ -251,13 +251,13 @@ impl Interpreter {
         .map_err(VmError::from)?;
         let job = self.stamp_native_creation_realm(job);
         let task = crate::microtask::Microtask {
-            callee: job,
-            this_value: Value::undefined(),
-            args: smallvec::SmallVec::new(),
             context: Some(context.clone()),
             realm_id: self.active_realm_id,
-            result_capability: None,
-            kind: crate::microtask::MicrotaskKind::Call,
+            kind: crate::MicrotaskKind::Call {
+                callee: job,
+                args: smallvec::SmallVec::new(),
+                capability: None,
+            },
             async_context: self.async_context(),
         };
         self.microtasks_mut().enqueue(task);

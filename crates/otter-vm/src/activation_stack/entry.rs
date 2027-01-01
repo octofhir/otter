@@ -130,7 +130,7 @@ impl Interpreter {
         if outermost {
             self.caller_source_cache.set(None);
         }
-        self.release_prepared_inputs(stack);
+        stack.discard_prepared();
         let result = self.finish_compiled_entry_transaction(
             context,
             result,

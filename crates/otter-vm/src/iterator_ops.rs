@@ -1722,23 +1722,12 @@ impl Interpreter {
                         return vm.iterator_close_sync(stack, context, &receiver);
                     }
                     let handle = receiver.as_generator().expect("rooted generator");
-                    let (done, function_id) = handle.with_body(&vm.gc_heap, |body| {
-                        (
-                            body.done,
-                            body.frame.as_ref().map(|frame| frame.header.function_id),
-                        )
-                    });
-                    if done {
+                    if handle.is_done(&vm.gc_heap) {
                         return Ok(());
                     }
-                    let owner = match function_id {
-                        Some(id) => vm.function_context(context, id),
-                        None => context.cloned().ok_or(VmError::InvalidOperand),
-                    }
-                    .map_err(CommittedValueError::Fatal)?;
                     vm.resume_generator(
                         stack,
-                        Some(&owner),
+                        context,
                         &handle,
                         GeneratorResumeKind::Return(Value::undefined()),
                     )?;
@@ -2026,7 +2015,7 @@ impl Interpreter {
     ) -> Result<Value, CommittedValueError> {
         let source_function = g.with_body(&self.gc_heap, |body| {
             debug_assert!(body.is_async);
-            body.frame.as_ref().map(|frame| frame.header.function_id)
+            body.source_function()
         });
         let source = match source_function {
             Some(function_id) => Some(
@@ -2279,8 +2268,7 @@ impl Interpreter {
         resume_body: bool,
         completion: Result<Value, Value>,
     ) -> Result<(), CommittedValueError> {
-        if resume_body && handle.with_body(&self.gc_heap, |body| body.frame.is_some() && !body.done)
-        {
+        if resume_body && handle.has_frame(&self.gc_heap) {
             handle.set_async_state(&mut self.gc_heap, AsyncGeneratorState::SuspendedYield);
             let kind = match completion {
                 Ok(value) => crate::GeneratorResumeKind::Return(value),
@@ -2370,10 +2358,11 @@ impl Interpreter {
         handle: &crate::generator::JsGenerator,
         kind: GeneratorResumeKind,
     ) -> Result<Value, CommittedValueError> {
-        let (source_function, done) = handle.with_body(&self.gc_heap, |body| {
+        let (source_function, done, is_async) = handle.with_body(&self.gc_heap, |body| {
             (
-                body.frame.as_ref().map(|frame| frame.header.function_id),
-                body.done,
+                body.source_function(),
+                matches!(body.state, crate::generator::GeneratorState::Completed),
+                body.is_async,
             )
         });
         let Some(function_id) = source_function else {
@@ -2411,7 +2400,7 @@ impl Interpreter {
         if realm != self.active_realm_id {
             return self
                 .with_host_realm_id(realm, |interp| {
-                    Ok(interp.resume_generator(stack, Some(&source), handle, kind))
+                    Ok(interp.resume_admitted_generator(stack, &source, handle, kind, is_async))
                 })
                 // The live-id admission above and this lookup have no
                 // intervening callback/collection. The closure always
@@ -2419,24 +2408,35 @@ impl Interpreter {
                 // realm metadata, not a source TypeError from the body.
                 .map_err(|_| CommittedValueError::Fatal(VmError::InvalidOperand))?;
         }
-        let context = &source;
-        // Admission above read a frame and cannot invoke user code.
-        let crate::generator::ResumeFrame {
-            frame,
-            cold,
-            registers,
-            is_async,
+        self.resume_admitted_generator(stack, &source, handle, kind, is_async)
+    }
+
+    /// Admission proved the source and realm without entering guest code.
+    fn resume_admitted_generator(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        handle: &crate::generator::JsGenerator,
+        kind: GeneratorResumeKind,
+        is_async: bool,
+    ) -> Result<Value, CommittedValueError> {
+        let crate::generator::ParkedState {
+            mut frame,
+            suspension,
         } = handle
             .take_frame(&mut self.gc_heap)
             .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-        // Only a request that dispatches needs a live cold slot.
-        let mut frame = frame.into_prepared();
         // §27.5.3.7 — a frame parked on a yield receives every resume kind
         // as data (kind code + argument): the compiled code after the
         // suspension continues, throws the argument, or returns it through
         // its finally blocks and open iterators, and a `yield*` forwards it
         // to the inner iterator.
-        if let Some((kind_dst, resume_dst)) = registers {
+        if let crate::generator::Suspension::Yield {
+            kind_dst,
+            value_dst,
+            ..
+        } = suspension
+        {
             let (code, arg) = match &kind {
                 GeneratorResumeKind::Next(v) => (0, *v),
                 GeneratorResumeKind::Throw(v) => (1, *v),
@@ -2446,7 +2446,7 @@ impl Interpreter {
                 .seed_register(kind_dst, Value::number_i32(code))
                 .map_err(CommittedValueError::Fatal)?;
             frame
-                .seed_register(resume_dst, arg)
+                .seed_register(value_dst, arg)
                 .map_err(CommittedValueError::Fatal)?;
         } else {
             // Suspended at the start (§27.5.3.3/.4): the body has not run, so
@@ -2477,10 +2477,7 @@ impl Interpreter {
                 }
             }
         }
-        if let Some(cold) = cold {
-            self.prepared_attach_cold(&mut frame, *cold);
-        }
-        stack.push(frame);
+        stack.push(*frame);
         if is_async {
             handle.set_async_state(&mut self.gc_heap, AsyncGeneratorState::Executing);
         }

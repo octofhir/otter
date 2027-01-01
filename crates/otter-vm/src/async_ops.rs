@@ -60,14 +60,11 @@ impl Interpreter {
     ) -> Result<Value, CommittedValueError> {
         let invalid = || CommittedValueError::Fatal(VmError::InvalidOperand);
         self.with_handle_scope(|vm, scope| {
-            let owner = match vm.frame_suspension(active.frame()) {
-                Some(SuspensionOwner::Async(promise)) => Value::promise(promise),
-                Some(SuspensionOwner::Generator(owner)) if owner.is_async(&vm.gc_heap) => {
-                    Value::generator(owner)
-                }
+            match vm.frame_suspension(active.frame()) {
+                Some(SuspensionOwner::Async(_)) => {}
+                Some(SuspensionOwner::Generator(owner)) if owner.is_async(&vm.gc_heap) => {}
                 _ => return Err(invalid()),
-            };
-            let owner = vm.scoped_value(scope, owner);
+            }
             let async_context = vm.scoped_value(scope, vm.async_context());
             let realm_id = vm.active_host_realm_id();
             let promise = if awaited.is_object_type() {
@@ -75,124 +72,104 @@ impl Interpreter {
             } else {
                 None
             };
-            if let Some(owner) = vm.escape_scoped(owner).as_generator() {
-                owner.set_async_state(
-                    &mut vm.gc_heap,
-                    crate::generator::AsyncGeneratorState::Awaiting,
-                );
-            }
-            let settled = match promise {
-                Some(promise) => promise.handle_settled(&mut vm.gc_heap),
-                None => Some((awaited, true)),
-            };
-            // There is no further guest code before ownership transfers.
-            // Detaching and copying cannot collect before the next owner takes over.
-            let (frame, cold) = vm
+            // PromiseResolve may run guest code. Read the forwarded owner
+            // from the captured record. Publication below cannot collect.
+            let frame = vm
                 .suspend_activation(active)
                 .map_err(CommittedValueError::Fatal)?;
-            if let Some((value, fulfilled)) = settled {
-                let async_context = vm.escape_scoped(async_context);
-                vm.microtasks_mut().enqueue(crate::microtask::Microtask {
-                    callee: Value::UNDEFINED,
-                    this_value: Value::UNDEFINED,
-                    args: smallvec::smallvec![value],
-                    context: Some(context.clone()),
-                    realm_id,
-                    result_capability: None,
-                    kind: crate::microtask::MicrotaskKind::AsyncResume {
-                        frame: Box::new(frame),
-                        cold,
-                        await_dst: dst,
-                        fulfilled,
-                    },
-                    async_context,
-                });
-            } else {
-                let promise = vm.scoped_value(scope, Value::promise(promise.ok_or_else(invalid)?));
-                let parked = crate::generator::alloc_parked_frame(&mut vm.gc_heap, frame, cold)
-                    .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
-                let promise = vm.escape_scoped(promise).as_promise().ok_or_else(invalid)?;
-                let async_context = vm.escape_scoped(async_context);
-                if let Some(job) = promise.perform_async_resume_then(
+            let result = match frame
+                .cold
+                .as_ref()
+                .and_then(|cold| cold.suspension)
+                .ok_or_else(invalid)?
+            {
+                SuspensionOwner::Async(promise) => Value::promise(promise),
+                SuspensionOwner::Generator(owner) => {
+                    owner.set_async_state(
+                        &mut vm.gc_heap,
+                        crate::generator::AsyncGeneratorState::Awaiting,
+                    );
+                    Value::UNDEFINED
+                }
+            };
+            let async_context = vm.escape_scoped(async_context);
+            let job = match promise {
+                Some(promise) => promise.perform_async_resume_then(
                     &mut vm.gc_heap,
-                    parked,
+                    frame,
                     dst,
                     Some(context.clone()),
                     async_context,
                     realm_id,
-                ) {
-                    vm.microtasks_mut().enqueue(job);
-                }
+                ),
+                None => Some(crate::Microtask {
+                    context: Some(context.clone()),
+                    realm_id,
+                    async_context,
+                    kind: crate::MicrotaskKind::AsyncResume {
+                        frame,
+                        await_dst: dst,
+                        outcome: Ok(awaited),
+                    },
+                }),
+            };
+            if let Some(job) = job {
+                vm.microtasks_mut().enqueue(job);
             }
-            let owner = vm.escape_scoped(owner);
-            Ok(if owner.is_promise() {
-                owner
-            } else {
-                Value::undefined()
-            })
+            Ok(result)
         })
     }
 
     /// A rejected await injects the throw at the previous instruction.
     /// Seed before attaching the cold slot, so a malformed destination
     /// drops the detached state without leaving a live pool entry.
-    #[allow(clippy::boxed_local)]
     pub(crate) fn run_async_resume(
         &mut self,
+        stack: &mut ActivationStack,
         context: &ExecutionContext,
-        frame: Box<crate::frame_state::ParkedFrameState>,
-        cold: Option<Box<crate::cold_frame::ColdFrame>>,
+        mut call: crate::PreparedCall,
         await_dst: u16,
-        fulfilled: bool,
-        value: Value,
+        outcome: Result<Value, Value>,
     ) -> Result<(), RunError> {
-        let mut call = frame.into_prepared();
-        if fulfilled {
-            call.seed_register(await_dst, value)
-                .map_err(RunError::bare)?;
-        } else {
-            call.resume = crate::prepared_call::ResumeInput::Throw(value);
+        match outcome {
+            Ok(value) => call
+                .seed_register(await_dst, value)
+                .map_err(RunError::bare)?,
+            Err(reason) => call.resume = crate::prepared_call::ResumeInput::Throw(reason),
         }
-        let cold = cold.ok_or_else(|| RunError::bare(VmError::InvalidOperand))?;
-        let owner = cold
-            .suspension
+        let owner = call
+            .cold
+            .as_ref()
+            .and_then(|cold| cold.suspension)
             .ok_or_else(|| RunError::bare(VmError::InvalidOperand))?;
-        self.prepared_attach_cold(&mut call, *cold);
-        let mut stack = ActivationStack::new();
         stack.push(call);
-        self.with_runtime_turn(&mut stack, |turn| {
-            let (vm, stack) = turn.into_parts();
-            if let SuspensionOwner::Generator(owner) = owner {
-                // The generator lives in old space. Keep it traced after
-                // dispatch drops its frame and before request settlement.
-                return vm.with_handle_scope(|vm, scope| {
-                    let _root = vm.scoped_value(scope, Value::generator(owner));
-                    owner.set_async_state(
-                        &mut vm.gc_heap,
-                        crate::generator::AsyncGeneratorState::Executing,
-                    );
-                    vm.finish_generator_dispatch(stack, context, &owner, true)
-                        .map(|_| ())
-                        .map_err(|error| error.into_run_error(vm))
-                });
-            }
-            vm.execute_prepared_call(Some(context), stack)
-                .map(|_| ())
-                .map_err(|error| RunError {
-                    error,
-                    frames: vm.snapshot_active_frames(context, usize::MAX),
-                    detail: vm.take_error_detail(),
-                })
-        })
+        if let SuspensionOwner::Generator(owner) = owner {
+            // The generator lives in old space. Keep it traced after
+            // dispatch drops its frame and before request settlement.
+            return self.with_handle_scope(|vm, scope| {
+                let _root = vm.scoped_value(scope, Value::generator(owner));
+                owner.set_async_state(
+                    &mut vm.gc_heap,
+                    crate::generator::AsyncGeneratorState::Executing,
+                );
+                vm.finish_generator_dispatch(stack, context, &owner, true)
+                    .map(|_| ())
+                    .map_err(|error| error.into_run_error(vm))
+            });
+        }
+        self.execute_prepared_call(Some(context), stack)
+            .map(|_| ())
+            .map_err(|error| RunError {
+                error,
+                frames: self.snapshot_active_frames(context, usize::MAX),
+                detail: self.take_error_detail(),
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otter_bytecode::Function;
-
-    use crate::frame_state::ParkedFrameState;
 
     fn empty_context() -> ExecutionContext {
         ExecutionContext::from_module(
@@ -202,83 +179,24 @@ mod tests {
         .expect("valid bytecode fixture")
     }
 
-    fn function(registers: u16) -> Function {
-        Function {
-            locals: registers,
-            ..Function::default()
-        }
-    }
-
-    fn park_regular_async_frame(
-        interp: &mut Interpreter,
-        mut frame: crate::test_support::FrameFixture,
-    ) -> (
-        Box<ParkedFrameState>,
-        Option<Box<crate::cold_frame::ColdFrame>>,
-    ) {
-        let result_promise = crate::promise_dispatch::pending_runtime_rooted(interp).unwrap();
-        interp.frame_ensure_cold(&mut frame).suspension =
-            Some(SuspensionOwner::Async(result_promise));
-        let cold = interp.frame_detach_cold(&mut frame);
-        let parked = Box::new(interp.park_active_frame(&frame));
-        (parked, cold)
-    }
-
-    fn park_async_generator_frame(
-        interp: &mut Interpreter,
-        frame: crate::test_support::FrameFixture,
-    ) -> (
-        Box<ParkedFrameState>,
-        Option<Box<crate::cold_frame::ColdFrame>>,
-    ) {
-        let parked = interp.park_active_frame(&frame);
-        let owner = crate::generator::JsGenerator::new_with_prototype(
-            &mut interp.gc_heap,
-            parked,
-            None,
-            None,
-        )
-        .unwrap();
-        owner.set_async(&mut interp.gc_heap, true);
-        owner.install_owner_on_frame(&mut interp.gc_heap);
-        let resume = owner.take_frame(&mut interp.gc_heap).unwrap();
-        (resume.frame, resume.cold)
-    }
-
-    fn assert_invalid_resume_cleanup(interp: &Interpreter, error: RunError) {
+    #[test]
+    fn invalid_resume_drops_the_detached_record_before_publication() {
+        let mut vm = Interpreter::new().unwrap();
+        let context = empty_context();
+        let function = otter_bytecode::Function {
+            locals: 1,
+            ..Default::default()
+        };
+        let mut frame = vm.test_frame_for_function(&function).unwrap();
+        let result = crate::promise_dispatch::pending_runtime_rooted(&mut vm).unwrap();
+        vm.frame_ensure_cold(&mut frame).suspension = Some(SuspensionOwner::Async(result));
+        let call = vm.park_active_frame(&mut frame);
+        let mut stack = ActivationStack::new();
+        let error = vm
+            .run_async_resume(&mut stack, &context, *call, 1, Ok(Value::UNDEFINED))
+            .unwrap_err();
         assert!(matches!(error.error, VmError::InvalidOperand));
-        assert_eq!(interp.cold_frames().live_len(), 0);
-    }
-
-    #[test]
-    fn async_resume_invalid_destination_releases_cold_record_and_window() {
-        let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        let context = empty_context();
-        let frame = interp.test_frame_for_function(&function(1)).unwrap();
-        let (parked, cold) = park_regular_async_frame(&mut interp, frame);
-
-        assert_eq!(interp.cold_frames().live_len(), 0);
-
-        let error = interp
-            .run_async_resume(&context, parked, cold, 1, true, Value::number_i32(7))
-            .unwrap_err();
-
-        assert_invalid_resume_cleanup(&interp, error);
-    }
-
-    #[test]
-    fn async_generator_resume_invalid_destination_releases_cold_record_and_window() {
-        let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-        let context = empty_context();
-        let frame = interp.test_frame_for_function(&function(1)).unwrap();
-        let (parked, cold) = park_async_generator_frame(&mut interp, frame);
-
-        assert_eq!(interp.cold_frames().live_len(), 0);
-
-        let error = interp
-            .run_async_resume(&context, parked, cold, 1, true, Value::number_i32(7))
-            .unwrap_err();
-
-        assert_invalid_resume_cleanup(&interp, error);
+        assert!(!stack.has_pending_call());
+        assert_eq!(vm.cold_frames().live_len(), 0);
     }
 }

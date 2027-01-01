@@ -3852,10 +3852,7 @@ fn async_generator_method_uses_stack_rooted_capability_allocation() {
         .link_module(module, crate::source_registry::SourceRegistry::default())
         .expect("valid bytecode fixture");
     let body_frame = interp.test_frame_for_function(&generator_body).unwrap();
-    let body_frame = interp.park_active_frame(&body_frame);
-    let generator =
-        crate::generator::JsGenerator::new(interp.gc_heap_mut(), body_frame).expect("gen");
-    generator.set_async(interp.gc_heap_mut(), true);
+    let generator = crate::test_support::suspended_generator(&mut interp, body_frame, true);
     let mut stack: crate::test_support::FrameChainFixture =
         crate::test_support::FrameChainFixture::new();
     let mut frame = interp.test_frame_for_function(&main).unwrap();

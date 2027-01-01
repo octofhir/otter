@@ -645,43 +645,6 @@ fn promise_resolution_root_survives_force_gc() {
     }
 }
 
-/// Queued microtasks are runtime roots. Their callee, receiver,
-/// arguments, result capability, and async-resume frame payloads
-/// must be traced while the job is pending.
-#[test]
-fn microtask_payload_root_survives_force_gc() {
-    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-
-    let object = crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("object");
-    interp.microtasks_mut().enqueue(crate::Microtask {
-        callee: crate::Value::undefined(),
-        this_value: crate::Value::undefined(),
-        args: smallvec::smallvec![crate::Value::object(object)],
-        context: None,
-        realm_id: 0,
-        result_capability: None,
-        async_context: crate::Value::undefined(),
-        kind: crate::MicrotaskKind::Call,
-    });
-
-    let _ = object;
-    interp.force_gc().expect("force GC");
-
-    let _ = interp
-        .microtasks_mut()
-        .begin_drain()
-        .expect("outer drain batch");
-    let task = interp
-        .microtasks_mut()
-        .next_in_flight()
-        .expect("queued task");
-    assert!(
-        task.args.first().is_some_and(|v| v.is_object()),
-        "microtask payload remains observable after force_gc"
-    );
-    interp.microtasks_mut().end_drain();
-}
-
 #[test]
 fn pending_and_in_flight_jobs_forward_every_alias() {
     use crate::{Microtask, MicrotaskKind, PromiseCapability, Value};
@@ -691,18 +654,18 @@ fn pending_and_in_flight_jobs_forward_every_alias() {
     let before = object.offset();
     let value = Value::object(object);
     let task = || Microtask {
-        callee: value,
-        this_value: value,
-        args: smallvec::smallvec![value; 6],
         context: None,
         realm_id: 0,
-        result_capability: Some(PromiseCapability {
-            promise: value,
-            resolve: value,
-            reject: value,
-        }),
         async_context: value,
-        kind: MicrotaskKind::Call,
+        kind: MicrotaskKind::Call {
+            callee: value,
+            args: smallvec::smallvec![value; 10],
+            capability: Some(PromiseCapability {
+                promise: value,
+                resolve: value,
+                reject: value,
+            }),
+        },
     };
     vm.microtasks_mut().enqueue(task());
     assert_eq!(vm.microtasks_mut().begin_drain(), Some(1));
@@ -712,17 +675,23 @@ fn pending_and_in_flight_jobs_forward_every_alias() {
 
     let queue = vm.microtasks_mut();
     let first = queue.next_in_flight().unwrap();
-    let moved = first.this_value;
+    let moved = first.async_context;
     assert_ne!(before, moved.as_object().unwrap().offset());
     queue.end_drain();
     assert_eq!(queue.begin_drain(), Some(1));
     let second = queue.next_in_flight().unwrap();
     queue.end_drain();
     for job in [first, second] {
-        let capability = job.result_capability.unwrap();
+        let MicrotaskKind::Call {
+            callee,
+            args,
+            capability: Some(capability),
+        } = job.kind
+        else {
+            panic!("expected reaction")
+        };
         for alias in [
-            job.callee,
-            job.this_value,
+            callee,
             job.async_context,
             capability.promise,
             capability.resolve,
@@ -730,64 +699,54 @@ fn pending_and_in_flight_jobs_forward_every_alias() {
         ] {
             assert_eq!(alias.as_raw_gc(), moved.as_raw_gc());
         }
-        assert!(
-            job.args
-                .iter()
-                .all(|arg| arg.as_raw_gc() == moved.as_raw_gc())
-        );
+        assert!(args.iter().all(|arg| arg.as_raw_gc() == moved.as_raw_gc()));
     }
 }
 
 #[test]
-fn parked_frame_keeps_alive() {
-    use crate::Value;
-    use crate::generator::PARKED_FRAME_BODY_TYPE_TAG;
-    use otter_bytecode::Function;
-
-    let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
-    interp.force_gc().expect("force GC");
-    let baseline =
-        interp.gc_heap_mut().gc_stats().by_type[PARKED_FRAME_BODY_TYPE_TAG as usize].live_bytes;
-
-    let function = Function {
-        id: 0,
-        name: "gc-roots-parked-frame".into(),
-        locals: 1,
-        scratch: 1,
-        ..Function::default()
-    };
-    let mut frame = interp.test_frame_for_function(&function).expect("frame");
-    let object = crate::test_support::alloc_old_object(interp.gc_heap_mut()).expect("object");
+fn pending_await_forwards_registers_and_cold_edges_to_one_job() {
+    use crate::{MicrotaskKind, Value, frame_state::PendingProtocol};
+    let mut vm = Interpreter::new().unwrap();
+    let mut frame = vm
+        .test_frame_for_function(&otter_bytecode::Function {
+            locals: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    let promise = crate::JsPromiseHandle::pending(vm.gc_heap_mut()).unwrap();
+    let root = vm.persistent_root_insert(Value::promise(promise));
+    let object = vm.alloc_bare_object().unwrap();
+    let old = object.offset();
     frame.registers.set(0, Value::object(object)).unwrap();
-
-    let frame = interp.park_active_frame(&frame);
-    let parked = crate::generator::alloc_parked_frame(interp.gc_heap_mut(), frame, None)
-        .expect("parked frame");
-    let promise = crate::JsPromiseHandle::pending(interp.gc_heap_mut()).expect("promise");
-    promise.perform_async_resume_then(interp.gc_heap_mut(), parked, 0, None, Value::undefined(), 0);
-
-    let mut global_this = interp.global_this();
+    vm.frame_ensure_cold(&mut frame).protocol = Some(PendingProtocol::IteratorNext {
+        iterator: Value::object(object),
+        done_dst: 0,
+    });
+    let frame = vm.park_active_frame(&mut frame);
     assert!(
-        crate::object::define_own_property_in_place(
-            &mut global_this,
-            interp.gc_heap_mut(),
-            "__parked_frame_promise_root",
-            crate::object::PropertyDescriptor::data(Value::promise(promise), true, true, true)
-        )
-        .expect("fixture property allocation")
+        promise
+            .perform_async_resume_then(vm.gc_heap_mut(), frame, 0, None, Value::UNDEFINED, 0)
+            .is_none()
     );
-
-    let _ = object;
-    let _ = parked;
-    let _ = promise;
-    interp.force_gc().expect("force GC");
-
-    let after =
-        interp.gc_heap_mut().gc_stats().by_type[PARKED_FRAME_BODY_TYPE_TAG as usize].live_bytes;
+    vm.gc_heap.collect_minor(otter_gc::EmptyRoots).unwrap();
+    let mut jobs = promise.fulfill(vm.gc_heap_mut(), Value::UNDEFINED).jobs;
+    let MicrotaskKind::AsyncResume { frame, .. } = jobs.pop().unwrap().kind else {
+        panic!("missing continuation")
+    };
+    let moved = frame.initial_registers[0].as_object().unwrap().offset();
+    assert_ne!(moved, old);
+    let Some(PendingProtocol::IteratorNext { iterator, .. }) = frame.cold.unwrap().protocol else {
+        panic!("missing cold record")
+    };
+    assert_eq!(iterator.as_object().unwrap().offset(), moved);
+    assert!(jobs.is_empty());
     assert!(
-        after > baseline,
-        "pending async reaction must retain its parked frame"
+        promise
+            .reject(vm.gc_heap_mut(), Value::UNDEFINED)
+            .jobs
+            .is_empty()
     );
+    vm.persistent_root_remove(root);
 }
 
 #[test]

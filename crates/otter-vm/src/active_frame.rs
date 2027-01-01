@@ -851,8 +851,7 @@ mod tests {
         // SAFETY: the synthetic handle is compared only, never dereferenced.
         let arguments = unsafe { crate::JsObject::from_offset(0x1000) };
         frame.set_arguments_object(Some(arguments));
-        let parked = crate::frame_state::ParkedFrameState::copy_from_active(&frame);
-        let restored = parked.into_prepared();
+        let restored = crate::PreparedCall::suspend(&frame, None);
         assert_eq!(restored.self_value, Value::function(41));
         assert_eq!(restored.new_target_value, Value::function(42));
         assert!(

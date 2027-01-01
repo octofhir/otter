@@ -219,7 +219,6 @@ pub(crate) fn census_candidate_ids<'a>(
                 crate::bound_function::BoundFunctionBody,
                 crate::class_constructor::ClassConstructorBody,
                 crate::generator::GeneratorBody,
-                crate::generator::ParkedFrameBody,
                 crate::promise::PromiseBody,
                 crate::proxy::ProxyBodyGc,
                 crate::proxy::PrivateSlotsBody,

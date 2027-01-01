@@ -1066,7 +1066,7 @@ mod tests {
         vm.cached_roots_mut().arguments_shape_cache.insert(
             (
                 first_evicted,
-                crate::arguments_object::ArgumentsShapeKind::new(false, false, true),
+                crate::arguments_object::ArgumentsShapeKind::Restricted,
             ),
             shape,
         );
@@ -1270,7 +1270,7 @@ mod tests {
         );
         assert!(vm.cached_roots().arguments_shape_cache.contains_key(&(
             first_evicted,
-            crate::arguments_object::ArgumentsShapeKind::new(false, false, true),
+            crate::arguments_object::ArgumentsShapeKind::Restricted,
         )));
         for (base, site) in method_sites {
             if base == first_evicted {

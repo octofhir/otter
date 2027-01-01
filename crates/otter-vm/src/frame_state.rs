@@ -47,7 +47,7 @@
 //!   the completion value (`None` for `<main>`).
 //!
 //! # See also
-//! - [crate::frame_ops]
+//! - [crate::active_frame]
 //! - [crate::executable]
 
 #![forbid(unsafe_code)]

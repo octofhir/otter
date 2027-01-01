@@ -117,6 +117,19 @@ impl Interpreter {
         )
     }
 
+    /// Rest parameters and proxy trap arrays read published cells after
+    /// admission. Only the physical frame traces these actuals during GC.
+    pub(crate) fn array_from_actuals(
+        &mut self,
+        actuals: &[std::cell::Cell<Value>],
+    ) -> Result<Value, VmError> {
+        self.alloc_array_at_site(
+            crate::array::DenseInput::Published(actuals),
+            otter_gc::SitePlacement::Young(0),
+        )
+        .map(Value::array)
+    }
+
     /// Empty literals use an untracked shell in every realm. The allocator
     /// owns the pending inputs until the realm can stamp the finished array.
     pub(crate) fn alloc_array_at_site(
@@ -356,7 +369,6 @@ impl Interpreter {
     pub(crate) fn materialize_virtual_objects(
         &mut self,
         context: &ExecutionContext,
-        stack: &mut ActivationStack,
         frame: &mut crate::ActiveFrameMut<'_>,
         recipes: &[crate::deopt::VirtualObject<crate::deopt::VirtualMaterializationValue>],
     ) -> Result<Vec<Value>, VmError> {
@@ -435,23 +447,14 @@ impl Interpreter {
                         )?
                     }
                     crate::deopt::VirtualObjectKind::StrictArguments => {
-                        if !context
+                        let function = context
                             .exec_function(frame.function_id())
-                            .is_some_and(crate::CodeBlock::has_strict_entry_arguments)
-                        {
-                            return Err(VmError::InvalidOperand);
-                        }
-                        // Publish the same activation identity as CollectArguments.
-                        // The scope above holds all physical inputs through collection.
-                        interp.jit_materialize_arguments(context, stack, frame)?
+                            .filter(|function| function.has_strict_entry_arguments())
+                            .ok_or(VmError::InvalidOperand)?;
+                        interp.materialize_arguments(function, frame)?
                     }
-                    // Earlier recipes may have moved the actuals. Load
-                    // the traced window only when this array is allocated.
                     crate::deopt::VirtualObjectKind::RestArray { skip } => interp
-                        .allocate_array_in_active_realm(
-                            frame.as_ref().copy_actuals(usize::from(skip))?,
-                            otter_gc::SitePlacement::Young(0),
-                        )?,
+                        .array_from_actuals(frame.as_ref().actuals_after(usize::from(skip)))?,
                 };
                 roots.push(interp.scoped_value(scope, value));
             }

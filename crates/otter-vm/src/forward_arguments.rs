@@ -1,7 +1,7 @@
 //! Live argument windows for indexed reads and committed apply forwarding.
 //!
 //! # Contents
-//! - CreateListFromArrayLike and direct access to untouched arguments objects.
+//! - CreateListFromArrayLike for dense arrays, arguments and observable sources.
 //! - Elided-arguments eligibility/count observation without allocation or JS.
 //! - Live mapped-parameter reads from published register and context slots.
 //! - A single ordered merge of incoming values and mapped parameters.
@@ -20,7 +20,7 @@
 //!   forwarding copies no formal register window.
 //!
 //! # See also
-//! - [`crate::jit_spread_call_ops`] — committed runtime completion.
+//! - [`crate::arguments_object`] owns materialized identities.
 //! - [`crate::runtime_activation`] — compiled-frame access boundary.
 
 use crate::{
@@ -39,11 +39,13 @@ impl CodeBlock {
     pub fn forwarded_argument_bindings(
         &self,
     ) -> impl Iterator<Item = (u16, ArgumentBindingStorage)> + '_ {
-        self.code
-            .wordcode()
-            .mapped_argument_bindings()
+        let bindings = if self.arguments_object_kind == ArgumentsObjectKind::Mapped {
+            self.code.wordcode().mapped_argument_bindings()
+        } else {
+            &[]
+        };
+        bindings
             .iter()
-            .filter(|_| self.arguments_object_kind == ArgumentsObjectKind::Mapped)
             .map(|binding| (binding.argument_index, binding.storage))
     }
 
@@ -93,13 +95,6 @@ impl CodeBlock {
 }
 
 impl Interpreter {
-    pub(crate) fn elided_forward_argument_count(&self, frame: &ActiveFrameRef<'_>) -> Option<u32> {
-        if frame.native_arguments_object().is_some() {
-            return None;
-        }
-        u32::try_from(frame.incoming_argument_count()).ok()
-    }
-
     #[inline]
     pub(crate) fn live_argument_binding(
         &self,
@@ -119,12 +114,12 @@ impl Interpreter {
     /// Merge the verified sparse map into the outgoing packet. No stale
     /// incoming value is copied for a parameter with a live binding.
     pub(crate) fn forward_actuals(
-        &self,
         function: &CodeBlock,
         frame: &ActiveFrameRef<'_>,
-        out: &mut smallvec::SmallVec<[Value; 8]>,
-    ) -> Result<(), crate::runtime_activation::CommittedValueError> {
-        use crate::runtime_activation::CommittedValueError::{Fatal, JavaScript};
+        out: &mut SmallVec<[Value; 8]>,
+        mut read: impl FnMut(ArgumentBindingStorage) -> Result<Value, CommittedValueError>,
+    ) -> Result<(), CommittedValueError> {
+        use CommittedValueError::Fatal;
         let count = frame.incoming_argument_count();
         out.reserve(count);
         let mut next = 0;
@@ -136,56 +131,10 @@ impl Interpreter {
             if next < index {
                 frame.append_actuals(next..index, out).map_err(Fatal)?;
             }
-            out.push(
-                self.live_argument_binding(storage, |reg| frame.read(reg))
-                    .map_err(JavaScript)?,
-            );
+            out.push(read(storage)?);
             next = index + 1;
         }
         frame.append_actuals(next..count, out).map_err(Fatal)
-    }
-
-    /// Visit the requested slots of an untouched `arguments` object.
-    ///
-    /// Sound exactly when nothing observable diverged from construction: the
-    /// current hidden class is still the canonical arity shape (any add,
-    /// delete, redefine, or attribute change moves or nulls it), no mapped
-    /// parameter aliases exist, and the `length` slot still holds the arity.
-    /// Value writes through the untouched shape land in the slab this reads.
-    pub(crate) fn with_arguments_range<R>(
-        &self,
-        value: Value,
-        range: impl FnOnce(usize) -> std::ops::Range<usize>,
-        visit: impl FnOnce(&mut dyn Iterator<Item = Value>) -> R,
-    ) -> Option<R> {
-        let obj = value.as_object()?;
-        let (shape, argc) = crate::object::arguments_direct_snapshot(obj, &self.gc_heap)?;
-        // Only a cached final shape is canonical; argc names its arity.
-        let canonical = [false, true].into_iter().any(|mapped| {
-            self.cached_roots()
-                .arguments_shape_cache
-                .get(&(
-                    argc as u32,
-                    crate::arguments_object::ArgumentsShapeKind::new(mapped, false, true),
-                ))
-                .is_some_and(|cached| cached.offset() == shape.offset())
-        });
-        if !canonical {
-            return None;
-        }
-        let length_slot = u16::try_from(argc).ok()?;
-        if crate::object::data_value_at(obj, &self.gc_heap, length_slot)
-            != Value::number(crate::NumberValue::from_i32(argc as i32))
-        {
-            return None;
-        }
-        let range = range(argc);
-        if range.start > range.end || range.end > argc {
-            return None;
-        }
-        Some(visit(&mut range.map(|index| {
-            crate::object::data_value_at(obj, &self.gc_heap, index as u16)
-        })))
     }
 
     pub(crate) fn create_list_from_array_like(

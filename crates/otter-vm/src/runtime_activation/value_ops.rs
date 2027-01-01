@@ -308,23 +308,42 @@ impl RuntimeCall<'_> {
 
     /// Read one compiler-proven activation-local arguments property.
     pub fn arguments_value(&mut self, key: Option<Value>) -> Result<Value, CommittedValueError> {
+        use CommittedValueError::{Fatal, JavaScript};
+        let context = &self.source.context;
+        let function = context
+            .exec_function(self.frame.get().function_id)
+            .ok_or(Fatal(VmError::InvalidOperand))?;
+        let mut frame = self.frame.view_mut().map_err(Fatal)?;
         let vm = self.vm.get_mut();
-        let stack = self.stack.get_mut();
-        let mut frame = self.frame.view_mut().map_err(CommittedValueError::Fatal)?;
-        vm.jit_read_arguments(&self.source.context, stack, &mut frame, key)
+        if let Some(value) = vm
+            .unmaterialized_argument_read(frame.as_ref(), key, Some(function))
+            .map_err(JavaScript)?
+        {
+            return Ok(value);
+        }
+        vm.with_handle_scope(|vm, scope| {
+            let key = key.map(|value| vm.scoped_value(scope, value));
+            let object = vm
+                .materialize_arguments(function, &mut frame)
+                .map_err(JavaScript)?;
+            let key = key.map(|value| vm.escape_scoped(value));
+            vm.read_arguments_property(context, self.stack.get_mut(), object, key)
+        })
     }
 
-    /// Build the activation's `arguments` object and commit it to `dst`.
-    ///
-    /// The actual arguments come from the published incoming-argument window
-    /// of a stack-owned frame or from the cold record of the materialized
-    /// interpreter activation this call views.
+    /// Publish the physical activation's unique arguments object to dst.
     pub fn collect_arguments(&mut self, dst: u16) -> Result<(), VmError> {
-        let vm = self.vm.get_mut();
-        let stack = self.stack.get_mut();
-        let context = &self.source.context;
         let mut frame = self.frame.view_mut()?;
-        vm.jit_runtime_collect_arguments(context, stack, &mut frame, dst)
+        let function = self
+            .source
+            .context
+            .exec_function(frame.function_id())
+            .ok_or(VmError::InvalidOperand)?;
+        let value = self
+            .vm
+            .get_mut()
+            .materialize_arguments(function, &mut frame)?;
+        frame.write(dst, value)
     }
 
     /// Template records only physical call sites. Bind the logical index
@@ -391,12 +410,7 @@ impl RuntimeCall<'_> {
     ) -> Result<Vec<Value>, VmError> {
         let vm = self.vm.get_mut();
         let mut frame = self.frame.view_mut()?;
-        vm.materialize_virtual_objects(
-            &self.source.context,
-            self.stack.get_mut(),
-            &mut frame,
-            recipes,
-        )
+        vm.materialize_virtual_objects(&self.source.context, &mut frame, recipes)
     }
 
     /// `CreateContext dst, parent, scope` over the current activation.

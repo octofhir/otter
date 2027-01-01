@@ -172,7 +172,6 @@ impl Interpreter {
             object::ordinary_set_data_property_with_shape(
                 &mut obj,
                 &mut self.gc_heap,
-                key,
                 value,
                 next_shape,
             )?
@@ -256,12 +255,11 @@ impl Interpreter {
             .map_err(VmError::from);
         }
         let offset = slot.map(|slot| slot.offset);
-        let resolved =
+        let (resolved, mapped) =
             match object::prepare_string(obj_ref, &mut self.gc_heap, key, &descriptor, slot) {
                 std::ops::ControlFlow::Continue(resolved) => resolved,
                 std::ops::ControlFlow::Break(outcome) => return Ok(outcome),
             };
-        let mapped = object::MappedDefine::from(&descriptor);
         // Accessor allocation may move both the receiver and its shape.
         let (meta, mut stored) = resolved.into_flat(&mut self.gc_heap, obj_ref)?;
         let shape = object::shape(*obj_ref, &self.gc_heap);
@@ -291,15 +289,7 @@ impl Interpreter {
                 &mut stored,
             )?
         };
-        object::publish_shaped(
-            obj_ref,
-            &mut self.gc_heap,
-            key,
-            mapped,
-            offset,
-            target,
-            stored,
-        )?;
+        object::publish_shaped(obj_ref, &mut self.gc_heap, mapped, offset, target, stored)?;
         Ok(true)
     }
 

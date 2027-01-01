@@ -12,7 +12,7 @@
 //! # Invariants
 //! - `Ok(false)` means an ECMAScript descriptor rejection, never allocation failure.
 //! - Reservation protects the receiver and unpublished values. Mapped arguments
-//!   use the published value and only the field-presence facts of the input.
+//!   carry a stable parameter index and update intent across reservation.
 //! - Rejecting and identical descriptors do not allocate or retire watched proofs.
 //! - A shaped definition carries its proven slot offset across shape preparation.
 //!   Dictionary conversion remaps that offset before publishing the write.
@@ -94,41 +94,35 @@ pub(crate) fn prepare_string(
     key: &str,
     descriptor: &PartialPropertyDescriptor,
     slot: Option<shape_body::ShapeSlot>,
-) -> ControlFlow<bool, SlotData> {
+) -> ControlFlow<bool, (SlotData, Option<ParameterUpdate>)> {
     use ControlFlow::{Break, Continue};
     let Some(slot) = slot else {
         if !is_extensible(*object, heap) {
             return Break(false);
         }
-        return Continue(SlotData::from_descriptor(
-            descriptor.complete_for_new_property(),
+        return Continue((
+            SlotData::from_descriptor(descriptor.complete_for_new_property()),
+            None,
         ));
     };
-    let current = heap.read_payload(*object, |body| body.slot_data(heap, slot));
+    let (current, position) =
+        heap.read_payload(*object, |body| body.property_and_alias(heap, key, slot));
     let Some(updated) = descriptor_core::validate_and_apply_partial(&current, descriptor, heap)
     else {
         return Break(false);
     };
-    if identical(&current, &updated, heap)
-        && heap
-            .read_payload(*object, |body| mapped_argument_cell(body, key))
-            .is_none()
-    {
+    if identical(&current, &updated, heap) {
         return Break(true);
     }
+    let mapped = position.and_then(|position| ParameterUpdate::prepare(position, descriptor));
     if !slot.is_accessor && updated.kind.is_data() && slot.flags == updated.flags {
         overwrite_slot(*object, heap, slot.offset as usize, updated.value);
-        apply_mapped_arguments_partial_define(
-            object,
-            heap,
-            key,
-            descriptor.into(),
-            updated.value,
-            Some(slot.offset),
-        );
+        if let Some(update) = mapped {
+            update.commit(*object, heap, updated.value);
+        }
         return Break(true);
     }
-    Continue(updated)
+    Continue((updated, mapped))
 }
 
 /// Ordinary own assignment preserves existing attributes. Accessors must
@@ -226,14 +220,13 @@ pub(crate) fn define_at(
     atom: AtomId,
     slot: Option<shape_body::ShapeSlot>,
 ) -> Result<bool, otter_gc::OutOfMemory> {
-    let source = match prepare_string(object, heap, key, &descriptor, slot) {
+    let (source, mapped) = match prepare_string(object, heap, key, &descriptor, slot) {
         ControlFlow::Continue(resolved) => resolved,
         ControlFlow::Break(outcome) => return Ok(outcome),
     };
-    let mapped = MappedDefine::from(&descriptor);
     let (meta, mut stored) = source.into_flat(heap, object)?;
-    let mut offset = slot.map(|slot| slot.offset);
-    if let Some(index) = &mut offset {
+    if let Some(slot) = slot {
+        let mut index = slot.offset as usize;
         let scope = otter_gc::HandleScope::new(heap.handle_stack());
         if let Some(tables) = materialize::prepare(
             object,
@@ -243,14 +236,14 @@ pub(crate) fn define_at(
             None,
             0,
         )? {
-            *index = tables.string_index(*index as usize) as u32;
+            index = tables.string_index(index);
             tables.into_dictionary(*object, heap, None);
         }
         heap.store_with(
             *object,
             stored,
-            (*index, meta),
-            |body, stored, (index, meta)| body.set_dictionary_slot(index as usize, meta, stored),
+            (index, meta),
+            |body, stored, (index, meta)| body.set_dictionary_slot(index, meta, stored),
         );
     } else {
         let index = heap.read_payload(*object, |body| body_property_count(heap, body));
@@ -271,7 +264,9 @@ pub(crate) fn define_at(
             },
         );
     }
-    apply_mapped_arguments_partial_define(object, heap, key, mapped, stored, offset);
+    if let Some(update) = mapped {
+        update.commit(*object, heap, stored);
+    }
     Ok(true)
 }
 
@@ -334,12 +329,11 @@ pub(super) fn append_shaped(
 }
 
 /// Install the resolved slot word and its matching shape without rereading
-/// the old descriptor. Only the original field presence matters for arguments.
+/// the old descriptor. An alias update consumes the published value once.
 pub(crate) fn publish_shaped(
     object: &mut JsObject,
     heap: &mut GcHeap,
-    key: &str,
-    mapped: MappedDefine,
+    mapped: Option<ParameterUpdate>,
     offset: Option<u32>,
     next_shape: ShapeHandle,
     mut stored: Value,
@@ -373,7 +367,9 @@ pub(crate) fn publish_shaped(
     } else {
         append_shaped(&owner, heap, &next_shape, index, stored);
     }
-    apply_mapped_arguments_partial_define(object, heap, key, mapped, stored, offset);
+    if let Some(update) = mapped {
+        update.commit(*object, heap, stored);
+    }
     #[cfg(debug_assertions)]
     if offset.is_none() {
         debug_assert_appended_shape_slot(*object, heap);

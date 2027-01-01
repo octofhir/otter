@@ -258,7 +258,7 @@ pub(crate) fn alloc_register_object(
         field_type::seed(heap, shape, count, |slot| fields.value(slot as usize));
         return Ok(object);
     }
-    let mut values: SmallVec<[Value; 8]> = fields.iter().collect();
+    let mut values: smallvec::SmallVec<[Value; 8]> = fields.iter().collect();
     Ok(allocate_shape_slots(
         heap,
         shape,
@@ -380,9 +380,7 @@ fn alloc_host_body(
     let state = shape_body::state_of(source).with_lookup(LookupFact::HostLookup, true);
     let shape = state_transition::prepare_state_shape(heap, source, state, &mut |visitor| {
         external_visit(visitor);
-        if let HostData::Traced(data) = &mut data {
-            data.trace_gc_slots(visitor);
-        }
+        data.trace(visitor);
     })?;
     let scope = otter_gc::HandleScope::new(heap.handle_stack());
     let shape = scope.local(shape, heap);
@@ -455,7 +453,7 @@ pub(crate) fn alloc_traced_host_object_with_shape_roots<T: TracedHostObjectData>
     alloc_host_body(
         heap,
         shape,
-        HostData::Traced(Box::new(Traced(data))),
+        HostData::Traced(Box::new(data)),
         external_visit,
     )
 }

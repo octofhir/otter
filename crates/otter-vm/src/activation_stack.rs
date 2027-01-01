@@ -110,6 +110,15 @@ impl<'a> DispatchFrame<'a> {
         self.stack
     }
 
+    /// A collecting VM operation must use slot-scoped access to the live
+    /// record. The trampoline keeps both windows published for this loan.
+    pub(crate) fn active_mut(&mut self) -> Result<crate::ActiveFrameMut<'_>, VmError> {
+        // SAFETY: this guard exclusively owns the stationary activation.
+        // No reference to a frame field survives a collecting operation.
+        unsafe { crate::ActiveFrameMut::from_ptr(self.record.as_ptr()) }
+            .map_err(|_| VmError::InvalidOperand)
+    }
+
     /// The published frame and the queue are disjoint. Only noncollecting
     /// staging may use both at once.
     fn frame_and_inputs(&mut self) -> (&Frame, &mut RootBuffer<QueuedInputs>) {
@@ -249,8 +258,11 @@ impl<'a> DispatchFrame<'a> {
         let active = crate::ActiveFrameRef::from_frame(frame);
         queue.update(|inputs| {
             let out = inputs.begin_call();
-            vm.forward_actuals(function, &active, out)
-                .inspect_err(|_| out.clear())?;
+            Interpreter::forward_actuals(function, &active, out, |storage| {
+                vm.live_argument_binding(storage, |reg| active.read(reg))
+                    .map_err(crate::CommittedValueError::JavaScript)
+            })
+            .inspect_err(|_| out.clear())?;
             inputs.call = Some(call);
             Ok(())
         })

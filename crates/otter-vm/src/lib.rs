@@ -132,7 +132,6 @@ mod executable;
 pub mod execution_context;
 #[path = "jit_feedback.rs"]
 pub mod feedback;
-mod frame_ops;
 mod frame_state;
 mod function_kind;
 pub mod function_metadata;
@@ -177,7 +176,6 @@ mod host_identity;
 pub mod host_services;
 pub(crate) mod iteration_protocol;
 mod jit_call_admission;
-mod jit_forward_call;
 pub mod jit_registry;
 mod jit_roots;
 mod jit_runtime_ops;

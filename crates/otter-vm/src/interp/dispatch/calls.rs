@@ -387,7 +387,7 @@ impl Interpreter {
             return Ok(callee);
         } else {
             let object = self
-                .materialize_frame_arguments_object(run.context, activation.stack(), run.top_idx)
+                .materialize_arguments(run.function, &mut activation.active_mut().map_err(Fatal)?)
                 .map_err(JavaScript)?;
             // Materialization may have moved both call operands.
             let frame = activation.frame();

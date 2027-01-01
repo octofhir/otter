@@ -44,7 +44,6 @@ use crate::{
         NativeFrameKind, NativeResultDomain, NativeResultPair, NativeResultStatus,
     },
 };
-use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::cell::Cell;
 
@@ -504,26 +503,12 @@ fn proxy_entry(turn: &mut HostTurn<'_>, ctx: &mut JitCtx) -> Result<HostStep, Co
     turn.set_register(PROXY_TRAP_REGISTER, trap);
     let argv = turn
         .vm
-        .alloc_stack_array(
-            turn.stack,
-            turn.actuals
-                .iter()
-                .map(Cell::get)
-                .collect::<SmallVec<[Value; 8]>>(),
-        )
+        .array_from_actuals(turn.actuals)
         .map_err(CommittedValueError::JavaScript)?;
     let (second, third, resume) = if construct {
-        (
-            Value::array(argv),
-            turn.frame().new_target(),
-            HOST_PROXY_CONSTRUCT_RESULT,
-        )
+        (argv, turn.frame().new_target(), HOST_PROXY_CONSTRUCT_RESULT)
     } else {
-        (
-            turn.frame().this_value(),
-            Value::array(argv),
-            HOST_FORWARD_CHILD,
-        )
+        (turn.frame().this_value(), argv, HOST_FORWARD_CHILD)
     };
     turn.set_register(1, second);
     turn.set_register(2, third);

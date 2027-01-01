@@ -17,7 +17,10 @@
 
 use super::RuntimeCall;
 
-use crate::native_abi::CommittedValueError;
+use crate::{CommittedValueError, Interpreter, Value, VmError, VmIntrinsicFunction};
+use CommittedValueError::{Fatal, JavaScript};
+use otter_bytecode::ArgumentBindingStorage;
+use smallvec::SmallVec;
 
 impl RuntimeCall<'_> {
     /// Resolve one forwarded call from `[method, callee, receiver, register
@@ -27,43 +30,112 @@ impl RuntimeCall<'_> {
     /// context-held. The caller stages the result before any allocation.
     pub fn stage_forward_values(
         &mut self,
-        values: &[crate::Value],
-    ) -> Result<
-        (
-            crate::Value,
-            crate::Value,
-            smallvec::SmallVec<[crate::Value; 8]>,
-        ),
-        CommittedValueError,
-    > {
+        values: &[Value],
+    ) -> Result<(Value, Value, SmallVec<[Value; 8]>), CommittedValueError> {
         let context = &self.source.context;
+        let pc = self.pc();
         let function = context
             .exec_function(self.function_id())
-            .ok_or(crate::VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
+            .ok_or(Fatal(VmError::InvalidOperand))?;
         let instruction = function
-            .instr_at_index(self.pc() as usize)
-            .ok_or(crate::VmError::InvalidOperand)
-            .map_err(CommittedValueError::Fatal)?;
-        let bindings = function
-            .forwarded_argument_bindings()
-            .filter(|(_, storage)| {
-                matches!(
-                    storage,
-                    otter_bytecode::ArgumentBindingStorage::Register { .. }
-                )
-            })
-            .count();
-        let context_words = usize::from(function.forwarded_formals_context().is_some());
-        if function.op(instruction) != otter_bytecode::Op::CallForwardArguments
-            || values.len() != bindings + 3 + context_words
-            || self.frame_index().is_err()
-        {
-            return Err(CommittedValueError::Fatal(crate::VmError::InvalidOperand));
+            .instr_at_index(pc as usize)
+            .ok_or(Fatal(VmError::InvalidOperand))?;
+        let &[method, target, receiver, ref words @ ..] = values else {
+            return Err(Fatal(VmError::InvalidOperand));
+        };
+        if function.op(instruction) != otter_bytecode::Op::CallForwardArguments {
+            return Err(Fatal(VmError::InvalidOperand));
         }
-        let source = self.frame.view().map_err(CommittedValueError::Fatal)?;
+        self.frame_index().map_err(Fatal)?;
+        let mut registers = 0;
+        let mut environment = None;
+        for (_, storage) in function.forwarded_argument_bindings() {
+            match storage {
+                ArgumentBindingStorage::Register { .. } => registers += 1,
+                ArgumentBindingStorage::Context { reg, .. } => environment = Some(reg),
+            }
+        }
+        if words.len() != registers + usize::from(environment.is_some()) {
+            return Err(Fatal(VmError::InvalidOperand));
+        }
+        let mut frame = self.frame.view_mut().map_err(Fatal)?;
         let vm = self.vm.get_mut();
-        let stack = self.stack.get_mut();
-        vm.jit_runtime_forward_request(context, stack, &source, values)
+        vm.record_call_attempt_feedback(function, pc);
+        vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
+        let apply = crate::method_ops::is_function_prototype_intrinsic_value(
+            method,
+            &vm.gc_heap,
+            VmIntrinsicFunction::FunctionPrototypeApply,
+        );
+        let mut bindings = words[..registers].iter().copied();
+        let result = if apply {
+            if !vm.is_callable_runtime(&target) {
+                return Err(JavaScript(VmError::NotCallable));
+            }
+            if let Some(object) = frame.as_ref().native_arguments_object() {
+                // Getters may move both the target and receiver. The frame
+                // already owns the object, and no binding word is needed.
+                vm.with_handle_scope(|vm, scope| {
+                    let target = vm.scoped_value(scope, target);
+                    let receiver = vm.scoped_value(scope, receiver);
+                    let args = vm.create_list_from_array_like(
+                        self.stack.get_mut(),
+                        context,
+                        Value::object(object),
+                    )?;
+                    Ok::<_, CommittedValueError>((
+                        vm.escape_scoped(target),
+                        vm.escape_scoped(receiver),
+                        args,
+                    ))
+                })?
+            } else {
+                let mut args = SmallVec::new();
+                Interpreter::forward_actuals(function, &frame.as_ref(), &mut args, |storage| {
+                    vm.live_argument_binding(storage, |_| match storage {
+                        ArgumentBindingStorage::Register { .. } => {
+                            bindings.next().ok_or(VmError::InvalidOperand)
+                        }
+                        ArgumentBindingStorage::Context { .. } => {
+                            words.get(registers).copied().ok_or(VmError::InvalidOperand)
+                        }
+                    })
+                    .map_err(Fatal)
+                })?;
+                (target, receiver, args)
+            }
+        } else {
+            // A shadowed method receives the unique exotic object. Publish
+            // current aliases before allocation using the admitted frame.
+            for (_, storage) in function.forwarded_argument_bindings() {
+                if let ArgumentBindingStorage::Register { reg } = storage {
+                    frame
+                        .write(reg, bindings.next().ok_or(Fatal(VmError::InvalidOperand))?)
+                        .map_err(Fatal)?;
+                }
+            }
+            if let Some(reg) = environment {
+                frame.write(reg, words[registers]).map_err(Fatal)?;
+            }
+            vm.with_handle_scope(|vm, scope| {
+                let method = vm.scoped_value(scope, method);
+                let target = vm.scoped_value(scope, target);
+                let receiver = vm.scoped_value(scope, receiver);
+                let object = vm
+                    .materialize_arguments(function, &mut frame)
+                    .map_err(JavaScript)?;
+                Ok::<_, CommittedValueError>((
+                    vm.escape_scoped(method),
+                    vm.escape_scoped(target),
+                    smallvec::smallvec![vm.escape_scoped(receiver), object],
+                ))
+            })?
+        };
+        vm.jit_runtime_stats.jit_to_rust_call_transitions = vm
+            .jit_runtime_stats
+            .jit_to_rust_call_transitions
+            .saturating_add(1);
+        vm.record_resolved_call_feedback(function, pc, result.0, Value::UNDEFINED);
+        Ok(result)
     }
 }

@@ -581,22 +581,23 @@ pub(crate) fn alloc_element_slab(
     )
 }
 
-/// A register loan is consumed before collection. A contiguous input
-/// exposes the same cells to the root visitor and the slab writer.
+/// Register operands end before collection. The allocator traces pending
+/// cells itself. Published actuals already have a frame tracing their slots.
 #[derive(Clone, Copy)]
 pub(crate) enum DenseInput<'a> {
     Registers(crate::literal_allocation::LiteralRegisters<'a>),
-    Cells(&'a [std::cell::Cell<Value>]),
+    Pending(&'a [std::cell::Cell<Value>]),
+    Published(&'a [std::cell::Cell<Value>]),
 }
 
 impl<'a> DenseInput<'a> {
     pub(crate) fn pending(values: &'a mut [Value]) -> Self {
-        Self::Cells(std::cell::Cell::from_mut(values).as_slice_of_cells())
+        Self::Pending(std::cell::Cell::from_mut(values).as_slice_of_cells())
     }
 
     pub(crate) fn len(self) -> usize {
         match self {
-            Self::Cells(cells) => cells.len(),
+            Self::Pending(cells) | Self::Published(cells) => cells.len(),
             Self::Registers(registers) => registers.len(),
         }
     }

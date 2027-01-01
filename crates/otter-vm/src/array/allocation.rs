@@ -1,15 +1,15 @@
 //! Allocate an array and its dense storage.
 //!
 //! # Contents
-//! - [from_dense] classifies a register list or a contiguous pending buffer once.
+//! - [from_dense] classifies literal operands, pending values or published actuals.
 //! - [try_place_dense_array] reserves a young slab and its shell together.
 //! - [from_shared_slab] publishes a copy-on-write literal before sampling it.
 //! - [slice_plain_dense] and [place_tagged_array] build derived arrays.
 //!
 //! # Invariants
 //! Only the shell carries the site. A tenured owner gets a tenured private
-//! slab. Register reads end before any safepoint. On a group miss the pending
-//! cells supply both the moving roots and the final slab initializer. The
+//! slab. Register reads end before any safepoint. Published actuals retain
+//! their frame roots. Only private pending inputs need a separate visitor. The
 //! shell then owns the slab edge through its own collecting admission.
 //!
 //! # See also
@@ -64,7 +64,13 @@ pub(crate) fn from_elements_old_for_fixture(
     let mut collected: Vec<Value> = values.into_iter().collect();
     let cells = Cell::from_mut(collected.as_mut_slice()).as_slice_of_cells();
     let kind = dense_kind(cells.iter().map(Cell::get));
-    let slab = slab_from_cells(heap, cells, kind, SitePlacement::Young(0), &mut |_| {})?;
+    let slab = allocate_dense_slab(
+        heap,
+        DenseInput::Pending(cells),
+        kind,
+        SitePlacement::Young(0),
+        &mut |_| {},
+    )?;
     let body = dense_body(heap, slab);
     heap.alloc_old(body)
 }
@@ -114,7 +120,9 @@ pub(crate) fn from_dense(
         return alloc_shell(heap, ArrayBody::default(), placement, external_visit);
     }
     let kind = match input {
-        DenseInput::Cells(cells) => dense_kind(cells.iter().map(Cell::get)),
+        DenseInput::Pending(cells) | DenseInput::Published(cells) => {
+            dense_kind(cells.iter().map(Cell::get))
+        }
         DenseInput::Registers(registers) => dense_kind(registers.iter()),
     };
     if let SitePlacement::Young(site) = placement
@@ -123,44 +131,48 @@ pub(crate) fn from_dense(
         return Ok(array);
     }
 
-    let mut pending: smallvec::SmallVec<[Value; 8]>;
-    let cells = match input {
-        DenseInput::Cells(cells) => cells,
-        DenseInput::Registers(registers) => {
-            pending = registers.iter().collect();
-            Cell::from_mut(pending.as_mut_slice()).as_slice_of_cells()
-        }
-    };
-    let slab = slab_from_cells(heap, cells, kind, placement, external_visit)?;
+    let slab = allocate_dense_slab(heap, input, kind, placement, external_visit)?;
     alloc_shell(heap, dense_body(heap, slab), placement, external_visit)
 }
 
-fn slab_from_cells(
+/// Only registers borrowed for a noncollecting read need staging. Published
+/// frame slots are visited by the frame chain, pending slots by this call.
+fn allocate_dense_slab(
     heap: &mut GcHeap,
-    cells: &[Cell<Value>],
+    input: DenseInput<'_>,
     kind: DenseElementKind,
     placement: SitePlacement,
     external_visit: &mut PendingRoots<'_>,
 ) -> Result<elements::ElementSlabHandle, OutOfMemory> {
-    if cells.is_empty() {
+    if input.len() == 0 {
         return Ok(elements::ElementSlabHandle::null());
     }
-    let slab_site = match placement {
+    let mut pending: smallvec::SmallVec<[Value; 8]>;
+    let input = match input {
+        DenseInput::Registers(registers) => {
+            pending = registers.iter().collect();
+            DenseInput::pending(&mut pending)
+        }
+        values => values,
+    };
+    let slab_placement = match placement {
         SitePlacement::Young(_) => SitePlacement::Young(0),
         SitePlacement::Old => SitePlacement::Old,
     };
     elements::alloc_initialized_slab(
         heap,
-        cells.len(),
+        input.len(),
         kind,
-        slab_site,
+        slab_placement,
         &mut |visitor| {
             external_visit(visitor);
-            for value in cells {
-                Value::trace_body_cell(value, visitor);
+            if let DenseInput::Pending(cells) = input {
+                for value in cells {
+                    Value::trace_body_cell(value, visitor);
+                }
             }
         },
-        elements::SlabInit::Values(DenseInput::Cells(cells)),
+        elements::SlabInit::Values(input),
     )
 }
 

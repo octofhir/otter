@@ -125,7 +125,6 @@ fn collecting_ordinary_append_rewrites_banks_and_pending_shape_without_turn_pins
                 object::ordinary_set_data_property_with_shape(
                     &mut current,
                     &mut vm.gc_heap,
-                    "incoming",
                     incoming,
                     shape,
                 )
@@ -309,13 +308,13 @@ fn mapped_own_value_equal_write_through_and_rejection_do_not_allocate() {
         current = vm.escape_scoped(owner).as_object().unwrap();
         let roots = otter_gc::HandleScope::new(vm.gc_heap.handle_stack());
         let mapped_context = roots.local(context_handle, &vm.gc_heap);
-        object::install_mapped_arguments(
+        object::install_arguments(
             &mut current,
             &mut vm.gc_heap,
-            object::MappedArguments {
+            Some(object::MappedArguments {
                 context: mapped_context,
                 entries: smallvec::smallvec![object::MappedArgumentEntry { index: 0, slot: 0 }],
-            },
+            }),
         )
         .unwrap();
         object::prevent_extensions(&mut current, &mut vm.gc_heap).unwrap();

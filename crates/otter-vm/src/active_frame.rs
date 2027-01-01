@@ -14,6 +14,8 @@
 //! - Every activation names its actual arguments explicitly: a generated
 //!   caller's outgoing span or the trampoline's copy. An optimizing frame has
 //!   no register window; its root homes are described separately.
+//! - Only collector-writable actual cells may feed a collecting slab writer.
+//!   Their frame remains published and no guest call may run during the loan.
 //! - GC rewrites the published slots in place; copied values must be rooted
 //!   separately when retained across an allocation.
 //!
@@ -78,6 +80,16 @@ impl<T> NativeWindow<T> {
             base: NonNull::dangling(),
             len: 0,
         }
+    }
+}
+
+impl NativeWindow<Value> {
+    /// Shared cells may overlap the caller's register window. The collector
+    /// writes through those same cells while the mutator is stopped.
+    fn cells(&self) -> &[std::cell::Cell<Value>] {
+        // SAFETY: the window was checked at admission. A zero-length span
+        // has an aligned dangling base. Cell has the layout of Value.
+        unsafe { std::slice::from_raw_parts(self.base.as_ptr().cast(), self.len) }
     }
 }
 
@@ -258,7 +270,7 @@ impl<'a> ActiveFrameRef<'a> {
     /// Actual argument count in the contiguous published window.
     #[must_use]
     pub fn incoming_argument_count(&self) -> usize {
-        self.physical().incoming_argument_count() as usize
+        self.incoming.len
     }
     /// The frame's cached arguments identity.
     pub(crate) fn native_arguments_object(&self) -> Option<crate::object::JsObject> {
@@ -268,20 +280,10 @@ impl<'a> ActiveFrameRef<'a> {
     pub fn incoming_argument(&self, index: usize) -> Result<Value, VmError> {
         self.incoming.read(index).ok_or(VmError::InvalidOperand)
     }
-    /// Snapshot the initialized actuals after the leading formals. Copies
-    /// are not roots. Hand them directly to a rooting allocator or scope
-    /// before anything can collect. No borrowed slice leaves the frame.
-    pub(crate) fn copy_actuals(
-        &self,
-        skip: usize,
-    ) -> Result<smallvec::SmallVec<[Value; 8]>, VmError> {
-        let count = self.incoming_argument_count();
-        if self.incoming.len != count {
-            return Err(VmError::InvalidOperand);
-        }
-        let mut values = smallvec::SmallVec::new();
-        self.append_actuals(skip..count, &mut values)?;
-        Ok(values)
+    /// The incoming suffix after the formal parameters. The frame owns
+    /// these cells until the current operation returns, including across GC.
+    pub(crate) fn actuals_after(&self, skip: usize) -> &[std::cell::Cell<Value>] {
+        self.incoming.cells().get(skip..).unwrap_or_default()
     }
 
     /// Append an untouched actual range to a pending request without
@@ -291,10 +293,12 @@ impl<'a> ActiveFrameRef<'a> {
         range: std::ops::Range<usize>,
         out: &mut smallvec::SmallVec<[Value; 8]>,
     ) -> Result<(), VmError> {
-        out.reserve(range.len());
-        for index in range {
-            out.push(self.incoming_argument(index)?);
-        }
+        let values = self
+            .incoming
+            .cells()
+            .get(range)
+            .ok_or(VmError::InvalidOperand)?;
+        out.extend(values.iter().map(std::cell::Cell::get));
         Ok(())
     }
 
@@ -319,20 +323,11 @@ impl<'a> ActiveFrameRef<'a> {
         closure_context_of(self.self_value(), heap)
     }
 
-    /// Each published span can alias a caller window. Borrow only a single
-    /// cell, never an exclusive slice of the underlying register storage.
+    /// A published span can alias its caller. Never form an exclusive
+    /// reference to any part of either window during the root walk.
     pub(crate) fn trace_windows(&self, trace: &mut RootTrace<'_>) {
-        for window in [self.registers, self.incoming] {
-            for index in 0..window.len {
-                // SAFETY: the checked window retains initialized, aligned
-                // Value words throughout the stopped activation walk.
-                let cell = unsafe {
-                    &*window
-                        .base
-                        .as_ptr()
-                        .add(index)
-                        .cast::<std::cell::Cell<Value>>()
-                };
+        for cells in [self.registers.cells(), self.incoming.cells()] {
+            for cell in cells {
                 crate::gc_trace::trace_value_cell(cell, trace);
             }
         }

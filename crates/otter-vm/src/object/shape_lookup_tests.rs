@@ -108,18 +108,18 @@ fn mapped_argument_lookup_opacity_survives_prototype_changes() {
     let roots = otter_gc::HandleScope::new(heap.handle_stack());
     let expected = roots.local(context, &heap);
     let context = roots.local(context, &heap);
-    install_mapped_arguments(
+    install_arguments(
         &mut object,
         &mut heap,
-        MappedArguments {
+        Some(MappedArguments {
             context,
             entries: smallvec::smallvec![
                 MappedArgumentEntry { index: 0, slot: 0 },
                 MappedArgumentEntry { index: 1, slot: 1 },
             ],
-        },
+        }),
     )
-    .expect("install_mapped_arguments fixture");
+    .expect("install_arguments fixture");
     assert_prototype_changes_preserve_opacity(&mut object, prototype, &mut heap, true);
     heap.edit_current(object, (), |body, ()| remove_mapped_argument(body, "0"));
     assert_eq!(
@@ -268,15 +268,15 @@ fn own_data_hits_preserve_mapped_argument_values() {
     let context = parameter_context(interpreter.gc_heap_mut(), &[Value::number_i32(41)]);
     let roots = otter_gc::HandleScope::new(interpreter.gc_heap().handle_stack());
     let context = roots.local(context, interpreter.gc_heap());
-    install_mapped_arguments(
+    install_arguments(
         &mut object,
         interpreter.gc_heap_mut(),
-        MappedArguments {
+        Some(MappedArguments {
             context,
             entries: smallvec::smallvec![MappedArgumentEntry { index: 0, slot: 0 }],
-        },
+        }),
     )
-    .expect("install_mapped_arguments fixture");
+    .expect("install_arguments fixture");
     assert!(interpreter.gc_heap().read_payload(object, |body| {
         body.shape != hit.shape && body.chain_link_opaque()
     }));

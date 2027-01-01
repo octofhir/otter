@@ -63,13 +63,13 @@ fn install_mapped_lookup(obj: &mut object::JsObject, heap: &mut otter_gc::GcHeap
         Value::boolean(true)
     ));
     receiver.store_into(heap, obj);
-    object::install_mapped_arguments(
+    object::install_arguments(
         obj,
         heap,
-        object::MappedArguments {
+        Some(object::MappedArguments {
             context: scope.local(context, heap),
             entries: smallvec::smallvec![object::MappedArgumentEntry { index: 7, slot: 0 }],
-        },
+        }),
     )
     .expect("actual mapped lookup installation");
     assert!(object::state(*obj, heap).is_opaque());

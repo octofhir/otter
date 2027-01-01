@@ -2871,12 +2871,9 @@ fn rest_array_alloc_inner(
     }
     // SAFETY: the packet's current frame stays published for this synchronous call.
     let frame = crate::ActiveFrameRef::from_frame(unsafe { &*frame });
-    let Ok(mut values) = frame.copy_actuals(formals) else {
-        return NativeResultPair::miss();
-    };
-    match crate::array::from_values_with_roots(
+    match crate::array::from_dense(
         &mut interp.gc_heap,
-        &mut values,
+        crate::array::DenseInput::Published(frame.actuals_after(formals)),
         otter_gc::SitePlacement::Young(0),
         &mut |_| {},
     ) {

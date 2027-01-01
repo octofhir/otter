@@ -321,7 +321,7 @@ impl ElementSlabBody {
                 assert_eq!(values.len(), self.capacity());
                 writer.encode(values.len(), values.iter())
             }
-            SlabInit::Values(DenseInput::Cells(values)) => {
+            SlabInit::Values(DenseInput::Pending(values) | DenseInput::Published(values)) => {
                 assert_eq!(values.len(), self.capacity());
                 writer.encode(values.len(), values.iter().map(std::cell::Cell::get))
             }

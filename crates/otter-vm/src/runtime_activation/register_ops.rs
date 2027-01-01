@@ -164,14 +164,21 @@ impl RuntimeCall<'_> {
                 vm.push_array_operands(array, value, || self.stack.get())
                     .map_err(JavaScript)
             }
-            Op::CollectRest => self.with_instruction(|vm, context, stack, index| {
-                let parameters = context
-                    .exec_function(stack[index].function_id)
+            Op::CollectRest => {
+                let mut frame = self.frame.view_mut().map_err(Fatal)?;
+                let parameters = self
+                    .source
+                    .context
+                    .exec_function(frame.function_id())
                     .ok_or(Fatal(VmError::InvalidOperand))?
                     .param_count;
-                vm.collect_rest(stack, index, parameters, first)
-                    .map_err(JavaScript)
-            }),
+                let vm = self.vm.get_mut();
+                vm.record_jit_runtime_stub_class(RuntimeStubClass::Reentrant);
+                let value = vm
+                    .array_from_actuals(frame.as_ref().actuals_after(usize::from(parameters)))
+                    .map_err(JavaScript)?;
+                frame.write(first, value).map_err(Fatal)
+            }
             _ => Err(JavaScript(VmError::InvalidOperand)),
         }
     }

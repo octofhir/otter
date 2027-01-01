@@ -146,10 +146,9 @@ use otter_gc::BodyTracer;
 use otter_gc::GcHeap;
 use otter_gc::heap::{PendingRoots, WordPayload};
 use otter_gc::trace::WordTrace;
-use smallvec::SmallVec;
 
 mod host_data;
-use host_data::{HostData, Traced};
+use host_data::HostData;
 use otter_gc::host_refs::ErasedPageKey;
 
 mod descriptor;
@@ -183,6 +182,15 @@ mod integrity_transition;
 mod intrinsic_brand;
 pub(crate) use intrinsic_brand::{is_array_prototype, mark_array_prototype};
 mod allocation;
+mod arguments;
+pub use arguments::is_arguments_object;
+pub(crate) use arguments::{
+    MappedArgumentEntry, MappedArguments, install_arguments, unaliased_arguments_shape,
+};
+use arguments::{
+    MappedArgumentsData, ParameterUpdate, mapped_argument_cell, mapped_read, mapped_write,
+    remove_mapped_argument,
+};
 mod key_order;
 mod lookup;
 mod materialize;
@@ -371,40 +379,6 @@ pub trait TracedHostObjectData: Any {
 
     /// Enumerate the same strong slots without allocating during a code census.
     fn visit_function_ids(&self, tracer: &mut HostCodeLivenessTracer<'_>);
-}
-
-/// One mapped arguments index aliased to a slot of the parameter-scope
-/// context (§10.4.4.7 CreateMappedArgumentsObject ParameterMap).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct MappedArgumentEntry {
-    /// The aliased argument index; its key is the index's canonical string.
-    pub(crate) index: u32,
-    pub(crate) slot: u16,
-}
-
-/// The ParameterMap of a mapped arguments object: every entry aliases a slot
-/// of the one parameter-scope context.
-#[derive(Debug)]
-pub(crate) struct MappedArguments<'scope> {
-    pub(crate) context: otter_gc::Local<'scope, crate::context::ContextBody>,
-    pub(crate) entries: SmallVec<[MappedArgumentEntry; 4]>,
-}
-
-#[derive(Debug)]
-struct MappedArgumentsData {
-    context: crate::context::ContextHandle,
-    entries: SmallVec<[MappedArgumentEntry; 4]>,
-}
-
-/// A mapped argument's aliased binding: the parameter-scope context and slot.
-type MappedCell = (crate::context::ContextHandle, u16);
-
-fn mapped_read(heap: &impl crate::heap_read::HeapRead, (context, slot): MappedCell) -> Value {
-    crate::context::read_slot(heap, context, slot).unwrap_or_else(Value::undefined)
-}
-
-fn mapped_write(heap: &mut otter_gc::GcHeap, (context, slot): MappedCell, value: Value) {
-    crate::context::write_slot(heap, context, slot, value);
 }
 
 /// Host object access failure.
@@ -1078,7 +1052,7 @@ impl ExoticSlots {
     /// The concrete type of the host payload, if the sidecar holds one; for
     /// a declared host class, the type of the data its instance cell holds.
     pub(crate) fn host_data_type(&self, heap: &GcHeap) -> Option<std::any::TypeId> {
-        let data = self.host_data.as_ref()?.payload(heap.host_refs());
+        let data = self.host_data.as_ref()?.payload(heap.host_refs())?;
         Some(
             data.downcast_ref::<crate::marshal::HostInstance>()
                 .map_or_else(|| data.type_id(), crate::marshal::HostInstance::data_type),
@@ -1090,7 +1064,7 @@ impl ExoticSlots {
     pub(crate) fn host_data_name(&self, heap: &GcHeap) -> Option<&'static str> {
         let data = self.host_data.as_ref()?;
         Some(
-            data.payload(heap.host_refs())
+            data.payload(heap.host_refs())?
                 .downcast_ref::<crate::marshal::HostInstance>()
                 .map_or_else(
                     || data.payload_name(),
@@ -1160,8 +1134,8 @@ impl otter_gc::SafeTraceable for ExoticSlots {
         if !self.call_native.is_null() {
             v.handle(&mut self.call_native);
         }
-        if let Some(HostData::Traced(data)) = self.host_data.as_mut() {
-            data.trace_gc_slots(v);
+        if let Some(data) = self.host_data.as_mut() {
+            data.trace(v);
         }
         // A symbol body owns its description. There is no duplicate
         // cached description to rebase on the wrapper sidecar.
@@ -1179,7 +1153,7 @@ impl otter_gc::SafeTraceable for ExoticSlots {
 
 impl ExoticSlots {
     pub(crate) fn visit_function_ids(&self, visitor: &mut dyn FnMut(u32)) {
-        if let Some(HostData::Traced(data)) = &self.host_data {
+        if let Some(data) = &self.host_data {
             data.visit_function_ids(visitor);
         }
     }
@@ -1732,16 +1706,7 @@ impl ObjectBody {
         key: &str,
         slot: shape_body::ShapeSlot,
     ) -> SlotData {
-        if !slot.is_accessor
-            && let Some(cell) = mapped_argument_cell(self, key)
-        {
-            return SlotData {
-                flags: slot.flags,
-                kind: SlotKind::Data,
-                value: mapped_read(heap, cell),
-            };
-        }
-        self.slot_data(heap, slot)
+        self.property_and_alias(heap, key, slot).0
     }
 
     fn named_property(&self, heap: &GcHeap, key: &str, atom: AtomId) -> Option<SlotData> {
@@ -1996,16 +1961,9 @@ impl std::fmt::Debug for ObjectBody {
             .field(
                 "mapped_arguments",
                 &self
-                    .with_exotic(|e| {
-                        e.host_data
-                            .as_ref()
-                            .and_then(|d| match d {
-                                HostData::Traced(v) => {
-                                    v.payload().downcast_ref::<MappedArgumentsData>()
-                                }
-                                HostData::Paged(_) => None,
-                            })
-                            .map_or(0, |d| d.entries.len())
+                    .with_exotic(|e| match &e.host_data {
+                        Some(HostData::Arguments(map)) => map.entries.len(),
+                        _ => 0,
                     })
                     .unwrap_or(0),
             )
@@ -2340,191 +2298,6 @@ fn register_vm_layouts(heap: &mut otter_gc::GcHeap) {
         shape_body::ShapeBody,
         shape_keys::ShapeKeysBody,
         slot_slab::SlotSlabBody,
-    }
-}
-
-/// Mark an object as an ECMA-262 §10.4.4 arguments-exotic object so
-/// reflective probes (`Object.prototype.toString.call(arguments)`)
-/// emit the spec `"Arguments"` builtin tag per §20.1.3.6 step 14.b.
-/// Called from `arguments_object::initialize_{mapped,unmapped}` after
-/// the body's slot table is set up.
-pub fn mark_as_arguments_object(
-    obj: &mut JsObject,
-    heap: &mut otter_gc::GcHeap,
-) -> Result<(), otter_gc::OutOfMemory> {
-    with_exotic(obj, heap, (), |slots, ()| {
-        slots.set_brand(ExoticBrand::Arguments, true);
-    })
-}
-
-/// `true` when the object was tagged as an arguments-exotic body by
-/// [`mark_as_arguments_object`]. Reads the body slot through the GC
-/// `read_payload` accessor so callers do not have to expose
-/// [`ObjectBody`]'s internals.
-#[must_use]
-pub fn is_arguments_object(obj: JsObject, heap: &otter_gc::GcHeap) -> bool {
-    heap.read_payload(obj, |body| body.is_arguments_object())
-}
-
-/// Snapshot for the apply/spread argv fast path: the current shape and the
-/// arity it encodes, provided the object is an arguments exotic with no
-/// mapped parameter aliases and a live (non-null) shape holding the built
-/// `argc + 3` slots: indices, `length`, `callee` and `@@iterator`.
-#[must_use]
-pub(crate) fn arguments_direct_snapshot(
-    obj: JsObject,
-    heap: &otter_gc::GcHeap,
-) -> Option<(ShapeHandle, usize)> {
-    heap.read_payload(obj, |body| {
-        if !body.is_arguments_object() || body.has_host_data() {
-            return None;
-        }
-        if body.is_dictionary() {
-            return None;
-        }
-        let count = shape_body::shape_property_count(heap, body.shape) as usize;
-        count.checked_sub(3).map(|argc| (body.shape, argc))
-    })
-}
-
-/// Install the ParameterMap from the frame's original root. The context
-/// stays in that slot throughout object, sidecar and shape allocation.
-pub(crate) fn install_mapped_arguments(
-    obj: &mut JsObject,
-    heap: &mut GcHeap,
-    mapped: MappedArguments<'_>,
-) -> Result<(), otter_gc::OutOfMemory> {
-    let MappedArguments { context, entries } = mapped;
-    if entries.is_empty() {
-        return Ok(());
-    }
-    ensure_exotic(obj, heap)?;
-    // An arguments object built on the ParameterMap lineage already carries
-    // the lookup fact.
-    let current = state(*obj, heap);
-    let target = current.with_lookup(LookupFact::MappedArguments, true);
-    if target != current {
-        state_transition::transition_state(obj, heap, target)?;
-    }
-    let scope = otter_gc::HandleScope::new(heap.handle_stack());
-    let sidecar = scope.local(heap.read_payload(*obj, |body| body.exotic.get()), heap);
-    // The sidecar traces the boxed field. Charge the edge to that owner.
-    sidecar
-        .borrow_mut(heap)
-        .publish_root(&context, entries, (), |exotic, entries, ()| {
-            let data = MappedArgumentsData {
-                context: crate::context::ContextHandle::null(),
-                entries,
-            };
-            assert!(exotic.host_data.is_none());
-            let HostData::Traced(map) = exotic.host_data.insert(HostData::Traced(Box::new(data)))
-            else {
-                unreachable!()
-            };
-            &mut (map.as_mut() as &mut dyn Any)
-                .downcast_mut::<MappedArgumentsData>()
-                .expect("fresh ParameterMap")
-                .context
-        });
-    Ok(())
-}
-
-#[inline]
-fn mapped_argument_cell(body: &ObjectBody, key: &str) -> Option<MappedCell> {
-    if !key.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    body.with_exotic(|e| {
-        let HostData::Traced(owner) = e.host_data.as_ref()? else {
-            return None;
-        };
-        let data = (owner.as_ref() as &dyn Any).downcast_ref::<MappedArgumentsData>()?;
-        let index = key_order::array_index_property_name(key)?;
-        data.entries
-            .iter()
-            .find(|entry| entry.index == index)
-            .map(|entry| (data.context, entry.slot))
-    })?
-}
-
-fn remove_mapped_argument(body: &mut ObjectBody, key: &str) {
-    body.try_edit_exotic(|exotic| {
-        let Some(mapped) = exotic
-            .host_data
-            .as_mut()
-            .and_then(HostData::traced_mut)
-            .and_then(|data| (data as &mut dyn Any).downcast_mut::<MappedArgumentsData>())
-        else {
-            return;
-        };
-        let index = key_order::array_index_property_name(key);
-        mapped.entries.retain(|entry| Some(entry.index) != index);
-        if mapped.entries.is_empty() {
-            exotic.host_data = None;
-        }
-    });
-}
-
-/// Only presence and flags survive descriptor preparation. The value comes
-/// from the published slot word, not a pre-collection descriptor copy.
-pub(crate) struct MappedDefine {
-    accessor: bool,
-    has_value: bool,
-    freeze: bool,
-}
-
-impl From<&PartialPropertyDescriptor> for MappedDefine {
-    fn from(descriptor: &PartialPropertyDescriptor) -> Self {
-        Self {
-            accessor: descriptor.is_accessor(),
-            has_value: descriptor.value.is_some(),
-            freeze: descriptor.writable == Some(false),
-        }
-    }
-}
-
-fn apply_mapped_arguments_partial_define(
-    obj: &mut JsObject,
-    heap: &mut otter_gc::GcHeap,
-    key: &str,
-    descriptor: MappedDefine,
-    stored: Value,
-    existing_offset: Option<u32>,
-) {
-    let mapped_cell = heap.read_payload(*obj, |body| mapped_argument_cell(body, key));
-    let Some(cell) = mapped_cell else {
-        return;
-    };
-
-    // §10.4.4.2 steps 5-6 — consult the partial descriptor:
-    // only a present [[Value]] writes through the map, and only an
-    // accessor or an explicit writable:false unmaps. If
-    // writable:false is present without [[Value]], the unmapped own
-    // data property must first capture the current parameter value.
-    if descriptor.accessor {
-        heap.edit_current(*obj, key, remove_mapped_argument);
-        return;
-    }
-
-    if descriptor.has_value {
-        mapped_write(heap, cell, stored);
-    }
-
-    if descriptor.freeze {
-        if !descriptor.has_value {
-            let current = mapped_read(heap, cell);
-            let stored = current;
-            if let Some(offset) = existing_offset {
-                let is_data_slot = heap.read_payload(*obj, |body| {
-                    ((offset as usize) < body_property_count(heap, body))
-                        && !body.slot_attrs(heap, offset as usize).1
-                });
-                if is_data_slot {
-                    write_layout_slot(obj, heap, offset as usize, stored);
-                }
-            }
-        }
-        heap.edit_current(*obj, key, remove_mapped_argument);
     }
 }
 
@@ -3730,6 +3503,7 @@ where
         body.with_exotic(|e| {
             let data = e.host_data.as_ref().ok_or(HostObjectError::Missing)?;
             data.payload(heap.host_refs())
+                .ok_or(HostObjectError::Missing)?
                 .downcast_ref::<T>()
                 .map(f)
                 .ok_or_else(|| HostObjectError::TypeMismatch {
@@ -3786,9 +3560,9 @@ pub(crate) fn store_host_value<T: TracedHostObjectData>(
         Select(select),
         |sidecar, value, Select(select)| {
             let data = sidecar.host_data.as_mut().ok_or(HostObjectError::Missing)?;
-            let Some(Traced(payload)) = data
+            let Some(payload) = data
                 .traced_mut()
-                .and_then(|owner| (owner as &mut dyn Any).downcast_mut::<Traced<T>>())
+                .and_then(|owner| owner.downcast_mut::<T>())
             else {
                 return Err(HostObjectError::TypeMismatch {
                     expected: std::any::type_name::<T>(),
@@ -3840,12 +3614,12 @@ where
                 .as_mut()
                 .and_then(HostData::traced_mut)
                 .ok_or(HostObjectError::Missing)?;
-            let typed = data.payload_mut().downcast_mut::<T>().ok_or_else(|| {
-                HostObjectError::TypeMismatch {
+            let typed = data
+                .downcast_mut::<T>()
+                .ok_or_else(|| HostObjectError::TypeMismatch {
                     expected: std::any::type_name::<T>(),
                     found: "<unknown host data>",
-                }
-            })?;
+                })?;
             Ok(f(typed))
         })
         .ok_or(HostObjectError::Missing)?
@@ -4093,19 +3867,13 @@ pub fn ordinary_set_data_property(
 pub(crate) fn ordinary_set_data_property_with_shape(
     obj: &mut JsObject,
     heap: &mut GcHeap,
-    key: &str,
     value: Value,
     next_shape: ShapeHandle,
 ) -> Result<bool, otter_gc::OutOfMemory> {
     if !is_extensible(*obj, heap) {
         return Ok(false);
     }
-    let mapped = MappedDefine {
-        accessor: false,
-        has_value: true,
-        freeze: false,
-    };
-    publish_shaped(obj, heap, key, mapped, None, next_shape, value)?;
+    publish_shaped(obj, heap, None, None, next_shape, value)?;
     Ok(true)
 }
 

@@ -596,11 +596,8 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
         let frame = run.activation.frame();
-        let key = if instr.op == Op::LoadArgumentsLength {
-            None
-        } else {
-            Some(frame.registers.cells()[instr.reg(1) as usize].get())
-        };
+        let key_reg = (instr.op != Op::LoadArgumentsLength).then(|| instr.reg(1) as usize);
+        let key = key_reg.map(|reg| frame.registers.cells()[reg].get());
         let mapped = (instr.op == Op::LoadMappedArgument).then_some(run.function);
         if let Some(value) = self
             .unmaterialized_argument_read(ActiveFrameRef::from_frame(frame), key, mapped)
@@ -609,13 +606,17 @@ impl Interpreter {
             return run.write_result(instr.first_register(), value);
         }
         run.publish(instr.instruction_pc);
-        let result = self.read_materialized_frame_arguments(
-            run.context,
-            run.activation.stack(),
-            run.top_idx,
-            key,
-        );
-        run.write_result(instr.reg(0), result?)
+        let object = self
+            .materialize_arguments(
+                run.function,
+                &mut run.activation.active_mut().map_err(Fatal)?,
+            )
+            .map_err(JavaScript)?;
+        // Only the key's register number survives materialization.
+        let key = key_reg.map(|reg| run.activation.frame().registers.cells()[reg].get());
+        let value =
+            self.read_arguments_property(run.context, run.activation.stack(), object, key)?;
+        run.write_result(instr.first_register(), value)
     }
 
     #[inline(never)]
@@ -624,17 +625,17 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
-        let dst = instr.reg(0);
-        let top = run.top_idx;
-        let stack = run.activation.stack();
-        if instr.op == Op::CollectRest {
-            self.collect_rest(stack, top, run.function.param_count, dst)
-                .map_err(JavaScript)?;
+        let value = if instr.op == Op::CollectRest {
+            let frame = ActiveFrameRef::from_frame(run.activation.frame());
+            self.array_from_actuals(frame.actuals_after(usize::from(run.function.param_count)))
         } else {
-            self.run_collect_arguments_reg(run.context, stack, top, dst, instr.reg(1))
-                .map_err(JavaScript)?;
+            self.materialize_arguments(
+                run.function,
+                &mut run.activation.active_mut().map_err(Fatal)?,
+            )
         }
-        Ok(OpStep::Next)
+        .map_err(JavaScript)?;
+        run.write_result(instr.first_register(), value)
     }
 
     /// The class is a fixed identity. Only the message can invoke user code.

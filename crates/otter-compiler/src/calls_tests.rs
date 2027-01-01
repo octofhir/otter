@@ -423,7 +423,7 @@ fn destructuring_eval_references_are_pinned_before_default_effects() {
     let code = &function(&module, "test").code;
     let acquire = code
         .iter()
-        .position(|instruction| instruction.op == Op::ResolveLookupRef)
+        .position(|instruction| instruction.op == Op::ResolveExtension)
         .expect("resolved environment reference");
     let extract = code
         .iter()
@@ -431,7 +431,7 @@ fn destructuring_eval_references_are_pinned_before_default_effects() {
         .expect("iterator value");
     let store = code
         .iter()
-        .position(|instruction| instruction.op == Op::StoreRef)
+        .position(|instruction| instruction.op == Op::StoreExtension)
         .expect("store through resolved environment");
     let default = code
         .iter()
@@ -694,21 +694,20 @@ fn strict_global_snapshot_is_guarded_by_selected_with_and_eval_references() {
             .expect("store consumes the pre-effect proof");
         assert_eq!(code.operand(global_store, 2), code.operand(snapshot, 0));
         assert!(rhs_pc < global_store_pc);
-        // Each saved base is undefined on a miss. Its hit branch must
-        // bypass only the global snapshot and rejoin before RHS effects.
-        let guards = (0..snapshot_pc)
-            .filter(|&pc| {
-                code.get(pc).unwrap().op == Op::JumpIfNullish
-                    && branch_target(pc) == pc + 2
-                    && code.get(pc + 1).unwrap().op == Op::Jump
-                    && branch_target(pc + 1) == snapshot_pc + 1
-            })
-            .count();
-        assert_eq!(guards, usize::from(with_hit) + usize::from(eval_hit));
+        // A selected object branches past both the global proof and
+        // receiver clearing. Extension hits still clear the receiver.
+        let after_snapshot = snapshot_pc + 1;
+        if with_hit {
+            assert_eq!(code.get(after_snapshot).unwrap().op, Op::LoadUndefined);
+            assert!(
+                (0..snapshot_pc).any(|pc| code.get(pc).unwrap().op == Op::Jump
+                    && branch_target(pc) == after_snapshot + 1)
+            );
+        }
         if eval_hit {
             let resolve = code
                 .iter()
-                .find(|instruction| instruction.op == Op::ResolveLookupRef)
+                .find(|instruction| instruction.op == Op::ResolveExtension)
                 .expect("saved eval extension reference");
             let reference = code.operand(resolve, 0);
             let snapshot_guard = code
@@ -733,7 +732,8 @@ fn strict_global_snapshot_is_guarded_by_selected_with_and_eval_references() {
                 .iter()
                 .enumerate()
                 .find(|(_, instruction)| {
-                    instruction.op == Op::StoreRef && code.operand(instruction, 1) == reference
+                    instruction.op == Op::StoreExtension
+                        && code.operand(instruction, 1) == reference
                 })
                 .expect("an extension hit stores through the retained reference");
             let store_guard = code

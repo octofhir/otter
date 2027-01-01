@@ -10,23 +10,18 @@
 //! - Assignment leaves use checked PutValue; declaration leaves initialize.
 //! - Identifier assignment saves the selected with/eval/global reference
 //!   before value extraction or a default initializer can change its base.
-//! - §13.15.2 — when a sloppy direct eval's extension may intercept an
-//!   identifier target, its reference is resolved (`ResolveLookupRef`)
-//!   before the right-hand side runs and stored through (`StoreRef`) after.
+//! - GetValue and PutValue share the selected environment and name constant.
 //!
 //! # See also
-//! - `destructuring` and `expr`
+//! - `identifier_reference`, `destructuring` and `expr`
 
-use crate::assignment_reference::{
-    IdentifierUse, PreparedIdentifierTarget, load_prepared_identifier, prepare_identifier_target,
-    store_prepared_identifier,
-};
 use crate::expr::compile_operand;
+use crate::identifier_reference::{IdentifierReference, IdentifierUse};
 use crate::*;
 use oxc_span::GetSpan;
 
-pub(crate) enum PreparedAssignmentTarget {
-    Identifier(PreparedIdentifierTarget),
+pub(crate) enum PreparedAssignmentTarget<'a> {
+    Identifier(IdentifierReference<'a>),
     Member(MemberReference),
     // `super.X` / `super[K]` targets: the home object and (for computed)
     // the key are evaluated during the prepare phase so destructuring
@@ -94,21 +89,20 @@ pub(crate) fn compile_assignment_with(
     // completes (`a || f()`), which only a handler of this frame could
     // observe.
     if let PreparedAssignmentTarget::Identifier(target) = &target
-        && target.with_ref.is_none()
         && !a.operator.is_logical()
         && (compound_op.is_some() || (direct_identifier && !cx.in_protected_range()))
-        && let Some(reg) = cx.plain_register_binding(&target.reference)
+        && let Some(reg) = target.register(cx)
         && if compound_op.is_some() {
             !cx.capture
-                .may_write(&target.name, rhs_span.start, rhs_span.end)
+                .may_write(target.name, rhs_span.start, rhs_span.end)
         } else {
             !cx.capture
-                .references_in_range(&target.name, (rhs_span.start, rhs_span.end))
+                .references_in_range(target.name, (rhs_span.start, rhs_span.end))
         }
     {
         match compound_op {
             None => {
-                crate::expr::compile_expr_to(cx, &a.right, Some(&target.name), Some(reg), span)?;
+                crate::expr::compile_expr_to(cx, &a.right, Some(target.name), Some(reg), span)?;
             }
             Some(op) => {
                 // The operator reads both operands before it writes, and
@@ -126,7 +120,7 @@ pub(crate) fn compile_assignment_with(
                 );
             }
         }
-        cx.emit_assignment_mirror(&target.name, &target.reference, reg, span);
+        target.mirror(cx, reg, span);
         // A read result is a fresh register: a sibling operand the caller
         // evaluates later may reassign the binding.
         return Ok(match use_ {
@@ -140,7 +134,7 @@ pub(crate) fn compile_assignment_with(
     }
     // A parenthesized identifier is not a NamedEvaluation target.
     let inferred = match &target {
-        PreparedAssignmentTarget::Identifier(id) if direct_identifier => Some(id.name.as_str()),
+        PreparedAssignmentTarget::Identifier(id) if direct_identifier => Some(id.name),
         _ => None,
     };
     let logical = match a.operator {
@@ -211,7 +205,7 @@ fn assign_extracted(
     let value = read(cx);
     if let Some(init) = default {
         let inferred = match &prepared {
-            Some(PreparedAssignmentTarget::Identifier(id)) => Some(id.name.as_str()),
+            Some(PreparedAssignmentTarget::Identifier(id)) => Some(id.name),
             _ => None,
         };
         apply_default_into_with_name(cx, value, init, inferred, span)?;
@@ -232,17 +226,17 @@ fn assign_extracted(
 
 /// Prepare a reference once. A pattern target survives an extraction of
 /// unknown extent, so only an explicit operand range permits borrowing.
-pub(crate) fn prepare_simple_target(
+pub(crate) fn prepare_simple_target<'a>(
     cx: &mut Compiler,
-    target: &SimpleAssignmentTarget<'_>,
+    target: &'a SimpleAssignmentTarget<'_>,
     usage: IdentifierUse,
     until: Option<u32>,
     span: (u32, u32),
-) -> Result<PreparedAssignmentTarget, CompileError> {
+) -> Result<PreparedAssignmentTarget<'a>, CompileError> {
     match target {
         SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
-            let name = id.name.as_str().to_string();
-            let target = prepare_identifier_target(cx, name, usage, span)?;
+            let name = id.name.as_str();
+            let target = IdentifierReference::prepare(cx, name, usage, span)?;
             Ok(PreparedAssignmentTarget::Identifier(target))
         }
         SimpleAssignmentTarget::StaticMemberExpression(m)
@@ -297,14 +291,14 @@ pub(crate) fn prepare_simple_target(
 /// take the home object and stores use its captured prototype.
 pub(crate) fn load_prepared_target(
     cx: &mut Compiler,
-    target: &PreparedAssignmentTarget,
+    target: &PreparedAssignmentTarget<'_>,
     span: (u32, u32),
 ) -> u16 {
     use PreparedAssignmentTarget::*;
     let dst = cx.alloc_scratch();
     let (op, base, key) = match target {
         Identifier(id) => {
-            load_prepared_identifier(cx, id, dst, span);
+            id.load(cx, dst, false, span);
             return dst;
         }
         Member(reference) => {
@@ -332,13 +326,13 @@ pub(crate) fn load_prepared_target(
 
 pub(crate) fn assign_prepared_target(
     cx: &mut Compiler,
-    target: PreparedAssignmentTarget,
+    target: PreparedAssignmentTarget<'_>,
     value_reg: u16,
     span: (u32, u32),
 ) {
     match target {
         PreparedAssignmentTarget::Identifier(target) => {
-            store_prepared_identifier(cx, target, value_reg, span);
+            target.store(cx, value_reg, span);
         }
         PreparedAssignmentTarget::Member(reference) => reference.store(cx, value_reg, span),
         PreparedAssignmentTarget::SuperProperty {
@@ -435,12 +429,8 @@ fn assign_object_pattern(
             AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
                 let pspan = span;
                 let name = p.binding.name.as_str();
-                let target = prepare_identifier_target(
-                    cx,
-                    name.to_owned(),
-                    IdentifierUse::Assignment,
-                    pspan,
-                )?;
+                let target =
+                    IdentifierReference::prepare(cx, name, IdentifierUse::Assignment, pspan)?;
                 let val = cx.alloc_scratch();
                 let key = PatternKey::Named(cx.intern_string_constant(name));
                 rest_keys.read(cx, key, value_reg, val, pspan);
@@ -450,7 +440,7 @@ fn assign_object_pattern(
                 if let Some(default) = &p.init {
                     apply_default_into_with_name(cx, val, default, Some(name), pspan)?;
                 }
-                store_prepared_identifier(cx, target, val, pspan);
+                target.store(cx, val, pspan);
             }
             AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
                 let pspan = span;

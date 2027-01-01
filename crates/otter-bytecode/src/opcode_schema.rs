@@ -7,9 +7,7 @@
 //!   [`operand_kind_at`] define schema-typed CodeBlock word operands.
 //! - [`OperandShape`] declares fixed fields and counted register reads.
 //! - [`OperandPool`] distinguishes relocatable references from raw counts.
-//! - [`ImmediateDomain`] types the packed immediates of the context and
-//!   lookup families: [`ContextCoord`], [`LookupRefTarget`],
-//!   [`LookupGlobalMode`], [`StoreRefMode`], and [`BindingStoreFallback`].
+//! - [`ImmediateDomain`] checks slot coordinates, hop counts and flag operands.
 //! - [`BindingSemantics`] is the single semantic authority for binding
 //!   accesses that may throw or consult eval extensions.
 //!
@@ -218,14 +216,6 @@ pub enum ImmediateDomain {
     ContextCoord,
     /// A context-chain hop count in `0..=u16::MAX`.
     ContextDepth,
-    /// A packed [`LookupRefTarget`].
-    LookupRefTarget,
-    /// A packed [`LookupGlobalMode`].
-    LookupGlobalMode,
-    /// A [`BindingStoreFallback`].
-    StoreFallback,
-    /// A packed [`StoreRefMode`].
-    StoreRefMode,
     /// A packed [`MemberDefinition`].
     MemberDefinition,
 }
@@ -245,10 +235,6 @@ impl ImmediateDomain {
             Self::ScopeIndex => value >= 0,
             Self::ContextCoord => ContextCoord::from_imm32(value).is_some(),
             Self::ContextDepth => value >= 0 && value <= u16::MAX as i32,
-            Self::LookupRefTarget => true,
-            Self::LookupGlobalMode => LookupGlobalMode::from_imm32(value).is_some(),
-            Self::StoreFallback => BindingStoreFallback::from_imm32(value).is_some(),
-            Self::StoreRefMode => StoreRefMode::from_imm32(value).is_some(),
             Self::IteratorCloseMode => IteratorCloseMode::from_imm32(value).is_some(),
             Self::PrimitiveLiteral => PrimitiveLiteral::from_imm32(value).is_some(),
             Self::NamespaceMode => NamespaceMode::from_imm32(value).is_some(),
@@ -480,9 +466,8 @@ pub enum BindingMissing {
 /// Packed context-chain coordinate: `depth << 16 | slot`.
 ///
 /// `depth` counts parent links from the context a register names; `slot`
-/// indexes the target context's slots in its scope descriptor. Slot
-/// [`Self::RESERVED_SLOT`] marks the global forms of [`LookupRefTarget`] and
-/// [`StoreRefMode`], so one context holds at most `MAX_SLOT + 1` slots and a
+/// indexes the target context's slots in its scope descriptor.
+/// A context holds at most `MAX_SLOT + 1` slots and a
 /// larger scope is a compile error.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
 pub struct ContextCoord {
@@ -519,129 +504,6 @@ impl ContextCoord {
     pub const fn from_imm32(value: i32) -> Option<Self> {
         let bits = value as u32;
         Self::new((bits >> 16) as u16, bits as u16)
-    }
-}
-
-/// Target of a [`crate::Op::ResolveLookupRef`]: where the reference
-/// resolves when no eval extension holds the name.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "kebab-case", tag = "kind")]
-pub enum LookupRefTarget {
-    /// A context-slot binding; extensions at hops `[0, depth)` are probed
-    /// first.
-    Slot(ContextCoord),
-    /// No static binding; extensions at hops `[0, depth)` are probed, then
-    /// the global Environment Record.
-    Global {
-        /// Hop count bounding the extension probe.
-        depth: u16,
-    },
-}
-
-impl LookupRefTarget {
-    /// Hop count bounding the extension probe.
-    #[must_use]
-    pub const fn depth(self) -> u16 {
-        match self {
-            Self::Slot(coord) => coord.depth,
-            Self::Global { depth } => depth,
-        }
-    }
-
-    /// Encode as a [`ContextCoord`] word; the global form carries
-    /// [`ContextCoord::RESERVED_SLOT`] in the slot half.
-    #[must_use]
-    pub const fn to_imm32(self) -> i32 {
-        match self {
-            Self::Slot(coord) => coord.to_imm32(),
-            Self::Global { depth } => {
-                (((depth as u32) << 16) | ContextCoord::RESERVED_SLOT as u32) as i32
-            }
-        }
-    }
-
-    /// Decode; every 32-bit word is a target.
-    #[must_use]
-    pub const fn from_imm32(value: i32) -> Self {
-        match ContextCoord::from_imm32(value) {
-            Some(coord) => Self::Slot(coord),
-            None => Self::Global {
-                depth: ((value as u32) >> 16) as u16,
-            },
-        }
-    }
-}
-
-/// Store behavior when a lookup store lands on a context slot rather than an
-/// eval-extension entry.
-///
-/// A context slot holds only the moving value, not its binding's
-/// mutability, so the store site carries it (§9.1.1.1.5 SetMutableBinding).
-/// An extension entry is always mutable and always written.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
-#[repr(i32)]
-#[serde(rename_all = "kebab-case")]
-pub enum BindingStoreFallback {
-    /// Assignment to a mutable binding: a TDZ hole raises `ReferenceError`,
-    /// otherwise the slot is written.
-    Mutable = 0,
-    /// Assignment to an immutable binding raises `TypeError`.
-    ImmutableThrow = 1,
-    /// Assignment to a sloppy function self-name is silently dropped.
-    ImmutableIgnore = 2,
-}
-
-impl BindingStoreFallback {
-    /// Decode the complete schema-owned immediate alphabet.
-    #[must_use]
-    pub const fn from_imm32(value: i32) -> Option<Self> {
-        match value {
-            0 => Some(Self::Mutable),
-            1 => Some(Self::ImmutableThrow),
-            2 => Some(Self::ImmutableIgnore),
-            _ => None,
-        }
-    }
-
-    /// Encode as the schema-owned immediate.
-    #[must_use]
-    pub const fn to_imm32(self) -> i32 {
-        self as i32
-    }
-}
-
-/// Packed immediate of [`crate::Op::StoreLookupGlobal`]:
-/// `depth | strict << 31`, bits 16–30 zero.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
-pub struct LookupGlobalMode {
-    /// Hop count bounding the extension probe.
-    pub depth: u16,
-    /// Strictness of the global `SetMutableBinding` fallback.
-    pub strict: bool,
-}
-
-impl LookupGlobalMode {
-    const STRICT_BIT: u32 = 1 << 31;
-    const DEPTH_BITS: u32 = u16::MAX as u32;
-
-    /// Encode as `depth | strict << 31`.
-    #[must_use]
-    pub const fn to_imm32(self) -> i32 {
-        let strict = if self.strict { Self::STRICT_BIT } else { 0 };
-        (self.depth as u32 | strict) as i32
-    }
-
-    /// Decode, rejecting any set reserved bit.
-    #[must_use]
-    pub const fn from_imm32(value: i32) -> Option<Self> {
-        let bits = value as u32;
-        if bits & !(Self::DEPTH_BITS | Self::STRICT_BIT) != 0 {
-            return None;
-        }
-        Some(Self {
-            depth: (bits & Self::DEPTH_BITS) as u16,
-            strict: bits & Self::STRICT_BIT != 0,
-        })
     }
 }
 
@@ -730,67 +592,6 @@ impl MemberDefinition {
     }
 }
 
-/// Packed immediate of [`crate::Op::StoreRef`].
-///
-/// Bit layout: bits 0–15 slot ([`ContextCoord::RESERVED_SLOT`] = no slot,
-/// the global form), bits 16–17 [`BindingStoreFallback`], bits 18–30 zero,
-/// bit 31 strict.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
-pub struct StoreRefMode {
-    /// Slot written when the resolved base is a context; `None` when the
-    /// reference was resolved against the global environment.
-    pub slot: Option<u16>,
-    /// Behavior of a store that lands on that context slot.
-    pub fallback: BindingStoreFallback,
-    /// Strictness of the extension and global store paths.
-    pub strict: bool,
-}
-
-impl StoreRefMode {
-    const SLOT_BITS: u32 = u16::MAX as u32;
-    const FALLBACK_SHIFT: u32 = 16;
-    const FALLBACK_BITS: u32 = 0b11 << Self::FALLBACK_SHIFT;
-    const STRICT_BIT: u32 = 1 << 31;
-
-    /// Encode with the documented bit layout.
-    #[must_use]
-    pub const fn to_imm32(self) -> i32 {
-        let slot = match self.slot {
-            Some(slot) => {
-                debug_assert!(slot != ContextCoord::RESERVED_SLOT);
-                slot as u32
-            }
-            None => ContextCoord::RESERVED_SLOT as u32,
-        };
-        let strict = if self.strict { Self::STRICT_BIT } else { 0 };
-        (slot | ((self.fallback as u32) << Self::FALLBACK_SHIFT) | strict) as i32
-    }
-
-    /// Decode, rejecting reserved bits and an unknown fallback.
-    #[must_use]
-    pub const fn from_imm32(value: i32) -> Option<Self> {
-        let bits = value as u32;
-        if bits & !(Self::SLOT_BITS | Self::FALLBACK_BITS | Self::STRICT_BIT) != 0 {
-            return None;
-        }
-        let Some(fallback) = BindingStoreFallback::from_imm32(
-            ((bits & Self::FALLBACK_BITS) >> Self::FALLBACK_SHIFT) as i32,
-        ) else {
-            return None;
-        };
-        let slot = (bits & Self::SLOT_BITS) as u16;
-        Some(Self {
-            slot: if slot == ContextCoord::RESERVED_SLOT {
-                None
-            } else {
-                Some(slot)
-            },
-            fallback,
-            strict: bits & Self::STRICT_BIT != 0,
-        })
-    }
-}
-
 /// Typed read semantics and their authoritative operand roles.
 ///
 /// Every field names an operand position of the instruction.
@@ -853,17 +654,27 @@ pub enum BindingRead {
         /// Unresolved-reference behavior.
         missing: BindingMissing,
     },
-    /// Resolve an assignment target's reference base before its right-hand
-    /// side runs (§13.15.2).
-    ResolveRef {
-        /// Reference-register operand position.
+    /// Select an eval environment in a compiler-delimited segment.
+    ResolveExtension {
+        /// Owner or undefined.
         destination: u8,
-        /// Context-register operand position.
+        /// Chain base.
         context: u8,
-        /// String-constant operand position.
+        /// String constant.
         name: u8,
-        /// [`LookupRefTarget`] immediate operand position.
-        target: u8,
+        /// Hops before the first candidate.
+        skip: u8,
+        /// Number of contexts in the segment.
+        count: u8,
+    },
+    /// GetBindingValue in the selected extension.
+    Extension {
+        /// Result register.
+        destination: u8,
+        /// Selected extension.
+        owner: u8,
+        /// String constant.
+        name: u8,
     },
 }
 
@@ -910,43 +721,16 @@ pub enum BindingWrite {
         /// [`ContextCoord`] immediate operand position.
         coord: u8,
     },
-    /// Eval-extension probe at hops `[0, depth)`, then the context slot
-    /// under a [`BindingStoreFallback`].
-    LookupSlot {
-        /// Boxed source-register operand position.
+    /// SetMutableBinding in the selected extension.
+    Extension {
+        /// Source register.
         value: u8,
-        /// Context-register operand position.
-        context: u8,
-        /// String-constant operand position.
+        /// Selected extension.
+        owner: u8,
+        /// String constant.
         name: u8,
-        /// [`ContextCoord`] immediate operand position.
-        coord: u8,
-        /// [`BindingStoreFallback`] immediate operand position.
-        fallback: u8,
-    },
-    /// Eval-extension probe at hops `[0, depth)`, then the global
-    /// `SetMutableBinding`.
-    LookupGlobal {
-        /// Boxed source-register operand position.
-        value: u8,
-        /// Context-register operand position.
-        context: u8,
-        /// String-constant operand position.
-        name: u8,
-        /// [`LookupGlobalMode`] immediate operand position.
-        mode: u8,
-    },
-    /// PutValue through a reference base resolved before the right-hand
-    /// side.
-    StoreRef {
-        /// Boxed source-register operand position.
-        value: u8,
-        /// Reference-register operand position.
-        reference: u8,
-        /// String-constant operand position.
-        name: u8,
-        /// [`StoreRefMode`] immediate operand position.
-        mode: u8,
+        /// Strictness flag.
+        strict: u8,
     },
     /// Create-if-absent of an eval `var` in the var-scope extension.
     DeclareEvalVar {
@@ -974,29 +758,21 @@ pub enum BindingWrite {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum BindingDelete {
-    /// Delete an eval-extension entry at hops `[0, depth)`; a miss leaves
-    /// the declarative slot intact and yields `false`.
-    LookupSlot {
-        /// Boolean result-register operand position.
+    /// Delete a property unless a global lexical binding shadows it.
+    Global {
+        /// Boolean result.
         destination: u8,
-        /// Context-register operand position.
-        context: u8,
-        /// String-constant operand position.
+        /// String constant.
         name: u8,
-        /// Hop-count immediate operand position.
-        depth: u8,
     },
-    /// Delete an eval-extension entry at hops `[0, depth)`, otherwise a
-    /// global binding.
-    LookupGlobal {
-        /// Boolean result-register operand position.
+    /// Remove an eval-created binding.
+    Extension {
+        /// Boolean result.
         destination: u8,
-        /// Context-register operand position.
-        context: u8,
-        /// String-constant operand position.
+        /// Selected extension.
+        owner: u8,
+        /// String constant.
         name: u8,
-        /// Hop-count immediate operand position.
-        depth: u8,
     },
 }
 
@@ -1024,9 +800,10 @@ impl BindingSemantics {
             | Self::Read(BindingRead::ContextSlot { destination, .. })
             | Self::Read(BindingRead::LookupSlot { destination, .. })
             | Self::Read(BindingRead::LookupGlobal { destination, .. })
-            | Self::Read(BindingRead::ResolveRef { destination, .. })
-            | Self::Delete(BindingDelete::LookupSlot { destination, .. })
-            | Self::Delete(BindingDelete::LookupGlobal { destination, .. }) => Some(destination),
+            | Self::Read(BindingRead::ResolveExtension { destination, .. })
+            | Self::Read(BindingRead::Extension { destination, .. })
+            | Self::Delete(BindingDelete::Extension { destination, .. })
+            | Self::Delete(BindingDelete::Global { destination, .. }) => Some(destination),
             Self::Write(_) => None,
         }
     }
@@ -1041,28 +818,25 @@ impl BindingSemantics {
         match self {
             Self::Read(BindingRead::GlobalThis { .. })
             | Self::Read(BindingRead::Global { .. })
+            | Self::Delete(BindingDelete::Global { .. })
             | Self::Read(BindingRead::Exists { .. }) => [None, None],
             Self::Read(BindingRead::ContextSlot { context, .. })
             | Self::Read(BindingRead::LookupSlot { context, .. })
             | Self::Read(BindingRead::LookupGlobal { context, .. })
-            | Self::Read(BindingRead::ResolveRef { context, .. })
-            | Self::Write(BindingWrite::DeclareEvalVar { context, .. })
-            | Self::Delete(BindingDelete::LookupSlot { context, .. })
-            | Self::Delete(BindingDelete::LookupGlobal { context, .. }) => [Some(context), None],
+            | Self::Read(BindingRead::ResolveExtension { context, .. })
+            | Self::Write(BindingWrite::DeclareEvalVar { context, .. }) => [Some(context), None],
+            Self::Read(BindingRead::Extension { owner, .. })
+            | Self::Delete(BindingDelete::Extension { owner, .. }) => [Some(owner), None],
             Self::Write(BindingWrite::Global { value, .. }) => [Some(value), None],
             Self::Write(BindingWrite::GlobalChecked { value, exists, .. }) => {
                 [Some(value), Some(exists)]
             }
             Self::Write(BindingWrite::ContextSlot { value, context, .. })
             | Self::Write(BindingWrite::BindThis { value, context, .. })
-            | Self::Write(BindingWrite::LookupSlot { value, context, .. })
-            | Self::Write(BindingWrite::LookupGlobal { value, context, .. })
             | Self::Write(BindingWrite::VarScope { value, context, .. }) => {
                 [Some(value), Some(context)]
             }
-            Self::Write(BindingWrite::StoreRef {
-                value, reference, ..
-            }) => [Some(value), Some(reference)],
+            Self::Write(BindingWrite::Extension { value, owner, .. }) => [Some(value), Some(owner)],
         }
     }
 }
@@ -1418,10 +1192,6 @@ const NAMESPACE_MODE: OperandSpec = OperandSpec::immediate(ImmediateDomain::Name
 const SCOPE: OperandSpec = OperandSpec::immediate(ImmediateDomain::ScopeIndex);
 const COORD: OperandSpec = OperandSpec::immediate(ImmediateDomain::ContextCoord);
 const DEPTH: OperandSpec = OperandSpec::immediate(ImmediateDomain::ContextDepth);
-const REF_TARGET: OperandSpec = OperandSpec::immediate(ImmediateDomain::LookupRefTarget);
-const GLOBAL_MODE: OperandSpec = OperandSpec::immediate(ImmediateDomain::LookupGlobalMode);
-const FALLBACK: OperandSpec = OperandSpec::immediate(ImmediateDomain::StoreFallback);
-const REF_MODE: OperandSpec = OperandSpec::immediate(ImmediateDomain::StoreRefMode);
 const MEMBER_DEFINITION: OperandSpec = OperandSpec::immediate(ImmediateDomain::MemberDefinition);
 const RELATIVE_TARGET: SuccessorSpec = SuccessorSpec::RelativeTarget { operand_index: 0 };
 const JUMP_SUCCESSORS: &[SuccessorSpec] = &[RELATIVE_TARGET];
@@ -1506,11 +1276,17 @@ const fn binding_semantics(op: Op) -> Option<BindingSemantics> {
             depth: 3,
             missing: BindingMissing::Undefined,
         })),
-        Op::ResolveLookupRef => Some(BindingSemantics::Read(BindingRead::ResolveRef {
+        Op::ResolveExtension => Some(BindingSemantics::Read(BindingRead::ResolveExtension {
             destination: 0,
             context: 1,
             name: 2,
-            target: 3,
+            skip: 3,
+            count: 4,
+        })),
+        Op::LoadExtension => Some(BindingSemantics::Read(BindingRead::Extension {
+            destination: 0,
+            owner: 1,
+            name: 2,
         })),
         Op::StoreGlobalBinding => Some(BindingSemantics::Write(BindingWrite::Global {
             value: 0,
@@ -1532,24 +1308,11 @@ const fn binding_semantics(op: Op) -> Option<BindingSemantics> {
             context: 1,
             coord: 2,
         })),
-        Op::StoreLookupSlot => Some(BindingSemantics::Write(BindingWrite::LookupSlot {
+        Op::StoreExtension => Some(BindingSemantics::Write(BindingWrite::Extension {
             value: 0,
-            context: 1,
+            owner: 1,
             name: 2,
-            coord: 3,
-            fallback: 4,
-        })),
-        Op::StoreLookupGlobal => Some(BindingSemantics::Write(BindingWrite::LookupGlobal {
-            value: 0,
-            context: 1,
-            name: 2,
-            mode: 3,
-        })),
-        Op::StoreRef => Some(BindingSemantics::Write(BindingWrite::StoreRef {
-            value: 0,
-            reference: 1,
-            name: 2,
-            mode: 3,
+            strict: 3,
         })),
         Op::DeclareEvalVar => Some(BindingSemantics::Write(BindingWrite::DeclareEvalVar {
             context: 0,
@@ -1562,17 +1325,14 @@ const fn binding_semantics(op: Op) -> Option<BindingSemantics> {
             name: 2,
             var_depth: 3,
         })),
-        Op::DeleteLookupSlot => Some(BindingSemantics::Delete(BindingDelete::LookupSlot {
+        Op::DeleteExtension => Some(BindingSemantics::Delete(BindingDelete::Extension {
             destination: 0,
-            context: 1,
+            owner: 1,
             name: 2,
-            depth: 3,
         })),
-        Op::DeleteLookupGlobal => Some(BindingSemantics::Delete(BindingDelete::LookupGlobal {
+        Op::DeleteGlobalBinding => Some(BindingSemantics::Delete(BindingDelete::Global {
             destination: 0,
-            context: 1,
-            name: 2,
-            depth: 3,
+            name: 1,
         })),
         _ => None,
     }
@@ -1776,14 +1536,13 @@ mod tests {
             Op::StoreContextSlotChecked,
             Op::BindThisContextSlot,
             Op::LoadLookupSlot,
-            Op::StoreLookupSlot,
-            Op::DeleteLookupSlot,
             Op::LoadLookupGlobal,
             Op::TypeofLookupGlobal,
-            Op::StoreLookupGlobal,
-            Op::DeleteLookupGlobal,
-            Op::ResolveLookupRef,
-            Op::StoreRef,
+            Op::ResolveExtension,
+            Op::LoadExtension,
+            Op::StoreExtension,
+            Op::DeleteExtension,
+            Op::DeleteGlobalBinding,
             Op::DeclareEvalVar,
             Op::StoreVarScope,
         ]);
@@ -1810,76 +1569,10 @@ mod tests {
             let imm = coord.to_imm32();
             assert_eq!(imm as u32, (u32::from(depth) << 16) | u32::from(slot));
             assert_eq!(ContextCoord::from_imm32(imm), Some(coord));
-            assert_eq!(
-                LookupRefTarget::from_imm32(imm),
-                LookupRefTarget::Slot(coord)
-            );
         }
         assert_eq!(ContextCoord::new(3, ContextCoord::RESERVED_SLOT), None);
         assert_eq!(ContextCoord::from_imm32(0x0003_FFFF), None);
         assert_eq!(ContextCoord::from_imm32(-1), None);
-
-        for depth in [0, 3, u16::MAX] {
-            let target = LookupRefTarget::Global { depth };
-            assert_eq!(LookupRefTarget::from_imm32(target.to_imm32()), target);
-            assert_eq!(target.depth(), depth);
-            assert!(ImmediateDomain::LookupRefTarget.admits(target.to_imm32()));
-            assert!(!ImmediateDomain::ContextCoord.admits(target.to_imm32()));
-        }
-    }
-
-    #[test]
-    fn lookup_global_mode_packs_depth_and_strict_bit() {
-        for depth in [0, 1, 0x1234, u16::MAX] {
-            for strict in [false, true] {
-                let mode = LookupGlobalMode { depth, strict };
-                let imm = mode.to_imm32();
-                assert_eq!(
-                    imm as u32,
-                    u32::from(depth) | if strict { 1 << 31 } else { 0 }
-                );
-                assert_eq!(LookupGlobalMode::from_imm32(imm), Some(mode));
-            }
-        }
-        for reserved in [1 << 16, 1 << 30, 0x7FFF_0000] {
-            assert_eq!(LookupGlobalMode::from_imm32(reserved), None);
-            assert!(!ImmediateDomain::LookupGlobalMode.admits(reserved));
-        }
-    }
-
-    #[test]
-    fn store_ref_mode_owns_its_bit_layout() {
-        for slot in [Some(0), Some(9), Some(ContextCoord::MAX_SLOT), None] {
-            for fallback in [
-                BindingStoreFallback::Mutable,
-                BindingStoreFallback::ImmutableThrow,
-                BindingStoreFallback::ImmutableIgnore,
-            ] {
-                for strict in [false, true] {
-                    let mode = StoreRefMode {
-                        slot,
-                        fallback,
-                        strict,
-                    };
-                    let imm = mode.to_imm32() as u32;
-                    assert_eq!(
-                        imm & 0xFFFF,
-                        u32::from(slot.unwrap_or(ContextCoord::RESERVED_SLOT))
-                    );
-                    assert_eq!((imm >> 16) & 0b11, fallback.to_imm32() as u32);
-                    assert_eq!(imm >> 31, u32::from(strict));
-                    assert_eq!(imm & 0x7FFC_0000, 0);
-                    assert_eq!(StoreRefMode::from_imm32(imm as i32), Some(mode));
-                }
-            }
-        }
-        // Fallback 3 is outside the alphabet; bits 18–30 are reserved.
-        assert_eq!(StoreRefMode::from_imm32(3 << 16), None);
-        assert_eq!(StoreRefMode::from_imm32(1 << 18), None);
-        assert_eq!(StoreRefMode::from_imm32(1 << 30), None);
-        for value in [-1, 3, 4, i32::MIN] {
-            assert_eq!(BindingStoreFallback::from_imm32(value), None);
-        }
     }
 
     fn assert_row(
@@ -1977,27 +1670,6 @@ mod tests {
                 coord: 3,
             })),
         );
-        assert_row(
-            Op::StoreLookupSlot,
-            &[r, r, k, coord, (I, N, Some(ImmediateDomain::StoreFallback))],
-            Some(BindingSemantics::Write(BindingWrite::LookupSlot {
-                value: 0,
-                context: 1,
-                name: 2,
-                coord: 3,
-                fallback: 4,
-            })),
-        );
-        assert_row(
-            Op::DeleteLookupSlot,
-            &[w, r, k, depth],
-            Some(BindingSemantics::Delete(BindingDelete::LookupSlot {
-                destination: 0,
-                context: 1,
-                name: 2,
-                depth: 3,
-            })),
-        );
         for (op, missing) in [
             (Op::LoadLookupGlobal, BindingMissing::Throw),
             (Op::TypeofLookupGlobal, BindingMissing::Undefined),
@@ -2015,43 +1687,50 @@ mod tests {
             );
         }
         assert_row(
-            Op::StoreLookupGlobal,
-            &[r, r, k, (I, N, Some(ImmediateDomain::LookupGlobalMode))],
-            Some(BindingSemantics::Write(BindingWrite::LookupGlobal {
-                value: 0,
-                context: 1,
-                name: 2,
-                mode: 3,
-            })),
-        );
-        assert_row(
-            Op::DeleteLookupGlobal,
-            &[w, r, k, depth],
-            Some(BindingSemantics::Delete(BindingDelete::LookupGlobal {
+            Op::ResolveExtension,
+            &[w, r, k, depth, depth],
+            Some(BindingSemantics::Read(BindingRead::ResolveExtension {
                 destination: 0,
                 context: 1,
                 name: 2,
-                depth: 3,
+                skip: 3,
+                count: 4,
             })),
         );
         assert_row(
-            Op::ResolveLookupRef,
-            &[w, r, k, (I, N, Some(ImmediateDomain::LookupRefTarget))],
-            Some(BindingSemantics::Read(BindingRead::ResolveRef {
+            Op::LoadExtension,
+            &[w, r, k],
+            Some(BindingSemantics::Read(BindingRead::Extension {
                 destination: 0,
-                context: 1,
+                owner: 1,
                 name: 2,
-                target: 3,
             })),
         );
         assert_row(
-            Op::StoreRef,
-            &[r, r, k, (I, N, Some(ImmediateDomain::StoreRefMode))],
-            Some(BindingSemantics::Write(BindingWrite::StoreRef {
+            Op::StoreExtension,
+            &[r, r, k, (I, N, Some(ImmediateDomain::BindingFlag))],
+            Some(BindingSemantics::Write(BindingWrite::Extension {
                 value: 0,
-                reference: 1,
+                owner: 1,
                 name: 2,
-                mode: 3,
+                strict: 3,
+            })),
+        );
+        assert_row(
+            Op::DeleteExtension,
+            &[w, r, k],
+            Some(BindingSemantics::Delete(BindingDelete::Extension {
+                destination: 0,
+                owner: 1,
+                name: 2,
+            })),
+        );
+        assert_row(
+            Op::DeleteGlobalBinding,
+            &[w, k],
+            Some(BindingSemantics::Delete(BindingDelete::Global {
+                destination: 0,
+                name: 1,
             })),
         );
         assert_row(
@@ -2198,21 +1877,7 @@ mod tests {
                     name(n);
                     assert_immediate(schema, coord, ImmediateDomain::ContextCoord);
                 }
-                BindingSemantics::Write(BindingWrite::LookupSlot {
-                    name: n,
-                    coord,
-                    fallback,
-                    ..
-                }) => {
-                    name(n);
-                    assert_immediate(schema, coord, ImmediateDomain::ContextCoord);
-                    assert_immediate(schema, fallback, ImmediateDomain::StoreFallback);
-                }
                 BindingSemantics::Read(BindingRead::LookupGlobal { name: n, depth, .. })
-                | BindingSemantics::Delete(BindingDelete::LookupSlot { name: n, depth, .. })
-                | BindingSemantics::Delete(BindingDelete::LookupGlobal {
-                    name: n, depth, ..
-                })
                 | BindingSemantics::Write(BindingWrite::DeclareEvalVar {
                     name: n,
                     var_depth: depth,
@@ -2226,19 +1891,27 @@ mod tests {
                     name(n);
                     assert_immediate(schema, depth, ImmediateDomain::ContextDepth);
                 }
-                BindingSemantics::Write(BindingWrite::LookupGlobal { name: n, mode, .. }) => {
-                    name(n);
-                    assert_immediate(schema, mode, ImmediateDomain::LookupGlobalMode);
-                }
-                BindingSemantics::Read(BindingRead::ResolveRef {
-                    name: n, target, ..
+                BindingSemantics::Read(BindingRead::ResolveExtension {
+                    name: n,
+                    skip,
+                    count,
+                    ..
                 }) => {
                     name(n);
-                    assert_immediate(schema, target, ImmediateDomain::LookupRefTarget);
+                    for index in [skip, count] {
+                        assert_immediate(schema, index, ImmediateDomain::ContextDepth);
+                    }
                 }
-                BindingSemantics::Write(BindingWrite::StoreRef { name: n, mode, .. }) => {
+                BindingSemantics::Read(BindingRead::Extension { name: n, .. })
+                | BindingSemantics::Delete(
+                    BindingDelete::Extension { name: n, .. }
+                    | BindingDelete::Global { name: n, .. },
+                ) => name(n),
+                BindingSemantics::Write(BindingWrite::Extension {
+                    name: n, strict, ..
+                }) => {
                     name(n);
-                    assert_immediate(schema, mode, ImmediateDomain::StoreRefMode);
+                    assert_immediate(schema, strict, ImmediateDomain::BindingFlag);
                 }
             }
         }
@@ -2246,10 +1919,10 @@ mod tests {
 
     #[test]
     fn binding_register_inputs_name_context_after_value() {
-        let context_write = opcode_schema(Op::StoreLookupSlot).binding.unwrap();
+        let context_write = opcode_schema(Op::StoreContextSlotChecked).binding.unwrap();
         assert_eq!(context_write.value_operands(), [Some(0), Some(1)]);
         assert_eq!(context_write.result_operand(), None);
-        let store_ref = opcode_schema(Op::StoreRef).binding.unwrap();
+        let store_ref = opcode_schema(Op::StoreExtension).binding.unwrap();
         assert_eq!(store_ref.value_operands(), [Some(0), Some(1)]);
         let context_read = opcode_schema(Op::LoadLookupGlobal).binding.unwrap();
         assert_eq!(context_read.value_operands(), [Some(1), None]);
@@ -2257,7 +1930,7 @@ mod tests {
         let declare = opcode_schema(Op::DeclareEvalVar).binding.unwrap();
         assert_eq!(declare.value_operands(), [Some(0), None]);
         assert_eq!(declare.result_operand(), None);
-        let delete = opcode_schema(Op::DeleteLookupSlot).binding.unwrap();
+        let delete = opcode_schema(Op::DeleteExtension).binding.unwrap();
         assert_eq!(delete.value_operands(), [Some(1), None]);
         assert_eq!(delete.result_operand(), Some(0));
     }
@@ -2343,10 +2016,10 @@ mod tests {
             Some(OperandSpec::register(RegisterAccess::Read))
         );
         assert_eq!(
-            operand_spec_at(Op::StoreLookupSlot, 4),
-            Some(OperandSpec::immediate(ImmediateDomain::StoreFallback))
+            operand_spec_at(Op::ResolveExtension, 4),
+            Some(OperandSpec::immediate(ImmediateDomain::ContextDepth))
         );
-        assert_eq!(operand_spec_at(Op::StoreLookupSlot, 5), None);
+        assert_eq!(operand_spec_at(Op::ResolveExtension, 5), None);
     }
 
     #[test]

@@ -11,9 +11,8 @@
 //! # Contents
 //! - [`EvalExtensionBody`] — GC body holding the names and values.
 //! - [`EvalExtensionHandle`] — its compressed handle.
-//! - Lookup, insert, set-or-create, and delete helpers used by the `Lookup*`,
-//!   `ResolveLookupRef` / `StoreRef`, `DeclareEvalVar`, and `StoreVarScope`
-//!   kernels.
+//! - Lookup and mutation for extension probes, saved owners, eval declarations
+//!   and variable-scope writes.
 //!
 //! # Invariants
 //! - `names[i]` labels `values[i]`; names are unique, and deletion compacts

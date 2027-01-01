@@ -3,10 +3,9 @@
 use super::*;
 use crate::run_control::{ErrorDetail, RunError};
 use otter_bytecode::{
-    ArgumentBindingStorage, ArgumentsObjectKind, BindingStoreFallback, BytecodeModule, Constant,
-    ContextCoord, Function, Instruction, LookupGlobalMode, LookupRefTarget, MappedArgumentBinding,
-    Op, Operand, ScopeFlags, ScopeKind, SlotDescriptor, SlotKind, SourceKind, SpanEntry,
-    StoreRefMode,
+    ArgumentBindingStorage, ArgumentsObjectKind, BytecodeModule, Constant, ContextCoord, Function,
+    Instruction, MappedArgumentBinding, Op, Operand, ScopeFlags, ScopeKind, SlotDescriptor,
+    SlotKind, SourceKind, SpanEntry,
 };
 
 fn coord(depth: u16, slot: u16) -> Operand {
@@ -744,6 +743,30 @@ fn lookup_module(body: Vec<(Op, Vec<Operand>)>) -> BytecodeModule {
     module(vec![main], vec![string("v"), string("g")])
 }
 
+fn resolve_extension(name: u32) -> (Op, Vec<Operand>) {
+    (
+        Op::ResolveExtension,
+        vec![
+            Operand::Register(6),
+            Operand::Register(2),
+            Operand::ConstIndex(name),
+            Operand::Imm32(0),
+            Operand::Imm32(1),
+        ],
+    )
+}
+
+fn delete_extension(name: u32) -> (Op, Vec<Operand>) {
+    (
+        Op::DeleteExtension,
+        vec![
+            Operand::Register(5),
+            Operand::Register(6),
+            Operand::ConstIndex(name),
+        ],
+    )
+}
+
 fn lookup_slot_v(dst: u16) -> (Op, Vec<Operand>) {
     (
         Op::LoadLookupSlot,
@@ -782,13 +805,13 @@ fn an_eval_extension_shadows_an_outer_slot_until_deleted() {
         ),
         lookup_slot_v(5),
         // `delete v` removes the extension entry; the slot shows through.
+        resolve_extension(0),
         (
-            Op::DeleteLookupSlot,
+            Op::DeleteExtension,
             vec![
                 Operand::Register(6),
-                Operand::Register(2),
+                Operand::Register(6),
                 Operand::ConstIndex(0),
-                Operand::Imm32(1),
             ],
         ),
         lookup_slot_v(7),
@@ -842,40 +865,17 @@ fn an_eval_extension_shadows_an_outer_slot_until_deleted() {
 fn a_reference_resolved_before_the_rhs_survives_a_delete_during_it() {
     let store_ref = |value: u16, strict: bool| {
         (
-            Op::StoreRef,
+            Op::StoreExtension,
             vec![
                 Operand::Register(value),
                 Operand::Register(6),
                 Operand::ConstIndex(0),
-                Operand::Imm32(
-                    StoreRefMode {
-                        slot: Some(0),
-                        fallback: BindingStoreFallback::Mutable,
-                        strict,
-                    }
-                    .to_imm32(),
-                ),
+                Operand::Imm32(i32::from(strict)),
             ],
         )
     };
-    let resolve = (
-        Op::ResolveLookupRef,
-        vec![
-            Operand::Register(6),
-            Operand::Register(2),
-            Operand::ConstIndex(0),
-            Operand::Imm32(LookupRefTarget::Slot(ContextCoord::new(1, 0).unwrap()).to_imm32()),
-        ],
-    );
-    let delete = (
-        Op::DeleteLookupSlot,
-        vec![
-            Operand::Register(5),
-            Operand::Register(2),
-            Operand::ConstIndex(0),
-            Operand::Imm32(1),
-        ],
-    );
+    let resolve = resolve_extension(0);
+    let delete = delete_extension(0);
     // Sloppy: the reference names the extension; the RHS deletes the entry;
     // PutValue re-creates it (§9.1.1.1.5) and leaves the outer slot alone.
     let program = lookup_module(vec![
@@ -930,7 +930,7 @@ fn a_reference_resolved_before_the_rhs_survives_a_delete_during_it() {
                 Operand::Imm32(0),
             ],
         ),
-        resolve.clone(),
+        resolve,
         delete,
         (Op::LoadInt32, vec![Operand::Register(3), Operand::Imm32(7)]),
         store_ref(3, true),
@@ -938,27 +938,9 @@ fn a_reference_resolved_before_the_rhs_survives_a_delete_during_it() {
     ]);
     let error = run(program).expect_err("strict store through a deleted binding");
     assert!(error_text(&error).contains('v'), "{}", error_text(&error));
-
-    // Without an extension entry the reference is the slot's context.
-    let program = lookup_module(vec![
-        resolve,
-        (Op::LoadInt32, vec![Operand::Register(3), Operand::Imm32(3)]),
-        store_ref(3, false),
-        (
-            Op::LoadContextSlot,
-            vec![Operand::Register(4), Operand::Register(1), coord(0, 0)],
-        ),
-        (Op::Return, vec![Operand::Register(4)]),
-    ]);
-    assert_eq!(int(run(program).expect("slot store through ref")), 3);
 }
 
 fn global_lookup_program(tail: Vec<(Op, Vec<Operand>)>) -> BytecodeModule {
-    let global_mode = LookupGlobalMode {
-        depth: 2,
-        strict: false,
-    }
-    .to_imm32();
     let mut body = vec![
         (
             Op::LoadInt32,
@@ -966,12 +948,11 @@ fn global_lookup_program(tail: Vec<(Op, Vec<Operand>)>) -> BytecodeModule {
         ),
         // `g = 11` with no binding anywhere: a sloppy global store.
         (
-            Op::StoreLookupGlobal,
+            Op::StoreGlobalBinding,
             vec![
                 Operand::Register(3),
-                Operand::Register(2),
                 Operand::ConstIndex(1),
-                Operand::Imm32(global_mode),
+                Operand::Imm32(0),
             ],
         ),
         // An eval `var g` in the inner scope now shadows the global.
@@ -1012,15 +993,20 @@ fn a_global_lookup_probes_extensions_before_the_global_record() {
     // Deleting removes the extension entry first, so the global shows
     // through again; a second delete removes the global property.
     let unshadowed = global_lookup_program(vec![
-        global_lookup(Op::DeleteLookupGlobal, 5),
+        resolve_extension(1),
+        delete_extension(1),
         global_lookup(Op::LoadLookupGlobal, 6),
         (Op::Return, vec![Operand::Register(6)]),
     ]);
     assert_eq!(int(run(unshadowed).expect("global lookup")), 11);
 
     let deleted = global_lookup_program(vec![
-        global_lookup(Op::DeleteLookupGlobal, 5),
-        global_lookup(Op::DeleteLookupGlobal, 5),
+        resolve_extension(1),
+        delete_extension(1),
+        (
+            Op::DeleteGlobalBinding,
+            vec![Operand::Register(5), Operand::ConstIndex(1)],
+        ),
         global_lookup(Op::TypeofLookupGlobal, 6),
         (Op::Return, vec![Operand::Register(6)]),
     ]);

@@ -10,7 +10,7 @@
 //! # See also
 //! - [`super`] — expression dispatch and shared helpers.
 
-use crate::compiler::NameRef;
+use crate::identifier_reference::{IdentifierReference, IdentifierUse};
 use crate::*;
 
 pub(crate) fn compile_identifier(
@@ -30,44 +30,9 @@ pub(crate) fn compile_identifier_reference(
     span: (u32, u32),
 ) -> Result<(u16, Option<u16>), CompileError> {
     let dst = cx.alloc_scratch();
-    let (reference, base) = cx.resolve_identifier(name, span)?;
-    let mut done = None;
-    if let Some(object) = base {
-        let fallback = cx.emit_branch_placeholder(Op::JumpIfNullish, Some(object), span);
-        emit_with_get_binding_value(cx, dst, object, name, span);
-        done = Some(cx.emit_branch_placeholder(Op::Jump, None, span));
-        cx.patch_branch_to_here(fallback);
-    }
-    if matches!(reference, NameRef::Global(_))
-        && let Some(binding) = cx.environment.and_then(|env| env.import(name))
-    {
-        emit_import_read(cx, dst, binding, span);
-    } else if matches!(reference, NameRef::Global(None))
-        && base.is_none()
-        && matches!(name, "undefined" | "NaN" | "Infinity")
-    {
-        if name == "undefined" {
-            cx.emit(Op::LoadUndefined, [Operand::Register(dst)], span);
-        } else {
-            let value = if name == "NaN" {
-                f64::NAN
-            } else {
-                f64::INFINITY
-            };
-            let index = cx.intern_number_constant(value);
-            cx.emit(
-                Op::LoadNumber,
-                [Operand::Register(dst), Operand::ConstIndex(index)],
-                span,
-            );
-        }
-    } else {
-        cx.emit_name_load(dst, name, &reference, typeof_mode, span);
-    }
-    if let Some(done) = done {
-        cx.patch_branch_to_here(done);
-    }
-    Ok((dst, base))
+    let reference = IdentifierReference::prepare(cx, name, IdentifierUse::Read, span)?;
+    reference.load(cx, dst, typeof_mode, span);
+    Ok((dst, reference.receiver()))
 }
 
 #[cfg(test)]

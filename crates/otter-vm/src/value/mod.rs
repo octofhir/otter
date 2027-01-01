@@ -476,7 +476,7 @@ impl Value {
     }
 
     /// Eval-extension value ([`ValueKind::Internal`]), produced only by
-    /// `ResolveLookupRef` and the context `extension` field.
+    /// `ResolveExtension` and the context `extension` field.
     #[inline]
     #[must_use]
     pub fn eval_extension(extension: crate::eval_env::EvalExtensionHandle) -> Self {

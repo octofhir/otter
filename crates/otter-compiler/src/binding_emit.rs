@@ -1,14 +1,8 @@
 //! Bytecode emission for statically resolved name references.
 //!
-//! Given a [`Resolved`] binding or a global [`NameRef`], these helpers emit
-//! the matching read, assignment, `typeof`, `delete`, or §13.15.2
-//! resolve-then-store sequence: register moves for own registers, context
-//! slot operations at a static coordinate for slots, and `Lookup*`
-//! operations when a sloppy direct eval's extension may intercept the name.
-//!
 //! # Contents
-//! - name load / assignment / `delete` emission and `ResolveLookupRef` /
-//!   `StoreRef` pairs.
+//! - Direct binding loads, TDZ checks, immutable assignment and register stores.
+//! - Single-use reads may probe eval extensions en route to a static slot.
 //! - [`VarTarget`] stores for eval and Annex B variable-scope writes.
 //! - `this` reads and `super()` binds through a `DerivedThis` slot.
 //! - module export mirroring decided from the resolved module binding.
@@ -23,16 +17,21 @@
 //!   the module environment.
 //!
 //! # See also
+//! - `identifier_reference` for dynamic selection and global operations.
 //! - `compiler` for resolution and the static chain walk.
 
-use crate::compiler::{Access, MODULE_ENV_BINDING, NameRef, Resolved, ScopeLocation, VarTarget};
+use crate::compiler::{Access, MODULE_ENV_BINDING, Resolved, ScopeLocation, VarTarget};
 use crate::function_context::ThisBinding;
 use crate::scope::CtxReg;
 use crate::*;
-use otter_bytecode::{
-    BindingStoreFallback, ContextCoord, LookupGlobalMode, LookupRefTarget, ScopeKind, SlotKind,
-    StoreRefMode,
-};
+use otter_bytecode::{ContextCoord, ScopeKind, SlotKind};
+
+#[derive(PartialEq, Eq)]
+enum AssignmentPolicy {
+    Mutable,
+    ImmutableThrow,
+    ImmutableIgnore,
+}
 
 impl Compiler<'_> {
     // ------------------------------------------------------------------
@@ -41,57 +40,6 @@ impl Compiler<'_> {
 
     fn coord(depth: u16, slot: u16) -> i32 {
         ContextCoord { depth, slot }.to_imm32()
-    }
-
-    /// Emit a read of `name` into `dst`. `typeof_mode` makes an
-    /// unresolvable name read `undefined` instead of throwing.
-    pub(crate) fn emit_name_load(
-        &mut self,
-        dst: u16,
-        name: &str,
-        reference: &NameRef,
-        typeof_mode: bool,
-        span: (u32, u32),
-    ) {
-        match reference {
-            NameRef::Binding(resolved) => self.emit_binding_load(dst, name, resolved, span),
-            NameRef::Global(lookup) => {
-                let name_idx = self.intern_string_constant(name);
-                match lookup {
-                    Some(site) => {
-                        let op = if typeof_mode {
-                            Op::TypeofLookupGlobal
-                        } else {
-                            Op::LoadLookupGlobal
-                        };
-                        self.emit_ctx(
-                            op,
-                            [
-                                Operand::Register(dst),
-                                Operand::Register(0),
-                                Operand::ConstIndex(name_idx),
-                                Operand::Imm32(i32::from(site.depth)),
-                            ],
-                            1,
-                            site.base,
-                            span,
-                        );
-                    }
-                    None => {
-                        let op = if typeof_mode {
-                            Op::LoadGlobalOrUndefined
-                        } else {
-                            Op::LoadGlobalOrThrow
-                        };
-                        self.emit(
-                            op,
-                            [Operand::Register(dst), Operand::ConstIndex(name_idx)],
-                            span,
-                        );
-                    }
-                }
-            }
-        }
     }
 
     /// Read a resolved binding into `dst`.
@@ -164,14 +112,11 @@ impl Compiler<'_> {
     /// The frame register of a mutable own binding that an update can rewrite
     /// in place: no eval extension can intercept the name, its initialization
     /// dominates this point, and a store into it needs no check.
-    pub(crate) fn plain_register_binding(&self, reference: &NameRef) -> Option<u16> {
-        let NameRef::Binding(resolved) = reference else {
-            return None;
-        };
+    pub(crate) fn plain_register_binding(&self, resolved: &Resolved) -> Option<u16> {
         if resolved.lookup.is_some()
             || resolved.access != Access::Own
             || !resolved.info.initialized
-            || self.store_fallback(&resolved.info) != BindingStoreFallback::Mutable
+            || self.assignment_policy(&resolved.info) != AssignmentPolicy::Mutable
         {
             return None;
         }
@@ -187,68 +132,18 @@ impl Compiler<'_> {
         }
     }
 
-    /// Store fallback of a resolved binding under the current strictness.
-    fn store_fallback(&self, info: &BindingInfo) -> BindingStoreFallback {
+    /// Assignment policy of a resolved binding under the current strictness.
+    fn assignment_policy(&self, info: &BindingInfo) -> AssignmentPolicy {
         if info.fn_self_name {
             if self.is_strict {
-                BindingStoreFallback::ImmutableThrow
+                AssignmentPolicy::ImmutableThrow
             } else {
-                BindingStoreFallback::ImmutableIgnore
+                AssignmentPolicy::ImmutableIgnore
             }
         } else if info.is_const || matches!(info.kind, SlotKind::Const | SlotKind::Class) {
-            BindingStoreFallback::ImmutableThrow
+            AssignmentPolicy::ImmutableThrow
         } else {
-            BindingStoreFallback::Mutable
-        }
-    }
-
-    /// PutValue of `value` into `name` (§9.1.1.1.5 SetMutableBinding /
-    /// §9.1.1.4.5), resolving the reference at the store.
-    pub(crate) fn emit_name_assign(
-        &mut self,
-        value: u16,
-        name: &str,
-        reference: &NameRef,
-        span: (u32, u32),
-    ) {
-        match reference {
-            NameRef::Binding(resolved) => self.emit_binding_assign(value, name, resolved, span),
-            NameRef::Global(lookup) => {
-                let name_idx = self.intern_string_constant(name);
-                match lookup {
-                    Some(site) => {
-                        let mode = LookupGlobalMode {
-                            depth: site.depth,
-                            strict: self.is_strict,
-                        }
-                        .to_imm32();
-                        self.emit_ctx(
-                            Op::StoreLookupGlobal,
-                            [
-                                Operand::Register(value),
-                                Operand::Register(0),
-                                Operand::ConstIndex(name_idx),
-                                Operand::Imm32(mode),
-                            ],
-                            1,
-                            site.base,
-                            span,
-                        );
-                    }
-                    None => {
-                        let strict = i32::from(self.is_strict);
-                        self.emit(
-                            Op::StoreGlobalBinding,
-                            [
-                                Operand::Register(value),
-                                Operand::ConstIndex(name_idx),
-                                Operand::Imm32(strict),
-                            ],
-                            span,
-                        );
-                    }
-                }
-            }
+            AssignmentPolicy::Mutable
         }
     }
 
@@ -261,24 +156,8 @@ impl Compiler<'_> {
         span: (u32, u32),
     ) {
         let info = resolved.info;
-        let fallback = self.store_fallback(&info);
-        if let (Some(site), Some(slot)) = (resolved.lookup, resolved.slot()) {
-            let name_idx = self.intern_string_constant(name);
-            self.emit_ctx(
-                Op::StoreLookupSlot,
-                [
-                    Operand::Register(value),
-                    Operand::Register(0),
-                    Operand::ConstIndex(name_idx),
-                    Operand::Imm32(Self::coord(site.depth, slot)),
-                    Operand::Imm32(fallback.to_imm32()),
-                ],
-                1,
-                site.base,
-                span,
-            );
-            return;
-        }
+        let fallback = self.assignment_policy(&info);
+        debug_assert!(resolved.lookup.is_none());
         // §6.2.5.5 — a binding still in its TDZ raises ReferenceError
         // before any immutability TypeError.
         if resolved.access == Access::Own && !info.initialized {
@@ -290,7 +169,7 @@ impl Compiler<'_> {
             return;
         }
         match fallback {
-            BindingStoreFallback::ImmutableThrow => {
+            AssignmentPolicy::ImmutableThrow => {
                 match resolved.access {
                     Access::Own => {
                         let ScopeLocation::Frame { scope, .. } = resolved.location else {
@@ -324,8 +203,8 @@ impl Compiler<'_> {
                 );
                 return;
             }
-            BindingStoreFallback::ImmutableIgnore => return,
-            BindingStoreFallback::Mutable => {}
+            AssignmentPolicy::ImmutableIgnore => return,
+            AssignmentPolicy::Mutable => {}
         }
         match resolved.access {
             Access::Own => {
@@ -358,73 +237,6 @@ impl Compiler<'_> {
                 );
             }
         }
-    }
-
-    /// §13.15.2 — resolve an assignment target's base BEFORE its
-    /// right-hand side runs, when an eval extension may intercept it.
-    /// Returns the engine-internal reference register for
-    /// [`Self::emit_store_ref`].
-    pub(crate) fn emit_resolve_ref(
-        &mut self,
-        name: &str,
-        reference: &NameRef,
-        span: (u32, u32),
-    ) -> Option<u16> {
-        let site = reference.lookup()?;
-        let target = match reference {
-            NameRef::Binding(resolved) => LookupRefTarget::Slot(ContextCoord {
-                depth: site.depth,
-                slot: resolved.slot()?,
-            }),
-            NameRef::Global(_) => LookupRefTarget::Global { depth: site.depth },
-        };
-        let name_idx = self.intern_string_constant(name);
-        let reg = self.alloc_scratch();
-        self.emit_ctx(
-            Op::ResolveLookupRef,
-            [
-                Operand::Register(reg),
-                Operand::Register(0),
-                Operand::ConstIndex(name_idx),
-                Operand::Imm32(target.to_imm32()),
-            ],
-            1,
-            site.base,
-            span,
-        );
-        Some(reg)
-    }
-
-    /// PutValue through a reference resolved by [`Self::emit_resolve_ref`].
-    pub(crate) fn emit_store_ref(
-        &mut self,
-        value: u16,
-        ref_reg: u16,
-        name: &str,
-        reference: &NameRef,
-        span: (u32, u32),
-    ) {
-        let (slot, fallback) = match reference {
-            NameRef::Binding(resolved) => (resolved.slot(), self.store_fallback(&resolved.info)),
-            NameRef::Global(_) => (None, BindingStoreFallback::Mutable),
-        };
-        let mode = StoreRefMode {
-            slot,
-            fallback,
-            strict: self.is_strict,
-        }
-        .to_imm32();
-        let name_idx = self.intern_string_constant(name);
-        self.emit(
-            Op::StoreRef,
-            [
-                Operand::Register(value),
-                Operand::Register(ref_reg),
-                Operand::ConstIndex(name_idx),
-                Operand::Imm32(mode),
-            ],
-            span,
-        );
     }
 
     /// Store into a variable-scope target (function hoisting and Annex B
@@ -465,74 +277,6 @@ impl Compiler<'_> {
                 );
             }
         }
-    }
-
-    /// `delete name` (§13.5.1.2 / §9.1.1.1.7): declarative bindings are
-    /// not deletable; eval-created ones are.
-    pub(crate) fn emit_name_delete(
-        &mut self,
-        name: &str,
-        span: (u32, u32),
-    ) -> Result<u16, CompileError> {
-        if self.is_strict {
-            return Err(CompileError::Unsupported {
-                node: format!("strict delete of identifier `{name}`"),
-                span,
-            });
-        }
-        let dst = self.alloc_scratch();
-        let (reference, probe) = self.resolve_identifier(name, span)?;
-        let name_idx = self.intern_string_constant(name);
-        let mut done = None;
-        if let Some(object) = probe {
-            let fallback = self.emit_branch_placeholder(Op::JumpIfNullish, Some(object), span);
-            MemberReference::Named(object, name_idx).delete(self, dst, span)?;
-            done = Some(self.emit_branch_placeholder(Op::Jump, None, span));
-            self.patch_branch_to_here(fallback);
-        }
-        match reference {
-            NameRef::Binding(resolved) => match resolved.lookup {
-                Some(site) => self.emit_ctx(
-                    Op::DeleteLookupSlot,
-                    [
-                        Operand::Register(dst),
-                        Operand::Register(0),
-                        Operand::ConstIndex(name_idx),
-                        Operand::Imm32(i32::from(site.depth)),
-                    ],
-                    1,
-                    site.base,
-                    span,
-                ),
-                None => self.emit_boolean(dst, false, span),
-            },
-            NameRef::Global(Some(site)) => self.emit_ctx(
-                Op::DeleteLookupGlobal,
-                [
-                    Operand::Register(dst),
-                    Operand::Register(0),
-                    Operand::ConstIndex(name_idx),
-                    Operand::Imm32(i32::from(site.depth)),
-                ],
-                1,
-                site.base,
-                span,
-            ),
-            NameRef::Global(None) => {
-                if self.script_global_lexicals.contains(name) {
-                    self.emit_boolean(dst, false, span);
-                } else {
-                    // §9.1.1.4.7 — delete the global object property.
-                    let global_reg = self.alloc_scratch();
-                    self.emit(Op::LoadGlobalThis, [Operand::Register(global_reg)], span);
-                    MemberReference::Named(global_reg, name_idx).delete(self, dst, span)?;
-                }
-            }
-        }
-        if let Some(done) = done {
-            self.patch_branch_to_here(done);
-        }
-        Ok(dst)
     }
 
     /// Load a compiler-internal binding (`%home`, `#name`, …) resolved by
@@ -641,13 +385,10 @@ impl Compiler<'_> {
     pub(crate) fn emit_assignment_mirror(
         &mut self,
         name: &str,
-        reference: &NameRef,
+        resolved: &Resolved,
         value_reg: u16,
         span: (u32, u32),
     ) {
-        let NameRef::Binding(resolved) = reference else {
-            return;
-        };
         let exported = match resolved.location {
             ScopeLocation::Frame { frame, scope: 0 } => self.stack[frame]
                 .module_state

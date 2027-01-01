@@ -24,9 +24,8 @@ use std::fmt::Write;
 
 use crate::opcode_schema::{ImmediateDomain, operand_spec_at};
 use crate::{
-    BindingStoreFallback, BytecodeModule, ContextCoord, Function, LookupGlobalMode,
-    LookupRefTarget, MemberDefinition, MemberKind, Op, Operand, ScopeDescriptor, ScopeKind,
-    SlotKind, SourceKind, StoreRefMode,
+    BytecodeModule, ContextCoord, Function, MemberDefinition, MemberKind, Op, Operand,
+    ScopeDescriptor, ScopeKind, SlotKind, SourceKind,
 };
 
 /// Disassemble `module` into the canonical text form.
@@ -178,35 +177,6 @@ fn write_immediate(line: &mut String, domain: ImmediateDomain, value: i32) -> bo
             Some(coord) => write!(line, "d{}:s{}", coord.depth, coord.slot),
             None => return false,
         },
-        ImmediateDomain::LookupRefTarget => match LookupRefTarget::from_imm32(value) {
-            LookupRefTarget::Slot(coord) => write!(line, "d{}:s{}", coord.depth, coord.slot),
-            LookupRefTarget::Global { depth } => write!(line, "d{depth}:global"),
-        },
-        ImmediateDomain::LookupGlobalMode => match LookupGlobalMode::from_imm32(value) {
-            Some(mode) => write!(line, "d{}:{}", mode.depth, strictness(mode.strict)),
-            None => return false,
-        },
-        ImmediateDomain::StoreFallback => match BindingStoreFallback::from_imm32(value) {
-            Some(fallback) => write!(line, "{}", fallback_name(fallback)),
-            None => return false,
-        },
-        ImmediateDomain::StoreRefMode => match StoreRefMode::from_imm32(value) {
-            Some(mode) => {
-                match mode.slot {
-                    Some(slot) => {
-                        let _ = write!(line, "s{slot}:");
-                    }
-                    None => line.push_str("global:"),
-                }
-                write!(
-                    line,
-                    "{}:{}",
-                    fallback_name(mode.fallback),
-                    strictness(mode.strict)
-                )
-            }
-            None => return false,
-        },
         ImmediateDomain::MemberDefinition => match MemberDefinition::from_imm32(value) {
             Some(definition) => write!(
                 line,
@@ -232,18 +202,6 @@ fn write_immediate(line: &mut String, domain: ImmediateDomain, value: i32) -> bo
         },
     };
     true
-}
-
-const fn strictness(strict: bool) -> &'static str {
-    if strict { "strict" } else { "sloppy" }
-}
-
-const fn fallback_name(fallback: BindingStoreFallback) -> &'static str {
-    match fallback {
-        BindingStoreFallback::Mutable => "mutable",
-        BindingStoreFallback::ImmutableThrow => "immutable-throw",
-        BindingStoreFallback::ImmutableIgnore => "immutable-ignore",
-    }
 }
 
 const fn scope_kind_name(kind: ScopeKind) -> &'static str {
@@ -355,56 +313,41 @@ mod tests {
             ),
             instruction(
                 2,
-                Op::ResolveLookupRef,
+                Op::ResolveExtension,
                 vec![
                     Operand::Register(3),
                     Operand::Register(0),
                     Operand::ConstIndex(0),
-                    Operand::Imm32(LookupRefTarget::Global { depth: 3 }.to_imm32()),
+                    Operand::Imm32(1),
+                    Operand::Imm32(3),
                 ],
             ),
             instruction(
                 3,
-                Op::StoreRef,
+                Op::LoadExtension,
                 vec![
                     Operand::Register(2),
                     Operand::Register(3),
                     Operand::ConstIndex(0),
-                    Operand::Imm32(
-                        StoreRefMode {
-                            slot: Some(4),
-                            fallback: BindingStoreFallback::ImmutableThrow,
-                            strict: true,
-                        }
-                        .to_imm32(),
-                    ),
                 ],
             ),
             instruction(
                 4,
-                Op::StoreLookupGlobal,
+                Op::StoreExtension,
                 vec![
                     Operand::Register(2),
-                    Operand::Register(0),
+                    Operand::Register(3),
                     Operand::ConstIndex(0),
-                    Operand::Imm32(
-                        LookupGlobalMode {
-                            depth: 2,
-                            strict: false,
-                        }
-                        .to_imm32(),
-                    ),
+                    Operand::Imm32(1),
                 ],
             ),
             instruction(
                 5,
-                Op::StoreLookupSlot,
+                Op::DeleteExtension,
                 vec![
                     Operand::Register(2),
-                    Operand::Register(0),
+                    Operand::Register(3),
                     Operand::ConstIndex(0),
-                    Operand::Imm32(coord(0, 1)),
-                    Operand::Imm32(BindingStoreFallback::ImmutableIgnore.to_imm32()),
                 ],
             ),
             instruction(
@@ -460,10 +403,10 @@ mod tests {
             "      slot 0: x var\n      slot 1: y param(checked) exported\n",
             "CREATE_CONTEXT  r0 r1 scope:0",
             "LOAD_CONTEXT_SLOT  r2 r0 d1:s2",
-            "RESOLVE_LOOKUP_REF  r3 r0 k[0] d3:global",
-            "STORE_REF  r2 r3 k[0] s4:immutable-throw:strict",
-            "STORE_LOOKUP_GLOBAL  r2 r0 k[0] d2:sloppy",
-            "STORE_LOOKUP_SLOT  r2 r0 k[0] d0:s1 immutable-ignore",
+            "RESOLVE_EXTENSION  r3 r0 k[0] d1 d3",
+            "LOAD_EXTENSION  r2 r3 k[0]",
+            "STORE_EXTENSION  r2 r3 k[0] true",
+            "DELETE_EXTENSION  r2 r3 k[0]",
             "LOAD_CONTEXT_SLOT  r2 r0 i32:65535",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in\n{text}");
@@ -693,35 +636,34 @@ mod tests {
 000131 TO_PRIMITIVE\n\
 000132 DECLARE_GLOBAL_VAR\n\
 000133 LOAD_LOOKUP_GLOBAL\n\
-000134 STORE_LOOKUP_GLOBAL\n\
-000135 TYPEOF_LOOKUP_GLOBAL\n\
-000136 DELETE_LOOKUP_GLOBAL\n\
-000137 NEW_PRIVATE_NAME\n\
-000138 DEFINE_GLOBAL_FUNCTION\n\
-000139 DECLARE_GLOBAL_LEX\n\
-000140 STORE_GLOBAL_BINDING\n\
-000141 INIT_GLOBAL_LEX\n\
-000142 VALIDATE_GLOBAL_DECL\n\
-000143 TO_OBJECT\n\
-000144 TO_NUMERIC\n\
-000145 PRIVATE_GET\n\
-000146 PRIVATE_SET\n\
-000147 YIELD_DELEGATE\n\
-000148 DEFINE_DATA_PROPERTY\n\
-000149 SET_FUNCTION_NAME\n\
-000150 CLASS_CHECK\n\
-000151 TO_PROPERTY_KEY\n\
-000152 INCREMENT\n\
-000153 PRIVATE_BRAND_CHECK\n\
-000154 LOAD_LOOKUP_SLOT\n\
-000155 GET_TEMPLATE_OBJECT\n\
-000156 STORE_LOOKUP_SLOT\n\
-000157 RESOLVE_LOOKUP_REF\n\
-000158 STORE_REF\n\
+000134 TYPEOF_LOOKUP_GLOBAL\n\
+000135 DELETE_GLOBAL_BINDING\n\
+000136 NEW_PRIVATE_NAME\n\
+000137 DEFINE_GLOBAL_FUNCTION\n\
+000138 DECLARE_GLOBAL_LEX\n\
+000139 STORE_GLOBAL_BINDING\n\
+000140 INIT_GLOBAL_LEX\n\
+000141 VALIDATE_GLOBAL_DECL\n\
+000142 TO_OBJECT\n\
+000143 TO_NUMERIC\n\
+000144 PRIVATE_GET\n\
+000145 PRIVATE_SET\n\
+000146 YIELD_DELEGATE\n\
+000147 DEFINE_DATA_PROPERTY\n\
+000148 SET_FUNCTION_NAME\n\
+000149 CLASS_CHECK\n\
+000150 TO_PROPERTY_KEY\n\
+000151 INCREMENT\n\
+000152 PRIVATE_BRAND_CHECK\n\
+000153 LOAD_LOOKUP_SLOT\n\
+000154 GET_TEMPLATE_OBJECT\n\
+000155 RESOLVE_EXTENSION\n\
+000156 LOAD_EXTENSION\n\
+000157 STORE_EXTENSION\n\
+000158 DELETE_EXTENSION\n\
 000159 DECLARE_EVAL_VAR\n\
-000160 DELETE_LOOKUP_SLOT\n\
-000161 STORE_VAR_SCOPE\n\
-000162 NEW_OBJECT_LITERAL\n\
-000163 NEW_ARRAY_BOILERPLATE\n\
+000160 STORE_VAR_SCOPE\n\
+000161 NEW_OBJECT_LITERAL\n\
+000162 NEW_ARRAY_BOILERPLATE\n\
 ";
 }

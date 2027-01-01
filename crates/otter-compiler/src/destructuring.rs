@@ -14,9 +14,7 @@
 //! # See also
 //! - `assignment` for assignment targets
 
-use crate::assignment_reference::{
-    IdentifierUse, prepare_identifier_target, store_prepared_identifier,
-};
+use crate::identifier_reference::{IdentifierReference, IdentifierUse};
 use crate::value_list::emit_array;
 use crate::*;
 use oxc_ast::ast::BindingPattern;
@@ -105,9 +103,9 @@ pub(crate) fn bind_element(
         _ => None,
     };
     let target = match (mode, name) {
-        (BindingMode::Var, Some(name)) => Some(prepare_identifier_target(
+        (BindingMode::Var, Some(name)) => Some(IdentifierReference::prepare(
             cx,
-            name.to_owned(),
+            name,
             IdentifierUse::Var,
             span,
         )?),
@@ -119,9 +117,7 @@ pub(crate) fn bind_element(
         None
     };
     let destination = match (&target, local) {
-        (Some(target), _) if target.with_ref.is_none() && !cx.in_protected_range() => {
-            cx.plain_register_binding(&target.reference)
-        }
+        (Some(target), _) if !cx.in_protected_range() => target.register(cx),
         (
             _,
             Some(BindingInfo {
@@ -145,7 +141,7 @@ pub(crate) fn bind_element(
         BindingPattern::BindingIdentifier(id) => {
             let name = id.name.as_str();
             if let Some(target) = target {
-                store_prepared_identifier(cx, target, value, span);
+                target.store(cx, value, span);
             } else if let Some(info) = local {
                 cx.emit_store_storage(value, info.storage, span);
                 cx.mark_initialized(name);

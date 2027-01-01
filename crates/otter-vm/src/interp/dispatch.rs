@@ -515,14 +515,13 @@ impl Interpreter {
                     self.op_class_initialization(run.publish(pc), view)
                 }
                 Op::LoadLookupSlot
-                | Op::StoreLookupSlot
-                | Op::DeleteLookupSlot
                 | Op::LoadLookupGlobal
                 | Op::TypeofLookupGlobal
-                | Op::StoreLookupGlobal
-                | Op::DeleteLookupGlobal
-                | Op::ResolveLookupRef
-                | Op::StoreRef
+                | Op::ResolveExtension
+                | Op::LoadExtension
+                | Op::StoreExtension
+                | Op::DeleteExtension
+                | Op::DeleteGlobalBinding
                 | Op::DeclareEvalVar
                 | Op::StoreVarScope
                 | Op::DeclareGlobalVar

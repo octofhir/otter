@@ -3,7 +3,8 @@
 //! # Contents
 //! - [BindingSite] borrows the fields of one instruction and its owning source.
 //! - [BindingName] resolves the constant once and retains its scalar cache key.
-//! - Extension hits, slot fallbacks and pre-RHS references share one chain walk.
+//! - Single reads consume a lookup hit immediately. Assignments retain the owner
+//!   of a matching extension across the RHS and use ordinary stores on a miss.
 //!
 //! # Invariants
 //! - The caller publishes the PC and supplies boxed inputs in schema order.
@@ -19,18 +20,16 @@
 #![forbid(unsafe_code)]
 
 use crate::CommittedValueError::{self, Fatal, JavaScript};
-use crate::context::{self, ContextHandle, Lookup};
-use crate::context_ops::{SlotFault, SlotWrite, context_operand};
+use crate::context::{self, Lookup};
+use crate::context_ops::{SlotWrite, context_operand};
+use crate::eval_env::{Entry, extension_set_or_insert};
 use crate::global_ops::GlobalWrite;
 use crate::{ActivationStack, CodeBlockInstruction, ExecutionContext, Interpreter, Value, VmError};
 use otter_bytecode::opcode_schema::{
     BindingDelete, BindingRead, BindingSemantics, BindingWrite, GlobalDeclarationKind,
     GlobalDeclarationSemantics,
 };
-use otter_bytecode::{
-    BindingStoreFallback, ContextCoord, LookupGlobalMode, LookupRefTarget, StoreRefMode,
-    wordcode::FixedOperands,
-};
+use otter_bytecode::{ContextCoord, wordcode::FixedOperands};
 
 fn invalid() -> CommittedValueError {
     Fatal(VmError::InvalidOperand)
@@ -103,66 +102,16 @@ impl<'a> BindingName<'a> {
         Ok(context::lookup(&vm.gc_heap, start, depth, self.text))
     }
 
-    fn assign_slot(
+    /// A saved owner is stable across guest effects, an entry index is not.
+    /// Recheck membership in that owner only, even when the RHS introduced
+    /// another binding closer to the current frame.
+    fn extension_entry(
         self,
-        vm: &mut Interpreter,
-        target: ContextHandle,
-        slot: u16,
-        fallback: BindingStoreFallback,
-        value: Value,
-    ) -> Result<(), CommittedValueError> {
-        match fallback {
-            BindingStoreFallback::Mutable => vm
-                .write_resolved_slot(target, slot, value, SlotWrite::Checked)
-                .map_err(|fault| fault.committed(vm, self.context)),
-            BindingStoreFallback::ImmutableIgnore => Ok(()),
-            BindingStoreFallback::ImmutableThrow => {
-                let old = context::read_slot(&vm.gc_heap, target, slot).ok_or_else(invalid)?;
-                if old.is_hole() {
-                    return Err(
-                        SlotFault::uninitialized(vm, target, slot).committed(vm, self.context)
-                    );
-                }
-                Err(JavaScript(vm.err_type(
-                    format!("Assignment to constant variable '{}'.", self.text).into(),
-                )))
-            }
-        }
-    }
-
-    /// PutValue must recheck the name against the selected extension. The
-    /// RHS can delete the binding or compact the vector, but cannot redirect
-    /// the already resolved reference into a different environment.
-    fn store_ref(
-        self,
-        vm: &mut Interpreter,
-        stack: &mut ActivationStack,
-        reference: Value,
-        mode: StoreRefMode,
-        value: Value,
-    ) -> Result<(), CommittedValueError> {
-        if let Some(owner) = reference.as_eval_extension() {
-            if mode.strict {
-                let entry = crate::eval_env::Entry::find(&vm.gc_heap, owner, self.text)
-                    .ok_or_else(|| JavaScript(vm.err_undefined_ident(self.text.into())))?;
-                entry.write(&mut vm.gc_heap, value);
-            } else {
-                crate::eval_env::extension_set_or_insert(&mut vm.gc_heap, owner, self.text, value);
-            }
-            Ok(())
-        } else if let Some(target) = reference.as_context() {
-            self.assign_slot(
-                vm,
-                target,
-                mode.slot.ok_or_else(invalid)?,
-                mode.fallback,
-                value,
-            )
-        } else if reference.is_undefined() {
-            self.store(vm, stack, value, GlobalWrite::assignment(mode.strict))
-        } else {
-            Err(invalid())
-        }
+        vm: &Interpreter,
+        base: Value,
+    ) -> Result<Option<Entry>, CommittedValueError> {
+        let owner = base.as_eval_extension().ok_or_else(invalid)?;
+        Ok(Entry::find(&vm.gc_heap, owner, self.text))
     }
 }
 
@@ -255,15 +204,30 @@ impl<'a> BindingSite<'a> {
                     Err(miss) => miss.resolve_name(vm, stack, name, missing),
                 };
             }
-            Read(BindingRead::ResolveRef { name, target, .. }) => {
-                let target = LookupRefTarget::from_imm32(imm(target));
-                return match self.name(name)?.lookup(vm, first, target.depth())? {
-                    Lookup::Extension(entry) => Ok(entry.reference()),
-                    Lookup::Outer(_) if matches!(target, LookupRefTarget::Global { .. }) => {
-                        Ok(Value::UNDEFINED)
-                    }
-                    Lookup::Outer(base) => base.map(Value::context).ok_or_else(invalid),
-                };
+            Read(BindingRead::ResolveExtension {
+                name, skip, count, ..
+            }) => {
+                let start = context_operand(first)
+                    .map_err(Fatal)?
+                    .and_then(|base| context::walk(&vm.gc_heap, base, self.word(skip) as u16));
+                return Ok(
+                    match context::lookup(
+                        &vm.gc_heap,
+                        start,
+                        self.word(count) as u16,
+                        self.name(name)?.text,
+                    ) {
+                        Lookup::Extension(entry) => entry.reference(),
+                        Lookup::Outer(_) => Value::UNDEFINED,
+                    },
+                );
+            }
+            Read(BindingRead::Extension { name, .. }) => {
+                return self
+                    .name(name)?
+                    .extension_entry(vm, first)?
+                    .map(|entry| entry.read(&vm.gc_heap))
+                    .ok_or_else(invalid);
             }
             Write(BindingWrite::Global { name, strict, .. }) => {
                 self.name(name)?.store(
@@ -288,37 +252,17 @@ impl<'a> BindingSite<'a> {
                 vm.write_context_slot(second, coordinate(coord)?, first, mode)
                     .map_err(|fault| fault.committed(vm, self.context))?;
             }
-            Write(BindingWrite::LookupSlot {
-                name,
-                coord,
-                fallback,
-                ..
-            }) => {
+            Write(BindingWrite::Extension { name, strict, .. }) => {
                 let name = self.name(name)?;
-                let coord = coordinate(coord)?;
-                let fallback =
-                    BindingStoreFallback::from_imm32(imm(fallback)).ok_or_else(invalid)?;
-                match name.lookup(vm, second, coord.depth)? {
-                    Lookup::Extension(entry) => entry.write(&mut vm.gc_heap, first),
-                    Lookup::Outer(Some(target)) => {
-                        name.assign_slot(vm, target, coord.slot, fallback, first)?
-                    }
-                    Lookup::Outer(None) => return Err(invalid()),
+                if self.word(strict) != 0 {
+                    let entry = name
+                        .extension_entry(vm, second)?
+                        .ok_or_else(|| JavaScript(vm.err_undefined_ident(name.text.into())))?;
+                    entry.write(&mut vm.gc_heap, first);
+                } else {
+                    let owner = second.as_eval_extension().ok_or_else(invalid)?;
+                    extension_set_or_insert(&mut vm.gc_heap, owner, name.text, first);
                 }
-            }
-            Write(BindingWrite::LookupGlobal { name, mode, .. }) => {
-                let name = self.name(name)?;
-                let mode = LookupGlobalMode::from_imm32(imm(mode)).ok_or_else(invalid)?;
-                match name.lookup(vm, second, mode.depth)? {
-                    Lookup::Extension(entry) => entry.write(&mut vm.gc_heap, first),
-                    Lookup::Outer(_) => {
-                        name.store(vm, stack, first, GlobalWrite::assignment(mode.strict))?
-                    }
-                }
-            }
-            Write(BindingWrite::StoreRef { name, mode, .. }) => {
-                let mode = StoreRefMode::from_imm32(imm(mode)).ok_or_else(invalid)?;
-                self.name(name)?.store_ref(vm, stack, second, mode, first)?;
             }
             Write(BindingWrite::DeclareEvalVar {
                 name, var_depth, ..
@@ -342,18 +286,14 @@ impl<'a> BindingSite<'a> {
                 )
                 .map_err(JavaScript)?;
             }
-            Delete(
-                BindingDelete::LookupSlot { name, depth, .. }
-                | BindingDelete::LookupGlobal { name, depth, .. },
-            ) => {
-                let name = self.name(name)?;
-                if let Lookup::Extension(entry) = name.lookup(vm, first, self.word(depth) as u16)? {
+            Delete(BindingDelete::Extension { name, .. }) => {
+                if let Some(entry) = self.name(name)?.extension_entry(vm, first)? {
                     entry.delete(&mut vm.gc_heap);
-                    return Ok(Value::TRUE);
                 }
-                if matches!(operation, Delete(BindingDelete::LookupSlot { .. })) {
-                    return Ok(Value::FALSE);
-                }
+                return Ok(Value::TRUE);
+            }
+            Delete(BindingDelete::Global { name, .. }) => {
+                let name = self.name(name)?;
                 return name.in_realm(vm, |vm| {
                     if vm.global_lexicals().contains_key(name.text) {
                         return Ok(Value::FALSE);

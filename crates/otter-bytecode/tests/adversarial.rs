@@ -26,11 +26,10 @@
 use otter_bytecode::binary::{ModuleDecodeError, decode_module, encode_module};
 use otter_bytecode::wordcode::FunctionCodeBuilder;
 use otter_bytecode::{
-    ArgumentBindingStorage, ArgumentsObjectKind, BindingStoreFallback, BytecodeModule,
-    ClassHintSite, Constant, ContextCoord, ExceptionHandler, Function, LookupGlobalMode,
-    LookupRefTarget, MappedArgumentBinding, ModuleInit, ModuleRequestKind, ModuleRequests,
-    ModuleResolution, Op, Operand, ScopeDescriptor, ScopeFlags, ScopeKind, SlotDescriptor,
-    SlotKind, SourceKind, SpanEntry, StoreRefMode, TemplateSite,
+    ArgumentBindingStorage, ArgumentsObjectKind, BytecodeModule, ClassHintSite, Constant,
+    ContextCoord, ExceptionHandler, Function, MappedArgumentBinding, ModuleInit, ModuleRequestKind,
+    ModuleRequests, ModuleResolution, Op, Operand, ScopeDescriptor, ScopeFlags, ScopeKind,
+    SlotDescriptor, SlotKind, SourceKind, SpanEntry, TemplateSite,
 };
 
 /// Deterministic 64-bit xorshift. The corpus must reproduce byte for byte
@@ -921,7 +920,7 @@ fn scope(kind: ScopeKind, slots: &[(&str, SlotKind)]) -> ScopeDescriptor {
 
 /// Context chains end to end: a sloppy function with an eval-extension
 /// anchor, a mapped formal held in its parameter context, a per-iteration
-/// copy, every eval-lookup form with its packed immediate, direct eval, a
+/// copy, extension selection and access, direct eval, a
 /// forwarded `arguments`, a closure over the chain, and a derived
 /// constructor whose `this` lives in a context slot.
 fn seed_contexts() -> BytecodeModule {
@@ -938,56 +937,13 @@ fn seed_contexts() -> BytecodeModule {
     main.push(Op::LoadContextSlotChecked, &[r(4), r(3), imm(coord(0, 0))]);
     main.push(Op::StoreContextSlotChecked, &[r(4), r(3), imm(coord(0, 0))]);
     main.push(Op::LoadLookupSlot, &[r(4), r(3), k(0), imm(coord(1, 0))]);
-    main.push(
-        Op::StoreLookupSlot,
-        &[
-            r(4),
-            r(3),
-            k(0),
-            imm(coord(1, 0)),
-            imm(BindingStoreFallback::Mutable.to_imm32()),
-        ],
-    );
-    main.push(Op::DeleteLookupSlot, &[r(5), r(3), k(0), imm(1)]);
     main.push(Op::LoadLookupGlobal, &[r(5), r(3), k(1), imm(2)]);
     main.push(Op::TypeofLookupGlobal, &[r(5), r(3), k(1), imm(2)]);
-    main.push(
-        Op::StoreLookupGlobal,
-        &[
-            r(5),
-            r(3),
-            k(1),
-            imm(LookupGlobalMode {
-                depth: 2,
-                strict: false,
-            }
-            .to_imm32()),
-        ],
-    );
-    main.push(Op::DeleteLookupGlobal, &[r(5), r(3), k(1), imm(2)]);
-    main.push(
-        Op::ResolveLookupRef,
-        &[
-            r(6),
-            r(3),
-            k(0),
-            imm(LookupRefTarget::Slot(ContextCoord { depth: 1, slot: 0 }).to_imm32()),
-        ],
-    );
-    main.push(
-        Op::StoreRef,
-        &[
-            r(4),
-            r(6),
-            k(0),
-            imm(StoreRefMode {
-                slot: Some(0),
-                fallback: BindingStoreFallback::Mutable,
-                strict: false,
-            }
-            .to_imm32()),
-        ],
-    );
+    main.push(Op::ResolveExtension, &[r(6), r(3), k(0), imm(0), imm(1)]);
+    main.push(Op::LoadExtension, &[r(4), r(6), k(0)]);
+    main.push(Op::StoreExtension, &[r(4), r(6), k(0), imm(0)]);
+    main.push(Op::DeleteExtension, &[r(5), r(6), k(0)]);
+    main.push(Op::DeleteGlobalBinding, &[r(5), k(1)]);
     main.push(Op::DeclareEvalVar, &[r(3), k(1), imm(1)]);
     main.push(Op::StoreVarScope, &[r(4), r(3), k(1), imm(1)]);
     main.push(Op::Eval, &[r(7), r(4), r(3), imm(0)]);
@@ -1351,12 +1307,12 @@ fn structural_mutations_are_typed_rejections() {
         module.functions[0].code = code.finish();
         module
     };
-    let invalid_store_ref_mode = {
+    let invalid_extension_strictness = {
         let mut module = seed_contexts();
         let mut code = module.functions[0].code.to_builder();
         code.replace(
-            15,
-            Op::StoreRef,
+            12,
+            Op::StoreExtension,
             &[
                 Operand::Register(4),
                 Operand::Register(6),
@@ -1461,7 +1417,7 @@ fn structural_mutations_are_typed_rejections() {
             "forwarded arguments naming another context",
             forwarded_arguments_name_another_context,
         ),
-        ("invalid StoreRef mode", invalid_store_ref_mode),
+        ("invalid extension strictness", invalid_extension_strictness),
         (
             "ReturnDerived in a base constructor",
             derived_return_in_a_base_constructor,

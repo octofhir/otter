@@ -1692,9 +1692,9 @@ fn has_derived_this_slot(function: &Function) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        BindingStoreFallback, ClassHintSite, FunctionCodeBuilder, LookupGlobalMode,
-        LookupRefTarget, MappedArgumentBinding, ModuleInit, Operand, ScopeDescriptor, ScopeFlags,
-        ScopeKind, SlotDescriptor, SlotKind, SourceKind, SpanEntry, StoreRefMode, TemplateSite,
+        ClassHintSite, FunctionCodeBuilder, MappedArgumentBinding, ModuleInit, Operand,
+        ScopeDescriptor, ScopeFlags, ScopeKind, SlotDescriptor, SlotKind, SourceKind, SpanEntry,
+        TemplateSite,
     };
 
     fn module_with(code: crate::FunctionCode) -> BytecodeModule {
@@ -2230,10 +2230,8 @@ mod tests {
             );
         }
         for op in [
-            Op::DeleteLookupSlot,
             Op::LoadLookupGlobal,
             Op::TypeofLookupGlobal,
-            Op::DeleteLookupGlobal,
             Op::StoreVarScope,
         ] {
             verify_module(&lookup(op, i32::from(u16::MAX))).expect("maximal depth");
@@ -2270,61 +2268,29 @@ mod tests {
         for mode in [-1, 4, i32::MAX] {
             assert!(rejects(&namespace(mode), ImmediateDomain::NamespaceMode));
         }
-        let strict_global = LookupGlobalMode {
-            depth: 3,
-            strict: true,
-        };
-        verify_module(&lookup(Op::StoreLookupGlobal, strict_global.to_imm32()))
-            .expect("strict global mode");
+        verify_module(&lookup(Op::StoreExtension, 1)).expect("strict extension store");
         assert!(rejects(
-            &lookup(Op::StoreLookupGlobal, 1 << 20),
-            ImmediateDomain::LookupGlobalMode
-        ));
-        verify_module(&lookup(
-            Op::ResolveLookupRef,
-            LookupRefTarget::Global { depth: 1 }.to_imm32(),
-        ))
-        .expect("every ref target decodes");
-        verify_module(&lookup(
-            Op::StoreRef,
-            StoreRefMode {
-                slot: None,
-                fallback: BindingStoreFallback::Mutable,
-                strict: false,
-            }
-            .to_imm32(),
-        ))
-        .expect("global store-ref mode");
-        assert!(rejects(
-            &lookup(Op::StoreRef, 3 << 16),
-            ImmediateDomain::StoreRefMode
+            &lookup(Op::StoreExtension, 2),
+            ImmediateDomain::BindingFlag
         ));
         assert!(rejects(
             &lookup(Op::LoadLookupSlot, i32::from(ContextCoord::RESERVED_SLOT)),
             ImmediateDomain::ContextCoord
         ));
 
-        let store_lookup_slot = |fallback| {
-            module_with_instruction(
-                Op::StoreLookupSlot,
+        for (skip, count) in [(-1, 1), (0, 65536)] {
+            let probe = module_with_instruction(
+                Op::ResolveExtension,
                 &[
-                    Operand::Register(0),
-                    Operand::Register(1),
+                    reg(0),
+                    reg(1),
                     Operand::ConstIndex(0),
-                    Operand::Imm32(ContextCoord { depth: 1, slot: 0 }.to_imm32()),
-                    Operand::Imm32(fallback),
+                    Operand::Imm32(skip),
+                    Operand::Imm32(count),
                 ],
-            )
-        };
-        verify_module(&store_lookup_slot(
-            BindingStoreFallback::ImmutableIgnore.to_imm32(),
-        ))
-        .expect("known fallback");
-        assert!(rejects(
-            &store_lookup_slot(3),
-            ImmediateDomain::StoreFallback
-        ));
-
+            );
+            assert!(rejects(&probe, ImmediateDomain::ContextDepth));
+        }
         let declare = |depth| {
             module_with_instruction(
                 Op::DeclareEvalVar,

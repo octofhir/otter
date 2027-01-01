@@ -77,8 +77,8 @@ pub mod verifier;
 pub mod wordcode;
 
 pub use opcode_schema::{
-    BindingStoreFallback, ContextCoord, IteratorCloseMode, LookupGlobalMode, LookupRefTarget,
-    MemberDefinition, MemberKind, NamespaceMode, Op, PrimitiveLiteral, StoreRefMode,
+    ContextCoord, IteratorCloseMode, MemberDefinition, MemberKind, NamespaceMode, Op,
+    PrimitiveLiteral,
 };
 pub use span_table::{SpanIter, SpanTable};
 pub use verifier::{
@@ -735,20 +735,6 @@ impl SlotKind {
                 | Self::DerivedThis
                 | Self::Param { checked: true }
         )
-    }
-
-    /// Store behavior of an assignment through this binding's name
-    /// (§9.1.1.1.5 SetMutableBinding): `const` and class-name bindings
-    /// always reject it; a function self-name rejects it only in strict
-    /// code and otherwise ignores it.
-    #[must_use]
-    pub const fn store_fallback(self, strict: bool) -> opcode_schema::BindingStoreFallback {
-        match self {
-            Self::Const | Self::Class => opcode_schema::BindingStoreFallback::ImmutableThrow,
-            Self::FnSelfName if strict => opcode_schema::BindingStoreFallback::ImmutableThrow,
-            Self::FnSelfName => opcode_schema::BindingStoreFallback::ImmutableIgnore,
-            _ => opcode_schema::BindingStoreFallback::Mutable,
-        }
     }
 
     /// Whether an assignment through this binding's name never writes it.

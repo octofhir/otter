@@ -30,7 +30,7 @@
 //! - [`crate::eval_ops`] — direct eval, which consumes the caller chain.
 
 mod slot;
-pub(crate) use slot::{SlotFault, SlotWrite};
+pub(crate) use slot::SlotWrite;
 
 use otter_bytecode::{EvalCallerChain, EvalCallerScope, ScopeDescriptor, SharedScope};
 

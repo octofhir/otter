@@ -2005,22 +2005,20 @@ mod tests {
                 ],
             ),
             (
-                Op::StoreLookupSlot,
+                Op::StoreExtension,
                 vec![
                     Operand::Register(1),
                     Operand::Register(5),
                     Operand::ConstIndex(2),
-                    Operand::Imm32(otter_bytecode::ContextCoord::new(1, 4).unwrap().to_imm32()),
                     Operand::Imm32(0),
                 ],
             ),
             (
-                Op::DeleteLookupSlot,
+                Op::DeleteExtension,
                 vec![
                     Operand::Register(0),
                     Operand::Register(5),
                     Operand::ConstIndex(2),
-                    Operand::Imm32(1),
                 ],
             ),
             (
@@ -2055,7 +2053,7 @@ mod tests {
         assert!(matches!(
             plan.instructions[2].op,
             TemplateOp::BindingValue {
-                semantics: BindingSemantics::Write(BindingWrite::LookupSlot { .. }),
+                semantics: BindingSemantics::Write(BindingWrite::Extension { .. }),
                 result: None,
                 value0: Some(1),
                 value1: Some(5),
@@ -2065,7 +2063,7 @@ mod tests {
         assert!(matches!(
             plan.instructions[3].op,
             TemplateOp::BindingValue {
-                semantics: BindingSemantics::Delete(BindingDelete::LookupSlot { .. }),
+                semantics: BindingSemantics::Delete(BindingDelete::Extension { .. }),
                 result: Some(0),
                 value0: Some(5),
                 value1: None,

@@ -69,7 +69,6 @@ pub(super) fn unwritten_captured_slots(code: &CodeBlock) -> Vec<ContextCoord> {
     for instruction in code.code.iter() {
         let coordinate = match code.op(instruction) {
             Op::StoreContextSlot | Op::StoreContextSlotChecked | Op::BindThisContextSlot => 2,
-            Op::StoreLookupSlot => 3,
             _ => continue,
         };
         let coord = ContextCoord::from_imm32(instruction.imm(coordinate))

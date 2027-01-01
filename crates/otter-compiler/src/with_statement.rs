@@ -24,7 +24,7 @@
 //! # See also
 //! - `expr::identifier` for identifier reads.
 
-use crate::compiler::{LookupSite, NameRef, Resolved};
+use crate::compiler::Resolved;
 use crate::*;
 
 /// Name of the `With` scope's object binding. Not an identifier, so it
@@ -93,71 +93,42 @@ pub(crate) fn compile_with_statement(
     result
 }
 
-/// Select the innermost visible object once. WithEnvironment always
-/// holds a ToObject result, so undefined unambiguously denotes a miss
-/// and doubles as the receiver for a plain call.
+/// Emit HasBinding for one object. Return the branch taken on a hit.
+/// A miss falls through to the next environment in lexical order.
 pub(crate) fn emit_with_binding_probe(
     cx: &mut Compiler,
-    name: &str,
-    objects: &[(Resolved, Option<LookupSite>)],
+    object: &Resolved,
+    object_reg: u16,
+    key_idx: u32,
     span: (u32, u32),
-) -> Option<u16> {
-    if objects.is_empty() {
-        return None;
-    }
-    let object_reg = cx.alloc_scratch();
+) -> u32 {
     let mark = cx.scratch;
-    let key_idx = cx.intern_string_constant(name);
-    let mut done_patches = Vec::new();
-
-    // A nearer sloppy eval can introduce a binding at runtime. Test only
-    // when crossing an extension boundary, before any observable object trap.
-    let mut lexical_hits = Vec::new();
-    for (object, extension) in objects {
-        if let Some(site) = extension {
-            let selected = cx
-                .emit_resolve_ref(name, &NameRef::Global(Some(*site)), span)
-                .expect("extension range");
-            let miss = cx.emit_branch_placeholder(Op::JumpIfNullish, Some(selected), span);
-            lexical_hits.push(cx.emit_branch_placeholder(Op::Jump, None, span));
-            cx.patch_branch_to_here(miss);
-        }
-        cx.emit_binding_load(object_reg, WITH_OBJECT_BINDING, object, span);
-        let present = emit_has_property(cx, object_reg, key_idx, span);
-        let next_env = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(present), span);
-        let unscopables_sym = cx.alloc_scratch();
-        cx.emit(
-            Op::SymbolLoad,
-            [
-                Operand::Register(unscopables_sym),
-                otter_bytecode::WellKnown::Unscopables.operand(),
-            ],
-            span,
-        );
-        let unscopables = cx.alloc_scratch();
-        MemberReference::Computed(object_reg, unscopables_sym).load(cx, unscopables, span);
-        let bind = crate::expr::branch_if_non_object(cx, unscopables, false, span);
-        let blocked = cx.alloc_scratch();
-        MemberReference::Named(unscopables, key_idx).load(cx, blocked, span);
-        let next_env_for_blocked = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(blocked), span);
-        for exit in bind {
-            cx.patch_branch_to_here(exit);
-        }
-        done_patches.push(cx.emit_branch_placeholder(Op::Jump, None, span));
-        cx.patch_branch_to_here(next_env_for_blocked);
-        cx.patch_branch_to_here(next_env);
-        cx.reset_scratch(mark);
+    cx.emit_binding_load(object_reg, WITH_OBJECT_BINDING, object, span);
+    let present = emit_has_property(cx, object_reg, key_idx, span);
+    let next_env = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(present), span);
+    let unscopables_sym = cx.alloc_scratch();
+    cx.emit(
+        Op::SymbolLoad,
+        [
+            Operand::Register(unscopables_sym),
+            otter_bytecode::WellKnown::Unscopables.operand(),
+        ],
+        span,
+    );
+    let unscopables = cx.alloc_scratch();
+    MemberReference::Computed(object_reg, unscopables_sym).load(cx, unscopables, span);
+    let bind = crate::expr::branch_if_non_object(cx, unscopables, false, span);
+    let blocked = cx.alloc_scratch();
+    MemberReference::Named(unscopables, key_idx).load(cx, blocked, span);
+    let next_env_for_blocked = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(blocked), span);
+    for exit in bind {
+        cx.patch_branch_to_here(exit);
     }
-
-    for patch in lexical_hits {
-        cx.patch_branch_to_here(patch);
-    }
-    cx.emit(Op::LoadUndefined, [Operand::Register(object_reg)], span);
-    for patch in done_patches {
-        cx.patch_branch_to_here(patch);
-    }
-
-    Some(object_reg)
+    let hit = cx.emit_branch_placeholder(Op::Jump, None, span);
+    cx.patch_branch_to_here(next_env_for_blocked);
+    cx.patch_branch_to_here(next_env);
+    cx.reset_scratch(mark);
+    hit
 }
 
 /// §9.1.1.2.6 GetBindingValue through a `with` object environment —
@@ -171,9 +142,9 @@ pub(crate) fn emit_with_get_binding_value(
     dst: u16,
     object_reg: u16,
     name: &str,
+    key_idx: u32,
     span: (u32, u32),
 ) {
-    let key_idx = cx.intern_string_constant(name);
     let present = emit_has_property(cx, object_reg, key_idx, span);
     let missing = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(present), span);
     MemberReference::Named(object_reg, key_idx).load(cx, dst, span);
@@ -199,10 +170,10 @@ pub(crate) fn emit_with_set_mutable_binding(
     cx: &mut Compiler,
     object_reg: u16,
     name: &str,
+    key_idx: u32,
     value_reg: u16,
     span: (u32, u32),
 ) {
-    let key_idx = cx.intern_string_constant(name);
     let present = emit_has_property(cx, object_reg, key_idx, span);
     if cx.is_strict {
         let ok = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(present), span);

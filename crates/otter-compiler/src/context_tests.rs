@@ -21,8 +21,8 @@
 
 use crate::*;
 use otter_bytecode::{
-    BytecodeModule, ContextCoord, EvalCallerChain, EvalCallerScope, LookupRefTarget,
-    ScopeDescriptor, ScopeFlags, ScopeKind, SlotDescriptor, SlotKind, StoreRefMode,
+    BytecodeModule, ContextCoord, EvalCallerChain, EvalCallerScope, ScopeDescriptor, ScopeFlags,
+    ScopeKind, SlotDescriptor, SlotKind,
 };
 
 /// Where a chain entry's descriptor lives.
@@ -257,7 +257,7 @@ impl<'m> ChainChecker<'m> {
                             return Err(format!("fn {function} pc {pc}: bind into {slot:?}"));
                         }
                     }
-                    Op::LoadLookupSlot | Op::StoreLookupSlot => {
+                    Op::LoadLookupSlot => {
                         let ctx = register(operand(1)).unwrap();
                         let name = self.string_constant(constant(operand(2)).unwrap());
                         let coord =
@@ -270,27 +270,12 @@ impl<'m> ChainChecker<'m> {
                             ));
                         }
                     }
-                    Op::ResolveLookupRef => {
+                    Op::ResolveExtension | Op::LoadLookupGlobal | Op::TypeofLookupGlobal => {
                         let ctx = register(operand(1)).unwrap();
-                        let name = self.string_constant(constant(operand(2)).unwrap());
-                        if let LookupRefTarget::Slot(coord) =
-                            LookupRefTarget::from_imm32(imm(operand(3)).unwrap())
-                        {
-                            let slot = self.slot_at(function, pc, ctx, coord)?;
-                            if Some(slot.name.as_str()) != name.as_deref() {
-                                return Err(format!(
-                                    "fn {function} pc {pc}: ref {name:?} lands on {:?}",
-                                    slot.name
-                                ));
-                            }
+                        let mut depth = imm(operand(3)).unwrap() as usize;
+                        if op == Op::ResolveExtension {
+                            depth += imm(operand(4)).unwrap() as usize;
                         }
-                    }
-                    Op::LoadLookupGlobal
-                    | Op::TypeofLookupGlobal
-                    | Op::DeleteLookupGlobal
-                    | Op::DeleteLookupSlot => {
-                        let ctx = register(operand(1)).unwrap();
-                        let depth = imm(operand(3)).unwrap() as usize;
                         let chain = self.chain_at(function, pc, ctx).ok_or("lookup ctx")?;
                         if depth > chain.len() {
                             return Err(format!("fn {function} pc {pc}: depth {depth} > chain"));
@@ -685,13 +670,13 @@ fn eval_shadowable_assignment_resolves_before_the_rhs() {
     let resolves: Vec<usize> = code
         .iter()
         .enumerate()
-        .filter(|(_, op)| **op == Op::ResolveLookupRef)
+        .filter(|(_, op)| **op == Op::ResolveExtension)
         .map(|(pc, _)| pc)
         .collect();
     let stores: Vec<usize> = code
         .iter()
         .enumerate()
-        .filter(|(_, op)| **op == Op::StoreRef)
+        .filter(|(_, op)| **op == Op::StoreExtension)
         .map(|(pc, _)| pc)
         .collect();
     // Skip the guarded `eval(...)`'s shadowed-callee call.
@@ -706,17 +691,18 @@ fn eval_shadowable_assignment_resolves_before_the_rhs() {
     for ((resolve, store), call) in resolves.iter().zip(&stores).zip(&calls) {
         assert!(resolve < call && call < store, "{code:?}");
     }
-    let store = f
+    let resolve = f.code.get(resolves[1]).unwrap();
+    let store = f.code.get(stores[1]).unwrap();
+    let load = f
         .code
         .iter()
-        .find(|instruction| instruction.op == Op::StoreRef)
+        .find(|instruction| instruction.op == Op::LoadExtension)
         .unwrap();
-    let mode = StoreRefMode::from_imm32(imm(f.code.operand(store, 3)).unwrap()).unwrap();
-    assert_eq!(
-        mode.slot, None,
-        "an unbound name resolves against the global"
-    );
-    assert!(!mode.strict);
+    assert_eq!(f.code.operand(resolve, 0), f.code.operand(load, 1));
+    assert_eq!(f.code.operand(load, 1), f.code.operand(store, 1));
+    assert_eq!(f.code.operand(load, 2), f.code.operand(store, 2));
+    assert_eq!(imm(f.code.operand(store, 3)), Some(0));
+    assert!(!code[resolves[1]..stores[1]].contains(&Op::LoadLookupGlobal));
 }
 
 #[test]
@@ -899,21 +885,10 @@ fn direct_eval_resolves_through_the_caller_chain() {
         .code
         .iter()
         .enumerate()
-        .filter(|(_, instruction)| {
-            matches!(instruction.op, Op::StoreContextSlot | Op::StoreLookupSlot)
-        })
+        .filter(|(_, instruction)| instruction.op == Op::StoreContextSlot)
         .map(|(pc, instruction)| {
-            let (ctx, coord) = if instruction.op == Op::StoreContextSlot {
-                (
-                    register(main.code.operand(instruction, 1)).unwrap(),
-                    imm(main.code.operand(instruction, 2)).unwrap(),
-                )
-            } else {
-                (
-                    register(main.code.operand(instruction, 1)).unwrap(),
-                    imm(main.code.operand(instruction, 3)).unwrap(),
-                )
-            };
+            let ctx = register(main.code.operand(instruction, 1)).unwrap();
+            let coord = imm(main.code.operand(instruction, 2)).unwrap();
             checker
                 .slot_at(0, pc, ctx, ContextCoord::from_imm32(coord).unwrap())
                 .unwrap()

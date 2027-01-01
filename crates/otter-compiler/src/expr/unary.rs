@@ -17,7 +17,7 @@
 //! - [`super`] — expression dispatch and shared helpers.
 
 use super::member::{MemberUse, compile_member};
-use crate::assignment_reference::{IdentifierUse, PreparedIdentifierTarget};
+use crate::identifier_reference::{IdentifierReference, IdentifierUse};
 use crate::*;
 use oxc_ast::ast::{UnaryExpression, UpdateExpression};
 
@@ -194,8 +194,7 @@ pub(crate) fn compile_update(
         span,
     )?;
     if let PreparedAssignmentTarget::Identifier(id) = &target
-        && id.with_ref.is_none()
-        && let Some(reg) = cx.plain_register_binding(&id.reference)
+        && let Some(reg) = id.register(cx)
     {
         return Ok(update_register_binding(
             cx, id, reg, u.prefix, delta, use_, span,
@@ -238,7 +237,7 @@ pub(crate) fn compile_update(
 /// Snapshot a prefix result only when the caller requires a stable value.
 fn update_register_binding(
     cx: &mut Compiler,
-    target: &PreparedIdentifierTarget,
+    target: &IdentifierReference<'_>,
     reg: u16,
     prefix: bool,
     delta: i32,
@@ -255,7 +254,7 @@ fn update_register_binding(
             ],
             span,
         );
-        cx.emit_assignment_mirror(&target.name, &target.reference, reg, span);
+        target.mirror(cx, reg, span);
     };
     match (use_, prefix) {
         (UpdateUse::InPlace, _) => {

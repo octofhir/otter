@@ -9,7 +9,7 @@
 //!
 //! # Contents
 //! - [`Compiler`] — the frame stack plus compilation-unit state.
-//! - [`ScopeLocation`] / [`Resolved`] / [`NameRef`] — a resolved binding and
+//! - [`ScopeLocation`] / [`Resolved`] / [`IdentifierResolution`] — a resolved binding and
 //!   how to reach it (own register or slot, a slot `depth` hops out of the
 //!   closure context, or the global environment), plus the eval-extension
 //!   probe range when a sloppy direct eval may shadow it.
@@ -155,21 +155,13 @@ impl Resolved {
     }
 }
 
-/// A name reference: a static binding or the global environment.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum NameRef {
-    Binding(Resolved),
-    /// No static binding; the extension probe range when one is needed.
-    Global(Option<LookupSite>),
-}
-
-impl NameRef {
-    pub(crate) fn lookup(&self) -> Option<LookupSite> {
-        match self {
-            Self::Binding(resolved) => resolved.lookup,
-            Self::Global(lookup) => *lookup,
-        }
-    }
+/// Dynamic environments in source order followed by the static binding.
+/// Each object is preceded by the end of the next extension segment, if
+/// any. The final segment ends before the declaring scope.
+pub(crate) struct IdentifierResolution {
+    pub(crate) objects: Vec<(Resolved, Option<LookupSite>)>,
+    pub(crate) tail: Option<LookupSite>,
+    pub(crate) binding: Option<Resolved>,
 }
 
 /// Where a variable-scope binding (sloppy eval `var`, Annex B function
@@ -422,12 +414,11 @@ impl Compiler<'_> {
     /// Resolve a source identifier in one walk. Only object environments
     /// encountered before its lexical binding can intercept the reference.
     pub(crate) fn resolve_identifier(
-        &mut self,
+        &self,
         name: &str,
         span: (u32, u32),
-    ) -> Result<(NameRef, Option<u16>), CompileError> {
+    ) -> Result<IdentifierResolution, CompileError> {
         let mut objects = Vec::new();
-        let mut global = None;
         let mut pending_extension = None;
         let binding = self
             .walk_chain(|entry, state| {
@@ -446,20 +437,27 @@ impl Compiler<'_> {
                     objects.push((object, pending_extension.take()));
                     return None;
                 }
+                // An eval var in the declaring scope rebinds its slot.
+                // Only extensions strictly inside that scope can intercept.
+                if let Some(info) = self.binding_at(entry.location, name)
+                    && let Some(binding) = self.resolve_entry(entry, state, info)
+                {
+                    return Some(Ok(binding));
+                }
                 if entry.extension {
-                    global = entry.hop.map(|hop| LookupSite {
+                    pending_extension = entry.hop.map(|hop| LookupSite {
                         base: state.base,
                         depth: hop.saturating_add(1),
                     });
-                    pending_extension = global;
                 }
-                let info = self.binding_at(entry.location, name)?;
-                self.resolve_entry(entry, state, info).map(Ok)
+                None
             })
             .transpose()?;
-        let reference = binding.map_or(NameRef::Global(global), NameRef::Binding);
-        let base = emit_with_binding_probe(self, name, &objects, span);
-        Ok((reference, base))
+        Ok(IdentifierResolution {
+            objects,
+            tail: pending_extension,
+            binding,
+        })
     }
 }
 

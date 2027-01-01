@@ -909,27 +909,13 @@ opcodes! {
     /// like [`Op::LoadGlobalOrThrow`] (`ReferenceError` when absent).
     LoadLookupGlobal => "LOAD_LOOKUP_GLOBAL", Fixed(&[W, R, CONST, DEPTH]), Fallthrough;
 
-    /// PutValue counterpart of [`Op::LoadLookupGlobal`]. Operands:
-    /// `Register(value), Register(ctx), ConstIndex(name), Imm32(mode)`,
-    /// `mode` a packed [`LookupGlobalMode`] (`depth | strict << 31`).
-    ///
-    /// An extension hit at hops `[0, depth)` writes the entry; otherwise
-    /// the global `SetMutableBinding` of [`Op::StoreGlobalBinding`] runs
-    /// with the mode's strictness.
-    StoreLookupGlobal => "STORE_LOOKUP_GLOBAL", Fixed(&[R, R, CONST, GLOBAL_MODE]), Fallthrough;
-
     /// `typeof` flavour of [`Op::LoadLookupGlobal`]. Operands:
     /// `Register(dst), Register(ctx), ConstIndex(name), Imm32(depth)`. An
     /// unresolvable name yields `undefined` instead of throwing (§13.5.3).
     TypeofLookupGlobal => "TYPEOF_LOOKUP_GLOBAL", Fixed(&[W, R, CONST, DEPTH]), Fallthrough;
 
-    /// `delete` flavour of [`Op::LoadLookupGlobal`] — §19.2.1.3
-    /// eval-created bindings are deletable. Operands: `Register(dst),
-    /// Register(ctx), ConstIndex(name), Imm32(depth)`. An extension hit at
-    /// hops `[0, depth)` removes the entry and yields `true`; otherwise
-    /// the global delete runs (a global lexical yields `false`, an object
-    /// property its `[[Delete]]` result).
-    DeleteLookupGlobal => "DELETE_LOOKUP_GLOBAL", Fixed(&[W, R, CONST, DEPTH]), Fallthrough;
+    /// Delete a name in the global Environment Record of the source realm.
+    DeleteGlobalBinding => "DELETE_GLOBAL_BINDING", Fixed(&[W, CONST]), Fallthrough;
 
     /// Mint a Private Name carrier (§6.2.12) — a symbol whose
     /// `private_name` marker keeps it out of Proxy traps and arms
@@ -1122,39 +1108,18 @@ opcodes! {
     /// for tagged-template site `site_const`, cached realm-wide per
     /// site.
     GetTemplateObject => "GET_TEMPLATE_OBJECT", Fixed(&[W, TEMPLATE]), Fallthrough;
-    /// Assign a context-slot binding that a sloppy direct eval may have
-    /// shadowed, resolving the reference at the store. Operands:
-    /// `Register(value), Register(ctx), ConstIndex(name), Imm32(coord),
-    /// Imm32(fallback)`, `fallback` a [`BindingStoreFallback`].
-    ///
-    /// An extension hit at hops `[0, depth)` writes the entry; a miss
-    /// applies `fallback` to the slot. An assignment whose right-hand side
-    /// runs between resolution and store uses [`Op::ResolveLookupRef`] and
-    /// [`Op::StoreRef`] instead (§13.15.2).
-    StoreLookupSlot => "STORE_LOOKUP_SLOT", Fixed(&[R, R, CONST, COORD, FALLBACK]), Fallthrough;
-    /// Resolve the base of an assignment target before its right-hand side
-    /// runs (§13.15.2, §9.1.2.1). Operands: `Register(ref), Register(ctx),
-    /// ConstIndex(name), Imm32(target)`, `target` a packed
-    /// [`LookupRefTarget`].
-    ///
-    /// Writes the eval extension that holds `name` among hops
-    /// `[0, depth)`; otherwise, for a slot target, the context at hop
-    /// `depth`; otherwise `undefined` (a global reference). The value is
-    /// engine-internal and consumed only by [`Op::StoreRef`].
-    ResolveLookupRef => "RESOLVE_LOOKUP_REF", Fixed(&[W, R, CONST, REF_TARGET]), Fallthrough;
-    /// PutValue through a base resolved by [`Op::ResolveLookupRef`].
-    /// Operands: `Register(value), Register(ref), ConstIndex(name),
-    /// Imm32(mode)`, `mode` a packed [`StoreRefMode`].
-    ///
-    /// An extension base sets `name`; an entry the right-hand side deleted
-    /// is re-created by a sloppy store and raises `ReferenceError` in a
-    /// strict one (§9.1.1.1.5). A context base stores `slots[mode.slot]`
-    /// under `mode.fallback`. An `undefined` base runs the global
-    /// `SetMutableBinding` of [`Op::StoreGlobalBinding`] with
-    /// `mode.strict`; a strict store that must honour a pre-RHS
-    /// unresolvable reference pairs [`Op::GlobalBindingExists`] with
-    /// [`Op::StoreGlobalChecked`] instead.
-    StoreRef => "STORE_REF", Fixed(&[R, R, CONST, REF_MODE]), Fallthrough;
+    /// Find the first eval extension holding a name in a segment of the
+    /// context chain. Operands are dst, context, name, skipped hops and
+    /// number of contexts to probe. A miss yields undefined. Only the
+    /// extension owner survives guest code, never an entry index.
+    ResolveExtension => "RESOLVE_EXTENSION", Fixed(&[W, R, CONST, DEPTH, DEPTH]), Fallthrough;
+    /// Read a name from the extension selected by ResolveExtension.
+    LoadExtension => "LOAD_EXTENSION", Fixed(&[W, R, CONST]), Fallthrough;
+    /// Write the selected owner after RHS evaluation. If the entry was
+    /// deleted, a strict store throws and a sloppy store recreates it.
+    StoreExtension => "STORE_EXTENSION", Fixed(&[R, R, CONST, BINDING_FLAG]), Fallthrough;
+    /// Delete a name from the selected eval extension.
+    DeleteExtension => "DELETE_EXTENSION", Fixed(&[W, R, CONST]), Fallthrough;
     /// CreateMutableBinding(`name`, deletable = true) for a sloppy direct
     /// eval's `var` or function declaration that no scope slot holds
     /// (§19.2.1.3 step 16). Operands: `Register(ctx), ConstIndex(name),
@@ -1164,14 +1129,6 @@ opcodes! {
     /// none, then adds `name = undefined` when the extension lacks it; an
     /// existing entry keeps its value.
     DeclareEvalVar => "DECLARE_EVAL_VAR", Fixed(&[R, CONST, DEPTH]), Fallthrough;
-    /// `delete name` where `name` is a context-slot binding a sloppy direct
-    /// eval may have shadowed. Operands: `Register(dst), Register(ctx),
-    /// ConstIndex(name), Imm32(depth)`.
-    ///
-    /// An extension hit at hops `[0, depth)` removes the entry and yields
-    /// `true`; a miss leaves the declarative slot intact and yields
-    /// `false`.
-    DeleteLookupSlot => "DELETE_LOOKUP_SLOT", Fixed(&[W, R, CONST, DEPTH]), Fallthrough;
     /// Set-or-create `name` in the eval extension of the context at hop
     /// `var_depth` (Annex B.3.3.3 function sync inside a sloppy eval;
     /// §9.1.1.1.5 re-creates an entry a `delete` removed). Operands:

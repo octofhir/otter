@@ -48,7 +48,6 @@
 mod annex_b;
 mod arguments_elision;
 mod assignment;
-mod assignment_reference;
 mod binding_emit;
 mod body;
 mod body_layout;
@@ -67,6 +66,7 @@ mod for_loops;
 mod function_context;
 mod functions;
 mod hoist;
+mod identifier_reference;
 mod lazy;
 mod module_link;
 mod module_state;

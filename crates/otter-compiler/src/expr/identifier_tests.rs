@@ -181,7 +181,7 @@ fn imported_constant_names_read_the_resolved_export() {
         |program| {
             let mut analysis = crate::analyze_module(program)?;
             analysis.requests[0].target = Some("file:///identifiers/constants.js".into());
-            crate::compile_module_program(program, SyntaxSourceKind::JavaScript, analysis,
+            analysis.compile(SyntaxSourceKind::JavaScript,
                 "file:///identifiers/main.js", crate::CompileOptions::default())
         },
     ).expect("module syntax").expect("module lowering").bytecode;

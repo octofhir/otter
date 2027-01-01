@@ -23,47 +23,8 @@
 //! - [crate::capture] records the declaration order and surviving functions.
 
 use crate::*;
-use oxc_ast::ast::BindingPattern;
 
 use crate::capture::{Declarations, Lexical, function_at};
-
-/// Visit BoundNames (§8.2.1) in declaration order and report ContainsExpression
-/// (§15.1.2). A default or computed key must never short-circuit later names.
-pub(crate) fn for_each_bound_identifier<'r>(
-    pattern: &'r BindingPattern<'_>,
-    emit: &mut impl FnMut(&'r str, oxc_span::Span),
-) -> bool {
-    let mut expressions = false;
-    match pattern {
-        BindingPattern::BindingIdentifier(id) => emit(id.name.as_str(), id.span),
-        BindingPattern::AssignmentPattern(default) => {
-            for_each_bound_identifier(&default.left, emit);
-            expressions = true;
-        }
-        BindingPattern::ArrayPattern(array) => {
-            for item in array.elements.iter().flatten() {
-                expressions |= for_each_bound_identifier(item, emit);
-            }
-            if let Some(rest) = &array.rest {
-                expressions |= for_each_bound_identifier(&rest.argument, emit);
-            }
-        }
-        BindingPattern::ObjectPattern(object) => {
-            for prop in &object.properties {
-                expressions |= prop.computed;
-                expressions |= for_each_bound_identifier(&prop.value, emit);
-            }
-            if let Some(rest) = &object.rest {
-                expressions |= for_each_bound_identifier(&rest.argument, emit);
-            }
-        }
-    }
-    expressions
-}
-
-pub(crate) fn collect_pattern_var_names(pattern: &BindingPattern<'_>, out: &mut Vec<String>) {
-    for_each_bound_identifier(pattern, &mut |name, _| out.push(name.to_owned()));
-}
 
 /// Pre-declare each hoisted `var` name on the current (variable) scope per
 /// §10.2.11 FunctionDeclarationInstantiation step 28: bind to

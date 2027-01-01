@@ -20,7 +20,7 @@
 //! - [`compile_script_source`] / [`compile_script_source_to_module`] — script
 //!   source entry points.
 //! - [`compile_script_program`] — borrowed-AST script lowering.
-//! - [`analyze_module`] / [`compile_module_program`] —
+//! - [`analyze_module`] / [`ModuleAnalysis::compile`] —
 //!   borrowed-AST ES-module lowering.
 //! - [`link_modules`] — link resolved fragments and emit the entry driver.
 //! - [`compile_eval_source`] — direct/indirect eval lowering against the
@@ -85,12 +85,12 @@ mod type_hints;
 mod value_list;
 mod with_statement;
 
+pub use capture::{ModuleAnalysis, analyze_module, prefetch_module_requests};
 pub use compiled_module::{
     CompiledExport, CompiledModule, CompiledModuleMetadata, MAX_COMPILED_METADATA_BYTES,
-    ModuleAnalysis, analyze_module,
 };
 pub use entry::{
-    compile_eval_source, compile_module_program, compile_script_program, compile_script_source,
+    compile_eval_source, compile_script_program, compile_script_source,
     compile_script_source_to_module, compile_script_source_to_module_with_options,
     compile_script_source_with_forced_strict, compile_script_source_with_top_level_await,
 };
@@ -162,10 +162,8 @@ mod tests {
                     edge.specifier.trim_start_matches("./")
                 ));
             }
-            compile_module_program(
-                program,
+            analysis.compile(
                 SyntaxSourceKind::TypeScript,
-                analysis,
                 "file:///test/main.ts",
                 CompileOptions::default(),
             )

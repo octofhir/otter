@@ -7,8 +7,7 @@
 //! # Contents
 //! - [`CompiledModule`] wraps VM bytecode with [`CompiledModuleMetadata`].
 //! - Source maps share immutable bytecode tables indexed by local function id.
-//! - [`ModuleAnalysis`] numbers requests and ties exports and local aliases to them.
-//! - [`analyze_module`] extracts metadata without string parsing.
+//! - [`CompiledExport`] identifies local and forwarded exports.
 //!
 //! # Invariants
 //! - Metadata is derived from the same OXC AST and bytecode the compiler
@@ -19,19 +18,15 @@
 //! - The linker owns live export resolution. The compiler preserves source names.
 //!
 //! # See also
-//! - [`crate::compile_module_program`]
+//! - [`crate::ModuleAnalysis::compile`]
 //! - [`otter_bytecode::ModuleRequests`] owns the final edges and bindings.
 
-use indexmap::IndexSet;
-use otter_bytecode::{ImportBinding, ModuleRequestKind, ModuleResolution};
 use std::sync::Arc;
 
 use otter_bytecode::{BytecodeModule, SourceKind as BytecodeSourceKind, SpanTable};
-use oxc_ast::ast::{Expression, Program, Statement};
-use oxc_ast_visit::Visit;
 use serde::{Deserialize, Serialize};
 
-use crate::{CompileError, module_export_name_to_str};
+use crate::CompileError;
 
 /// Hard upper bound for the compiler-owned source-map DTO.
 ///
@@ -182,54 +177,6 @@ pub struct CompiledExport {
     pub from: Option<u32>,
 }
 
-/// Static requests keep lexical order. Literal dynamic requests follow them.
-/// Resolve targets in place. Binding and re-export indices must remain stable.
-#[derive(Debug)]
-pub struct ModuleAnalysis {
-    /// The same records move into bytecode after host resolution.
-    pub requests: Vec<ModuleResolution>,
-    pub(crate) exports: Vec<CompiledExport>,
-    pub(crate) bindings: Vec<ImportBinding>,
-}
-
-/// Collect module requests and export declarations in one AST walk.
-///
-/// # Errors
-/// Rejects malformed module specifiers or import attributes.
-pub fn analyze_module(program: &Program<'_>) -> Result<ModuleAnalysis, otter_syntax::SyntaxError> {
-    let mut visitor = ModuleMetadataVisitor::default();
-    for stmt in &program.body {
-        // Enter top-level module items directly. Only descendants pass
-        // through visit_statement, including bodies inside exported functions.
-        oxc_ast_visit::walk::walk_statement(&mut visitor, stmt);
-        if let Some(error) = visitor.error {
-            return Err(error);
-        }
-    }
-    if !visitor.diagnostics.is_empty() {
-        return Err(otter_syntax::SyntaxError {
-            messages: visitor
-                .diagnostics
-                .iter()
-                .map(|d| d.message.clone())
-                .collect(),
-            diagnostics: visitor.diagnostics,
-        });
-    }
-    visitor
-        .bindings
-        .sort_unstable_by(|a, b| a.local.cmp(&b.local));
-    Ok(ModuleAnalysis {
-        requests: visitor
-            .requests
-            .into_iter()
-            .chain(visitor.dynamic)
-            .collect(),
-        exports: visitor.exports,
-        bindings: visitor.bindings,
-    })
-}
-
 fn try_clone_metadata_string(
     value: &str,
     materialized_bytes: usize,
@@ -244,256 +191,11 @@ fn try_clone_metadata_string(
     Ok(cloned)
 }
 
-#[derive(Default)]
-struct ModuleMetadataVisitor {
-    error: Option<otter_syntax::SyntaxError>,
-    diagnostics: Vec<otter_syntax::SyntaxDiagnostic>,
-    requests: IndexSet<ModuleResolution>,
-    dynamic: IndexSet<ModuleResolution>,
-    exports: Vec<CompiledExport>,
-    bindings: Vec<ImportBinding>,
-}
-
-impl ModuleMetadataVisitor {
-    fn record_request(
-        &mut self,
-        source: &oxc_ast::ast::StringLiteral<'_>,
-        attributes: Option<&oxc_ast::ast::WithClause<'_>>,
-        kind: ModuleRequestKind,
-    ) -> Option<u32> {
-        let request = otter_syntax::module_literal_text(source).and_then(|specifier| {
-            Ok(ModuleResolution {
-                specifier: Arc::from(specifier),
-                attr_type: otter_syntax::module_attribute_type(attributes)?,
-                kind,
-                target: None,
-            })
-        });
-        match request {
-            Ok(edge) => Some(self.requests.insert_full(edge).0 as u32),
-            Err(error) => {
-                self.error = Some(error);
-                None
-            }
-        }
-    }
-
-    fn record_export(&mut self, name: Option<String>, local: Option<String>, from: Option<u32>) {
-        self.exports.push(CompiledExport { name, local, from });
-    }
-
-    /// §16.2.1.2 applies inside nested non-async functions as well.
-    fn check_module_name(&mut self, name: &str, span: oxc_span::Span) {
-        if name != "await" {
-            return;
-        }
-        self.diagnostics.push(otter_syntax::SyntaxDiagnostic {
-            code: "MODULE_AWAIT_IDENTIFIER".to_string(),
-            message: "SyntaxError: `await` is a reserved word in module code (§16.2.1.2)"
-                .to_string(),
-            range: Some((span.start, span.end)),
-            help: Some("rename the binding — module code cannot use `await` as a name".to_string()),
-        });
-    }
-}
-
-impl<'a> Visit<'a> for ModuleMetadataVisitor {
-    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
-        self.check_module_name(it.name.as_str(), it.span);
-    }
-
-    fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
-        self.check_module_name(it.name.as_str(), it.span);
-    }
-
-    fn visit_label_identifier(&mut self, it: &oxc_ast::ast::LabelIdentifier<'a>) {
-        self.check_module_name(it.name.as_str(), it.span);
-    }
-
-    fn visit_statement(&mut self, stmt: &Statement<'a>) {
-        if self.error.is_some() {
-            return;
-        }
-        // §16.2.1: declarations are ModuleItems, never nested statements.
-        let kind = match stmt {
-            Statement::ImportDeclaration(_) => "import",
-            Statement::ExportDeclaration(_)
-            | Statement::ExportNamedDeclaration(_)
-            | Statement::ExportFromDeclaration(_)
-            | Statement::ExportDefaultDeclaration(_)
-            | Statement::ExportAllDeclaration(_) => "export",
-            _ => return oxc_ast_visit::walk::walk_statement(self, stmt),
-        };
-        self.error = Some(otter_syntax::SyntaxError::from_messages(vec![format!(
-            "SyntaxError: `{kind}` declarations may only appear at the top level of a module"
-        )]));
-    }
-
-    fn visit_import_declaration(&mut self, decl: &oxc_ast::ast::ImportDeclaration<'a>) {
-        if decl.import_kind.is_type() {
-            return;
-        }
-        let is_deferred = matches!(decl.phase, Some(oxc_ast::ast::ImportPhase::Defer));
-        if is_deferred
-            && !matches!(
-                decl.specifiers.as_ref().map(|s| s.as_slice()),
-                Some([oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)])
-            )
-        {
-            self.error = Some(otter_syntax::SyntaxError::from_messages(vec![
-                "SyntaxError: `import defer` may only be used with a namespace import".into(),
-            ]));
-            return;
-        }
-        let kind = if is_deferred {
-            ModuleRequestKind::Deferred
-        } else {
-            ModuleRequestKind::Eager
-        };
-        let Some(request) = self.record_request(&decl.source, decl.with_clause.as_deref(), kind)
-        else {
-            return;
-        };
-        for spec in decl.specifiers.iter().flatten() {
-            use oxc_ast::ast::ImportDeclarationSpecifier as Spec;
-            let (name, local) = match spec {
-                Spec::ImportSpecifier(s) if s.import_kind.is_type() => continue,
-                Spec::ImportSpecifier(s) => {
-                    (Some(module_export_name_to_str(&s.imported)), &s.local)
-                }
-                Spec::ImportDefaultSpecifier(s) => (Some("default".to_string()), &s.local),
-                Spec::ImportNamespaceSpecifier(s) => (None, &s.local),
-            };
-            self.visit_binding_identifier(local);
-            let local = local.name.as_str();
-            self.bindings.push(ImportBinding {
-                request,
-                local: local.to_owned(),
-                name,
-            });
-        }
-    }
-
-    fn visit_export_declaration(&mut self, decl: &oxc_ast::ast::ExportDeclaration<'a>) {
-        record_exports_from_declaration(self, &decl.declaration);
-        oxc_ast_visit::walk::walk_export_declaration(self, decl);
-    }
-
-    fn visit_export_named_declaration(&mut self, decl: &oxc_ast::ast::ExportNamedDeclaration<'a>) {
-        if decl.export_kind.is_type() {
-            return;
-        }
-        for spec in &decl.specifiers {
-            let exported = module_export_name_to_str(&spec.exported);
-            let local = Some(module_export_name_to_str(&spec.local));
-            self.record_export(Some(exported), local, None);
-        }
-        oxc_ast_visit::walk::walk_export_named_declaration(self, decl);
-    }
-
-    fn visit_export_from_declaration(&mut self, decl: &oxc_ast::ast::ExportFromDeclaration<'a>) {
-        if decl.export_kind.is_type() {
-            return;
-        }
-        let Some(request) = self.record_request(
-            &decl.source,
-            decl.with_clause.as_deref(),
-            ModuleRequestKind::Eager,
-        ) else {
-            return;
-        };
-        for spec in &decl.specifiers {
-            let exported = module_export_name_to_str(&spec.exported);
-            let local = Some(module_export_name_to_str(&spec.local));
-            self.record_export(Some(exported), local, Some(request));
-        }
-        oxc_ast_visit::walk::walk_export_from_declaration(self, decl);
-    }
-
-    fn visit_export_all_declaration(&mut self, decl: &oxc_ast::ast::ExportAllDeclaration<'a>) {
-        if decl.export_kind.is_type() {
-            return;
-        }
-        let Some(request) = self.record_request(
-            &decl.source,
-            decl.with_clause.as_deref(),
-            ModuleRequestKind::Eager,
-        ) else {
-            return;
-        };
-        let exported = decl.exported.as_ref().map(module_export_name_to_str);
-        self.record_export(exported, None, Some(request));
-    }
-
-    fn visit_export_default_declaration(
-        &mut self,
-        decl: &oxc_ast::ast::ExportDefaultDeclaration<'a>,
-    ) {
-        let local = match &decl.declaration {
-            oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
-                function.id.as_ref().map(|id| id.name.as_str().to_string())
-            }
-            oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => {
-                class.id.as_ref().map(|id| id.name.as_str().to_string())
-            }
-            _ => None,
-        };
-        self.record_export(Some("default".to_string()), local, None);
-        oxc_ast_visit::walk::walk_export_default_declaration(self, decl);
-    }
-
-    fn visit_import_expression(&mut self, imp: &oxc_ast::ast::ImportExpression<'a>) {
-        if let Expression::StringLiteral(lit) = &imp.source
-            && let Some(text) = lit.value.as_str()
-        {
-            self.dynamic.insert(ModuleResolution {
-                specifier: Arc::from(text),
-                attr_type: None,
-                kind: ModuleRequestKind::Dynamic,
-                target: None,
-            });
-        }
-        oxc_ast_visit::walk::walk_import_expression(self, imp);
-    }
-}
-
-fn record_exports_from_declaration(
-    visitor: &mut ModuleMetadataVisitor,
-    decl: &oxc_ast::ast::Declaration<'_>,
-) {
-    match decl {
-        oxc_ast::ast::Declaration::VariableDeclaration(var_decl) => {
-            // §16.2.3.2 ExportedBindings — BoundNames of each
-            // declarator, walking destructuring patterns so
-            // `export const { check } = …` records `check`.
-            for declarator in &var_decl.declarations {
-                let mut names = Vec::new();
-                crate::hoist::collect_pattern_var_names(&declarator.id, &mut names);
-                for name in names {
-                    visitor.record_export(Some(name.clone()), Some(name), None);
-                }
-            }
-        }
-        oxc_ast::ast::Declaration::FunctionDeclaration(function) => {
-            if let Some(id) = &function.id {
-                let name = id.name.as_str().to_string();
-                visitor.record_export(Some(name.clone()), Some(name), None);
-            }
-        }
-        oxc_ast::ast::Declaration::ClassDeclaration(class) => {
-            if let Some(id) = &class.id {
-                let name = id.name.as_str().to_string();
-                visitor.record_export(Some(name.clone()), Some(name), None);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compile_module_program, compile_script_source};
+    use crate::{analyze_module, compile_script_source};
+    use otter_bytecode::ModuleRequestKind;
     use otter_bytecode::SpanEntry;
     use otter_syntax::{SourceKind as SyntaxSourceKind, with_program};
 
@@ -507,12 +209,11 @@ mod tests {
         "#;
         let compiled = with_program(src, SyntaxSourceKind::TypeScript, |program| {
             let mut analysis = analyze_module(program)?;
+            assert_eq!(analysis.requests, crate::prefetch_module_requests(program)?);
             assert_eq!(analysis.requests.len(), 2);
             analysis.requests[0].target = Some("file:///test/other.ts".into());
-            compile_module_program(
-                program,
+            analysis.compile(
                 SyntaxSourceKind::TypeScript,
-                analysis,
                 "file:///test/main.ts",
                 crate::CompileOptions::Lazy,
             )

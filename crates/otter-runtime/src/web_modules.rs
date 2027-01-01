@@ -71,7 +71,7 @@ use crate::import_map::{ImportMap, ImportMapResolveError};
 use crate::lazy_body_cache::KeptScript;
 use crate::module_graph::resolve_edges;
 use otter_bytecode::{ModuleRequestKind, ModuleResolution};
-use otter_compiler::{CompiledModule, analyze_module, compile_module_program};
+use otter_compiler::{CompiledModule, analyze_module};
 use otter_syntax::{SourceKind, with_program};
 
 /// The fragment that keeps inline module scripts apart in the module map.
@@ -612,15 +612,10 @@ fn scan_response(
                 .map_err(|_| ())
         });
         let compiled = resolved.ok().and_then(|_| {
-            compile_module_program(
-                program,
-                SourceKind::JavaScript,
-                analysis,
-                url,
-                crate::LAZY_FUNCTIONS,
-            )
-            .ok()
-            .map(|module| (module, None))
+            analysis
+                .compile(SourceKind::JavaScript, url, crate::LAZY_FUNCTIONS)
+                .ok()
+                .map(|module| (module, None))
         });
         Ok(WebModuleScan {
             specifiers,

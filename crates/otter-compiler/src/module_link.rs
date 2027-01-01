@@ -13,7 +13,7 @@
 //!
 //! # See also
 //! - [BytecodeModule::append_fragment] owns index relocation.
-//! - [crate::compile_module_program] lowers a single source.
+//! - [crate::ModuleAnalysis::compile] lowers a single source.
 
 use std::collections::BTreeMap;
 

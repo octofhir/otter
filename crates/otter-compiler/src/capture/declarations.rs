@@ -17,10 +17,45 @@
 use super::{BODY_BOUND, Builder, CaptureFacts, FrameKind, NameId};
 use crate::HashMap;
 use oxc_ast::ast::{
-    Declaration, ExportDefaultDeclarationKind, Function, Statement, SwitchCase, VariableDeclaration,
+    BindingPattern, Declaration, ExportDefaultDeclarationKind, Function, Statement, SwitchCase,
+    VariableDeclaration,
 };
-use oxc_ast_visit::walk;
+use oxc_ast_visit::{Visit, walk};
 use oxc_span::Span;
+
+/// Visit BoundNames (§8.2.1) in declaration order and report ContainsExpression
+/// (§15.1.2). A default or computed key must never short-circuit later names.
+pub(crate) fn for_each_bound_identifier<'r>(
+    pattern: &'r BindingPattern<'_>,
+    emit: &mut impl FnMut(&'r str, oxc_span::Span),
+) -> bool {
+    let mut expressions = false;
+    match pattern {
+        BindingPattern::BindingIdentifier(id) => emit(id.name.as_str(), id.span),
+        BindingPattern::AssignmentPattern(default) => {
+            for_each_bound_identifier(&default.left, emit);
+            expressions = true;
+        }
+        BindingPattern::ArrayPattern(array) => {
+            for item in array.elements.iter().flatten() {
+                expressions |= for_each_bound_identifier(item, emit);
+            }
+            if let Some(rest) = &array.rest {
+                expressions |= for_each_bound_identifier(&rest.argument, emit);
+            }
+        }
+        BindingPattern::ObjectPattern(object) => {
+            for prop in &object.properties {
+                expressions |= prop.computed;
+                expressions |= for_each_bound_identifier(&prop.value, emit);
+            }
+            if let Some(rest) = &object.rest {
+                expressions |= for_each_bound_identifier(&rest.argument, emit);
+            }
+        }
+    }
+    expressions
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Declarations {
@@ -306,9 +341,9 @@ impl<'a> Builder<'_, 'a> {
         self.current().output.catch.push(name);
     }
 
-    pub(super) fn import(&mut self, local: &str) {
+    pub(super) fn import(&mut self, local: &str, span: Span) {
         let id = self.facts.intern(local);
-        self.bind(id, Binding::Other, None);
+        self.bind(id, Binding::Other, Some(span));
     }
 
     pub(super) fn lexical(&mut self, name: NameId, span: Span, constant: bool, clause: u32) {
@@ -381,16 +416,24 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn walk_list(&mut self, stmts: &[Statement<'a>], clause: u32) {
+        let root = self.current().kind == Kind::Module;
         for (index, stmt) in stmts.iter().enumerate() {
+            if root {
+                self.module_item(stmt);
+                if matches!(stmt, Statement::ImportDeclaration(_)) {
+                    continue;
+                }
+            }
+            let exported = root && matches!(stmt, Statement::ExportDeclaration(_));
             let class = match stmt {
                 Statement::VariableDeclaration(_) => {
-                    self.lexical_clause = Some(clause);
+                    self.lexical_clause = Some((clause, exported));
                     None
                 }
                 Statement::ClassDeclaration(c) => c.id.as_ref(),
                 Statement::ExportDeclaration(export) => match &export.declaration {
                     Declaration::VariableDeclaration(_) => {
-                        self.lexical_clause = Some(clause);
+                        self.lexical_clause = Some((clause, exported));
                         None
                     }
                     Declaration::ClassDeclaration(c) => c.id.as_ref(),
@@ -404,11 +447,24 @@ impl<'a> Builder<'_, 'a> {
             };
             if let Some(id) = class {
                 let name = self.facts.intern_ident(id.name);
+                if exported && let Some(items) = &mut self.module {
+                    items.export_local(&id.name);
+                }
                 self.lexical(name, id.span, false, clause);
             } else if let Some(f) = function_at(stmt) {
+                if exported
+                    && let Some(id) = &f.id
+                    && let Some(items) = &mut self.module
+                {
+                    items.export_local(&id.name);
+                }
                 self.function_site(f, index as u32, clause);
             }
-            walk::walk_statement(self, stmt);
+            if root {
+                walk::walk_statement(self, stmt);
+            } else {
+                self.visit_statement(stmt);
+            }
             self.lexical_clause = None;
         }
     }
@@ -425,7 +481,7 @@ impl<'a> Builder<'_, 'a> {
             return false;
         }
         self.open(std::ptr::from_ref(decl) as usize, Kind::Loop);
-        self.lexical_clause = Some(0);
+        self.lexical_clause = Some((0, false));
         true
     }
 }

@@ -43,9 +43,7 @@ use std::time::{Duration, Instant};
 pub use exports::LinkedExports;
 use indexmap::IndexMap;
 use otter_bytecode::{BytecodeModule, BytecodeRebaseError, ModuleRequestKind, ModuleResolution};
-use otter_compiler::{
-    CompileError, CompiledModule, CompiledModuleMetadata, analyze_module, compile_module_program,
-};
+use otter_compiler::{CompileError, CompiledModule, CompiledModuleMetadata, analyze_module};
 use otter_syntax::{SourceKind, SyntaxError, with_program};
 use oxc_ast::ast::Program;
 
@@ -572,10 +570,14 @@ impl<'a> ModuleGraphBuilder<'a> {
         let loader = self.loader;
         let timing_enabled = self.timings.is_some();
         let compile_program = |program: &Program<'_>| {
+            let analysis_started = timing_enabled.then(Instant::now);
             let mut analysis = analyze_module(program).map_err(|error| GraphError::Parse {
                 url: url.to_owned(),
                 error,
             })?;
+            if let Some(started) = analysis_started {
+                self.add_compile_time(started.elapsed());
+            }
             let queued = match prior {
                 Some((edges, queued))
                     if edges.len() == analysis.requests.len()
@@ -594,8 +596,7 @@ impl<'a> ModuleGraphBuilder<'a> {
                 }
             };
             let compile_started = timing_enabled.then(Instant::now);
-            let compiled =
-                compile_module_program(program, kind, analysis, url, crate::LAZY_FUNCTIONS);
+            let compiled = analysis.compile(kind, url, crate::LAZY_FUNCTIONS);
             if let Some(started) = compile_started {
                 self.add_compile_time(started.elapsed());
             }
@@ -854,20 +855,20 @@ fn dynamic_failure_fragment(
     };
     let _input = reserve_compilation(account, &source)?;
     with_program(&source, SourceKind::JavaScript, |program| {
-        compile_module_program(
-            program,
-            SourceKind::JavaScript,
-            analyze_module(program).map_err(|error| GraphError::Parse {
+        analyze_module(program)
+            .map_err(|error| GraphError::Parse {
                 url: url.to_owned(),
                 error,
-            })?,
-            url,
-            otter_compiler::CompileOptions::default(),
-        )
-        .map_err(|error| GraphError::Compile {
-            url: url.to_string(),
-            error,
-        })
+            })?
+            .compile(
+                SourceKind::JavaScript,
+                url,
+                otter_compiler::CompileOptions::default(),
+            )
+            .map_err(|error| GraphError::Compile {
+                url: url.to_string(),
+                error,
+            })
     })
     .map_err(|error| GraphError::Parse {
         url: url.to_string(),
@@ -1182,7 +1183,7 @@ pub struct LinkedProgram {
 /// # Algorithm
 /// 1. Load the entry source through `loader`.
 /// 2. Compile required fragments before any speculative imports via
-///    [`compile_module_program`].
+///    [`otter_compiler::ModuleAnalysis::compile`].
 /// 3. Resolve live exports and validate named imports.
 /// 4. The compiler links resolved fragments in dependency order.
 /// 5. Emit one evaluation of the entry module and await its gate for

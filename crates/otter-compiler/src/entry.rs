@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - source parsing entry points ([`compile_script_source`],
-//!   [`compile_eval_source`], [`compile_module_program`])
+//!   [`compile_eval_source`], [`ModuleAnalysis::compile`])
 //! - borrowed AST lowering of script, eval, and module bodies
 //! - shared declarations and ordered global preflight before instantiation
 //! - direct-eval variable-environment targets and step-3 conflict checks
@@ -876,149 +876,130 @@ fn compile_program_parts(
     Ok(bytecode)
 }
 
-/// Lower a parsed module using the same analysis that supplied the host's
-/// requests. The host resolves URLs, the compiler emits edges in source
-/// order and the linker only rebases the fragment. The graph owns each
-/// defining text, so the fragment stores source ranges only.
-///
-/// # Errors
-/// Returns a compile error for invalid or unsupported module syntax.
-pub fn compile_module_program(
-    program: &Program<'_>,
-    source_kind: SyntaxSourceKind,
-    analysis: ModuleAnalysis,
-    module_url: &str,
-    options: CompileOptions,
-) -> Result<CompiledModule, CompileError> {
-    // One walk of the body gathers its capture facts and runs the
-    // §12.9.3.1 + §15.7 strict-mode early errors (module bodies are always
-    // strict mode code, §10.2.10) and the §14.2.1 / §14.12.1 block-level
-    // lexical ones, with no Annex B exemption in strict code.
-    let (unit_capture, mut early) = capture::CaptureFacts::of_checked_unit(
-        &program.body,
-        None,
-        Some(&analysis.bindings),
-        strict_validation::EarlyErrors::new(
-            &program.directives,
-            strict_validation::EarlyErrorContext {
-                source_strict: true,
-                new_target_restriction: Some(otter_syntax::SourceGoal::Module),
-                private_names: Some(crate::HashSet::default()),
-                ..Default::default()
-            },
-        ),
-    );
-    early.strict_result()?;
-    early.block_result()?;
-    let mut module = ModuleBuilder::new(program.source_text, module_url, true, None);
-    let init_is_async = unit_capture.top_level_await;
-    module.push_function(Function {
-        name: "<module-init>".into(),
-        span: (program.span.start, program.span.end),
-        is_module: true,
-        is_async: init_is_async,
-        is_strict: true,
-        // module_env, import_meta, link-phase flag (§16.2.1.7 — a
-        // truthy third argument runs only the InitializeEnvironment
-        // prologue and returns before the body).
-        param_count: 3,
-        ..Default::default()
-    });
+impl ModuleAnalysis<'_, '_> {
+    /// Lower the analyzed module after the host resolves its requests.
+    /// Declaration sites and function keys belong to this exact parse.
+    ///
+    /// # Errors
+    /// Returns a compile error for invalid or unsupported module syntax.
+    pub fn compile(
+        self,
+        source_kind: SyntaxSourceKind,
+        module_url: &str,
+        options: CompileOptions,
+    ) -> Result<CompiledModule, CompileError> {
+        let program = self.program;
+        let unit_capture = self.capture?;
+        let mut module = ModuleBuilder::new(program.source_text, module_url, true, None);
+        let init_is_async = unit_capture.top_level_await;
+        module.push_function(Function {
+            name: "<module-init>".into(),
+            span: (program.span.start, program.span.end),
+            is_module: true,
+            is_async: init_is_async,
+            is_strict: true,
+            // module_env, import_meta, link-phase flag (§16.2.1.7 — a
+            // truthy third argument runs only the InitializeEnvironment
+            // prologue and returns before the body).
+            param_count: 3,
+            ..Default::default()
+        });
 
-    let mut top = FunctionContext::new(&mut module).with_strict(true);
-    top.captured_names = unit_capture.captured(unit_capture.unit(), false, false);
-    // Hoisted function declarations instantiate during the link-phase
-    // init invocation; the evaluation-phase invocation (a separate
-    // frame over the same module context) must observe the same closure
-    // values, so their bindings live in module-scope slots.
-    let unit = Rc::new(unit_capture);
-    let declarations = unit.declarations(&program.body);
-    top.captured_names.extend(
-        declarations
-            .functions
-            .iter()
-            .filter_map(|site| site.name.map(|id| unit.name(id).to_owned())),
-    );
-    top.contains_direct_eval = unit.unit_contains_eval();
+        let mut top = FunctionContext::new(&mut module).with_strict(true);
+        top.captured_names = unit_capture.captured(unit_capture.unit(), false, false);
+        // Hoisted function declarations instantiate during the link-phase
+        // init invocation; the evaluation-phase invocation (a separate
+        // frame over the same module context) must observe the same closure
+        // values, so their bindings live in module-scope slots.
+        let unit = Rc::new(unit_capture);
+        let declarations = unit.declarations(&program.body);
+        top.captured_names.extend(
+            declarations
+                .functions
+                .iter()
+                .filter_map(|site| site.name.map(|id| unit.name(id).to_owned())),
+        );
+        top.contains_direct_eval = unit.unit_contains_eval();
 
-    let requests = otter_bytecode::ModuleRequests {
-        referrer: module_url.to_owned(),
-        edges: analysis.requests,
-        bindings: analysis.bindings,
-    };
-    let mut state = ModuleState::default();
-    for export in &analysis.exports {
-        if let Some(index) = export.from {
-            if export.name.is_none() {
-                state.stars.push_back(index);
+        let requests = otter_bytecode::ModuleRequests {
+            referrer: module_url.to_owned(),
+            edges: self.requests,
+            bindings: self.bindings,
+        };
+        let mut state = ModuleState::default();
+        for export in &self.exports {
+            if let Some(index) = export.from {
+                if export.name.is_none() {
+                    state.stars.push_back(index);
+                }
+            } else if let Some(local) = export.local.as_ref()
+                && requests.binding(local).is_none()
+            {
+                state.exported_names.insert(local.clone());
             }
-        } else if let Some(local) = export.local.as_ref()
-            && requests.binding(local).is_none()
-        {
-            state.exported_names.insert(local.clone());
         }
+        top.module_state = Some(state);
+
+        let mut cx = Compiler::new(module, top, Rc::clone(&unit));
+        cx.requests = Some(&requests);
+        cx.lazy_unit = lazy_unit(options, source_kind, true);
+        // The module scope's context (descriptor 0) is allocated by the runtime
+        // once per module and handed to both `<module-init>` invocations (link
+        // and evaluation) as their closure context.
+        cx.enter_scope_with_flags(
+            otter_bytecode::ScopeKind::Module,
+            otter_bytecode::ScopeFlags {
+                strict: true,
+                var_scope: true,
+                has_extension: false,
+            },
+        );
+        cx.install_runtime_created_scope();
+        let span0 = (program.span.start, program.span.end);
+        // Only the environment and import.meta are shared with nested functions.
+        let env_storage = cx.declare_forced_slot(
+            crate::compiler::MODULE_ENV_BINDING,
+            otter_bytecode::SlotKind::ModuleEnv,
+            span0,
+        )?;
+        cx.mark_initialized(crate::compiler::MODULE_ENV_BINDING);
+        let meta_storage = cx.declare_forced_slot(
+            crate::compiler::IMPORT_META_BINDING,
+            otter_bytecode::SlotKind::ImportMeta,
+            span0,
+        )?;
+        cx.mark_initialized(crate::compiler::IMPORT_META_BINDING);
+        // Params: r0 = module_env, r1 = import_meta, r2 = link-phase flag.
+        // Evaluation uses the same closure context and skips all initialization.
+        cx.scratch = 3;
+        let eval_phase_jump = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(2), span0);
+        cx.emit_store_storage(0, env_storage, span0);
+        cx.emit_store_storage(1, meta_storage, span0);
+
+        // §16.2.1.7. Before lexical and function declarations, the only
+        // source bindings in this scope are the hoisted vars.
+        pre_declare_var_bindings(&mut cx, declarations, span0)?;
+        pre_declare_lexical_bindings(&mut cx, &declarations.lexicals, span0)?;
+        declarations.instantiate(&mut cx, &program.body)?;
+        // Link phase ends here — the body belongs to evaluation.
+        cx.emit(Op::ReturnUndefined, [], span0);
+        cx.patch_branch_to_here(eval_phase_jump);
+
+        for stmt in &program.body {
+            compile_statement(&mut cx, stmt)?;
+        }
+        cx.exit_scope();
+
+        cx.emit(Op::ReturnUndefined, [], span0);
+
+        let mut bytecode = cx
+            .finish_entry("module")?
+            .finish(module_url.to_owned(), source_kind);
+        if !requests.edges.is_empty() {
+            bytecode.module_resolutions.push(requests);
+        }
+        let mut metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)?;
+        metadata.exports = self.exports;
+        Ok(CompiledModule::new(bytecode, metadata))
     }
-    top.module_state = Some(state);
-
-    let mut cx = Compiler::new(module, top, Rc::clone(&unit));
-    cx.requests = Some(&requests);
-    cx.lazy_unit = lazy_unit(options, source_kind, true);
-    // The module scope's context (descriptor 0) is allocated by the runtime
-    // once per module and handed to both `<module-init>` invocations (link
-    // and evaluation) as their closure context.
-    cx.enter_scope_with_flags(
-        otter_bytecode::ScopeKind::Module,
-        otter_bytecode::ScopeFlags {
-            strict: true,
-            var_scope: true,
-            has_extension: false,
-        },
-    );
-    cx.install_runtime_created_scope();
-    let span0 = (program.span.start, program.span.end);
-    // Only the environment and import.meta are shared with nested functions.
-    let env_storage = cx.declare_forced_slot(
-        crate::compiler::MODULE_ENV_BINDING,
-        otter_bytecode::SlotKind::ModuleEnv,
-        span0,
-    )?;
-    cx.mark_initialized(crate::compiler::MODULE_ENV_BINDING);
-    let meta_storage = cx.declare_forced_slot(
-        crate::compiler::IMPORT_META_BINDING,
-        otter_bytecode::SlotKind::ImportMeta,
-        span0,
-    )?;
-    cx.mark_initialized(crate::compiler::IMPORT_META_BINDING);
-    // Params: r0 = module_env, r1 = import_meta, r2 = link-phase flag.
-    // Evaluation uses the same closure context and skips all initialization.
-    cx.scratch = 3;
-    let eval_phase_jump = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(2), span0);
-    cx.emit_store_storage(0, env_storage, span0);
-    cx.emit_store_storage(1, meta_storage, span0);
-
-    // §16.2.1.7. Before lexical and function declarations, the only
-    // source bindings in this scope are the hoisted vars.
-    pre_declare_var_bindings(&mut cx, declarations, span0)?;
-    pre_declare_lexical_bindings(&mut cx, &declarations.lexicals, span0)?;
-    declarations.instantiate(&mut cx, &program.body)?;
-    // Link phase ends here — the body belongs to evaluation.
-    cx.emit(Op::ReturnUndefined, [], span0);
-    cx.patch_branch_to_here(eval_phase_jump);
-
-    for stmt in &program.body {
-        compile_statement(&mut cx, stmt)?;
-    }
-    cx.exit_scope();
-
-    cx.emit(Op::ReturnUndefined, [], span0);
-
-    let mut bytecode = cx
-        .finish_entry("module")?
-        .finish(module_url.to_owned(), source_kind);
-    if !requests.edges.is_empty() {
-        bytecode.module_resolutions.push(requests);
-    }
-    let mut metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)?;
-    metadata.exports = analysis.exports;
-    Ok(CompiledModule::new(bytecode, metadata))
 }

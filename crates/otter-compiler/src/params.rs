@@ -16,6 +16,7 @@
 //! - [crate::capture] records one layout per function, including lazy bodies.
 //! - [crate::functions] consumes that layout during lowering.
 
+use crate::capture::for_each_bound_identifier;
 use crate::*;
 use oxc_ast::ast::{BindingPattern, FormalParameters};
 

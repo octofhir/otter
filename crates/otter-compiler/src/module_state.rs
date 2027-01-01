@@ -295,10 +295,8 @@ mod tests {
                         let request = &mut analysis.requests[0];
                         assert_eq!(request.attr_type.is_some(), clause.contains("json"));
                         request.target = Some("file:///dep.js".into());
-                        compile_module_program(
-                            program,
+                        analysis.compile(
                             SyntaxSourceKind::JavaScript,
-                            analysis,
                             "file:///main.js",
                             CompileOptions::default(),
                         )

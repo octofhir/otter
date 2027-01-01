@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use otter_compiler::{CompileOptions, compile_module_program};
+use otter_compiler::CompileOptions;
 use otter_runtime::{CallArgument, Runtime, SourceInput};
 use otter_syntax::{SourceGoal, SourceKind};
 
@@ -179,7 +179,8 @@ fn compile_once(
                             request.target = Some(request.specifier.to_string());
                         }
                     }
-                    compile_module_program(program, SourceKind::JavaScript, analysis, &url, options)
+                    analysis
+                        .compile(SourceKind::JavaScript, &url, options)
                         .is_ok()
                 },
             )

@@ -645,12 +645,14 @@ fn discover_remote_requests(
         }
         // Only the graph knows whether a syntax failure belongs to the entry
         // or a catchable dynamic import. Prefetch is best effort.
-        let Ok(Ok(analysis)) =
-            otter_syntax::with_program(&source.text, source.kind, otter_compiler::analyze_module)
-        else {
+        let Ok(Ok(requests)) = otter_syntax::with_program(
+            &source.text,
+            source.kind,
+            otter_compiler::prefetch_module_requests,
+        ) else {
             continue;
         };
-        for request in analysis.requests {
+        for request in requests {
             if request.kind == otter_bytecode::ModuleRequestKind::Dynamic
                 && !crate::module_graph::dynamic_literal_should_preload(&request.specifier)
             {

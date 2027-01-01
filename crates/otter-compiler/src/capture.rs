@@ -16,6 +16,7 @@
 //!   and element reads; for the whole unit, the source position of every
 //!   identifier reference, write and direct eval, answering "does this range mention
 //!   `x`" by binary search.
+//! - [module] gathers requests and exports alongside scope analysis.
 //! - [declarations] records each scope’s bindings and Annex B candidates.
 //! - Retained eval nodes use the capture walk's existing function indices.
 //! - Block and loop lowering query the same reference and eval positions.
@@ -44,7 +45,7 @@
 //! - `hoist` chooses context storage from capture and branch-entry facts.
 
 use crate::HashSet;
-use crate::hoist::for_each_bound_identifier;
+pub(crate) use declarations::for_each_bound_identifier;
 
 use crate::lazy::Target;
 use oxc_ast::ast::{
@@ -55,8 +56,10 @@ use oxc_span::GetSpan;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 mod declarations;
+mod module;
 use declarations::Kind;
 pub(crate) use declarations::{Declarations, Lexical, function_at};
+pub use module::{ModuleAnalysis, analyze_module, prefetch_module_requests};
 pub(crate) type NameId = u32;
 
 /// Capture-relevant facts of one scope: a function body, a class static
@@ -259,10 +262,10 @@ impl CaptureFacts {
     pub(crate) fn of_checked_unit<'a>(
         stmts: &[Statement<'a>],
         targets: Option<&mut Vec<Target<'a, 'a>>>,
-        imports: Option<&[otter_bytecode::ImportBinding]>,
+        module: Option<&mut module::ModuleItems>,
         early: crate::strict_validation::EarlyErrors,
     ) -> (Self, crate::strict_validation::EarlyErrors) {
-        let (facts, early) = Self::analyze(stmts, None, Some(early), targets, imports);
+        let (facts, early) = Self::analyze(stmts, None, Some(early), targets, module);
         (facts, early.expect("the walk returns the passes it ran"))
     }
 
@@ -271,10 +274,11 @@ impl CaptureFacts {
         skips: Option<&crate::preparse::SkipTable>,
         early: Option<crate::strict_validation::EarlyErrors>,
         targets: Option<&mut Vec<Target<'a, 'a>>>,
-        imports: Option<&[otter_bytecode::ImportBinding]>,
+        module: Option<&mut module::ModuleItems>,
     ) -> (Self, Option<crate::strict_validation::EarlyErrors>) {
         let mut builder = Builder {
             targets,
+            module,
             skips,
             early,
             ..Builder::default()
@@ -284,15 +288,12 @@ impl CaptureFacts {
         builder.frames.push(Frame::new(FrameKind::Unit, 0));
         builder.open(
             declarations::key(stmts),
-            if imports.is_some() {
+            if builder.module.is_some() {
                 Kind::Module
             } else {
                 Kind::Body
             },
         );
-        for binding in imports.into_iter().flatten() {
-            builder.import(&binding.local);
-        }
         builder.walk_list(stmts, 0);
         builder.close();
         let mut unit = builder.frames.pop().expect("unit frame");
@@ -589,7 +590,10 @@ struct Builder<'s, 'a> {
     frames: Vec<Frame>,
     declarations: Vec<declarations::Scope>,
     var_serial: u32,
-    lexical_clause: Option<u32>,
+    module: Option<&'s mut module::ModuleItems>,
+    // Set only for the declaration itself. An initializer may contain
+    // another declaration list whose names do not belong to this export.
+    lexical_clause: Option<(u32, bool)>,
     iteration_write: bool,
     /// Reset at the start of a with body and merged into enclosing bodies.
     captures_with: bool,
@@ -882,6 +886,26 @@ impl<'a> Builder<'_, 'a> {
 }
 
 impl<'a> Visit<'a> for Builder<'_, 'a> {
+    fn visit_statement(&mut self, stmt: &Statement<'a>) {
+        if let Some(module) = &mut self.module {
+            module.edges.nested_statement(stmt);
+        }
+        walk::walk_statement(self, stmt);
+    }
+
+    fn visit_label_identifier(&mut self, it: &oxc_ast::ast::LabelIdentifier<'a>) {
+        if let Some(module) = &mut self.module {
+            module.edges.visit_label_identifier(it);
+        }
+    }
+
+    fn visit_import_expression(&mut self, it: &oxc_ast::ast::ImportExpression<'a>) {
+        if let Some(module) = &mut self.module {
+            module.edges.dynamic_import(it);
+        }
+        walk::walk_import_expression(self, it);
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, _flags: oxc_syntax::scope::ScopeFlags) {
         let method = self
             .method_value
@@ -899,7 +923,7 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
         early!(self, strict.enter_function(it, method, &formals));
         early!(self, blocks.enter_function());
         if let Some(id) = &it.id {
-            early!(self, strict.enter_binding_identifier(id));
+            self.visit_binding_identifier(id);
             self.own(&id.name);
             if it.is_declaration() {
                 self.note_write(&id.name, id.span.start);
@@ -1066,6 +1090,9 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
     }
 
     fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
+        if let Some(module) = &mut self.module {
+            module.edges.visit_binding_identifier(it);
+        }
         early!(self, strict.enter_binding_identifier(it));
     }
 
@@ -1100,10 +1127,15 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
                 if frame.class_depth == 0 {
                     frame.facts.own.push(id);
                 }
+                if matches!(clause, Some((_, true)))
+                    && let Some(module) = &mut self.module
+                {
+                    module.export_local(name);
+                }
                 if var {
-                    frame.mark(id, VAR);
+                    self.top().mark(id, VAR);
                     self.record_var(id, span, false);
-                } else if let Some(clause) = clause {
+                } else if let Some((clause, _)) = clause {
                     self.lexical(id, span, constant, clause);
                 }
                 if iteration || it.init.is_some() {
@@ -1314,6 +1346,9 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
     }
 
     fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+        if let Some(module) = &mut self.module {
+            module.edges.visit_identifier_reference(it);
+        }
         early!(self, strict.enter_identifier_reference(it));
         let id = self.facts.intern_ident(it.name);
         self.facts.reference(id, it.span.start);

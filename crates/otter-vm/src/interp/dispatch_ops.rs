@@ -50,6 +50,7 @@ use crate::activation_stack::{DispatchFrame, Transfer};
 use crate::binding_dispatch::BindingSite;
 use crate::frame_state::PendingProtocol;
 use crate::iterator_ops::IteratorStep;
+use crate::iterator_record::{RecordStep, write_iterator_result};
 use crate::runtime_activation::CommittedValueError::{Fatal, JavaScript};
 use crate::*;
 use otter_bytecode::opcode_schema::opcode_schema;
@@ -95,17 +96,6 @@ impl OpRun<'_, '_> {
     }
 }
 
-fn write_iterator_result(
-    frame: &mut Frame,
-    dst: u16,
-    flag_dst: u16,
-    value: Value,
-    flag: bool,
-) -> Result<(), CommittedValueError> {
-    write_register(frame, dst, value).map_err(Fatal)?;
-    write_register(frame, flag_dst, Value::boolean(flag)).map_err(Fatal)
-}
-
 impl Interpreter {
     /// §10.2.2 — Resolve the context-held `this` before leaving the constructor.
     pub(super) fn op_return_derived(
@@ -138,7 +128,7 @@ impl Interpreter {
         let dst = instr.reg(0);
         let src = instr.reg(1);
         let awaited = read_register(run.activation.frame(), src).map_err(JavaScript)?;
-        let result = self.do_await(run.activation.stack(), context, dst, awaited)?;
+        let result = self.do_await(run.activation, context, dst, awaited)?;
         debug_assert_eq!(run.activation.stack().len(), run.top_idx);
         Ok(OpStep::Return(result))
     }
@@ -174,14 +164,10 @@ impl Interpreter {
                 value,
             )
         };
-        run.activation
-            .frame_mut()
-            .advance_pc()
+        let (parked, cold) = self
+            .suspend_activation(run.activation)
             .map_err(JavaScript)?;
         let stack = run.activation.stack();
-        let popped = stack.pop().expect("frame present");
-        let cold = self.frame_detach_cold(popped);
-        let parked = self.park_active_frame(popped);
         owner.park(&mut self.gc_heap, parked, cold, suspension);
         let context = run.context;
         if matches!(suspension, Suspension::Start) {
@@ -335,67 +321,39 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
-        use crate::iterator_record::RecordCursor;
-        let context = run.context;
-        let top_idx = run.top_idx;
-        let (dst, done_dst, iter_reg) = instr.reg3();
-        let registers = run.activation.frame().registers.cells();
-        let cursor_slot = &registers[iter_reg as usize + 1];
-        let cursor = RecordCursor::of(cursor_slot.get());
-        // The cursor advances before either result, even when registers alias.
-        let ready = match cursor {
-            RecordCursor::Exhausted => Some((Value::UNDEFINED, true)),
-            RecordCursor::Generic => None,
-            RecordCursor::Fast(index) => {
-                let feedback = run
-                    .tier
-                    .and_then(|f| f.feedback_recorder_at(instr.instruction_pc as usize));
-                let receiver = registers[iter_reg as usize].get();
-                self.probe_array_step(receiver, index, feedback)
-                    .map_err(JavaScript)?
-                    .map(|step| {
-                        cursor_slot.set(step.cursor);
-                        (step.value, step.done())
-                    })
-            }
-        };
-        if let Some((value, done)) = ready {
-            write_iterator_result(run.activation.frame_mut(), dst, done_dst, value, done)?;
-            return Ok(OpStep::Next);
-        }
-        run.publish(instr.instruction_pc);
-        // §7.4.8: a throw from next or its result getters closes the record.
-        let (value, done) = if let RecordCursor::Fast(index) = cursor {
-            self.step_observable_array_record(
-                context,
-                run.activation.stack(),
-                top_idx,
-                iter_reg,
-                index,
-            )?
-        } else {
-            let iterator = read_register(run.activation.frame(), iter_reg).map_err(Fatal)?;
-            let iter = iterator
-                .as_iterator()
-                .ok_or(JavaScript(VmError::TypeMismatch))?;
-            match self
-                .iterator_step(context, run.activation.stack(), &iter)
-                .inspect_err(|_| self.iterator_mark_done(iterator))?
-            {
-                IteratorStep::Complete(value, done) => (value, done),
-                IteratorStep::Call { method, receiver } => {
-                    self.stage_protocol(
-                        run.activation,
-                        dst,
-                        method,
-                        receiver,
-                        None,
-                        PendingProtocol::IteratorNext { iterator, done_dst },
-                    );
-                    return Ok(OpStep::Call);
+        let (dst, done_dst, record) = instr.reg3();
+        let feedback = run
+            .tier
+            .and_then(|f| f.feedback_recorder_at(instr.instruction_pc as usize));
+        let (value, done) =
+            match self.probe_iterator_record(run.activation.frame(), record, feedback)? {
+                RecordStep::Ready(value, done) => (value, done),
+                RecordStep::Get(index) => {
+                    run.publish(instr.instruction_pc);
+                    self.step_observable_array_record(run.context, run.activation, record, index)?
                 }
-            }
-        };
+                RecordStep::Iterator(handle, step) => {
+                    run.publish(instr.instruction_pc);
+                    let iterator = Value::iterator(handle);
+                    match self
+                        .execute_iterator_step(run.context, run.activation.stack(), &handle, step)
+                        .inspect_err(|_| self.iterator_mark_done(iterator))?
+                    {
+                        IteratorStep::Complete(value, done) => (value, done),
+                        IteratorStep::Call { method, receiver } => {
+                            self.stage_protocol(
+                                run.activation,
+                                dst,
+                                method,
+                                receiver,
+                                None,
+                                PendingProtocol::IteratorNext { iterator, done_dst },
+                            );
+                            return Ok(OpStep::Call);
+                        }
+                    }
+                }
+            };
         write_iterator_result(run.activation.frame_mut(), dst, done_dst, value, done)?;
         Ok(OpStep::Next)
     }
@@ -412,12 +370,23 @@ impl Interpreter {
             Op::GetIterator => {
                 let dst = instr.reg(0);
                 let primordial = run.function.primordial_iteration;
+                let src = instr.reg(1);
+                if self
+                    .open_array_record(
+                        run.activation.active_mut().map_err(Fatal)?,
+                        dst,
+                        src,
+                        primordial,
+                    )
+                    .map_err(JavaScript)?
+                {
+                    return Ok(OpStep::Next);
+                }
                 let Some((method, receiver)) = self.prepare_iterator_record(
                     run.context,
-                    run.activation.stack(),
-                    run.top_idx,
+                    run.activation,
                     dst,
-                    instr.reg(1),
+                    src,
                     primordial,
                 )?
                 else {
@@ -433,27 +402,33 @@ impl Interpreter {
                 );
                 Ok(OpStep::Call)
             }
-            Op::GetAsyncIterator => self
-                .run_get_async_iterator_regs(
-                    run.context,
-                    run.activation.stack(),
-                    run.top_idx,
-                    instr.reg(0),
-                    instr.reg(1),
-                )
-                .map(|_| OpStep::Next),
+            Op::GetAsyncIterator => {
+                let source = read_register(run.activation.frame(), instr.reg(1)).map_err(Fatal)?;
+                let iterator =
+                    self.get_async_iterator(run.context, run.activation.stack(), source)?;
+                run.write_result(instr.reg(0), iterator)
+            }
             Op::IteratorClose => {
                 let mode = otter_bytecode::IteratorCloseMode::from_imm32(instr.imm(1))
-                    .ok_or(JavaScript(VmError::InvalidOperand))?;
-                let result = self.close_iterator_record(
-                    run.context,
-                    run.activation.stack(),
-                    run.top_idx,
-                    instr.reg(0),
-                    mode,
-                    run.function.primordial_iteration,
-                );
-                result.map(|_| OpStep::Next)
+                    .ok_or(Fatal(VmError::InvalidOperand))?;
+                let primordial = run.function.primordial_iteration;
+                if let Some(iterator) = self
+                    .iterator_close_target(
+                        run.activation.active_mut().map_err(Fatal)?,
+                        instr.reg(0),
+                        primordial,
+                    )
+                    .map_err(JavaScript)?
+                {
+                    self.iterator_close_op(
+                        run.context,
+                        run.activation.stack(),
+                        primordial,
+                        iterator,
+                        mode == otter_bytecode::IteratorCloseMode::Throw,
+                    )?;
+                }
+                Ok(OpStep::Next)
             }
             Op::CheckIteratorResult => {
                 let value =
@@ -494,8 +469,7 @@ impl Interpreter {
         let words = std::array::from_fn(|i| instr.const_word(i));
         self.run_super_op(
             run.context,
-            run.activation.stack(),
-            run.top_idx,
+            run.activation,
             instr.op,
             words,
             run.function.is_strict,
@@ -558,9 +532,8 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
         let value = self.delete_reference(
-            run.activation.stack(),
+            run.activation,
             run.context,
-            run.top_idx,
             instr.op,
             instr.reg(1),
             instr.const_word(2),
@@ -580,10 +553,11 @@ impl Interpreter {
         let value = self
             .direct_eval_value(
                 run.context,
-                run.activation.stack(),
+                run.activation,
                 src,
                 context,
                 instr.imm(3),
+                run.function.is_strict,
             )
             .map_err(JavaScript)?;
         run.write_result(dst, value)
@@ -760,9 +734,8 @@ impl Interpreter {
     ) -> Result<OpStep, CommittedValueError> {
         match instr.op {
             Op::MakeClass => self
-                .run_make_class_regs(
-                    run.activation.stack(),
-                    run.top_idx,
+                .make_class(
+                    run.activation.active_mut().map_err(Fatal)?,
                     instr.reg(0),
                     instr.reg(1),
                     instr.reg(2),
@@ -772,7 +745,7 @@ impl Interpreter {
                 .map_err(JavaScript)?,
             Op::BindThisValue => {
                 let value = read_register(run.activation.frame(), instr.reg(0)).map_err(Fatal)?;
-                self.bind_this_value(run.activation.stack(), run.top_idx, value)
+                self.bind_this_value(run.activation.active_mut().map_err(Fatal)?, value)
                     .map_err(JavaScript)?;
             }
             Op::ClassCheck => {
@@ -901,13 +874,12 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
-        let stack = run.activation.stack();
         let words = std::array::from_fn(|i| instr.word(i).unwrap_or_default());
         match instr.op {
             Op::PrivateGet | Op::PrivateSet | Op::PrivateBrandCheck => {
-                self.run_private_op(run.context, stack, run.top_idx, instr.op, words)
+                self.run_private_op(run.context, run.activation, instr.op, words)
             }
-            _ => self.run_module_op(run.context, stack, run.top_idx, instr.op, words),
+            _ => self.run_module_op(run.context, run.function, run.activation, instr.op, words),
         }
         .map(|_| OpStep::Next)
     }
@@ -932,8 +904,8 @@ impl Interpreter {
         }
         self.spread_append(
             run.context,
-            run.activation.stack(),
-            run.top_idx,
+            run.activation,
+            run.function.primordial_iteration,
             instr.reg(0),
             instr.reg(1),
         )
@@ -956,13 +928,7 @@ impl Interpreter {
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
         let (dst, spec, options) = instr.reg3();
-        let promise = self.dynamic_import_value(
-            run.context,
-            run.activation.stack(),
-            run.top_idx,
-            spec,
-            options,
-        )?;
+        let promise = self.dynamic_import_value(run.context, run.activation, spec, options)?;
         run.write_result(dst, promise)
     }
 }

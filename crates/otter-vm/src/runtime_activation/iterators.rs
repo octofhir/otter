@@ -21,25 +21,11 @@
 
 #![forbid(unsafe_code)]
 
-use crate::heap_read::CurrentPayload as _;
-use otter_bytecode::Op;
-
-use crate::iterator_record::RecordCursor;
-use crate::{BuiltinIteratorOrigin, IteratorState, Value, VmError, array, step_iterator};
-
 use super::{CommittedValueError, RuntimeCall};
-use crate::{read_register, write_register};
+use crate::iterator_record::{RecordStep, write_iterator_result};
+use crate::{Value, VmError, write_register};
 use CommittedValueError::{Fatal, JavaScript};
-
-/// Result of a representation-neutral iterator operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IteratorRuntimeOutcome {
-    /// The opcode completed and generated code may fall through.
-    Completed,
-    /// The source requires observable/custom semantics owned by the
-    /// materialized interpreter path. No effect has occurred.
-    Bail,
-}
+use otter_bytecode::{IteratorCloseMode, Op};
 
 impl RuntimeCall<'_> {
     /// Execute one iterator instruction. A fast miss continues in this
@@ -48,171 +34,97 @@ impl RuntimeCall<'_> {
         let slots = self.frame.view().map_err(Fatal)?.register_count();
         let fits = |reg: u16| usize::from(reg) < slots;
         let pair = |reg: u16| usize::from(reg) + 1 < slots;
+        let mut active = self.frame.published(self.stack.get_mut()).map_err(Fatal)?;
+        let context = &self.source.context;
+        let vm = self.vm.get_mut();
+        let id = active.frame().function_id;
+        let primordial = || {
+            context
+                .exec_function(id)
+                .is_some_and(|code| code.primordial_iteration)
+        };
+        use crate::native_abi::RuntimeStubClass::Reentrant;
         match op {
             Op::GetIterator if pair(a) && fits(b) => {
-                if self.get_builtin_array_iterator(a, b).map_err(JavaScript)?
-                    == IteratorRuntimeOutcome::Completed
+                let primordial = primordial();
+                if vm
+                    .open_array_record(active.active_mut().map_err(Fatal)?, a, b, primordial)
+                    .map_err(JavaScript)?
                 {
                     return Ok(());
                 }
-                self.with_instruction(|vm, context, stack, index| {
-                    vm.get_iterator_full(context, stack, index, a, b)
-                })
+                vm.record_jit_runtime_stub_class(Reentrant);
+                if let Some((method, receiver)) =
+                    vm.prepare_iterator_record(context, &mut active, a, b, primordial)?
+                {
+                    let result = vm
+                        .run_callable_sync_rooted(
+                            active.stack(),
+                            Some(context),
+                            &method,
+                            receiver,
+                            smallvec::SmallVec::new(),
+                        )
+                        .map_err(CommittedValueError::completed_call)?;
+                    let record = vm.wrap_iterator_method_result(
+                        context,
+                        active.stack(),
+                        result,
+                        primordial,
+                    )?;
+                    crate::Interpreter::write_iterator_record(active.frame_mut(), a, record)
+                        .map_err(Fatal)?;
+                }
+                Ok(())
             }
             Op::IteratorClose if pair(a) => {
-                let mode = otter_bytecode::IteratorCloseMode::from_imm32(i32::from(b))
+                let mode = IteratorCloseMode::from_imm32(i32::from(b))
                     .ok_or(Fatal(VmError::InvalidOperand))?;
-                if self.close_fast_record(a).map_err(JavaScript)?
-                    == IteratorRuntimeOutcome::Completed
-                {
+                let primordial = primordial();
+                let Some(iterator) = vm
+                    .iterator_close_target(active.active_mut().map_err(Fatal)?, a, primordial)
+                    .map_err(JavaScript)?
+                else {
                     return Ok(());
-                }
-                self.with_instruction(|vm, context, stack, index| {
-                    let primordial = vm.frame_iterates_primordially(context, stack, index);
-                    vm.close_iterator_record(context, stack, index, a, mode, primordial)
-                })
+                };
+                vm.record_jit_runtime_stub_class(Reentrant);
+                vm.iterator_close_op(
+                    context,
+                    active.stack(),
+                    primordial,
+                    iterator,
+                    mode == IteratorCloseMode::Throw,
+                )
             }
             Op::IteratorNext if fits(a) && fits(b) && pair(c) => {
-                if self.step_builtin_iterator(a, b, c).map_err(JavaScript)?
-                    == IteratorRuntimeOutcome::Completed
-                {
-                    return Ok(());
-                }
-                self.with_instruction(|vm, context, stack, index| {
-                    let cursor = RecordCursor::read(&stack[index], c).map_err(Fatal)?;
-                    let (value, done) = if cursor == RecordCursor::Generic {
-                        let handle = read_register(&stack[index], c)
-                            .map_err(Fatal)?
-                            .as_iterator()
-                            .ok_or(JavaScript(VmError::TypeMismatch))?;
-                        match vm.iterator_next_full(context, stack, &handle) {
-                            Ok(step) => step,
-                            Err(error) => {
-                                // A callback may have moved the record before throwing.
-                                vm.iterator_mark_done(
-                                    read_register(&stack[index], c).map_err(Fatal)?,
-                                );
-                                return Err(error);
-                            }
-                        }
-                    } else {
-                        vm.step_fast_array_record(context, stack, index, c, cursor)?
-                    };
-                    let frame = &mut stack[index];
-                    write_register(frame, a, value).map_err(Fatal)?;
-                    write_register(frame, b, Value::boolean(done)).map_err(Fatal)
-                })
+                let (value, done) = match vm.probe_iterator_record(active.frame(), c, None)? {
+                    RecordStep::Ready(value, done) => (value, done),
+                    RecordStep::Get(index) => {
+                        vm.record_jit_runtime_stub_class(Reentrant);
+                        vm.step_observable_array_record(context, &mut active, c, index)?
+                    }
+                    RecordStep::Iterator(handle, step) => {
+                        vm.record_jit_runtime_stub_class(Reentrant);
+                        vm.execute_iterator_step(context, active.stack(), &handle, step)
+                            .and_then(|step| {
+                                vm.complete_iterator_step(context, active.stack(), handle, step)
+                            })
+                            .inspect_err(|_| vm.iterator_mark_done(Value::iterator(handle)))?
+                    }
+                };
+                write_iterator_result(active.frame_mut(), a, b, value, done)
             }
             Op::SpreadAppend if fits(a) && fits(b) => {
-                self.with_instruction(|vm, context, stack, index| {
-                    vm.spread_append(context, stack, index, a, b)
-                })
+                vm.record_jit_runtime_stub_class(Reentrant);
+                vm.spread_append(context, &mut active, primordial(), a, b)
             }
             Op::GetAsyncIterator if fits(a) && fits(b) => {
-                self.with_instruction(|vm, context, stack, index| {
-                    vm.run_get_async_iterator_regs(context, stack, index, a, b)
-                })
+                let source = crate::read_register(active.frame(), b).map_err(Fatal)?;
+                vm.record_jit_runtime_stub_class(Reentrant);
+                let value = vm.get_async_iterator(context, active.stack(), source)?;
+                write_register(active.frame_mut(), a, value).map_err(Fatal)
             }
             _ => Err(Fatal(VmError::InvalidOperand)),
         }
-    }
-
-    /// Open a fast Array record (see [`crate::iterator_record`]) while the
-    /// realm proves GetIterator and `next` built-in. Without a frame the
-    /// caller's primordial iteration is unknown, so only the proof opens one.
-    fn get_builtin_array_iterator(
-        &mut self,
-        destination: u16,
-        source: u16,
-    ) -> Result<IteratorRuntimeOutcome, VmError> {
-        let source_value = self.frame.view()?.read(source)?;
-        if !source_value.is_array() {
-            return Ok(IteratorRuntimeOutcome::Bail);
-        }
-        let vm = self.vm.get_mut();
-        let proven = {
-            // Proving the chain caches its prototype roles once.
-            vm.fast_array_iterable(source_value, false)
-        };
-        if !proven {
-            return Ok(IteratorRuntimeOutcome::Bail);
-        }
-        let array = self.frame.view()?.read(source)?;
-        self.frame.view_mut()?.write(destination, array)?;
-        self.frame
-            .view_mut()?
-            .write(destination + 1, Value::number_i32(0))?;
-        Ok(IteratorRuntimeOutcome::Completed)
-    }
-
-    /// Close a fast Array record that is done, or whose `return` the realm
-    /// proves absent; anything that may run `return` is refused first.
-    fn close_fast_record(&mut self, record: u16) -> Result<IteratorRuntimeOutcome, VmError> {
-        let vm = self.vm.get_mut();
-        Ok(
-            match RecordCursor::of(self.frame.view()?.read(record + 1)?) {
-                RecordCursor::Exhausted => IteratorRuntimeOutcome::Completed,
-                RecordCursor::Fast(_) => {
-                    let proven = { vm.array_iterator_close_proven() };
-                    if proven {
-                        IteratorRuntimeOutcome::Completed
-                    } else {
-                        IteratorRuntimeOutcome::Bail
-                    }
-                }
-                RecordCursor::Generic => IteratorRuntimeOutcome::Bail,
-            },
-        )
-    }
-
-    /// Step a fast Array record whose element is one plain dense value, or a
-    /// built-in Array iterator value; anything observable is refused first.
-    fn step_builtin_iterator(
-        &mut self,
-        value_destination: u16,
-        done_destination: u16,
-        record: u16,
-    ) -> Result<IteratorRuntimeOutcome, VmError> {
-        let vm = self.vm.get_mut();
-        let (value, done) = match RecordCursor::of(self.frame.view()?.read(record + 1)?) {
-            RecordCursor::Exhausted => (Value::undefined(), true),
-            RecordCursor::Fast(index) => {
-                let receiver = self.frame.view()?.read(record)?;
-                let Some(step) = vm.probe_array_step(receiver, index, None)? else {
-                    return Ok(IteratorRuntimeOutcome::Bail);
-                };
-                self.frame.view_mut()?.write(record + 1, step.cursor)?;
-                (step.value, step.done())
-            }
-            RecordCursor::Generic => {
-                let Some(iterator) = self.frame.view()?.read(record)?.as_iterator() else {
-                    return Ok(IteratorRuntimeOutcome::Bail);
-                };
-                let position = vm.gc_heap.read_payload(iterator, |state| match &**state {
-                    IteratorState::Array {
-                        array,
-                        index,
-                        origin: BuiltinIteratorOrigin::Array,
-                    } => Some((*array, *index)),
-                    _ => None,
-                });
-                // A hole, an accessor or a sparse element needs the observable
-                // `[[Get]]` the materialized step runs.
-                let Some((array, index)) = position else {
-                    return Ok(IteratorRuntimeOutcome::Bail);
-                };
-                if index < array::len(array, &vm.gc_heap)
-                    && array::plain_dense_element(array, &vm.gc_heap, index).is_none()
-                {
-                    return Ok(IteratorRuntimeOutcome::Bail);
-                }
-                step_iterator(iterator, &mut vm.gc_heap)?
-            }
-        };
-        self.frame.view_mut()?.write(value_destination, value)?;
-        self.frame
-            .view_mut()?
-            .write(done_destination, Value::boolean(done))?;
-        Ok(IteratorRuntimeOutcome::Completed)
     }
 }

@@ -67,15 +67,6 @@ struct BoundSource<'a> {
 
 #[forbid(unsafe_code)]
 impl RuntimeCall<'_> {
-    /// The absolute index must still name this physical frame.
-    fn frame_index(&self) -> Result<usize, VmError> {
-        let index = self.frame.index()?;
-        match self.stack.get().get(index) {
-            Some(published) if std::ptr::eq(published, self.frame.get()) => Ok(index),
-            _ => Err(VmError::InvalidOperand),
-        }
-    }
-
     /// Read one checked register and end the frame borrow before returning.
     pub fn read(&self, register: u16) -> Result<Value, VmError> {
         self.frame.view()?.read(register)
@@ -508,7 +499,10 @@ mod tests {
             )
         }
         .expect("nested runtime call");
-        assert_eq!(call.frame_index().unwrap(), 1);
+        assert_eq!(
+            call.frame.published(call.stack.get_mut()).unwrap().depth(),
+            2
+        );
         // A frame-held `this` binds only in its own derived constructor: an
         // arrow's `super()` binds a context slot instead, so a nested
         // non-derived frame is a catchable error and the outer binding stays

@@ -46,7 +46,7 @@ impl RuntimeCall<'_> {
         if function.op(instruction) != otter_bytecode::Op::CallForwardArguments {
             return Err(Fatal(VmError::InvalidOperand));
         }
-        self.frame_index().map_err(Fatal)?;
+        let mut active = self.frame.published(self.stack.get_mut()).map_err(Fatal)?;
         let mut registers = 0;
         let mut environment = None;
         for (_, storage) in function.forwarded_argument_bindings() {
@@ -58,7 +58,7 @@ impl RuntimeCall<'_> {
         if words.len() != registers + usize::from(environment.is_some()) {
             return Err(Fatal(VmError::InvalidOperand));
         }
-        let mut frame = self.frame.view_mut().map_err(Fatal)?;
+        let mut frame = active.active_mut().map_err(Fatal)?;
         let vm = self.vm.get_mut();
         vm.record_call_attempt_feedback(function, pc);
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
@@ -79,7 +79,7 @@ impl RuntimeCall<'_> {
                     let target = vm.scoped_value(scope, target);
                     let receiver = vm.scoped_value(scope, receiver);
                     let args = vm.create_list_from_array_like(
-                        self.stack.get_mut(),
+                        active.stack(),
                         context,
                         Value::object(object),
                     )?;

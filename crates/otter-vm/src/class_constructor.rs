@@ -10,7 +10,7 @@
 //!
 //! # Contents
 //! - [`ClassConstructorBody`] — GC payload (callable + prototype +
-//!   statics).
+//!   statics + constructor prototype).
 //! - [`ClassConstructor`] — `Copy` wrapper handle.
 //! - [`CLASS_CONSTRUCTOR_BODY_TYPE_TAG`] — type-tag byte stored in the
 //!   GC header for runtime discrimination.
@@ -59,8 +59,8 @@ pub struct ClassConstructorBody {
     /// the existing prototype walker.
     pub statics: JsObject,
     /// The constructor's own [[Prototype]] identity — the parent
-    /// class value for `class D extends C`, `null` for
-    /// `extends null`, `undefined` for a base class
+    /// class value for `class D extends C`, `undefined` for a base
+    /// class or `extends null`
     /// (= %Function.prototype% semantics). The statics object's own
     /// prototype keeps the parallel walk-able chain; this slot
     /// preserves identity for getPrototypeOf / super-base checks.
@@ -116,19 +116,20 @@ impl ClassConstructor {
         heap.store_field(self.inner, layouts, |body| &mut body.constructor_layouts);
     }
 
-    /// Allocate a class with all three initial edges in the pending body.
+    /// Allocate the complete class, including any parent, in one traced body.
     pub(crate) fn new(
         heap: &mut otter_gc::GcHeap,
         ctor: Value,
         prototype: JsObject,
         statics: JsObject,
+        ctor_proto: Value,
     ) -> Result<Self, otter_gc::OutOfMemory> {
         let inner = heap.alloc(ClassConstructorBody {
             map: otter_gc::cell_map::TypeMap::NEW,
             ctor,
             prototype,
             statics,
-            ctor_proto: Value::undefined(),
+            ctor_proto,
             constructor_layouts: crate::constructor_layout::ConstructorLayout::null(),
         })?;
         Ok(Self { inner })

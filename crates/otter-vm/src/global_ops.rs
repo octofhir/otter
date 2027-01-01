@@ -190,7 +190,7 @@ impl Interpreter {
             GlobalSlot::Object(slot) => Ok(object::data_value_at(
                 self.global_this(),
                 &self.gc_heap,
-                slot,
+                u32::from(slot),
             )),
         }
     }

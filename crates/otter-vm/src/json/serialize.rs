@@ -575,7 +575,7 @@ impl Interpreter {
                     Some(slot) => holder
                         .as_object()
                         .filter(|o| Some(object::shape_id(*o, self.gc_heap())) == fast_shape)
-                        .map(|o| object::data_value_at(o, self.gc_heap(), slot)),
+                        .map(|o| object::data_value_at(o, self.gc_heap(), u32::from(slot))),
                     None => None,
                 };
                 let rendered = match fast_value {

@@ -20,8 +20,8 @@
 
 use super::{CommittedValueError, RuntimeCall};
 use crate::{
-    ActivationStack, ExecutionContext, Interpreter, Value, VmError, native_abi::RuntimeStubClass,
-    read_register, write_register,
+    ExecutionContext, Interpreter, Value, VmError, activation_stack::DispatchFrame,
+    native_abi::RuntimeStubClass, read_register, write_register,
 };
 use otter_bytecode::Op;
 
@@ -35,18 +35,14 @@ impl RuntimeCall<'_> {
         execute: impl FnOnce(
             &mut Interpreter,
             &ExecutionContext,
-            &mut ActivationStack,
-            usize,
+            &mut DispatchFrame<'_>,
         ) -> Result<(), CommittedValueError>,
     ) -> Result<(), CommittedValueError> {
-        let index = self.frame_index().map_err(Fatal)?;
-        if index + 1 != self.stack.get().len() {
-            return Err(Fatal(VmError::InvalidOperand));
-        }
         let pc = self.pc();
+        let mut active = self.frame.published(self.stack.get_mut()).map_err(Fatal)?;
         let vm = self.vm.get_mut();
         vm.record_jit_runtime_stub_class(RuntimeStubClass::Reentrant);
-        execute(vm, &self.source.context, self.stack.get_mut(), index)?;
+        execute(vm, &self.source.context, &mut active)?;
         debug_assert_eq!(self.pc(), pc);
         Ok(())
     }
@@ -80,23 +76,24 @@ impl RuntimeCall<'_> {
 
     /// Complete a synchronous module operation.
     pub fn module_op(&mut self, op: Op, words: [u32; 3]) -> Result<(), CommittedValueError> {
-        self.with_instruction(|vm, context, stack, index| {
-            vm.run_module_op(context, stack, index, op, words)
+        self.with_instruction(|vm, context, active| {
+            let function = context
+                .exec_function(active.frame().function_id)
+                .ok_or(Fatal(VmError::InvalidOperand))?;
+            vm.run_module_op(context, function, active, op, words)
         })
     }
 
     /// Complete a private access or brand check.
     pub fn private_op(&mut self, op: Op, words: [u32; 3]) -> Result<(), CommittedValueError> {
-        self.with_instruction(|vm, context, stack, index| {
-            vm.run_private_op(context, stack, index, op, words)
-        })
+        self.with_instruction(|vm, context, active| vm.run_private_op(context, active, op, words))
     }
 
     /// Resolve a super access in the published function's own chunk.
     pub fn super_op(&mut self, op: Op, words: [u32; 3]) -> Result<(), CommittedValueError> {
-        self.with_instruction(|vm, context, stack, index| {
-            let strict = context.function_is_strict(stack[index].function_id);
-            vm.run_super_op(context, stack, index, op, words, strict)
+        self.with_instruction(|vm, context, active| {
+            let strict = context.function_is_strict(active.frame().function_id);
+            vm.run_super_op(context, active, op, words, strict)
         })
     }
 
@@ -114,28 +111,28 @@ impl RuntimeCall<'_> {
             op if op == Op::DeleteElement as u8 => Op::DeleteElement,
             _ => return Err(Fatal(VmError::InvalidOperand)),
         };
-        self.with_instruction(|vm, context, stack, index| {
-            let strict = context.function_is_strict(stack[index].function_id);
+        self.with_instruction(|vm, context, active| {
+            let strict = context.function_is_strict(active.frame().function_id);
             let value =
-                vm.delete_reference(stack, context, index, op, arg1 as u16, arg2 as u32, strict)?;
-            write_register(&mut stack[index], arg0 as u16, value).map_err(Fatal)
+                vm.delete_reference(active, context, op, arg1 as u16, arg2 as u32, strict)?;
+            write_register(active.frame_mut(), arg0 as u16, value).map_err(Fatal)
         })
     }
 
     /// Enumerate keys or copy own properties, including proxy effects.
     pub fn structural_op(&mut self, op: Op, words: [u16; 3]) -> Result<(), CommittedValueError> {
         let [first, second, third] = words;
-        self.with_instruction(|vm, context, stack, index| {
-            let source = read_register(&stack[index], second).map_err(Fatal)?;
+        self.with_instruction(|vm, context, active| {
+            let source = read_register(active.frame(), second).map_err(Fatal)?;
             match op {
                 Op::ForInKeys => {
-                    let keys = vm.for_in_keys(stack, context, source)?;
-                    write_register(&mut stack[index], first, keys).map_err(Fatal)
+                    let keys = vm.for_in_keys(active.stack(), context, source)?;
+                    write_register(active.frame_mut(), first, keys).map_err(Fatal)
                 }
                 Op::CopyDataProperties => {
-                    let target = read_register(&stack[index], first).map_err(Fatal)?;
-                    let excluded = read_register(&stack[index], third).map_err(Fatal)?;
-                    vm.copy_data_properties(context, stack, target, source, excluded)
+                    let target = read_register(active.frame(), first).map_err(Fatal)?;
+                    let excluded = read_register(active.frame(), third).map_err(Fatal)?;
+                    vm.copy_data_properties(context, active.stack(), target, source, excluded)
                 }
                 _ => Err(Fatal(VmError::InvalidOperand)),
             }
@@ -194,15 +191,22 @@ impl RuntimeCall<'_> {
         let dst = registers as u16;
         let src = (registers >> 16) as u16;
         let third = (registers >> 32) as u16;
-        self.with_instruction(|vm, context, stack, index| match op {
+        self.with_instruction(|vm, context, active| match op {
             Op::Eval => {
                 let result = vm
-                    .direct_eval_value(context, stack, src, third, immediate as i32)
+                    .direct_eval_value(
+                        context,
+                        active,
+                        src,
+                        third,
+                        immediate as i32,
+                        context.function_is_strict(active.frame().function_id),
+                    )
                     .map_err(JavaScript)?;
-                write_register(&mut stack[index], dst, result).map_err(Fatal)
+                write_register(active.frame_mut(), dst, result).map_err(Fatal)
             }
             Op::NewPrivateName | Op::GetTemplateObject => {
-                let id = stack[index].function_id;
+                let id = active.frame().function_id;
                 let value = if op == Op::NewPrivateName {
                     vm.new_private_name_value(context, id, immediate)
                 } else {
@@ -210,23 +214,23 @@ impl RuntimeCall<'_> {
                         .map(Value::array)
                 }
                 .map_err(JavaScript)?;
-                write_register(&mut stack[index], dst, value).map_err(Fatal)
+                write_register(active.frame_mut(), dst, value).map_err(Fatal)
             }
             Op::IsEvalIntrinsic => {
-                let value = read_register(&stack[index], src).map_err(Fatal)?;
+                let value = read_register(active.frame(), src).map_err(Fatal)?;
                 let result = Value::boolean(vm.is_eval_intrinsic(value));
-                write_register(&mut stack[index], dst, result).map_err(Fatal)
+                write_register(active.frame_mut(), dst, result).map_err(Fatal)
             }
             Op::DefineMember => {
                 let definition = otter_bytecode::MemberDefinition::from_imm32(immediate as i32)
                     .ok_or(Fatal(VmError::InvalidOperand))?;
-                let target = read_register(&stack[index], dst).map_err(Fatal)?;
-                let key = read_register(&stack[index], src).map_err(Fatal)?;
-                let value = read_register(&stack[index], third).map_err(Fatal)?;
-                vm.define_member(context, stack, target, key, value, definition)
+                let target = read_register(active.frame(), dst).map_err(Fatal)?;
+                let key = read_register(active.frame(), src).map_err(Fatal)?;
+                let value = read_register(active.frame(), third).map_err(Fatal)?;
+                vm.define_member(context, active.stack(), target, key, value, definition)
             }
             Op::HasNamedProperty => {
-                let frame = &stack[index];
+                let frame = active.frame();
                 let key = context
                     .property_atom(immediate)
                     .ok_or(Fatal(VmError::InvalidOperand))?;
@@ -236,17 +240,20 @@ impl RuntimeCall<'_> {
                     crate::property_ic::PropertyIcKind::Load,
                 );
                 let receiver = read_register(frame, src).map_err(Fatal)?;
-                let found =
-                    match slot.and_then(|slot| slot.probe_named_presence(receiver, &vm.gc_heap)) {
-                        Some(found) => found,
-                        None => vm.has_named_property_miss(context, stack, receiver, key, slot)?,
-                    };
-                write_register(&mut stack[index], dst, Value::boolean(found)).map_err(Fatal)
+                let found = match slot
+                    .and_then(|slot| slot.probe_named_presence(receiver, &vm.gc_heap))
+                {
+                    Some(found) => found,
+                    None => {
+                        vm.has_named_property_miss(context, active.stack(), receiver, key, slot)?
+                    }
+                };
+                write_register(active.frame_mut(), dst, Value::boolean(found)).map_err(Fatal)
             }
             Op::ToNumber => {
-                let input = read_register(&stack[index], src).map_err(Fatal)?;
-                let number = vm.coerce_to_number(stack, context, &input)?;
-                write_register(&mut stack[index], dst, Value::number(number)).map_err(Fatal)
+                let input = read_register(active.frame(), src).map_err(Fatal)?;
+                let number = vm.coerce_to_number(active.stack(), context, &input)?;
+                write_register(active.frame_mut(), dst, Value::number(number)).map_err(Fatal)
             }
             _ => Err(Fatal(VmError::InvalidOperand)),
         })

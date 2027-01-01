@@ -214,6 +214,7 @@ fn actual_class_owner_proves_split_base_independently_of_static_chain() {
             Value::function(9),
             proto_now,
             statics_now,
+            Value::UNDEFINED,
         )
         .unwrap();
         let base = vm.scoped_value(scope, Value::class_constructor(base));
@@ -224,6 +225,7 @@ fn actual_class_owner_proves_split_base_independently_of_static_chain() {
             Value::function(10),
             proto_now,
             statics_now,
+            Value::UNDEFINED,
         )
         .unwrap();
         let child = vm.scoped_value(scope, Value::class_constructor(child));

@@ -229,33 +229,21 @@ impl Interpreter {
         })
     }
 
-    /// Whether the activation at `frame_index` runs runtime-internal code
-    /// that iterates with intrinsic algorithms.
-    pub(crate) fn frame_iterates_primordially(
-        &self,
-        context: &crate::ExecutionContext,
-        stack: &crate::ActivationStack,
-        frame_index: usize,
-    ) -> bool {
-        let function_id = stack[frame_index].function_id;
-        context.for_function(function_id).is_ok_and(|owner| {
-            owner
-                .exec_function(function_id)
-                .is_some_and(|function| function.primordial_iteration)
-        })
-    }
-
-    /// Whether the nearest bytecode activation runs runtime-internal code:
-    /// a built-in it called iterates on its behalf.
+    /// The stack already skips physical Host frames. A built-in runs on
+    /// behalf of the nearest live JavaScript activation.
     pub(crate) fn caller_iterates_primordially(
         &self,
         context: &crate::ExecutionContext,
         stack: &crate::ActivationStack,
     ) -> bool {
-        (0..stack.len())
-            .rev()
-            .find(|&index| stack[index].header.kind != crate::native_abi::NativeFrameKind::Host)
-            .is_some_and(|index| self.frame_iterates_primordially(context, stack, index))
+        stack.last().is_some_and(|frame| {
+            let id = frame.function_id;
+            context.for_function(id).is_ok_and(|owner| {
+                owner
+                    .exec_function(id)
+                    .is_some_and(|function| function.primordial_iteration)
+            })
+        })
     }
 
     /// Whether a built-in iterating `value` for its caller may read it
@@ -267,9 +255,12 @@ impl Interpreter {
         stack: &crate::ActivationStack,
         value: Value,
     ) -> bool {
-        self.plain_iterable(value).is_some_and(|kind| {
-            self.iterable_proven(kind) || self.caller_iterates_primordially(context, stack)
-        })
+        self.intrinsic_iteration(value, self.caller_iterates_primordially(context, stack))
+    }
+
+    pub(crate) fn intrinsic_iteration(&mut self, value: Value, primordial: bool) -> bool {
+        self.plain_iterable(value)
+            .is_some_and(|kind| primordial || self.iterable_proven(kind))
     }
 
     /// The built-in iterable `value` is, when nothing of its own can shadow

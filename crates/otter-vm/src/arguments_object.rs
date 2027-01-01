@@ -183,7 +183,7 @@ impl Interpreter {
         if !canonical {
             return None;
         }
-        let length_slot = u16::try_from(argc).ok()?;
+        let length_slot = argc as u32;
         if object::data_value_at(obj, &self.gc_heap, length_slot)
             != crate::arguments_access::length_value(argc as u32)
         {
@@ -194,7 +194,7 @@ impl Interpreter {
             return None;
         }
         Some(visit(&mut range.map(|index| {
-            object::data_value_at(obj, &self.gc_heap, index as u16)
+            object::data_value_at(obj, &self.gc_heap, index as u32)
         })))
     }
 

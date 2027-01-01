@@ -75,7 +75,7 @@ pub(crate) struct DispatchFrame<'a> {
 }
 
 impl<'a> DispatchFrame<'a> {
-    #[cfg(test)]
+    /// Borrow the top live JavaScript activation for a runtime instruction.
     pub(crate) fn current(stack: &'a mut ActivationStack) -> Option<Self> {
         let record = std::ptr::NonNull::new(stack.top_pointer())?;
         Some(Self { stack, record })
@@ -701,13 +701,14 @@ impl ActivationStack {
     pub fn is_empty(&self) -> bool {
         self.top_pointer().is_null()
     }
-    /// Mark the current activation as logically complete. Physical ownership
-    /// and root publication remain with the trampoline until its entry returns.
+    /// Fixture stacks can retire a frame without running an interpreter turn.
+    #[cfg(test)]
     pub(crate) fn pop(&mut self) -> Option<&mut Frame> {
         let frame = self.top_pointer();
         (!frame.is_null()).then(|| self.complete(frame))
     }
-    /// [`Self::pop`] of the innermost activation the caller already holds.
+    /// Mark the current activation as logically complete. Physical ownership
+    /// and root publication remain with the trampoline until its entry returns.
     fn complete(&mut self, frame: *mut Frame) -> &mut Frame {
         assert_eq!(
             frame,
@@ -737,9 +738,14 @@ impl ActivationStack {
     pub fn get_mut(&mut self, index: usize) -> Option<&mut Frame> {
         unsafe { self.frame_pointer(index).as_mut() }
     }
-    /// Iterate the native chain from outermost to innermost.
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Frame> {
-        (0..self.len()).map(move |index| self.get(index).expect("complete caller chain"))
+    /// Walk logical callers from the current frame in a single pass.
+    /// The shared stack borrow keeps every link stable throughout the walk.
+    pub(crate) fn frames_from_top(&self) -> impl Iterator<Item = &Frame> {
+        std::iter::successors(self.last(), |frame| {
+            // SAFETY: the caller link is null or points at another live
+            // activation in the same published chain. Host frames are transparent.
+            unsafe { skip_host_frames(frame.caller_frame()).as_ref() }
+        })
     }
 }
 

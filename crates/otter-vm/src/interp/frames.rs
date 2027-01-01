@@ -239,6 +239,25 @@ impl Interpreter {
         })
     }
 
+    /// Await and yield resume after the instruction. Complete the logical
+    /// activation once and copy while its physical windows are still rooted.
+    /// The caller must immediately publish both parts to the continuation.
+    pub(crate) fn suspend_activation(
+        &mut self,
+        active: &mut crate::activation_stack::DispatchFrame<'_>,
+    ) -> Result<
+        (
+            crate::frame_state::ParkedFrameState,
+            Option<Box<cold_frame::ColdFrame>>,
+        ),
+        VmError,
+    > {
+        active.frame_mut().advance_pc()?;
+        let frame = active.complete();
+        let cold = self.frame_detach_cold(frame);
+        Ok((self.park_active_frame(frame), cold))
+    }
+
     /// Copy a cold-detached activation while its native extent remains published.
     pub(crate) fn park_active_frame(
         &mut self,

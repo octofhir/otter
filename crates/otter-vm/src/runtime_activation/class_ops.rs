@@ -69,19 +69,14 @@ impl RuntimeCall<'_> {
                 prototype,
                 statics,
                 parent,
-            } => {
-                let scope = otter_gc::HandleScope::new(vm.gc_heap.handle_stack());
-                let class = vm.prepare_class(
-                    self.stack.get(),
-                    &scope,
-                    self.frame.view()?,
-                    constructor,
-                    prototype,
-                    statics,
-                    parent,
-                )?;
-                vm.publish_class(self.frame.view_mut()?, destination, &class)
-            }
+            } => vm.make_class(
+                self.frame.view_mut()?,
+                destination,
+                constructor,
+                prototype,
+                statics,
+                parent,
+            ),
             ClassRuntimeOp::Check { register, kind } => {
                 let value = self.frame.view()?.read(register)?;
                 vm.check_class_value(&self.source.context, kind, value)

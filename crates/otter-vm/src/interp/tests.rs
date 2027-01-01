@@ -1271,9 +1271,16 @@ fn get_iterator_map_snapshot_uses_old_iterator_state_allocation_with_frame_roots
         .link_module(module, crate::source_registry::SourceRegistry::default())
         .unwrap();
     let before = interp.gc_heap_mut().stats().old_allocated_bytes;
-    interp
-        .get_iterator_full(&context, &mut stack, 0, 1, 0)
+    let opened = interp
+        .prepare_iterator_record(
+            &context,
+            &mut crate::activation_stack::DispatchFrame::current(&mut stack).unwrap(),
+            1,
+            0,
+            false,
+        )
         .unwrap();
+    assert!(opened.is_none());
     let after = interp.gc_heap_mut().stats().old_allocated_bytes;
     assert!(
         after > before,
@@ -3992,7 +3999,12 @@ fn await_non_promise_queues_its_resumption_at_once() {
         .expect("valid bytecode fixture");
     with_test_runtime_turn(&mut interp, &mut stack, |interp, stack| {
         interp
-            .do_await(stack, &context, 0, Value::number(NumberValue::Smi(307)))
+            .do_await(
+                &mut crate::activation_stack::DispatchFrame::current(stack).unwrap(),
+                &context,
+                0,
+                Value::number(NumberValue::Smi(307)),
+            )
             .expect("await");
     });
 
@@ -4029,7 +4041,12 @@ fn dynamic_import_rejection_uses_stack_rooted_promise_allocation() {
     let before = interp.gc_heap_mut().stats().new_allocated_bytes;
 
     let result = interp
-        .dynamic_import_value(&context, &mut stack, 0, 1, 2)
+        .dynamic_import_value(
+            &context,
+            &mut crate::activation_stack::DispatchFrame::current(&mut stack).unwrap(),
+            1,
+            2,
+        )
         .expect("dynamic import");
 
     let after = interp.gc_heap_mut().stats().new_allocated_bytes;

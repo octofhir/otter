@@ -13,6 +13,7 @@
 //! - [`super::RuntimeCall::bind`] and [`crate::active_frame`].
 
 use super::{BoundSource, RuntimeCall};
+use crate::activation_stack::{ActivationStack, DispatchFrame};
 use crate::jit::VmRuntimeActivation;
 use crate::{ActiveFrameMut, ActiveFrameRef, Frame, VmError};
 use std::{marker::PhantomData, ptr::NonNull};
@@ -48,12 +49,14 @@ impl<'entry, T> Entry<'entry, T> {
 }
 
 impl Entry<'_, Frame> {
-    pub(super) fn index(&self) -> Result<usize, VmError> {
-        // SAFETY: claim retains the published caller chain.
-        let depth = unsafe { Frame::logical_depth(self.ptr.as_ptr()) };
-        usize::try_from(depth)
-            .ok()
-            .and_then(|n| n.checked_sub(1))
+    /// Reject a detached or foreign frame before charging work or performing
+    /// an effect. The resulting guard lends either the frame or the stack.
+    pub(super) fn published<'s>(
+        &'s mut self,
+        stack: &'s mut ActivationStack,
+    ) -> Result<DispatchFrame<'s>, VmError> {
+        DispatchFrame::current(stack)
+            .filter(|active| std::ptr::eq(active.frame(), self.get()))
             .ok_or(VmError::InvalidOperand)
     }
 

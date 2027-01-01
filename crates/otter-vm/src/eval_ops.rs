@@ -157,13 +157,13 @@ impl Interpreter {
     pub(crate) fn direct_eval_value(
         &mut self,
         context: &ExecutionContext,
-        stack: &mut ActivationStack,
+        active: &mut crate::activation_stack::DispatchFrame<'_>,
         src_reg: u16,
         ctx_reg: u16,
         flags: i32,
+        strict: bool,
     ) -> Result<Value, VmError> {
-        let top_idx = stack.len() - 1;
-        let value = read_register(&stack[top_idx], src_reg)?;
+        let value = read_register(active.frame(), src_reg)?;
         let Some(text) = value.as_string(&self.gc_heap) else {
             return Ok(value);
         };
@@ -171,18 +171,17 @@ impl Interpreter {
         if is_native_syntax_hint(&source) {
             return Ok(Value::undefined());
         }
-        let force_strict = context.function_is_strict(stack[top_idx].function_id);
-        let caller_context = read_register(&stack[top_idx], ctx_reg)?;
+        let caller_context = read_register(active.frame(), ctx_reg)?;
         let caller_chain = self.eval_caller_chain(context, caller_context)?;
         self.run_direct_eval(
             source,
             EvalGoal::Direct {
                 caller: &caller_chain,
-                strict: force_strict,
+                strict,
                 flags: EvalFlags::from_bits(flags),
             },
             ctx_reg,
-            stack,
+            active,
         )
     }
 
@@ -197,28 +196,27 @@ impl Interpreter {
         source: String,
         goal: EvalGoal<'_>,
         ctx_reg: u16,
-        stack: &mut ActivationStack,
+        active: &mut crate::activation_stack::DispatchFrame<'_>,
     ) -> Result<Value, VmError> {
-        let top_idx = stack.len().checked_sub(1).ok_or(VmError::InvalidOperand)?;
         let (context, _scope) = self.link_dynamic_source(source, EvalCompileOptions::Eval(goal))?;
         let main = context.exec_main();
         // Linking can collect: the caller context is read back from its
         // traced register only now.
-        let caller_context = read_register(&stack[top_idx], ctx_reg)?;
+        let caller_context = read_register(active.frame(), ctx_reg)?;
         crate::context_ops::context_operand(caller_context)?;
         let self_value = self.main_self_closure(&context, main.id, caller_context)?;
-        let entry_this = stack[top_idx].this_value();
+        let entry_this = active.frame().this_value();
         // §13.3.3 — `new.target` in the eval body reads the caller
         // frame's value (direct eval is contained in function code).
         // Class field initializers observe `undefined` (§15.7.10).
         let caller_new_target = if goal.flags().in_class_field_initializer {
             Value::undefined()
         } else {
-            stack[top_idx].new_target()
+            active.frame().new_target()
         };
         let mut entry = crate::PreparedCall::for_code_block(main, None, self_value, entry_this);
         entry.set_new_target(caller_new_target);
-        self.run_nested_entry(&context, stack, entry)
+        self.run_nested_entry(&context, active.stack(), entry)
     }
 
     /// Execute `source` as an ECMAScript *Script* in the current
@@ -657,14 +655,24 @@ mod tests {
 
             assert_eq!(
                 interp
-                    .run_direct_eval("ok".into(), goal, 1, stack)
+                    .run_direct_eval(
+                        "ok".into(),
+                        goal,
+                        1,
+                        &mut crate::activation_stack::DispatchFrame::current(stack).unwrap()
+                    )
                     .expect("direct eval succeeds"),
                 Value::number_i32(42)
             );
             assert_caller_only(interp, stack);
 
             let thrown = interp
-                .run_direct_eval("throw".into(), goal, 1, stack)
+                .run_direct_eval(
+                    "throw".into(),
+                    goal,
+                    1,
+                    &mut crate::activation_stack::DispatchFrame::current(stack).unwrap(),
+                )
                 .expect_err("eval throw escapes its activation floor");
             assert!(matches!(thrown, VmError::Uncaught));
             assert_eq!(
@@ -674,7 +682,12 @@ mod tests {
             assert_caller_only(interp, stack);
 
             let error = interp
-                .run_direct_eval("invalid".into(), goal, 1, stack)
+                .run_direct_eval(
+                    "invalid".into(),
+                    goal,
+                    1,
+                    &mut crate::activation_stack::DispatchFrame::current(stack).unwrap(),
+                )
                 .expect_err("invalid bytecode leaves cleanup to the eval boundary");
             assert!(matches!(error, VmError::InvalidOperand));
             assert_caller_only(interp, stack);

@@ -90,17 +90,15 @@ impl super::BoundSource<'_> {
 impl RuntimeCall<'_> {
     /// Bind the boxed `super()` result carried by the committed-value boundary.
     pub fn bind_derived_this_value(&mut self, value: Value) -> Result<(), CommittedValueError> {
-        let frame_index = self.frame_index().map_err(CommittedValueError::Fatal)?;
-        let stack = self.stack.get_mut();
-        let vm = self.vm.get_mut();
-        vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
-        vm.record_jit_derived_this_bind_transition();
-        vm.bind_this_value(stack, frame_index, value)
-            .map(|_| ())
-            .map_err(|error| match error {
-                VmError::ThisUninitialized => CommittedValueError::JavaScript(error),
-                _ => CommittedValueError::Fatal(error),
-            })
+        self.with_instruction(|vm, _, active| {
+            let frame = active.active_mut().map_err(CommittedValueError::Fatal)?;
+            vm.record_jit_derived_this_bind_transition();
+            vm.bind_this_value(frame, value)
+                .map_err(|error| match error {
+                    VmError::ThisUninitialized => CommittedValueError::JavaScript(error),
+                    _ => CommittedValueError::Fatal(error),
+                })
+        })
     }
 
     /// Complete the published New, using the callee as new.target.

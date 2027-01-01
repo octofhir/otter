@@ -11,7 +11,8 @@
 //! - All iterator helpers share reentry checks and completion cleanup.
 //! - Chunks and windows share a buffer loop. Keyed zip retains the two
 //!   traced arrays during object construction, regardless of input count.
-//! - String stepping and bulk expansion preserve lone UTF-16 surrogates.
+//! - [collect] handles spread and synchronous list collection.
+//! - [builtin] consumes classified heap-only steps without a second state read.
 //! - Zip modes share one linear round and close in reverse input order.
 //! - Record and intrinsic close classify the state once. FlatMap and Zip
 //!   use the same abrupt completion rules for successive closes.
@@ -59,9 +60,13 @@
 
 use crate::heap_read::CurrentMutation as _;
 use crate::heap_read::CurrentPayload as _;
+mod builtin;
 mod close_completion;
+mod collect;
+use builtin::BuiltinStep;
 
-use crate::activation_stack::ActivationStack;
+use crate::activation_stack::{ActivationStack, DispatchFrame};
+use crate::iterator_record::RecordStep;
 use smallvec::SmallVec;
 
 use crate::{
@@ -70,7 +75,7 @@ use crate::{
     generator::{AsyncGeneratorState, GeneratorExit},
     is_callable,
     iterator_state::ArrayIterKind,
-    read_register, step_iterator, symbol, write_register,
+    read_register, symbol,
 };
 
 /// One step either completed or selected the record's cached next method.
@@ -136,8 +141,8 @@ pub(crate) enum ZipList {
 
 /// One dispatch decision. Consume it before any further safepoint.
 /// Heap-only steps stay in the frame, user calls can push a new one.
-enum IteratorStateSnapshot {
-    Fast,
+pub(crate) enum IteratorStateSnapshot {
+    Builtin(BuiltinStep),
     Indexed(Value, usize, ArrayIterKind),
     ArrayLike(Value, usize, ArrayIterKind),
     User(Value, Value),
@@ -155,7 +160,7 @@ enum IteratorStateSnapshot {
 
 /// Iterator records are tenured. Nursery arrays, callbacks and other
 /// movable fields must be obtained from the current record after a call.
-enum HelperStep {
+pub(crate) enum HelperStep {
     Callback(IteratorHandle),
     Take(IteratorHandle, u64),
     Drop(IteratorHandle, u64),
@@ -197,15 +202,12 @@ fn set_helper_running(body: &mut crate::iterator_state::IteratorBody, active: bo
 }
 
 impl Interpreter {
-    pub(crate) fn run_get_async_iterator_regs(
+    pub(crate) fn get_async_iterator(
         &mut self,
         context: &ExecutionContext,
         stack: &mut ActivationStack,
-        top_idx: usize,
-        dst: u16,
-        src: u16,
-    ) -> Result<(), CommittedValueError> {
-        let value = read_register(&stack[top_idx], src).map_err(CommittedValueError::Fatal)?;
+        value: Value,
+    ) -> Result<Value, CommittedValueError> {
         let iterator = if value
             .as_generator()
             .is_some_and(|g| g.is_async(&self.gc_heap))
@@ -252,14 +254,14 @@ impl Interpreter {
                 vm.create_async_from_sync_iterator(stack, context, iterator)
             })?
         };
-        write_register(&mut stack[top_idx], dst, iterator).map_err(CommittedValueError::Fatal)
+        Ok(iterator)
     }
 
     /// §7.4.2 GetIteratorDirect — wrap the object returned by
     /// `[@@iterator]()` into an iterator record, reading `next` exactly
     /// once and caching it unless it is the built-in step of a built-in
     /// iterator. Shared by the interpreter's
-    /// frame-push resume path and the synchronous [`Self::get_iterator_full`]
+    /// frame-push resume path and the synchronous runtime
     /// reentrant transition, so both tiers observe identical accessor and
     /// prototype effects.
     pub(crate) fn wrap_iterator_method_result(
@@ -326,68 +328,37 @@ impl Interpreter {
         })
     }
 
-    /// Open a built-in record or return the already resolved method and
-    /// receiver for the caller to invoke. No lookup repeats after reentry.
+    /// The caller has already declined a register-only array. Every other
+    /// source either produces its internal record or resolves one user call.
     pub(crate) fn prepare_iterator_record(
         &mut self,
         context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        top: usize,
+        active: &mut DispatchFrame<'_>,
         dst: u16,
         src: u16,
         primordial: bool,
     ) -> Result<Option<(Value, Value)>, CommittedValueError> {
-        let fatal = CommittedValueError::Fatal;
-        let value = read_register(&stack[top], src).map_err(fatal)?;
-        if value.is_array() {
-            // The array proof covers both @@iterator and next. A miss
-            // requires the observable lookup, never a second proof.
-            if self.fast_array_iterable(value, primordial) {
-                // Installing prototype roles can move the source.
-                let frame = &mut stack[top];
-                let array = read_register(frame, src).map_err(fatal)?;
-                write_register(frame, dst, array).map_err(fatal)?;
-                write_register(frame, dst + 1, Value::number_i32(0)).map_err(fatal)?;
-                return Ok(None);
-            }
-        } else if let Some(record) = self
-            .unobservable_iterator_record(stack, value, primordial)
-            .map_err(CommittedValueError::JavaScript)?
+        let value = read_register(active.frame(), src).map_err(CommittedValueError::Fatal)?;
+        if !value.is_array()
+            && let Some(record) = self
+                .unobservable_iterator_record(active.stack(), value, primordial)
+                .map_err(CommittedValueError::JavaScript)?
         {
-            Self::write_iterator_record(&mut stack[top], dst, record)
+            Self::write_iterator_record(active.frame_mut(), dst, record)
                 .map_err(CommittedValueError::Fatal)?;
             return Ok(None);
         }
         self.with_handle_scope(|vm, scope| {
-            let value = read_register(&stack[top], src).map_err(CommittedValueError::Fatal)?;
+            let value = read_register(active.frame(), src).map_err(CommittedValueError::Fatal)?;
             let receiver = vm.scoped_value(scope, value);
-            let callee =
-                vm.iterator_method(stack, context, receiver, symbol::WellKnown::Iterator)?;
+            let callee = vm.iterator_method(
+                active.stack(),
+                context,
+                receiver,
+                symbol::WellKnown::Iterator,
+            )?;
             Ok(Some((callee, vm.escape_scoped(receiver))))
         })
-    }
-
-    /// A compiled activation completes the same lookup and wrapping synchronously.
-    pub(crate) fn get_iterator_full(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        top: usize,
-        dst: u16,
-        src: u16,
-    ) -> Result<(), CommittedValueError> {
-        let primordial = self.frame_iterates_primordially(context, stack, top);
-        if let Some((method, receiver)) =
-            self.prepare_iterator_record(context, stack, top, dst, src, primordial)?
-        {
-            let result = self
-                .run_callable_sync_rooted(stack, Some(context), &method, receiver, SmallVec::new())
-                .map_err(CommittedValueError::completed_call)?;
-            let record = self.wrap_iterator_method_result(context, stack, result, primordial)?;
-            Self::write_iterator_record(&mut stack[top], dst, record)
-                .map_err(CommittedValueError::Fatal)?;
-        }
-        Ok(())
     }
 
     /// GetMethod for either iterator symbol. A missing async method permits
@@ -602,14 +573,7 @@ impl Interpreter {
             .map_err(CommittedValueError::JavaScript)
     }
 
-    /// Synchronously advance an iterator one step, with full
-    /// interpreter access so user-iterator `next()` calls and
-    /// helper-wrapper callbacks can run inline. Mirrors the
-    /// fast-path [`step_iterator`] helper but also handles the
-    /// `User` / `Map` / `Filter` / `Take` / `Drop` / `FlatMap`
-    /// variants by driving callbacks through
-    /// [`Self::run_callable_sync`].
-    ///
+    /// Synchronously consume one step, including a user call when required.
     /// # See also
     /// - <https://tc39.es/ecma262/#sec-iteratornext>
     /// - <https://tc39.es/proposal-iterator-helpers/>
@@ -619,7 +583,18 @@ impl Interpreter {
         stack: &mut ActivationStack,
         iter: &IteratorHandle,
     ) -> Result<(Value, bool), CommittedValueError> {
-        match self.iterator_step(context, stack, iter)? {
+        let step = self.iterator_step(context, stack, iter)?;
+        self.complete_iterator_step(context, stack, *iter, step)
+    }
+
+    pub(crate) fn complete_iterator_step(
+        &mut self,
+        context: &ExecutionContext,
+        stack: &mut ActivationStack,
+        iter: IteratorHandle,
+        step: IteratorStep,
+    ) -> Result<(Value, bool), CommittedValueError> {
+        match step {
             IteratorStep::Complete(value, done) => Ok((value, done)),
             IteratorStep::Call { method, receiver } => {
                 let result = self
@@ -631,7 +606,7 @@ impl Interpreter {
                         SmallVec::new(),
                     )
                     .map_err(CommittedValueError::completed_call)?;
-                self.finish_iterator_step(stack, context, *iter, result)
+                self.finish_iterator_step(stack, context, iter, result)
             }
         }
     }
@@ -689,17 +664,41 @@ impl Interpreter {
         Ok((value, false))
     }
 
+    /// Built-in dense array value iterators can finish without allocation.
+    /// Other heap iterators keep the already decoded step for the caller.
+    pub(crate) fn probe_heap_iterator(
+        &mut self,
+        iter: IteratorHandle,
+    ) -> Result<RecordStep, CommittedValueError> {
+        match self.iterator_step_snapshot(iter) {
+            IteratorStateSnapshot::Builtin(
+                step @ (BuiltinStep::Indexed(_, _, ArrayIterKind::Value) | BuiltinStep::Exhausted),
+            ) => {
+                let (value, done) = builtin::advance(iter, &mut self.gc_heap, step)
+                    .map_err(CommittedValueError::JavaScript)?;
+                Ok(RecordStep::Ready(value, done))
+            }
+            step => Ok(RecordStep::Iterator(iter, step)),
+        }
+    }
+
     fn iterator_step_snapshot(&self, iter: IteratorHandle) -> IteratorStateSnapshot {
         use IteratorStateSnapshot as Step;
         let indexed = |array, index, kind| {
-            // A hole, sparse element or accessor needs an observable Get.
-            if index < array::len(array, &self.gc_heap)
-                && array::plain_dense_element(array, &self.gc_heap, index).is_none()
-            {
-                Step::Indexed(Value::array(array), index, kind)
-            } else {
-                Step::Fast
-            }
+            self.gc_heap
+                .read_payload(array, |body: &crate::array::ArrayBody| {
+                    if index >= body.length() {
+                        return Step::Builtin(BuiltinStep::Exhausted);
+                    }
+                    let value = if matches!(kind, ArrayIterKind::Key) {
+                        Value::UNDEFINED
+                    } else if let Some(value) = body.plain_dense_element(&self.gc_heap, index) {
+                        value
+                    } else {
+                        return Step::Indexed(Value::array(array), index, kind);
+                    };
+                    Step::Builtin(BuiltinStep::Indexed(value, index, kind))
+                })
         };
         let helper = |running: bool, action| {
             if running {
@@ -810,12 +809,22 @@ impl Interpreter {
                     keyed: *keyed,
                 },
             ),
-            IteratorState::ArrayKey { .. }
-            | IteratorState::TypedArray { .. }
-            | IteratorState::String { .. }
-            | IteratorState::MapCollection { .. }
-            | IteratorState::SetCollection { .. }
-            | IteratorState::Exhausted { .. } => Step::Fast,
+            IteratorState::ArrayKey { array, index } => indexed(*array, *index, ArrayIterKind::Key),
+            IteratorState::TypedArray {
+                typed_array,
+                index,
+                kind,
+            } => Step::Builtin(BuiltinStep::TypedArray(*typed_array, *index, *kind)),
+            IteratorState::String { string, index } => {
+                Step::Builtin(BuiltinStep::String(*string, *index))
+            }
+            IteratorState::MapCollection { map, index, kind } => {
+                Step::Builtin(BuiltinStep::MapCollection(*map, *index, *kind))
+            }
+            IteratorState::SetCollection { set, index, kind } => {
+                Step::Builtin(BuiltinStep::SetCollection(*set, *index, *kind))
+            }
+            IteratorState::Exhausted { .. } => Step::Builtin(BuiltinStep::Exhausted),
         })
     }
 
@@ -825,9 +834,22 @@ impl Interpreter {
         stack: &mut ActivationStack,
         iter: &IteratorHandle,
     ) -> Result<IteratorStep, CommittedValueError> {
-        let (value, done) = match self.iterator_step_snapshot(*iter) {
-            IteratorStateSnapshot::Fast => {
-                step_iterator(*iter, &mut self.gc_heap).map_err(CommittedValueError::JavaScript)
+        let step = self.iterator_step_snapshot(*iter);
+        self.execute_iterator_step(context, stack, iter, step)
+    }
+
+    /// Consume the snapshot before any allocation can move its sources.
+    pub(crate) fn execute_iterator_step(
+        &mut self,
+        context: &ExecutionContext,
+        stack: &mut ActivationStack,
+        iter: &IteratorHandle,
+        step: IteratorStateSnapshot,
+    ) -> Result<IteratorStep, CommittedValueError> {
+        let (value, done) = match step {
+            IteratorStateSnapshot::Builtin(step) => {
+                builtin::advance(*iter, &mut self.gc_heap, step)
+                    .map_err(CommittedValueError::JavaScript)
             }
             IteratorStateSnapshot::Indexed(receiver, index, kind) => {
                 self.indexed_iterator_step(stack, context, *iter, receiver, index, kind)
@@ -1781,234 +1803,6 @@ impl Interpreter {
         handle: &IteratorHandle,
     ) -> Result<(), CommittedValueError> {
         self.iterator_close_discarding_completion(stack, context, &Value::iterator(*handle))
-    }
-
-    /// `Op::SpreadAppend` — §13.2.4.1 ArrayAccumulation for one
-    /// SpreadElement: append IteratorToList(GetIterator(iterable)) to the
-    /// array in `array_reg`. A spread never closes its iterator.
-    pub(crate) fn spread_append(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        frame_index: usize,
-        array_reg: u16,
-        iterable_reg: u16,
-    ) -> Result<(), CommittedValueError> {
-        let iterable =
-            read_register(&stack[frame_index], iterable_reg).map_err(CommittedValueError::Fatal)?;
-        let operands = |stack: &ActivationStack| -> Result<(Value, Value), CommittedValueError> {
-            let frame = &stack[frame_index];
-            Ok((
-                read_register(frame, array_reg).map_err(CommittedValueError::Fatal)?,
-                read_register(frame, iterable_reg).map_err(CommittedValueError::Fatal)?,
-            ))
-        };
-        // A proven plain dense array copies straight across. Proving may
-        // move both operands; their registers are roots.
-        if iterable.is_array() && self.intrinsic_iterable(context, stack, iterable) {
-            let (array, source) = operands(stack)?;
-            let (Some(array), Some(source)) = (array.as_array(), source.as_array()) else {
-                return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
-            };
-            if self
-                .with_allocation_roots(stack, |vm| {
-                    array::append_plain_dense(array, source, &mut vm.gc_heap, &mut |_| {})
-                })
-                .map_err(|error| CommittedValueError::JavaScript(VmError::from(error)))?
-            {
-                return Ok(());
-            }
-        }
-        let (_, iterable) = operands(stack)?;
-        let mut values = self.iterator_to_list_sync(context, stack, &iterable)?;
-        let array = read_register(&stack[frame_index], array_reg)
-            .map_err(CommittedValueError::Fatal)?
-            .as_array()
-            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-        self.with_allocation_roots(stack, |vm| {
-            let start = array::len(array, &vm.gc_heap);
-            array::write_dense_range(array, &mut vm.gc_heap, start, &mut values)
-                .map_err(|error| CommittedValueError::JavaScript(VmError::from(error)))?;
-            Ok(())
-        })
-    }
-
-    /// §7.4.13 IteratorToList(GetIterator(iterable, sync)).
-    ///
-    /// A built-in iterable or iterator whose protocol is proven unmodified
-    /// (see [`crate::iteration_protocol`]), or a built-in iterable that
-    /// runtime-internal code passed, is read directly; a generator and a
-    /// built-in iterator stepped by its built-in `next` run their states.
-    /// Everything else runs `GetIterator` + `IteratorStepValue`. Values
-    /// collected across steps that can run code are parked in a handle
-    /// scope. As the spec's IteratorToList, a throwing step propagates
-    /// without closing the iterator.
-    ///
-    /// # See also
-    /// - <https://tc39.es/ecma262/#sec-iteratortolist>
-    pub(crate) fn iterator_to_list_sync(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        iterable: &Value,
-    ) -> Result<Vec<Value>, CommittedValueError> {
-        let (iterable, proven, self_iterator) = self.with_handle_scope(|interp, scope| {
-            let root = interp.scoped_value(scope, *iterable);
-            let proven = interp.intrinsic_iterable(context, stack, *iterable);
-            let self_iterator = !proven && interp.proven_self_iterator(interp.escape_scoped(root));
-            (interp.escape_scoped(root), proven, self_iterator)
-        });
-        if proven {
-            if let Some(arr) = iterable.as_array() {
-                // Bulk reads are exact only for a plain dense array: holes
-                // resolve through the prototype and accessors run, so
-                // anything else steps the built-in iterator below.
-                let len = array::len(arr, &self.gc_heap);
-                if let Some(values) = array::plain_dense_prefix_values(arr, &self.gc_heap, len) {
-                    return Ok(values);
-                }
-            }
-            if iterable.is_string() {
-                return self.with_allocation_roots(stack, |vm| {
-                    vm.with_handle_scope(|vm, scope| {
-                        let source = vm.scoped_value(scope, iterable);
-                        let mut characters = SmallVec::<[crate::Local; 16]>::new();
-                        let mut index = 0;
-                        loop {
-                            let string = vm
-                                .escape_scoped(source)
-                                .as_string(&vm.gc_heap)
-                                .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-                            let Some((value, next)) =
-                                string_iterator_step(string, index, &mut vm.gc_heap)
-                                    .map_err(CommittedValueError::JavaScript)?
-                            else {
-                                break;
-                            };
-                            characters.push(vm.scoped_value(scope, value));
-                            index = next;
-                        }
-                        Ok(characters
-                            .into_iter()
-                            .map(|root| vm.escape_scoped(root))
-                            .collect())
-                    })
-                });
-            }
-            if let Some(s) = iterable.as_set() {
-                return Ok(crate::collections::set_values(s, &self.gc_heap));
-            }
-            if let Some(map) = iterable.as_map() {
-                // Only the source and finished pairs need roots. No user
-                // code runs during entry construction, so the insertion
-                // cursor remains valid even when the backing table moves.
-                let count = crate::collections::map_len(map, &self.gc_heap);
-                return self.with_handle_scope(|vm, scope| {
-                    let source = vm.scoped_value(scope, iterable);
-                    let mut cursor = 0;
-                    let mut out = Vec::with_capacity(count);
-                    loop {
-                        let map = vm
-                            .escape_scoped(source)
-                            .as_map()
-                            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-                        let Some((key, value)) =
-                            crate::collections::map_next(map, &vm.gc_heap, &mut cursor)
-                        else {
-                            break;
-                        };
-                        let entry = vm
-                            .with_handle_scope(|vm, step| {
-                                let key = vm.scoped_value(step, key);
-                                let value = vm.scoped_value(step, value);
-                                vm.scoped_array_from(step, &[key, value])
-                                    .map(|entry| vm.escape_scoped(entry))
-                            })
-                            .map_err(CommittedValueError::JavaScript)?;
-                        out.push(vm.scoped_value(scope, entry));
-                    }
-                    Ok(out
-                        .into_iter()
-                        .map(|entry| vm.escape_scoped(entry))
-                        .collect())
-                });
-            }
-        }
-        self.with_handle_scope(|vm, scope| {
-            let input = vm.scoped_value(scope, iterable);
-            let mut values = SmallVec::<[crate::Local; 16]>::new();
-            if iterable.is_generator()
-                && (vm.caller_iterates_primordially(context, stack)
-                    || vm.proven_generator_iterable(iterable))
-            {
-                loop {
-                    let handle = vm
-                        .escape_scoped(input)
-                        .as_generator()
-                        .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-                    let result = vm.resume_generator(
-                        stack,
-                        Some(context),
-                        &handle,
-                        GeneratorResumeKind::Next(Value::undefined()),
-                    )?;
-                    let Some(record) = result.as_object() else {
-                        return Err(CommittedValueError::JavaScript(vm.err_type(
-                            ("generator next did not return an object".to_string()).into(),
-                        )));
-                    };
-                    let (value, done) = vm.iterator_result_parts(record);
-                    if done {
-                        break;
-                    }
-                    values.push(vm.scoped_value(scope, value));
-                }
-            } else {
-                let iterable = vm.escape_scoped(input);
-                let (record, next) = if proven {
-                    let state =
-                        crate::iteration_protocol::proven_iterator_state(iterable, &vm.gc_heap)
-                            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-                    let handle = vm
-                        .alloc_stack_iterator(stack, state)
-                        .map_err(CommittedValueError::JavaScript)?;
-                    (vm.scoped_value(scope, Value::iterator(handle)), None)
-                } else if self_iterator {
-                    (input, None)
-                } else {
-                    let (iterator, method) = vm.get_iterator_sync(stack, context, &iterable)?;
-                    let next = (!vm.is_builtin_next(iterator, method))
-                        .then(|| vm.scoped_value(scope, method));
-                    (vm.scoped_value(scope, iterator), next)
-                };
-                loop {
-                    let iterator = vm.escape_scoped(record);
-                    let value = if let Some(method) = next {
-                        let next = vm.escape_scoped(method);
-                        let Some(value) =
-                            vm.iterator_step_sync(stack, context, &iterator, &next)?
-                        else {
-                            break;
-                        };
-                        value
-                    } else {
-                        let handle = iterator
-                            .as_iterator()
-                            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-                        let (value, done) = vm.iterator_next_full(context, stack, &handle)?;
-                        if done {
-                            break;
-                        }
-                        value
-                    };
-                    values.push(vm.scoped_value(scope, value));
-                }
-            }
-            Ok(values
-                .into_iter()
-                .map(|value| vm.escape_scoped(value))
-                .collect())
-        })
     }
 
     /// §27.6.3.8 AsyncGeneratorYield step 5 — `Set value to ? Await(value)`.

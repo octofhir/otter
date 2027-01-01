@@ -2450,7 +2450,7 @@ pub(crate) fn shape_id(obj: JsObject, heap: &impl crate::heap_read::HeapRead) ->
 /// from [`Properties::enumerable_string_data_offsets`] and re-validates the
 /// shape id per key before calling, so a structural mutation can never make
 /// this read a stale slot.
-pub(crate) fn data_value_at(obj: JsObject, heap: &otter_gc::GcHeap, slot: u16) -> Value {
+pub(crate) fn data_value_at(obj: JsObject, heap: &otter_gc::GcHeap, slot: u32) -> Value {
     heap.read_payload(obj, |body| {
         let i = slot as usize;
         if i < body_property_count(heap, body) && !body.slot_attrs(heap, i).1 {

@@ -250,8 +250,7 @@ fn system_error_code(message: &str) -> &str {
 /// misses the real frame and matches unrelated ones.
 pub(crate) fn frames_above_callee(stack: &ActivationStack, callee: Value) -> Option<usize> {
     stack
-        .iter()
-        .rev()
+        .frames_from_top()
         .position(|frame| frame.self_value() == callee)
         .map(|index| index + 1)
 }

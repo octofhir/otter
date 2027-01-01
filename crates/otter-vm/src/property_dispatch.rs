@@ -170,9 +170,8 @@ impl Interpreter {
     /// owns the destination and PC even when a conversion or trap throws.
     pub(crate) fn delete_reference(
         &mut self,
-        stack: &mut ActivationStack,
+        active: &mut crate::activation_stack::DispatchFrame<'_>,
         context: &ExecutionContext,
-        index: usize,
         op: otter_bytecode::Op,
         base: u16,
         operand: u32,
@@ -180,7 +179,7 @@ impl Interpreter {
     ) -> Result<Value, CommittedValueError> {
         use CommittedValueError::{Fatal, JavaScript};
         use otter_bytecode::Op;
-        let frame = &stack[index];
+        let frame = active.frame();
         let mut receiver = read_register(frame, base).map_err(Fatal)?;
         if receiver.is_nullish() {
             return Err(JavaScript(self.err_type(
@@ -195,20 +194,20 @@ impl Interpreter {
             ),
             Op::DeleteElement => {
                 let raw = read_register(frame, operand as u16).map_err(Fatal)?;
-                let key = self.to_property_key_sync(stack, context, raw)?;
+                let key = self.to_property_key_sync(active.stack(), context, raw)?;
                 // A key object can invoke user code and move the receiver.
-                receiver = read_register(&stack[index], base).map_err(Fatal)?;
+                receiver = read_register(active.frame(), base).map_err(Fatal)?;
                 key
             }
             _ => return Err(Fatal(VmError::InvalidOperand)),
         };
-        let removed = self.ordinary_delete_value(stack, context, receiver, &key, 0)?;
+        let removed = self.ordinary_delete_value(active.stack(), context, receiver, &key, 0)?;
         if !removed && strict {
             let Some(name) = key.string_name() else {
                 return Err(JavaScript(self.err_type("Cannot delete property".into())));
             };
             // Preserve the named diagnostic without invoking a tag getter.
-            let receiver = read_register(&stack[index], base).map_err(Fatal)?;
+            let receiver = read_register(active.frame(), base).map_err(Fatal)?;
             let tag = receiver
                 .as_object()
                 .and_then(|object| {

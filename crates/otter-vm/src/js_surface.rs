@@ -541,6 +541,7 @@ impl<'rt> ClassBuilder<'rt> {
             Value::native_function(callable),
             prototype.for_store(heap),
             statics.for_store(heap),
+            Value::UNDEFINED,
         )?;
         let class = scope.local(class.handle(), heap);
         ObjectBuilder::from_local(heap, &prototype).local_property(

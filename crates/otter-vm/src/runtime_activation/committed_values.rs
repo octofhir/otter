@@ -546,6 +546,7 @@ mod tests {
                     Value::function(0),
                     prototype_object,
                     statics_object,
+                    Value::UNDEFINED,
                 )
                 .unwrap();
                 let class = vm.scoped_value(scope, Value::class_constructor(class));

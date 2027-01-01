@@ -6,7 +6,6 @@
 //! # Contents
 //! - Distinct function identities over no context for `MakeFunction`.
 //! - Rooted construction over one context for `MakeClosure`.
-//! - Class constructor wrapper construction for `MakeClass`.
 //! - `Function.prototype.bind` metadata and bound-function construction.
 //! - Own callable descriptors and legacy restricted properties.
 //! - Shared allocation-free `instanceof` probes for interpreter and native code.
@@ -23,8 +22,6 @@
 //!   rewritten its operands, before the callable escapes to JavaScript.
 //! - Arrow closures snapshot the enclosing activation's `this` and
 //!   `new.target` values from their exact lexical source at construction.
-//! - Both class entry paths publish the same scoped constructor directly into
-//!   the result register before defining its potentially allocating backlink.
 //! - Callable metadata and lazy prototype slots provide own descriptors.
 //!   The Object and Reflect entries expose them via the shared internal method.
 //! - The host frame keeps the argument window published through prototype,
@@ -35,15 +32,12 @@
 //! - [`crate::Frame`]
 
 use crate::activation_stack::ActivationStack;
-use crate::class_constructor::ClassConstructorBody;
-use crate::heap_read::RootCurrent as _;
 use crate::runtime_activation::CommittedValueError;
-use otter_gc::{HandleScope, Local};
 use smallvec::SmallVec;
 
 use crate::{
-    ActiveFrameMut, ClassConstructor, ExecutionContext, Interpreter, JsObject, Value, VmError,
-    VmIntrinsicFunction, VmPropertyKey, abstract_ops, function_metadata, object, symbol,
+    ClassConstructor, ExecutionContext, Interpreter, JsObject, Value, VmError, VmIntrinsicFunction,
+    VmPropertyKey, abstract_ops, function_metadata, object, symbol,
 };
 
 use crate::closure::{ClosureInit, LexicalInputs};
@@ -96,124 +90,6 @@ impl Interpreter {
             .map_err(crate::oom_to_vm)?;
         self.note_closure_context(context, closure);
         Ok(Value::closure(closure))
-    }
-
-    pub(crate) fn run_make_class_regs(
-        &mut self,
-        stack: &mut ActivationStack,
-        frame_idx: usize,
-        dst: u16,
-        ctor_reg: u16,
-        proto_reg: u16,
-        statics_reg: u16,
-        parent_reg: Option<u16>,
-    ) -> Result<(), VmError> {
-        let scope = HandleScope::new(self.gc_heap.handle_stack());
-        let class = self.prepare_class(
-            stack,
-            &scope,
-            crate::ActiveFrameRef::from_frame(&stack[frame_idx]),
-            ctor_reg,
-            proto_reg,
-            statics_reg,
-            parent_reg,
-        )?;
-        self.publish_class(
-            ActiveFrameMut::from_frame(&mut stack[frame_idx]),
-            dst,
-            &class,
-        )
-    }
-
-    /// §15.7.14. Read the same published operand window for interpreted and
-    /// compiled class construction. Only the wrapper root survives preparation.
-    pub(crate) fn prepare_class<'scope>(
-        &mut self,
-        stack: &ActivationStack,
-        scope: &'scope HandleScope,
-        frame: crate::ActiveFrameRef<'_>,
-        ctor_reg: u16,
-        proto_reg: u16,
-        statics_reg: u16,
-        parent_reg: Option<u16>,
-    ) -> Result<Local<'scope, ClassConstructorBody>, VmError> {
-        let ctor = frame.read(ctor_reg)?;
-        if !self.is_callable_runtime(&ctor) {
-            return Err(VmError::NotCallable);
-        }
-        let prototype = frame
-            .read(proto_reg)?
-            .as_object()
-            .ok_or(VmError::TypeMismatch)?;
-        let statics = frame
-            .read(statics_reg)?
-            .as_object()
-            .ok_or(VmError::TypeMismatch)?;
-        self.with_allocation_roots(stack, |vm| {
-            let class = ClassConstructor::new(&mut vm.gc_heap, ctor, prototype, statics)?;
-            let root = scope.local(class.handle(), &vm.gc_heap);
-            // Allocation can move both operands. Read the rewritten fields
-            // together, before any subsequent prototype transition.
-            let (ctor, mut statics) = root.read(&vm.gc_heap, |body| (body.ctor, body.statics));
-            // Static members suppress virtual metadata even if later deleted.
-            // Closure flags belong to this instance, not its shared function id.
-            let closure = ctor.as_closure(&vm.gc_heap);
-            let function = ctor.as_function();
-            if closure.is_some() || function.is_some() {
-                for key in ["name", "length"] {
-                    if object::get_own_descriptor(statics, &vm.gc_heap, key).is_some() {
-                        if let Some(closure) = closure {
-                            closure.set_metadata_deleted(&mut vm.gc_heap, key, true);
-                        } else if let Some(id) = function {
-                            vm.function_deleted_metadata.insert((id, key));
-                        }
-                    }
-                }
-            }
-            // Only real heritage sets constructorParent. Both base classes
-            // and `extends null` inherit Function.prototype's static methods.
-            if let Some(parent) = parent_reg.map(|reg| frame.read(reg)).transpose()?
-                && !parent.is_undefined()
-                && !parent.is_null()
-            {
-                class.set_ctor_proto(&mut vm.gc_heap, parent);
-            } else if let Some(function_prototype) = vm.realm_intrinsics().function_prototype()
-                && !object::set_prototype(&mut statics, &mut vm.gc_heap, Some(function_prototype))?
-            {
-                return Err(VmError::TypeError);
-            }
-            Ok(root)
-        })
-    }
-
-    /// Install the constructor in its traced register, then fill only the
-    /// reserved placeholder. A computed method or accessor can already own it.
-    pub(crate) fn publish_class(
-        &mut self,
-        mut frame: ActiveFrameMut<'_>,
-        dst: u16,
-        class: &Local<'_, ClassConstructorBody>,
-    ) -> Result<(), VmError> {
-        frame.write_local(dst, &self.gc_heap, class)?;
-        // Read from the wrapper so even an overlapping destination cannot
-        // overwrite the prototype before its final use.
-        let mut prototype = class.read(&self.gc_heap, |body| body.prototype);
-        let pending = object::get_own_descriptor(prototype, &self.gc_heap, "constructor")
-            .is_none_or(|descriptor| match descriptor.kind {
-                object::DescriptorKind::Data { value } => value.is_undefined(),
-                object::DescriptorKind::Accessor { .. } => false,
-            });
-        if pending {
-            let descriptor = object::PartialPropertyDescriptor {
-                value: Some(frame.read(dst)?),
-                writable: Some(true),
-                enumerable: Some(false),
-                configurable: Some(true),
-                ..Default::default()
-            };
-            self.define_own_property_partial(&mut prototype, "constructor", descriptor)?;
-        }
-        Ok(())
     }
 
     /// Function.prototype.bind. Both entries have checked IsCallable and

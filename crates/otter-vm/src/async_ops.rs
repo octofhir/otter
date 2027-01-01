@@ -19,7 +19,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::activation_stack::ActivationStack;
+use crate::activation_stack::{ActivationStack, DispatchFrame};
 
 use crate::frame_state::SuspensionOwner;
 use crate::runtime_activation::CommittedValueError;
@@ -53,15 +53,14 @@ impl Interpreter {
     /// including a primitive or an already settled native promise.
     pub(crate) fn do_await(
         &mut self,
-        stack: &mut ActivationStack,
+        active: &mut DispatchFrame<'_>,
         context: &ExecutionContext,
         dst: u16,
         awaited: Value,
     ) -> Result<Value, CommittedValueError> {
         let invalid = || CommittedValueError::Fatal(VmError::InvalidOperand);
         self.with_handle_scope(|vm, scope| {
-            let top = stack.len().checked_sub(1).ok_or_else(invalid)?;
-            let owner = match vm.frame_suspension(&stack[top]) {
+            let owner = match vm.frame_suspension(active.frame()) {
                 Some(SuspensionOwner::Async(promise)) => Value::promise(promise),
                 Some(SuspensionOwner::Generator(owner)) if owner.is_async(&vm.gc_heap) => {
                     Value::generator(owner)
@@ -72,13 +71,10 @@ impl Interpreter {
             let async_context = vm.scoped_value(scope, vm.async_context());
             let realm_id = vm.active_host_realm_id();
             let promise = if awaited.is_object_type() {
-                Some(vm.await_promise_resolve(context, stack, awaited)?)
+                Some(vm.await_promise_resolve(context, active.stack(), awaited)?)
             } else {
                 None
             };
-            stack[top]
-                .advance_pc()
-                .map_err(CommittedValueError::Fatal)?;
             if let Some(owner) = vm.escape_scoped(owner).as_generator() {
                 owner.set_async_state(
                     &mut vm.gc_heap,
@@ -89,20 +85,30 @@ impl Interpreter {
                 Some(promise) => promise.handle_settled(&mut vm.gc_heap),
                 None => Some((awaited, true)),
             };
-            if let Some(settled) = settled {
-                vm.queue_async_resume(
-                    stack,
-                    context,
-                    dst,
-                    settled,
+            // There is no further guest code before ownership transfers.
+            // Detaching and copying cannot collect before the next owner takes over.
+            let (frame, cold) = vm
+                .suspend_activation(active)
+                .map_err(CommittedValueError::Fatal)?;
+            if let Some((value, fulfilled)) = settled {
+                let async_context = vm.escape_scoped(async_context);
+                vm.microtasks_mut().enqueue(crate::microtask::Microtask {
+                    callee: Value::UNDEFINED,
+                    this_value: Value::UNDEFINED,
+                    args: smallvec::smallvec![value],
+                    context: Some(context.clone()),
                     realm_id,
-                    vm.escape_scoped(async_context),
-                );
+                    result_capability: None,
+                    kind: crate::microtask::MicrotaskKind::AsyncResume {
+                        frame: Box::new(frame),
+                        cold,
+                        await_dst: dst,
+                        fulfilled,
+                    },
+                    async_context,
+                });
             } else {
                 let promise = vm.scoped_value(scope, Value::promise(promise.ok_or_else(invalid)?));
-                let frame = stack.pop().ok_or_else(invalid)?;
-                let cold = vm.frame_detach_cold(frame);
-                let frame = vm.park_active_frame(frame);
                 let parked = crate::generator::alloc_parked_frame(&mut vm.gc_heap, frame, cold)
                     .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
                 let promise = vm.escape_scoped(promise).as_promise().ok_or_else(invalid)?;
@@ -125,39 +131,6 @@ impl Interpreter {
                 Value::undefined()
             })
         })
-    }
-
-    /// Park the awaiting top frame and queue its resumption with an already
-    /// known settlement `(value, fulfilled)`: the reaction job of an `await`
-    /// whose promise is settled, without the promise or a managed parked
-    /// frame in between.
-    fn queue_async_resume(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &ExecutionContext,
-        dst: u16,
-        (value, fulfilled): (Value, bool),
-        realm_id: u32,
-        async_context: Value,
-    ) {
-        let parked = stack.pop().expect("top frame existed");
-        let cold = self.frame_detach_cold(parked);
-        let frame = Box::new(self.park_active_frame(parked));
-        self.microtasks_mut().enqueue(crate::microtask::Microtask {
-            callee: Value::undefined(),
-            this_value: Value::undefined(),
-            args: smallvec::smallvec![value],
-            context: Some(context.clone()),
-            realm_id,
-            result_capability: None,
-            kind: crate::microtask::MicrotaskKind::AsyncResume {
-                frame,
-                cold,
-                await_dst: dst,
-                fulfilled,
-            },
-            async_context,
-        });
     }
 
     /// A rejected await injects the throw at the previous instruction.

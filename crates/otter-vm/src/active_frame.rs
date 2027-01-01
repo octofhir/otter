@@ -486,6 +486,10 @@ impl<'a> ActiveFrameMut<'a> {
         }
     }
 
+    pub(crate) fn is_derived_constructor(&self) -> bool {
+        self.as_ref().physical().is_derived_constructor()
+    }
+
     /// Replace the receiver binding.
     pub fn set_this_value(&mut self, value: Value) {
         // SAFETY: one traced-slot write under logical mutator ownership.

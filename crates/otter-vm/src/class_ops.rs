@@ -1,11 +1,14 @@
 //! Shared class-construction operations for interpreter and compiled activations.
 //!
 //! # Contents
+//! - `MakeClass` constructs the wrapper and publishes the prototype backlink.
 //! - Shared value kernel for `BindThisValue` over a
 //!   derived constructor's frame-held `this`.
 //! - Value-based class checks and function-name installation.
 //!
 //! # Invariants
+//! - The published activation roots all source operands throughout construction.
+//!   The wrapper owns the prototype even if the destination overlaps an input.
 //! - Compiled `BindThisValue` uses the committed scalar-value boundary; the
 //!   bind-only kernel never advances the caller-owned logical PC.
 //! - A committed binding/name effect is never replayed by an exact side exit.
@@ -15,12 +18,97 @@
 
 #![forbid(unsafe_code)]
 
+use crate::heap_read::RootCurrent as _;
 use crate::{
-    ExecutionContext, Interpreter, Value, VmError, abstract_ops, activation_stack::ActivationStack,
-    object,
+    ActiveFrameMut, ClassConstructor, ExecutionContext, Interpreter, Value, VmError, abstract_ops,
+    activation_stack::ActivationStack, object,
 };
 
 impl Interpreter {
+    /// §15.7.14. Both entries run with the frame and input queue published.
+    /// No guest call or detached stack participates in assembly.
+    pub(crate) fn make_class(
+        &mut self,
+        mut frame: ActiveFrameMut<'_>,
+        dst: u16,
+        ctor_reg: u16,
+        proto_reg: u16,
+        statics_reg: u16,
+        parent_reg: Option<u16>,
+    ) -> Result<(), VmError> {
+        let scope = otter_gc::HandleScope::new(self.gc_heap.handle_stack());
+        let ctor = frame.read(ctor_reg)?;
+        if !self.is_callable_runtime(&ctor) {
+            return Err(VmError::NotCallable);
+        }
+        let prototype = frame
+            .read(proto_reg)?
+            .as_object()
+            .ok_or(VmError::TypeMismatch)?;
+        let statics = frame
+            .read(statics_reg)?
+            .as_object()
+            .ok_or(VmError::TypeMismatch)?;
+        // Base classes and extends null both inherit Function.prototype
+        // on the constructor side. Only an actual parent overrides it.
+        let parent = parent_reg
+            .map(|reg| frame.read(reg))
+            .transpose()?
+            .filter(|value| !value.is_nullish())
+            .unwrap_or(Value::UNDEFINED);
+        let default_parent = parent.is_undefined();
+        let class = ClassConstructor::new(&mut self.gc_heap, ctor, prototype, statics, parent)?;
+        let root = scope.local(class.handle(), &self.gc_heap);
+        // Allocation can move both operands. Read the rewritten fields
+        // together, before any subsequent prototype transition.
+        let (ctor, mut statics) = root.read(&self.gc_heap, |body| (body.ctor, body.statics));
+        // Static members suppress virtual metadata even if later deleted.
+        // Closure flags belong to this instance, not its shared function id.
+        let closure = ctor.as_closure(&self.gc_heap);
+        let function = ctor.as_function();
+        if closure.is_some() || function.is_some() {
+            for key in ["name", "length"] {
+                if self
+                    .own_property_slot(statics, self.atomized_key(key))
+                    .is_some()
+                {
+                    if let Some(closure) = closure {
+                        closure.set_metadata_deleted(&mut self.gc_heap, key, true);
+                    } else if let Some(id) = function {
+                        self.function_deleted_metadata.insert((id, key));
+                    }
+                }
+            }
+        }
+        if default_parent
+            && let Some(function_prototype) = self.realm_intrinsics().function_prototype()
+            && !object::set_prototype(&mut statics, &mut self.gc_heap, Some(function_prototype))?
+        {
+            return Err(VmError::TypeError);
+        }
+        frame.write_local(dst, &self.gc_heap, &root)?;
+        // Read from the wrapper so even an overlapping destination cannot
+        // overwrite the prototype before its final use.
+        let mut prototype = root.read(&self.gc_heap, |body| body.prototype);
+        let key = self.atomized_key("constructor");
+        let slot = self.own_property_slot(prototype, key);
+        // A computed method or accessor may already occupy this slot.
+        if slot.is_none_or(|slot| {
+            !slot.is_accessor
+                && object::data_value_at(prototype, &self.gc_heap, slot.offset).is_undefined()
+        }) {
+            let descriptor = object::PartialPropertyDescriptor {
+                value: Some(frame.read(dst)?),
+                writable: Some(true),
+                enumerable: Some(false),
+                configurable: Some(true),
+                ..Default::default()
+            };
+            self.define_own_property_at(&mut prototype, key, slot, descriptor)?;
+        }
+        Ok(())
+    }
+
     /// §9.1.1.3.1 BindThisValue — bind `super()`'s result as the running
     /// derived constructor's frame-held `this`, rejecting a double binding.
     /// The caller owns logical-PC advancement. `BindThisValue` runs only in
@@ -29,11 +117,9 @@ impl Interpreter {
     /// `BindThisContextSlot` instead.
     pub(crate) fn bind_this_value(
         &mut self,
-        stack: &mut ActivationStack,
-        top_idx: usize,
-        value: crate::Value,
-    ) -> Result<crate::Value, VmError> {
-        let frame = &mut stack[top_idx];
+        mut frame: ActiveFrameMut<'_>,
+        value: Value,
+    ) -> Result<(), VmError> {
         if !frame.is_derived_constructor() {
             return Err(self.err_this_uninit(
                 ("super called outside a derived constructor".to_string()).into(),
@@ -43,7 +129,7 @@ impl Interpreter {
             return Err(self.err_this_uninit(crate::context_ops::SUPER_CALLED_TWICE.into()));
         }
         frame.set_this_value(value);
-        Ok(value)
+        Ok(())
     }
 
     /// §15.7.14 class-definition validation: heritage IsConstructor (`kind == 0`)

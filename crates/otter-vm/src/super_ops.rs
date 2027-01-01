@@ -15,8 +15,8 @@
 #![forbid(unsafe_code)]
 
 use crate::{
-    ActivationStack, CommittedValueError, ExecutionContext, Interpreter, VmError, VmPropertyKey,
-    read_register, write_register,
+    CommittedValueError, ExecutionContext, Interpreter, VmError, VmPropertyKey,
+    activation_stack::DispatchFrame, read_register, write_register,
 };
 use otter_bytecode::Op;
 
@@ -24,8 +24,7 @@ impl Interpreter {
     pub(crate) fn run_super_op(
         &mut self,
         context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        index: usize,
+        active: &mut DispatchFrame<'_>,
         op: Op,
         words: [u32; 3],
         strict: bool,
@@ -33,7 +32,7 @@ impl Interpreter {
         let fatal = CommittedValueError::Fatal;
         let js = CommittedValueError::JavaScript;
         let load = matches!(op, Op::LoadSuperProperty | Op::LoadSuperElement);
-        let frame = &stack[index];
+        let frame = active.frame();
         let receiver = frame.this_value();
         if receiver.is_hole() {
             return Err(js(self.err_this_uninit(
@@ -60,24 +59,30 @@ impl Interpreter {
             let key = match op {
                 Op::LoadSuperProperty | Op::SetSuperProperty => VmPropertyKey::atom(
                     context
-                        .property_atom_for_function(stack[index].function_id, operand)
+                        .property_atom_for_function(active.frame().function_id, operand)
                         .ok_or(fatal(VmError::InvalidOperand))?,
                 ),
                 Op::LoadSuperElement | Op::SetSuperElement => {
-                    let raw = read_register(&stack[index], operand as u16).map_err(fatal)?;
-                    vm.scoped_property_key(stack, context, scope, raw, &mut spelling)?
+                    let raw = read_register(active.frame(), operand as u16).map_err(fatal)?;
+                    vm.scoped_property_key(active.stack(), context, scope, raw, &mut spelling)?
                 }
                 _ => return Err(fatal(VmError::InvalidOperand)),
             };
             if load {
-                let outcome =
-                    vm.resolve_get(stack, Some(context), vm.escape_scoped(base), 0, owner, &key)?;
-                let value = vm.complete_get_sync(stack, Some(context), owner, outcome)?;
-                write_register(&mut stack[index], words[0] as u16, value).map_err(fatal)
+                let outcome = vm.resolve_get(
+                    active.stack(),
+                    Some(context),
+                    vm.escape_scoped(base),
+                    0,
+                    owner,
+                    &key,
+                )?;
+                let value = vm.complete_get_sync(active.stack(), Some(context), owner, outcome)?;
+                write_register(active.frame_mut(), words[0] as u16, value).map_err(fatal)
             } else {
-                let value = read_register(&stack[index], words[2] as u16).map_err(fatal)?;
+                let value = read_register(active.frame(), words[2] as u16).map_err(fatal)?;
                 let accepted = vm.ordinary_set_data_value(
-                    stack,
+                    active.stack(),
                     context,
                     vm.escape_scoped(base),
                     &key,

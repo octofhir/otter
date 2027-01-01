@@ -26,13 +26,14 @@
 
 #![forbid(unsafe_code)]
 
-use crate::activation_stack::ActivationStack;
+use crate::activation_stack::{ActivationStack, DispatchFrame};
 use crate::dynamic_import::LinkedImport;
 use crate::native_abi::CommittedValueError;
 use crate::{
     ExecutionContext, Interpreter, JsString, Value, VmError, module_records::ModuleStatus,
     read_register, resolve_relative_url, write_register,
 };
+use otter_bytecode::{NamespaceMode, Op};
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -40,22 +41,58 @@ mod evaluation;
 use evaluation::EvaluationMode;
 
 impl Interpreter {
-    /// The compiler resolved the request including its attributes. Only
-    /// the result mode varies, and no mode evaluates the target body.
-    pub(crate) fn run_import_namespace_reg(
+    /// Synchronous module instructions consume the executing chunk's constants.
+    /// Only instructions that produce a value publish a destination, once.
+    pub(crate) fn run_module_op(
         &mut self,
         context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        frame_index: usize,
-        dst: u16,
-        target_idx: u32,
-        mode: otter_bytecode::NamespaceMode,
-    ) -> Result<(), VmError> {
-        use otter_bytecode::NamespaceMode;
-        let function_id = stack[frame_index].function_id;
-        let target = context
-            .string_constant_str_for_function(function_id, target_idx)
-            .ok_or(VmError::InvalidOperand)?;
+        function: &crate::CodeBlock,
+        active: &mut DispatchFrame<'_>,
+        op: Op,
+        [first, second, third]: [u32; 3],
+    ) -> Result<(), CommittedValueError> {
+        use CommittedValueError::{Fatal, JavaScript};
+        let name = |index| {
+            context
+                .string_constant_str(index)
+                .ok_or(Fatal(VmError::InvalidOperand))
+        };
+        let value = match op {
+            Op::ImportNamespace => {
+                let mode = NamespaceMode::from_imm32(third as i32)
+                    .ok_or(Fatal(VmError::InvalidOperand))?;
+                self.import_namespace(name(second)?, mode)
+            }
+            Op::LoadImportBinding => self.load_import_binding(name(second)?, name(third)?),
+            Op::StarReexport => {
+                let frame = active.frame();
+                let src = read_register(frame, second as u16).map_err(Fatal)?;
+                if src.is_undefined() {
+                    return Ok(());
+                }
+                let target = read_register(frame, first as u16).map_err(Fatal)?;
+                return self
+                    .star_reexport(function.module_url(), target, src)
+                    .map_err(JavaScript);
+            }
+            Op::MarkModuleEvaluated => {
+                self.module_record_mut(name(first)?).map_err(Fatal)?.status =
+                    ModuleStatus::Evaluated;
+                return Ok(());
+            }
+            Op::ImportMetaResolve => {
+                let specifier = read_register(active.frame(), second as u16).map_err(Fatal)?;
+                self.import_meta_resolve(function.module_url(), specifier)
+            }
+            _ => return Err(Fatal(VmError::InvalidOperand)),
+        }
+        .map_err(JavaScript)?;
+        write_register(active.frame_mut(), first as u16, value).map_err(Fatal)
+    }
+
+    /// The compiler resolved the request including its attributes. Only
+    /// the result mode varies, and no mode evaluates the target body.
+    fn import_namespace(&mut self, target: &str, mode: NamespaceMode) -> Result<Value, VmError> {
         let value = match mode {
             NamespaceMode::StarSource
                 if self
@@ -79,48 +116,29 @@ impl Interpreter {
                     })?,
                 );
                 if mode == NamespaceMode::DeferredPromise {
-                    // Keep the namespace in the published frame across promise allocation.
-                    write_register(&mut stack[frame_index], dst, namespace)?;
-                    Value::promise(self.fulfilled_promise_on_stack(stack, namespace)?)
+                    // The pending PromiseBody owns the namespace through allocation.
+                    Value::promise(crate::JsPromiseHandle::fulfilled(
+                        &mut self.gc_heap,
+                        namespace,
+                    )?)
                 } else {
                     namespace
                 }
             }
         };
-        let frame = &mut stack[frame_index];
-        write_register(frame, dst, value)?;
-        Ok(())
+        Ok(value)
     }
 
     /// A closed star never enters property enumeration. Open stars forward
     /// only host identities. No source values enter the importing environment.
-    pub(crate) fn run_star_reexport_regs(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &ActivationStack,
-        frame_index: usize,
-        target_reg: u16,
-        src_reg: u16,
-    ) -> Result<(), VmError> {
-        let frame = &stack[frame_index];
-        let src = read_register(frame, src_reg)?;
-        if src.is_undefined() {
-            return Ok(());
-        }
+    fn star_reexport(&mut self, owner: &str, target: Value, src: Value) -> Result<(), VmError> {
         let source = src.as_object().ok_or(VmError::InvalidOperand)?;
         let (url, false) = crate::object::module_namespace(source, &self.gc_heap)
             .ok_or(VmError::InvalidOperand)?
         else {
             return Err(VmError::InvalidOperand);
         };
-        let owner = context
-            .exec_function(frame.function_id)
-            .ok_or(VmError::InvalidOperand)?
-            .module_url
-            .as_ref();
-        let target = read_register(frame, target_reg)?
-            .as_object()
-            .ok_or(VmError::InvalidOperand)?;
+        let target = target.as_object().ok_or(VmError::InvalidOperand)?;
         if self.module_env(owner) != Some(target) {
             return Err(VmError::InvalidOperand);
         }
@@ -161,23 +179,8 @@ impl Interpreter {
     /// re-exported / star-exported name reads the *defining* module's
     /// live binding. A slot still in its TDZ (the hole) raises a
     /// `ReferenceError` (§9.1.1.5 GetBindingValue); otherwise the
-    /// current binding value is written to `dst`.
-    pub(crate) fn run_load_import_binding_reg(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        frame_index: usize,
-        dst: u16,
-        url_idx: u32,
-        name_idx: u32,
-    ) -> Result<(), VmError> {
-        let function_id = stack[frame_index].function_id;
-        let url = context
-            .string_constant_str_for_function(function_id, url_idx)
-            .ok_or(VmError::InvalidOperand)?;
-        let name = context
-            .string_constant_str(name_idx)
-            .ok_or(VmError::InvalidOperand)?;
+    /// current binding value is returned.
+    fn load_import_binding(&mut self, url: &str, name: &str) -> Result<Value, VmError> {
         let value = self
             .resolve_module_binding(url, name)?
             .unwrap_or_else(Value::undefined);
@@ -186,9 +189,7 @@ impl Interpreter {
                 (format!("Cannot access '{name}' before initialization")).into(),
             ));
         }
-        let frame = &mut stack[frame_index];
-        write_register(frame, dst, value)?;
-        Ok(())
+        Ok(value)
     }
 
     /// `Op::EvaluateModule` — evaluate the module named by the constant
@@ -357,29 +358,16 @@ impl Interpreter {
         })
     }
 
-    pub(crate) fn run_import_meta_resolve_regs(
-        &mut self,
-        context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        frame_index: usize,
-        dst: u16,
-        spec_reg: u16,
-    ) -> Result<(), VmError> {
-        let function_id = stack[frame_index].function_id;
-        let spec_value = read_register(&stack[frame_index], spec_reg)?;
+    fn import_meta_resolve(&mut self, referrer: &str, spec_value: Value) -> Result<Value, VmError> {
         let specifier = spec_value
             .as_string(&self.gc_heap)
             .ok_or(VmError::TypeMismatch)?
             .to_lossy_string(&self.gc_heap);
-        let referrer: Option<&str> = context
-            .exec_function(function_id)
-            .map(|f| f.module_url.as_ref());
-        let resolved = resolve_relative_url(referrer, &specifier);
-        let resolved_str =
-            JsString::from_str(&resolved, &mut self.gc_heap).map_err(VmError::from)?;
-        let frame = &mut stack[frame_index];
-        write_register(frame, dst, Value::string(resolved_str))?;
-        Ok(())
+        let resolved = resolve_relative_url(Some(referrer), &specifier);
+        Ok(Value::string(JsString::from_str(
+            &resolved,
+            &mut self.gc_heap,
+        )?))
     }
 
     /// Evaluate ImportCall options before validating the host request. All
@@ -479,20 +467,20 @@ impl Interpreter {
     pub(crate) fn dynamic_import_value(
         &mut self,
         context: &ExecutionContext,
-        stack: &mut ActivationStack,
-        top_idx: usize,
+        active: &mut DispatchFrame<'_>,
         spec_reg: u16,
         options_reg: u16,
     ) -> Result<Value, CommittedValueError> {
         let spec_value =
-            read_register(&stack[top_idx], spec_reg).map_err(CommittedValueError::Fatal)?;
+            read_register(active.frame(), spec_reg).map_err(CommittedValueError::Fatal)?;
         // §13.3.10 step 1 / GetActiveScriptOrModule — eval-compiled chunks
         // carry no module URL of their own, so walk the live activations
         // down to the nearest frame whose owning chunk supplies one.
-        let referrer: String = (0..=top_idx)
-            .rev()
-            .find_map(|index| {
-                let function_id = stack[index].function_id;
+        let referrer: String = active
+            .stack()
+            .frames_from_top()
+            .find_map(|frame| {
+                let function_id = frame.function_id;
                 let owner = context.for_function(function_id).ok()?;
                 // Per-function URL first (module fragments); the linker's
                 // synthesized `<entry>` driver and script fragments carry
@@ -514,13 +502,13 @@ impl Interpreter {
         let module_context = context.module_owner();
         let request = (|| {
             let specifier =
-                crate::coerce::to_js_string_or_throw(self, stack, context, &spec_value)?;
+                crate::coerce::to_js_string_or_throw(self, active.stack(), context, &spec_value)?;
             // Own the conversion result before options getters can collect.
             // Delay host rejection until after their observable evaluation.
             let specifier = specifier.with_utf16(&self.gc_heap, String::from_utf16);
             let options =
-                read_register(&stack[top_idx], options_reg).map_err(CommittedValueError::Fatal)?;
-            let attr_type = self.evaluate_import_call_options(stack, context, &options)?;
+                read_register(active.frame(), options_reg).map_err(CommittedValueError::Fatal)?;
+            let attr_type = self.evaluate_import_call_options(active.stack(), context, &options)?;
             let specifier = specifier.map_err(|_| {
                 CommittedValueError::JavaScript(
                     self.err_type("module request text contains an unpaired surrogate".into()),
@@ -528,6 +516,7 @@ impl Interpreter {
             })?;
             Ok((specifier, attr_type))
         })();
+        let stack = active.stack();
         let promise = match request {
             Ok((specifier, attr_type)) => {
                 if let Some(target) = module_context.module_resolution_target(

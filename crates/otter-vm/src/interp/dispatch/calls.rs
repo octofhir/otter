@@ -7,8 +7,8 @@
 //!
 //! # Invariants
 //! The caller stays at its published PC until delivery. Only a synchronous
-//! completion can advance the current run. A miss leaves the arguments
-//! unconsumed. Getters and allocating targets require a fresh frame borrow.
+//! completion can advance the current run. Probe misses publish the same
+//! arguments. Getters and allocating targets require a fresh frame borrow.
 //! Call admission uses the run's depth and observation policy. Interrupts
 //! and realm state are always checked at the point of use.
 //!
@@ -25,9 +25,8 @@ use super::{
     OpRun, OpStep, Value, VmError,
 };
 use crate::{
-    argument_window::BytecodeArgumentWindow,
     feedback::OrdinaryCallTarget,
-    method_ops::{MethodTarget, is_function_prototype_intrinsic_value},
+    method_ops::{Builtin, MethodTarget},
     native_function::VmIntrinsicFunction,
     read_register,
 };
@@ -60,12 +59,7 @@ impl Interpreter {
             self.record_call_attempt_feedback(run.function, instr.instruction_pc);
         }
         let (step, target) = if op == Op::CallForwardArguments {
-            let callee = self.stage_forward_arguments(
-                run.activation,
-                run.context,
-                run.function,
-                instr.forward_operands(),
-            )?;
+            let callee = self.stage_forward_arguments(run, instr.forward_operands())?;
             let target = if run.tier.is_some() {
                 self.staged_bytecode_target(callee)
                     .or_else(|| self.native_call_target(callee))
@@ -130,15 +124,8 @@ impl Interpreter {
                 Some((site, proof, leaf))
             });
         let step = self.invoke_method(run, instr, operands)?;
-        // Resolved intrinsic shortcuts record their target before forwarding
-        // to the receiver. This late observation covers requests that still
-        // retain `%Function.prototype.call%` and its callable receiver.
-        let request = run.activation.stack().staged_target();
-        if let Some(target) = request
-            .and_then(|(callee, receiver)| self.function_prototype_call_target(callee, receiver))
-        {
-            let _ = self.record_ordinary_call_feedback(function, instr.instruction_pc, target);
-        } else if let Some((feedback_site, site, native_leaf)) = capture {
+        if let Some((feedback_site, site, native_leaf)) = capture {
+            let request = run.activation.stack().staged_target();
             use crate::interp::MethodFeedbackTarget;
             let target = request
                 .and_then(|(callee, _)| self.staged_callee_id(callee))
@@ -160,30 +147,51 @@ impl Interpreter {
         kind: CallKind<Value>,
         dst: u16,
         args: ArgumentRegisters<'_>,
+        builtin: Option<Builtin>,
     ) -> Result<OpStep, VmError> {
+        let native = callee.as_native_function();
+        if builtin.is_none()
+            && let CallKind::Method(target) = kind
+            && let Some(native) = native
+            && native.is_vm_intrinsic(&self.gc_heap, VmIntrinsicFunction::FunctionPrototypeCall)
+            && self.is_callable_runtime(&target)
+        {
+            // The receiver register is consumed before binding the remainder.
+            // No operation here can enter JS or change the current realm.
+            let (first, rest) = args.split_receiver();
+            let receiver = match first {
+                Some(reg) => read_register(run.activation.frame(), reg)?,
+                None => Value::UNDEFINED,
+            };
+            run.activation
+                .stage_call(target, CallKind::Method(receiver), dst, rest)?;
+            return Ok(OpStep::Call);
+        }
         let receiver = match kind {
             CallKind::Plain => Some(Value::UNDEFINED),
             CallKind::Method(receiver) => Some(receiver),
             CallKind::Construct | CallKind::Super => None,
         };
-        if let Some(receiver) = receiver
-            && let Some(native) = callee.as_native_function()
-            && run.allows_unobserved_call(self)
-            && let Some(value) = native::probe(
-                self,
-                native,
-                receiver,
-                BytecodeArgumentWindow::new(run.activation.frame(), args),
-                run.top_idx + 1,
-            )?
-        {
-            self.work_budget_stats.record_native_calls(1);
-            crate::write_register(run.activation.frame_mut(), dst, value)?;
-            return Ok(OpStep::Next);
+        let depth = run.top_idx + 1;
+        let passive = receiver
+            .zip(native)
+            .filter(|_| run.allows_unobserved_call(self));
+        let result =
+            run.activation
+                .call_registers(callee, kind, dst, args, |args| match passive {
+                    Some((receiver, native)) => {
+                        native::probe(self, native, receiver, args, depth, builtin)
+                    }
+                    None => Ok(None),
+                })?;
+        match result {
+            Some(value) => {
+                self.work_budget_stats.record_native_calls(1);
+                crate::write_register(run.activation.frame_mut(), dst, value)?;
+                Ok(OpStep::Next)
+            }
+            None => Ok(OpStep::Call),
         }
-        let activation = &mut *run.activation;
-        activation.stage_call(callee, kind, dst, args)?;
-        Ok(OpStep::Call)
     }
 
     /// Resolve live values once. Only scalar target evidence can escape
@@ -222,13 +230,8 @@ impl Interpreter {
                 }
             }
             CallArguments::Registers(args) => {
-                if let CallKind::Method(receiver) = kind
-                    && self.stage_forwarding_intrinsic(activation, callee, receiver, args, dst)?
-                {
-                    return Ok((OpStep::Call, target));
-                }
                 return Ok((
-                    self.dispatch_register_call(run, callee, kind, dst, args)?,
+                    self.dispatch_register_call(run, callee, kind, dst, args, None)?,
                     target,
                 ));
             }
@@ -256,73 +259,6 @@ impl Interpreter {
         realm == self.calling_realm(below.map(|index| &activation.stack()[index]))
     }
 
-    /// Stage `target(...)` in place of `target.apply(thisArg, argArray)` or
-    /// `target.call(thisArg, ...args)` on the realm's intrinsics, when no step
-    /// of the intrinsic is observable: `target` is callable and, for `apply`,
-    /// `argArray` is nullish or a plain dense array, whose
-    /// CreateListFromArrayLike is its elements. The call then takes one
-    /// trampoline pass instead of a host frame and a second one. `false`
-    /// stages nothing.
-    fn stage_forwarding_intrinsic(
-        &mut self,
-        activation: &mut DispatchFrame<'_>,
-        callee: Value,
-        target: Value,
-        args: ArgumentRegisters<'_>,
-        dst: u16,
-    ) -> Result<bool, VmError> {
-        let Some(native) = callee.as_native_function() else {
-            return Ok(false);
-        };
-        let apply = native.is_vm_intrinsic(
-            &self.gc_heap,
-            crate::native_function::VmIntrinsicFunction::FunctionPrototypeApply,
-        );
-        let call = !apply
-            && native.is_vm_intrinsic(
-                &self.gc_heap,
-                crate::native_function::VmIntrinsicFunction::FunctionPrototypeCall,
-            );
-        if !(apply || call) || !self.is_callable_runtime(&target) {
-            return Ok(false);
-        }
-        let window = BytecodeArgumentWindow::new(activation.frame(), args);
-        let this_arg = window.argument(0)?;
-        if call {
-            activation.stage_call(
-                target,
-                CallKind::Method(this_arg),
-                dst,
-                args.without_receiver(),
-            )?;
-            return Ok(true);
-        }
-        if args.len() > 2 {
-            return Ok(false);
-        }
-        let array_like = window.argument(1)?;
-        if array_like.is_nullish() {
-            activation.stage_call(
-                target,
-                CallKind::Method(this_arg),
-                dst,
-                ArgumentRegisters::Words(&[]),
-            )?;
-            return Ok(true);
-        }
-        let Some(array) = array_like.as_array() else {
-            return Ok(false);
-        };
-        let staged = activation
-            .stack()
-            .stage_call_with(target, this_arg, None, Some(dst), |out| {
-                crate::array::copy_plain_dense(array, &self.gc_heap, out)
-                    .then_some(())
-                    .ok_or(())
-            });
-        Ok(staged.is_ok())
-    }
-
     /// Use the fetched method word for its operands and its property site.
     fn invoke_method(
         &mut self,
@@ -348,7 +284,6 @@ impl Interpreter {
         let key = context
             .property_atom(name_idx)
             .ok_or(Fatal(VmError::InvalidOperand))?;
-        let name = key.name();
         let resolved = if recv_value.is_array() || recv_value.is_map() || recv_value.is_set() {
             property_slot
                 .and_then(|slot| slot.native().named_site())
@@ -357,9 +292,17 @@ impl Interpreter {
             None
         };
         let hit = match resolved {
-            Some(MethodTarget::Builtin(target, _)) => {
-                let value = target.invoke(self, activation, context, recv_value, args)?;
-                return run.write_result(dst, value);
+            Some(MethodTarget::Builtin(target, method)) => {
+                return self
+                    .dispatch_register_call(
+                        run,
+                        method,
+                        CallKind::Method(recv_value),
+                        dst,
+                        args,
+                        Some(target),
+                    )
+                    .map_err(Fatal);
             }
             Some(MethodTarget::Property(hit)) => hit,
             Some(MethodTarget::Parent(base)) => self.with_handle_scope(|vm, scope| {
@@ -399,76 +342,65 @@ impl Interpreter {
         if !self.is_callable_runtime(&method) {
             return Err(JavaScript(VmError::NotCallable));
         }
-        // Intrinsic dispatch is authorized by the loaded function itself.
-        // A shadowing method, including a getter result, wins over its name.
+        // Getters can move the receiver. Only the actual method value
+        // determines invocation, even if the property has an intrinsic name.
         let receiver = read_register(activation.frame(), recv_reg).map_err(Fatal)?;
-        let mut resolved_intrinsic = |intrinsic| {
-            if !self.is_callable_runtime(&receiver)
-                || !is_function_prototype_intrinsic_value(method, &self.gc_heap, intrinsic)
-            {
-                return false;
-            }
-            if let Some(function) = run.tier
-                && method.as_native_function().is_some()
-            {
-                self.record_resolved_call_feedback(
-                    function,
-                    instruction.instruction_pc,
-                    method,
-                    receiver,
-                );
-            }
-            true
-        };
-        let arguments = BytecodeArgumentWindow::new(activation.frame(), args);
-        match name {
-            "call" if resolved_intrinsic(VmIntrinsicFunction::FunctionPrototypeCall) => {
-                let this_value = arguments.argument(0).map_err(Fatal)?;
-                activation
-                    .stage_call(
-                        receiver,
-                        CallKind::Method(this_value),
-                        dst,
-                        args.without_receiver(),
-                    )
-                    .map_err(Fatal)?;
-                Ok(OpStep::Call)
-            }
-            "apply" if resolved_intrinsic(VmIntrinsicFunction::FunctionPrototypeApply) => {
-                let this_value = arguments.argument(0).map_err(Fatal)?;
-                let list = arguments.argument(1).map_err(Fatal)?;
-                self.stage_apply(activation, context, receiver, this_value, list, dst)?;
-                Ok(OpStep::Call)
-            }
-            "bind" if resolved_intrinsic(VmIntrinsicFunction::FunctionPrototypeBind) => {
-                let result = self.with_register_args(
-                    activation.stack(),
-                    receiver,
-                    args,
-                    |vm, stack, target, args| vm.bind_function(stack, context, target, args),
-                )?;
-                run.write_result(dst, result)
-            }
-            "toString" if resolved_intrinsic(VmIntrinsicFunction::FunctionPrototypeToString) => {
-                run.write_result(dst, self.function_to_string(context, receiver)?)
-            }
-            _ => {
-                let step = self
-                    .dispatch_register_call(run, method, CallKind::Method(receiver), dst, args)
-                    .map_err(Fatal)?;
-                if matches!(step, OpStep::Call)
-                    && let Some(function) = run.tier
-                    && method.as_native_function().is_some()
-                {
-                    self.record_resolved_call_feedback(
-                        function,
-                        instruction.instruction_pc,
-                        method,
-                        receiver,
-                    );
-                }
-                Ok(step)
-            }
+        if let Some(function) = run.tier
+            && method.as_native_function().is_some()
+        {
+            self.record_resolved_call_feedback(
+                function,
+                instruction.instruction_pc,
+                method,
+                receiver,
+            );
         }
+        self.dispatch_register_call(run, method, CallKind::Method(receiver), dst, args, None)
+            .map_err(Fatal)
+    }
+
+    /// The compiler proved the only use of arguments is this forward. A
+    /// materialized object still requires the real method, with all observable
+    /// list reads performed by the published host frame.
+    fn stage_forward_arguments(
+        &mut self,
+        run: &mut OpRun<'_, '_>,
+        (dst, method_reg, callee_reg, this_reg): (u16, u16, u16, u16),
+    ) -> Result<Value, CommittedValueError> {
+        let activation = &mut *run.activation;
+        let frame = activation.frame();
+        let method = read_register(frame, method_reg).map_err(Fatal)?;
+        let callee = read_register(frame, callee_reg).map_err(Fatal)?;
+        let apply = crate::method_ops::is_function_prototype_intrinsic_value(
+            method,
+            &self.gc_heap,
+            VmIntrinsicFunction::FunctionPrototypeApply,
+        );
+        if apply && !self.is_callable_runtime(&callee) {
+            return Err(JavaScript(VmError::NotCallable));
+        }
+        let (method, callee, arguments) = if let Some(object) = frame.arguments_object() {
+            (method, callee, Value::object(object))
+        } else if apply {
+            let receiver = read_register(frame, this_reg).map_err(Fatal)?;
+            activation.stage_incoming(self, run.function, callee, receiver, dst)?;
+            return Ok(callee);
+        } else {
+            let object = self
+                .materialize_frame_arguments_object(run.context, activation.stack(), run.top_idx)
+                .map_err(JavaScript)?;
+            // Materialization may have moved both call operands.
+            let frame = activation.frame();
+            (
+                read_register(frame, method_reg).map_err(Fatal)?,
+                read_register(frame, callee_reg).map_err(Fatal)?,
+                object,
+            )
+        };
+        let receiver = read_register(activation.frame(), this_reg).map_err(Fatal)?;
+        activation
+            .stack()
+            .stage_call(method, callee, None, [receiver, arguments], Some(dst));
+        Ok(if apply { callee } else { method })
     }
 }

@@ -2232,29 +2232,12 @@ impl Interpreter {
                 .alloc_stack_rooted_array_slice(stack, array, range)
                 .map(|result| result.map(Value::array));
         }
-        let copied = self.slice_source_range(receiver, range)?;
+        // Arrays have already returned above. Only an untouched arguments
+        // object can still supply the range without observable property reads.
+        let copied = self.with_arguments_range(receiver, range, |values| {
+            values.collect::<SmallVec<[Value; 8]>>()
+        })?;
         Some(self.alloc_stack_array(stack, copied).map(Value::array))
-    }
-
-    /// The elements `slice` reads from `receiver` in the index range
-    /// `range` picks for its length, when none of those reads and no species
-    /// lookup is observable: a plain array without holes in that range whose
-    /// `ArraySpeciesCreate` is `%Array%`, or an unmodified arguments object
-    /// (own data indices and `length`; not an Array, so its
-    /// `ArraySpeciesCreate` is `ArrayCreate`).
-    fn slice_source_range(
-        &self,
-        receiver: Value,
-        range: impl FnOnce(usize) -> std::ops::Range<usize>,
-    ) -> Option<SmallVec<[Value; 8]>> {
-        let Some(array) = receiver.as_array() else {
-            return self.with_arguments_range(receiver, range, |values| values.collect());
-        };
-        let heap = &self.gc_heap;
-        if !crate::array::is_ordinary_dense(array, heap) || !self.array_species_is_default() {
-            return None;
-        }
-        crate::array::with_plain_dense_range(array, heap, range, |values| values.collect())
     }
 
     /// `splice` of a plain array whose removed elements are present and whose

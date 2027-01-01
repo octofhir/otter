@@ -7,7 +7,7 @@
 //! - A FIFO queue owns continuation inputs in caller-to-callee order.
 //! - A restored parent hands off to the next queued child before dispatch.
 //! - Queued call ownership and runtime-turn root publication.
-//! - Dynamic calls retain only their operands until mailbox publication.
+//! - Register calls share bound arguments between the native probe and handoff.
 //! - Restored bodies keep their entry images in the prepared queue.
 //!
 //! # Invariants
@@ -44,8 +44,7 @@ mod trampoline;
 pub(crate) use trampoline::{Delivery, Transfer, interpreter_entry};
 
 use crate::{
-    Interpreter, PreparedCall, Value, VmError,
-    argument_window::BytecodeArgumentWindow,
+    Interpreter, PreparedCall, Value, ValueWindow, VmError,
     native_abi::{CallRequest, Frame, JitCtx, NativeFrameFlags},
     runtime_cx::RuntimeTurn,
 };
@@ -111,7 +110,79 @@ impl<'a> DispatchFrame<'a> {
         self.stack
     }
 
+    /// The published frame and the queue are disjoint. Only noncollecting
+    /// staging may use both at once.
+    fn frame_and_inputs(&mut self) -> (&Frame, &mut RootBuffer<QueuedInputs>) {
+        // SAFETY: the record remains anchored for the dispatch borrow. The
+        // queue owns no part of its frame or registers.
+        (unsafe { self.record.as_ref() }, &mut self.stack.inputs)
+    }
+
+    /// Capture the return destination and constructor provenance before
+    /// binding operands. A super call retains the original frame pointer.
+    fn request(&self, callee: Value, kind: CallKind<Value>, dst: u16) -> StagedCall {
+        let (receiver, construct) = match kind {
+            CallKind::Plain => (Value::UNDEFINED, None),
+            CallKind::Method(this) => (this, None),
+            CallKind::Construct => (Value::UNDEFINED, Some((callee, 0))),
+            CallKind::Super => {
+                let inherited = self.frame().new_target();
+                let target = if inherited.is_undefined() {
+                    callee
+                } else {
+                    inherited
+                };
+                (
+                    Value::UNDEFINED,
+                    Some((target, self.record.as_ptr() as u64)),
+                )
+            }
+        };
+        StagedCall {
+            callee,
+            receiver,
+            construct,
+            return_register: Some(dst),
+            arguments: ArgumentSource::Staged,
+        }
+    }
+
+    /// Bind each operand once. A probe can only do noncollecting work.
+    /// On refusal the exact same actuals enter the trampoline. The queue
+    /// retains coordinates for a suspended caller and owns scattered values.
     #[inline]
+    pub(crate) fn call_registers(
+        &mut self,
+        callee: Value,
+        kind: CallKind<Value>,
+        dst: u16,
+        args: ArgumentRegisters<'_>,
+        probe: impl FnOnce(ValueWindow<'_>) -> Result<Option<Value>, VmError>,
+    ) -> Result<Option<Value>, VmError> {
+        let mut call = self.request(callee, kind, dst);
+        let (frame, queue) = self.frame_and_inputs();
+        queue.update(|inputs| {
+            let values = match inputs.bind_registers(frame, args)? {
+                Some((span, actuals)) => {
+                    call.arguments = ArgumentSource::Caller(span);
+                    actuals
+                }
+                None => ValueWindow::from_slice(&inputs.staged),
+            };
+            match probe(values) {
+                Ok(None) => {
+                    inputs.call = Some(call);
+                    Ok(None)
+                }
+                result => {
+                    inputs.staged.clear();
+                    result
+                }
+            }
+        })
+    }
+
+    /// Accessors and forwarded targets are already committed to a call.
     pub(crate) fn stage_call(
         &mut self,
         callee: Value,
@@ -119,18 +190,8 @@ impl<'a> DispatchFrame<'a> {
         dst: u16,
         args: ArgumentRegisters<'_>,
     ) -> Result<(), VmError> {
-        self.stage(callee, kind, dst, |caller, out| {
-            if let ArgumentRegisters::Consecutive(span) = args {
-                caller
-                    .registers
-                    .cells()
-                    .get(span.range())
-                    .ok_or(VmError::InvalidOperand)?;
-                return Ok(ArgumentSource::Caller(span));
-            }
-            BytecodeArgumentWindow::new(caller, args).copy_into(out)?;
-            Ok(ArgumentSource::Staged)
-        })
+        self.call_registers(callee, kind, dst, args, |_| Ok(None))
+            .map(drop)
     }
 
     /// A tail transfer replaces its own machine frame. Capture the actuals
@@ -140,16 +201,22 @@ impl<'a> DispatchFrame<'a> {
         callee: Value,
         args: ArgumentRegisters<'_>,
     ) -> Result<(), VmError> {
-        // SAFETY: staging borrows the disjoint queue and cannot collect.
-        let caller = unsafe { self.record.as_ref() };
-        self.stack
-            .stage_inputs(callee, Value::UNDEFINED, None, None, |out| {
-                BytecodeArgumentWindow::new(caller, args).copy_into(out)?;
-                Ok(ArgumentSource::Tail)
-            })
+        let (frame, queue) = self.frame_and_inputs();
+        queue.update(|inputs| {
+            if let Some((_, borrowed)) = inputs.bind_registers(frame, args)? {
+                inputs.staged.extend(borrowed);
+            }
+            inputs.call = Some(StagedCall {
+                callee,
+                receiver: Value::UNDEFINED,
+                construct: None,
+                return_register: None,
+                arguments: ArgumentSource::Tail,
+            });
+            Ok(())
+        })
     }
 
-    #[inline]
     pub(crate) fn stage_spread(
         &mut self,
         callee: Value,
@@ -159,10 +226,13 @@ impl<'a> DispatchFrame<'a> {
         heap: &otter_gc::GcHeap,
     ) -> Result<(), VmError> {
         let array = arguments.as_array().ok_or(VmError::TypeMismatch)?;
-        self.stage(callee, kind, dst, |_, out| {
+        let call = self.request(callee, kind, dst);
+        self.stack.inputs.update(|inputs| {
+            let out = inputs.begin_call();
             crate::array::with_elements(array, heap, |elements| out.extend(elements.iter()));
-            Ok(ArgumentSource::Staged)
-        })
+            inputs.call = Some(call);
+        });
+        Ok(())
     }
 
     /// Forward each supplied argument directly into the staged request.
@@ -174,45 +244,16 @@ impl<'a> DispatchFrame<'a> {
         receiver: Value,
         dst: u16,
     ) -> Result<(), crate::runtime_activation::CommittedValueError> {
-        self.stage(callee, CallKind::Method(receiver), dst, |caller, out| {
-            let active = crate::ActiveFrameRef::from_frame(caller);
-            vm.forward_actuals(function, &active, out)?;
-            Ok(ArgumentSource::Staged)
+        let call = self.request(callee, CallKind::Method(receiver), dst);
+        let (frame, queue) = self.frame_and_inputs();
+        let active = crate::ActiveFrameRef::from_frame(frame);
+        queue.update(|inputs| {
+            let out = inputs.begin_call();
+            vm.forward_actuals(function, &active, out)
+                .inspect_err(|_| out.clear())?;
+            inputs.call = Some(call);
+            Ok(())
         })
-    }
-
-    /// Stage one call at the current PC. Delivery advances the caller
-    /// only after its operation has completed successfully.
-    #[inline]
-    fn stage<E>(
-        &mut self,
-        callee: Value,
-        kind: CallKind<Value>,
-        dst: u16,
-        fill: impl FnOnce(&Frame, &mut smallvec::SmallVec<[Value; 8]>) -> Result<ArgumentSource, E>,
-    ) -> Result<(), E> {
-        // SAFETY: only the disjoint input queue is mutated while the caller
-        // is borrowed. All private fill paths copy without GC or reentry.
-        let caller = unsafe { self.record.as_ref() };
-        let undef = Value::undefined();
-        let (receiver, construct) = match kind {
-            CallKind::Plain => (undef, None),
-            CallKind::Method(this) => (this, None),
-            CallKind::Construct => (undef, Some((callee, 0))),
-            CallKind::Super => {
-                let inherited = caller.new_target();
-                let target = if inherited.is_undefined() {
-                    callee
-                } else {
-                    inherited
-                };
-                (undef, Some((target, self.record.as_ptr() as u64)))
-            }
-        };
-        self.stack
-            .stage_inputs(callee, receiver, construct, Some(dst), |out| {
-                fill(caller, out)
-            })
     }
 
     pub(crate) fn complete(&mut self) -> &mut Frame {
@@ -222,10 +263,9 @@ impl<'a> DispatchFrame<'a> {
     /// The current frame already roots every input. Copy only the actuals
     /// that must survive replacement, then fill the mailbox directly.
     fn lazy_tail(&mut self) -> Result<CallRequest, VmError> {
-        // SAFETY: only disjoint argument storage changes before handoff.
-        let frame = unsafe { self.record.as_ref() };
+        let (frame, queue) = self.frame_and_inputs();
         let active = crate::ActiveFrameRef::from_frame(frame);
-        let (arguments, argument_count) = self.stack.inputs.update(|inputs| {
+        let (arguments, argument_count) = queue.update(|inputs| {
             debug_assert!(inputs.call.is_none());
             let out = &mut inputs.staged;
             out.clear();
@@ -305,6 +345,45 @@ struct QueuedInputs {
     pending: VecDeque<PreparedCall>,
     call: Option<StagedCall>,
     staged: smallvec::SmallVec<[Value; 8]>,
+}
+
+impl QueuedInputs {
+    fn begin_call(&mut self) -> &mut smallvec::SmallVec<[Value; 8]> {
+        assert!(
+            self.call.is_none() && self.pending.is_empty(),
+            "one pending call per execution boundary"
+        );
+        self.staged.clear();
+        &mut self.staged
+    }
+
+    /// Borrow a verified interval, or gather scattered registers directly
+    /// into their final storage. A bad operand leaves no partial GC roots.
+    fn bind_registers<'a>(
+        &mut self,
+        frame: &'a Frame,
+        args: ArgumentRegisters<'_>,
+    ) -> Result<Option<(RegisterSpan, ValueWindow<'a>)>, VmError> {
+        let cells = frame.registers.cells();
+        let out = self.begin_call();
+        match args {
+            ArgumentRegisters::Consecutive(span) => {
+                let actuals = cells.get(span.range()).ok_or(VmError::InvalidOperand)?;
+                Ok(Some((span, ValueWindow::from_cells(actuals))))
+            }
+            ArgumentRegisters::Words(words) => {
+                out.reserve(words.len());
+                for &reg in words {
+                    let Some(value) = cells.get(reg as usize) else {
+                        out.clear();
+                        return Err(VmError::InvalidOperand);
+                    };
+                    out.push(value.get());
+                }
+                Ok(None)
+            }
+        }
+    }
 }
 
 /// Own the dynamic interpreter state outside the collector registration.
@@ -389,55 +468,15 @@ impl ActivationStack {
         arguments: impl IntoIterator<Item = crate::Value>,
         return_register: Option<u16>,
     ) {
-        self.stage_call_with(callee, receiver, construct, return_register, |staged| {
-            staged.extend(arguments);
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .unwrap()
-    }
-
-    /// [`Self::stage_call`] whose actual arguments `fill` writes straight
-    /// into the staged span, with no intermediate buffer. A failed fill
-    /// stages nothing. `fill` only copies already materialized values: it
-    /// must not enter the VM or collect while it borrows the staged span.
-    pub(crate) fn stage_call_with<E>(
-        &mut self,
-        callee: crate::Value,
-        receiver: crate::Value,
-        construct: Option<(Value, u64)>,
-        return_register: Option<u16>,
-        fill: impl FnOnce(&mut smallvec::SmallVec<[crate::Value; 8]>) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.stage_inputs(callee, receiver, construct, return_register, |out| {
-            fill(out)?;
-            Ok(ArgumentSource::Staged)
-        })
-    }
-
-    #[inline]
-    fn stage_inputs<E>(
-        &mut self,
-        callee: crate::Value,
-        receiver: crate::Value,
-        construct: Option<(Value, u64)>,
-        return_register: Option<u16>,
-        fill: impl FnOnce(&mut smallvec::SmallVec<[crate::Value; 8]>) -> Result<ArgumentSource, E>,
-    ) -> Result<(), E> {
         self.inputs.update(|inputs| {
-            assert!(
-                inputs.call.is_none() && inputs.pending.is_empty(),
-                "one pending call per execution boundary"
-            );
-            inputs.staged.clear();
-            let arguments = fill(&mut inputs.staged).inspect_err(|_| inputs.staged.clear())?;
+            inputs.begin_call().extend(arguments);
             inputs.call = Some(StagedCall {
                 callee,
                 receiver,
                 construct,
                 return_register,
-                arguments,
+                arguments: ArgumentSource::Staged,
             });
-            Ok(())
         })
     }
 
@@ -893,22 +932,6 @@ mod tests {
             stack.enter_frame(&super::Delivery::Resume);
             assert!(stack.inputs.read(|q| q.staged.is_empty()));
         }
-    }
-
-    #[test]
-    fn failed_argument_fill_releases_every_partial_root() {
-        let mut stack = ActivationStack::new();
-        let value = crate::Value::undefined();
-        let result = stack.stage_call_with(value, value, None, None, |staged| {
-            staged.extend([value; 12]);
-            Err(37)
-        });
-        assert_eq!(result, Err(37));
-        assert!(!stack.has_pending_call());
-        assert!(stack.inputs.read(|inputs| inputs.staged.is_empty()));
-        stack.stage_call(value, value, None, [value], None);
-        let packet = stack.take_call().unwrap();
-        assert_eq!(packet.argument_count, 1);
     }
 
     #[test]

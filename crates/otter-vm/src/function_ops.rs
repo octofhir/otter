@@ -10,7 +10,6 @@
 //! - `Function.prototype.bind` metadata and bound-function construction.
 //! - Own callable descriptors and legacy restricted properties.
 //! - Shared allocation-free `instanceof` probes for interpreter and native code.
-//! - Array-like argument collection with roots across observable getters.
 //!
 //! # Invariants
 //! - Own callable accessors run with the callable as receiver; data-only
@@ -28,10 +27,8 @@
 //!   the result register before defining its potentially allocating backlink.
 //! - Callable metadata and lazy prototype slots provide own descriptors.
 //!   The Object and Reflect entries expose them via the shared internal method.
-//! - Both bind entries keep the argument window published through prototype,
+//! - The host frame keeps the argument window published through prototype,
 //!   length and name traps. The target and prototype live in one handle scope.
-//! - Array-like collection keeps the source and earlier arguments rooted while
-//!   length coercion or later indexed getters allocate and reenter.
 //!
 //! # See also
 //! - [`crate::executable`]
@@ -41,13 +38,12 @@ use crate::activation_stack::ActivationStack;
 use crate::class_constructor::ClassConstructorBody;
 use crate::heap_read::RootCurrent as _;
 use crate::runtime_activation::CommittedValueError;
-use crate::runtime_cx::NativeContext;
 use otter_gc::{HandleScope, Local};
 use smallvec::SmallVec;
 
 use crate::{
     ActiveFrameMut, ClassConstructor, ExecutionContext, Interpreter, JsObject, Value, VmError,
-    VmIntrinsicFunction, VmPropertyKey, abstract_ops, function_metadata, object, symbol, to_length,
+    VmIntrinsicFunction, VmPropertyKey, abstract_ops, function_metadata, object, symbol,
 };
 
 use crate::closure::{ClosureInit, LexicalInputs};
@@ -594,116 +590,6 @@ impl Interpreter {
                 )));
             }
             vm.ordinary_has_instance(stack, context, &target, &value)
-        })
-    }
-
-    /// Visit the requested slots of an untouched `arguments` object.
-    ///
-    /// Sound exactly when nothing observable diverged from construction: the
-    /// current hidden class is still the canonical arity shape (any add,
-    /// delete, redefine, or attribute change moves or nulls it), no mapped
-    /// parameter aliases exist, and the `length` slot still holds the arity.
-    /// Value writes through the untouched shape land in the slab this reads.
-    pub(crate) fn with_arguments_range<R>(
-        &self,
-        value: Value,
-        range: impl FnOnce(usize) -> std::ops::Range<usize>,
-        visit: impl FnOnce(&mut dyn Iterator<Item = Value>) -> R,
-    ) -> Option<R> {
-        let obj = value.as_object()?;
-        let (shape, argc) = crate::object::arguments_direct_snapshot(obj, &self.gc_heap)?;
-        // Only a cached final shape is canonical; argc names its arity.
-        let canonical = [false, true].into_iter().any(|mapped| {
-            self.cached_roots()
-                .arguments_shape_cache
-                .get(&(
-                    argc as u32,
-                    crate::arguments_object::ArgumentsShapeKind::new(mapped, false, true),
-                ))
-                .is_some_and(|cached| cached.offset() == shape.offset())
-        });
-        if !canonical {
-            return None;
-        }
-        let length_slot = u16::try_from(argc).ok()?;
-        if crate::object::data_value_at(obj, &self.gc_heap, length_slot)
-            != Value::number(crate::NumberValue::from_i32(argc as i32))
-        {
-            return None;
-        }
-        let range = range(argc);
-        if range.start > range.end || range.end > argc {
-            return None;
-        }
-        Some(visit(&mut range.map(|index| {
-            crate::object::data_value_at(obj, &self.gc_heap, index as u16)
-        })))
-    }
-
-    pub(crate) fn create_list_from_array_like(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &ExecutionContext,
-        value: Value,
-    ) -> Result<SmallVec<[Value; 8]>, CommittedValueError> {
-        self.with_array_like(
-            stack,
-            NativeContext::Exact(Some(context)),
-            value,
-            |_, _, values| values.collect(),
-        )
-    }
-
-    /// CreateListFromArrayLike. The consumer copies the finished list into
-    /// its final destination without calling JS. Direct storage needs no
-    /// caller context. Observable reads keep handles until the last getter.
-    pub(crate) fn with_array_like<R>(
-        &mut self,
-        stack: &mut ActivationStack,
-        caller: NativeContext<'_>,
-        value: Value,
-        consume: impl Fn(&Self, &mut ActivationStack, &mut dyn Iterator<Item = Value>) -> R,
-    ) -> Result<R, CommittedValueError> {
-        let direct = |values: &mut dyn Iterator<Item = Value>| consume(self, stack, values);
-        if let Some(result) = match value.as_array() {
-            Some(array) => crate::array::with_plain_dense_values(array, &self.gc_heap, direct),
-            None => self.with_arguments_range(value, |len| 0..len, direct),
-        } {
-            return Ok(result);
-        }
-        let context = caller
-            .get(self)
-            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-        // §7.3.18 — `Type(obj) must be Object`. Cover every shape
-        // the VM models as a JS Object: ordinary objects, arrays,
-        // proxies, every callable variant (so `Reflect.apply(fn,
-        // null, new Function())` reads `.length` and walks indices
-        // per spec), plus the exotic objects with their own
-        // `[[Get]]` ladder (RegExp, ArrayBuffer, DataView,
-        // TypedArray, collections, etc.).
-        if !value.is_object_type() {
-            return Err(CommittedValueError::JavaScript(
-                self.err_type("argumentsList must be an object".into()),
-            ));
-        }
-        self.with_handle_scope(|interp, scope| {
-            let source = interp.scoped_value(scope, value);
-            let length = interp.get_property(stack, context, value, "length")?;
-            // ToLength and every indexed getter may allocate or reenter.
-            // Retain both the array-like source and all earlier result values
-            // in the arena until the complete argument list is ready.
-            let length_num = interp.coerce_to_number(stack, context, &length)?;
-            let len = to_length(&Value::number(length_num), &interp.gc_heap)
-                .map_err(CommittedValueError::JavaScript)?;
-            let mut values = SmallVec::<[_; 8]>::new();
-            for index in 0..len {
-                let key = index.to_string();
-                let value =
-                    interp.get_property(stack, context, interp.escape_scoped(source), &key)?;
-                values.push(interp.scoped_value(scope, value));
-            }
-            let mut values = values.into_iter().map(|value| interp.escape_scoped(value));
-            Ok(consume(interp, stack, &mut values))
         })
     }
 

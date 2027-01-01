@@ -1,7 +1,7 @@
 //! Method implementations and guarded builtin lookup.
 //!
 //! # Contents
-//! - Array and collection builtin invocation over published arguments.
+//! - Rooted array and collection operations for generated callers.
 //! - One property load site for own and inherited data methods across
 //!   published frames and generated resolution.
 //! - [builtin] validates cached array and collection methods before [leaf] operations.
@@ -10,10 +10,8 @@
 //! # Invariants
 //! - Receiver and arguments remain rooted across a collecting builtin.
 //! - Generator and iterator methods dispatch through their installed natives.
-//! - Method arguments use the caller's register span or a rooted packet.
-//!   Resolution paths reload registers after observable callbacks.
-//! - Array and collection guards run before argument materialization. Only
-//!   allocating builtin paths publish owned receiver and argument cells.
+//! - Interpreter probes use bound actuals. A miss leaves the resolved
+//!   callable intact for the ordinary host entry.
 //!
 //! # See also
 //! - [`crate::call_ops`]
@@ -172,19 +170,5 @@ impl Interpreter {
             })?;
         write_register(&mut stack[frame_index], dst, result).map_err(CommittedValueError::Fatal)?;
         Ok(())
-    }
-
-    /// Both IC and lookup hits use the same rooted register packet.
-    fn dispatch_array_builtin_rooted(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: &ExecutionContext,
-        tag: crate::array_prototype::ArrayMethodTag,
-        recv: Value,
-        registers: otter_bytecode::wordcode::ArgumentRegisters<'_>,
-    ) -> Result<Value, CommittedValueError> {
-        self.with_register_args(stack, recv, registers, |vm, stack, receiver, args| {
-            vm.array_live_method_dispatch(stack, context, tag, receiver, args)
-        })
     }
 }

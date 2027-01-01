@@ -1805,33 +1805,6 @@ pub(crate) fn plain_dense_prefix_values(
     })
 }
 
-/// Append `arr`'s elements to `out` when it is a plain dense array (no
-/// sidecar, no holes, length equal to its dense prefix): exactly what
-/// CreateListFromArrayLike or IteratorToList over it would read. `false`
-/// leaves `out` untouched.
-pub(crate) fn copy_plain_dense(
-    arr: JsArray,
-    heap: &otter_gc::GcHeap,
-    out: &mut smallvec::SmallVec<[Value; 8]>,
-) -> bool {
-    heap.read_payload(arr, |body| {
-        let len = body.dense_len();
-        if !body.exotic.is_null() || body.length() != len {
-            return false;
-        }
-        body.with_dense(heap, |slab| {
-            let Some(slab) = slab else {
-                return len == 0;
-            };
-            let Some(values) = slab.present_values(0..len) else {
-                return false;
-            };
-            out.extend(values);
-            true
-        })
-    })
-}
-
 /// Write a caller-proven plain dense range with per-element values.
 ///
 /// The caller owns the same spec checks as [`fill_dense_range_with_roots`].
@@ -2453,9 +2426,7 @@ mod tests {
                 Some(Some(2))
             );
             assert_eq!(plain_dense_index_of(array, &heap, &matcher, 3), Some(None));
-            let mut output = smallvec::smallvec![Value::undefined()];
-            assert!(!copy_plain_dense(array, &heap, &mut output));
-            assert_eq!(output.as_slice(), &[Value::undefined()]);
+            assert!(with_plain_dense_values(array, &heap, |_| unreachable!()).is_none());
             with_elements(array, &heap, |view| {
                 assert!(view.iter().eq([target, Value::hole(), target]));
                 assert_eq!(view.get(3), None);

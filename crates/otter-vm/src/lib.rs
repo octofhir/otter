@@ -63,7 +63,6 @@ mod lazy_body_cache;
 mod lazy_compile;
 pub use lazy_body_cache::{KeptScript, LazyBody};
 pub use lazy_compile::LazyCompileHook;
-mod argument_window;
 mod arguments_access;
 pub mod arguments_object;
 mod arithmetic_dispatch;

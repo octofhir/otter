@@ -20,7 +20,7 @@
 //! - [`NativeScope`] — allocation-safe handle scope for native builders.
 //! - [NativeCallInfo] — heap-owned metadata for calls with published arguments.
 //! - `NativeCallRoots` — one receiver and argument packet per unpublished call.
-//!   Register operands are copied into this packet before reentry.
+//!   Published host frames already own their actuals.
 //! - Scoped named global reads with lexical, TDZ and observable `Get` semantics.
 //! - `inspection` — nonallocating scalar reads through current scoped values.
 //! - `scoped_completion` — rooted async/throw handoff and fresh error extents.
@@ -68,7 +68,6 @@ mod scoped_iterator;
 
 use crate::ValueWindow;
 use crate::gc_trace::RootCell;
-use crate::runtime_activation::CommittedValueError;
 use std::marker::PhantomData;
 
 use crate::{
@@ -393,52 +392,6 @@ impl Interpreter {
             .map(std::cell::Cell::new)
             .collect();
         self.with_heap_native_args(receiver, cells, body)
-    }
-
-    /// Read the registers once, before the first call can move the stack.
-    /// The native and the collector then share the same argument cells.
-    pub(crate) fn with_register_args(
-        &mut self,
-        stack: &mut ActivationStack,
-        receiver: Value,
-        registers: otter_bytecode::wordcode::ArgumentRegisters<'_>,
-        body: impl FnOnce(
-            &mut Self,
-            &mut ActivationStack,
-            Value,
-            ValueWindow<'_>,
-        ) -> Result<Value, CommittedValueError>,
-    ) -> Result<Value, CommittedValueError> {
-        if !stack.is_runtime_rooted_by(self) {
-            return Err(CommittedValueError::Fatal(VmError::InvalidOperand));
-        }
-        let len = registers.len();
-        let args =
-            crate::argument_window::BytecodeArgumentWindow::new(&stack[stack.len() - 1], registers);
-        if len <= 2 {
-            let pair = args.inline().map_err(CommittedValueError::Fatal)?;
-            return self.with_inline_native_args::<2, _>(receiver, pair, len, |vm, info, args| {
-                body(vm, stack, info.receiver(), args)
-            });
-        }
-        if len <= 8 {
-            let inline = args.inline().map_err(CommittedValueError::Fatal)?;
-            return self.with_inline_native_args::<8, _>(
-                receiver,
-                inline,
-                len,
-                |vm, info, args| body(vm, stack, info.receiver(), args),
-            );
-        }
-        let mut cells = Vec::with_capacity(len);
-        for index in 0..len {
-            cells.push(std::cell::Cell::new(
-                args.value(index).map_err(CommittedValueError::Fatal)?,
-            ));
-        }
-        self.with_heap_native_args(receiver, cells, |vm, info, args| {
-            body(vm, stack, info.receiver(), args)
-        })
     }
 
     fn with_heap_native_args<R>(

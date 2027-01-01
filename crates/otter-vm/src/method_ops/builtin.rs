@@ -6,7 +6,7 @@
 //! [Interpreter::cached_builtin] exposes only authenticated native targets.
 //! Already loaded native callees select the same operation by static identity.
 //! [Builtin::probe] commits only when no publication is needed.
-//! [Builtin::invoke_rooted] completes a declined probe from live operands.
+//! A declined probe leaves the loaded method for the published host frame.
 //!
 //! # Invariants
 //! A stale holder clears its site before fallback. No argument is read until
@@ -20,9 +20,9 @@
 #![forbid(unsafe_code)]
 
 use super::{CollectionFastOp, MethodCallIc, leaf, prototype_override_is};
-use crate::argument_window::BytecodeArgumentWindow;
+use crate::ValueWindow;
 use crate::array_prototype::ArrayMethodTag;
-use crate::{Interpreter, Value, VmError, array, collections, object};
+use crate::{Interpreter, Value, array, collections, object};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Builtin {
@@ -31,55 +31,17 @@ pub(crate) enum Builtin {
 }
 
 impl Builtin {
-    /// The receiver and builtin identity were checked before the leaf probe.
-    /// Borrow arguments once. Only a collecting array method needs the stack.
-    pub(crate) fn invoke(
-        self,
-        vm: &mut Interpreter,
-        activation: &mut crate::activation_stack::DispatchFrame<'_>,
-        context: &crate::ExecutionContext,
-        receiver: Value,
-        registers: otter_bytecode::wordcode::ArgumentRegisters<'_>,
-    ) -> Result<Value, crate::native_abi::CommittedValueError> {
-        use crate::native_abi::CommittedValueError::{Fatal, JavaScript};
-        let args = BytecodeArgumentWindow::new(activation.frame(), registers);
-        if let Some(value) = self.probe(vm, receiver, &args).map_err(Fatal)? {
-            return Ok(value);
-        }
-        match self {
-            Self::Array(tag) => vm.dispatch_array_builtin_rooted(
-                activation.stack(),
-                context,
-                tag,
-                receiver,
-                registers,
-            ),
-            Self::Collection(op) => {
-                let key = args.argument(0).map_err(Fatal)?;
-                let value = if matches!(op, CollectionFastOp::MapSet) {
-                    args.argument(1).map_err(Fatal)?
-                } else {
-                    Value::UNDEFINED
-                };
-                vm.dispatch_collection_builtin_rooted(op, receiver, key, value)
-                    .map_err(JavaScript)
-            }
-        }
-    }
-
     pub(crate) fn probe(
         self,
         vm: &mut Interpreter,
         receiver: Value,
-        args: &BytecodeArgumentWindow<'_, '_>,
-    ) -> Result<Option<Value>, VmError> {
+        args: ValueWindow<'_>,
+    ) -> Option<Value> {
         use ArrayMethodTag as Tag;
-        Ok(match self {
+        match self {
             Self::Array(Tag::Push) if args.len() == 1 && !vm.array_index_accessor_protector => {
-                let Some(array) = receiver.as_array() else {
-                    return Ok(None);
-                };
-                array::try_push_without_collection(array, &mut vm.gc_heap, args.argument(0)?)
+                let array = receiver.as_array()?;
+                array::try_push_without_collection(array, &mut vm.gc_heap, args.argument(0))
                     .map(|n| Value::number_u32(n as u32))
             }
             Self::Array(Tag::Pop) => leaf::pop(&mut vm.gc_heap, receiver),
@@ -89,18 +51,16 @@ impl Builtin {
                 op,
                 &mut vm.gc_heap,
                 receiver,
-                args.argument(0)?,
+                args.argument(0),
                 if matches!(op, CollectionFastOp::MapSet) {
-                    args.argument(1)?
+                    args.argument(1)
                 } else {
                     Value::UNDEFINED
                 },
             ),
-        })
+        }
     }
-}
 
-impl Builtin {
     pub(crate) const fn native_fn(self) -> crate::native_function::NativeFastFn {
         match self {
             Self::Array(tag) => tag.native_fn(),

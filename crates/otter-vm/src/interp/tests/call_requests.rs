@@ -40,6 +40,7 @@ fn passive_call_charges_only_a_hit_and_reads_aliased_actuals_before_writing() {
         CallKind::Method(Value::UNDEFINED),
         0,
         ArgumentRegisters::Words(&[0, 0]),
+        None,
     )
     .unwrap();
     assert_eq!(stack[0].registers.get(0).unwrap().as_f64(), Some(1681.0));
@@ -56,6 +57,7 @@ fn passive_call_charges_only_a_hit_and_reads_aliased_actuals_before_writing() {
         CallKind::Plain,
         0,
         ArgumentRegisters::Words(&[0]),
+        None,
     )
     .unwrap();
     assert!(stack.has_pending_call());

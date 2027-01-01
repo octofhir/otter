@@ -57,16 +57,26 @@ impl<'code> ArgumentRegisters<'code> {
         self.len() == 0
     }
 
-    /// Drop the leading thisArg of a forwarding intrinsic.
+    /// Separate the receiver of Function.prototype.call from the forwarded
+    /// arguments. Each supplied register is consumed exactly once.
     #[must_use]
-    pub fn without_receiver(self) -> Self {
+    pub fn split_receiver(self) -> (Option<u16>, Self) {
         match self {
-            Self::Consecutive(span) if span.count == 1 => Self::Words(&[]),
-            Self::Consecutive(span) => Self::Consecutive(RegisterSpan {
-                first: span.first + 1,
-                count: span.count - 1,
-            }),
-            Self::Words(words) => Self::Words(words.get(1..).unwrap_or_default()),
+            Self::Consecutive(span) => {
+                let rest = if span.count == 1 {
+                    Self::Words(&[])
+                } else {
+                    Self::Consecutive(RegisterSpan {
+                        first: span.first + 1,
+                        count: span.count - 1,
+                    })
+                };
+                (Some(span.first), rest)
+            }
+            Self::Words(words) => match words.split_first() {
+                Some((&first, rest)) => (Some(first as u16), Self::Words(rest)),
+                None => (None, self),
+            },
         }
     }
 }

@@ -79,13 +79,12 @@ impl Interpreter {
     ) -> Result<Value, CommittedValueError> {
         self.record_runtime_native_call()
             .map_err(CommittedValueError::Fatal)?;
-        crate::call_ops::invoke_frame_native_call(
+        crate::call_ops::with_frame_native_ctx(
             self,
             stack,
             crate::runtime_cx::NativeContext::Exact(Some(context)),
-            crate::native_function::NativeCallTarget::Static(super::native_splice),
             receiver,
-            ValueWindow::from(args),
+            |ctx| super::native_splice(ctx, ValueWindow::from(args)),
         )
         .map(|_| Value::undefined())
         .map_err(|error| {

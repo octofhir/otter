@@ -2,7 +2,6 @@
 //!
 //! # Contents
 //! - Direct register construction and family-owned receiver/prototype setup.
-//! - Apply and elided arguments forwarding after resolving a callable.
 //! - Same-stack synchronous re-entry and reusable lean callback frames.
 //!
 //! # Invariants
@@ -11,21 +10,14 @@
 //!   Tail calls snapshot their actuals before replacing the current frame.
 //! - The activation stack owns staging. The trampoline classifies each
 //!   callable after the caller has published its continuation.
-//! - Constructor dispatch preserves `new.target` and receiver substitution
-//!   invariants used by `complete_activation`. Base dispatch roots the prototype lookup
-//!   it owns, records whether the receiver used generic `%Object.prototype%`
-//!   fallback, and passes that rooted receiver plus provenance through the
-//!   native boundary. Constructor arguments remain in their canonical root
-//!   slots until that observable lookup and receiver allocation finish.
+//! - The published host turn owns native calls, constructors and error
+//!   projection. Synchronous native callbacks own their actuals here.
 //! - Derived bytecode constructors enter with no receiver and preserve the
 //!   caller's stable argument window; their direct `super(...)` dispatch owns
 //!   the single prototype lookup and receiver allocation.
 //! - The canonical construction packet/frame owns the allocated receiver
 //!   and exact family ticket until terminal completion. Constructor layouts
 //!   retain no receivers and require no pre-GC observation flush.
-//! - Apply snapshots evaluated operands before list getters. Both method and
-//!   materialized arguments publish one call after the final getter succeeds.
-//!   The committed method lookup is never replayed.
 //! - Generated receiver allocation uses the same VM-planned shape/capacity
 //!   contract as the ordinary allocator; a nursery-window miss returns here
 //!   while all constructor inputs remain rooted and no effect has started.
@@ -46,33 +38,14 @@
 
 mod constructor;
 
-use crate::ValueWindow;
-use crate::activation_stack::DispatchFrame;
-
 use crate::activation_stack::ActivationStack;
 use crate::runtime_activation::CommittedValueError;
 use smallvec::SmallVec;
 
 use crate::{
-    CodeBlock, ExecutionContext, Interpreter, NativeCallInfo, NativeCtx, NativeFunction, Value,
-    VmError, VmPropertyKey, read_register,
+    CodeBlock, ExecutionContext, Interpreter, NativeCallInfo, NativeCtx, Value, VmError,
+    VmPropertyKey,
 };
-
-/// Run a native body for a published host frame. The frame traces its
-/// callee and its actuals, which `args` reads in place; only the call info's
-/// copy of the receiver is rooted here.
-pub(crate) fn invoke_frame_native_call(
-    interp: &mut Interpreter,
-    stack: &mut ActivationStack,
-    context: crate::runtime_cx::NativeContext<'_>,
-    call: crate::native_function::NativeCallTarget,
-    this_value: Value,
-    args: ValueWindow<'_>,
-) -> Result<Value, crate::NativeError> {
-    with_frame_native_ctx(interp, stack, context, this_value, |ctx| {
-        call.invoke(ctx, args)
-    })
-}
 
 /// Run `body` on the native view of the current turn that a native call
 /// with receiver `this_value` sees, rooted the same way.
@@ -207,48 +180,6 @@ impl Interpreter {
         Ok(())
     }
 
-    pub(crate) fn invoke_native_construct_rooted(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: crate::runtime_cx::NativeContext<'_>,
-        native: NativeFunction,
-        this_value: &Value,
-        new_target: &Value,
-        used_object_prototype_fallback: bool,
-        args: ValueWindow<'_>,
-    ) -> Result<Value, crate::NativeError> {
-        let call = native.call_target(&self.gc_heap);
-        let new_target_is_callee = new_target
-            .as_native_function()
-            .is_some_and(|target| target.ptr_eq(&native));
-        let call_info = NativeCallInfo::construct_with_receiver(
-            *this_value,
-            Some(*new_target),
-            used_object_prototype_fallback,
-            new_target_is_callee,
-        );
-        // `this` and `new.target` stay pinned across every collection the
-        // constructor triggers; `args` is the published host frame's window,
-        // which that frame traces in place.
-        self.with_native_info(call_info, |vm, call_info| {
-            let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(vm, stack);
-            let mut ctx = NativeCtx::with_native_context(turn, call_info, context);
-            let raw = call.invoke(&mut ctx, args);
-            let rooted_this = ctx.this_value().get();
-            let (interp, _) = ctx.cx.into_parts();
-            let result = raw?;
-            // The constructor ran under its own realm. A body-slot exotic it
-            // built carries no `[[Prototype]]`, so stamp the realm's
-            // intrinsic before the value escapes into another one.
-            interp.register_exotic_realm_proto(&result);
-            Ok(if result.is_object_type() {
-                result
-            } else {
-                rooted_this
-            })
-        })
-    }
-
     /// Synchronously invoke `callee(args)` with the given `this` and return
     /// its completion, from a host callback with no enclosing turn.
     pub fn run_callable_sync(
@@ -267,8 +198,8 @@ impl Interpreter {
 
     /// Synchronously invoke a callable above the current activation floor.
     ///
-    /// The request enters the same classifying trampoline as a bytecode call;
-    /// this host callback retains only its own Rust frame while it runs.
+    /// Native bodies run over owned inputs on this turn. VM intrinsics and
+    /// JavaScript calls enter the trampoline with the caller still published.
     pub(crate) fn run_callable_sync_rooted(
         &mut self,
         stack: &mut ActivationStack,
@@ -281,12 +212,39 @@ impl Interpreter {
             return Err(VmError::InvalidOperand);
         }
         if let Some(native) = callee.as_native_function()
+            && let call = native.call_target(&self.gc_heap)
             && !matches!(
-                native.call_target(&self.gc_heap),
+                call,
                 crate::native_function::NativeCallTarget::VmIntrinsic(_)
             )
         {
-            return self.run_native_sync_rooted(stack, context, native, this_value, args);
+            let realm = self.native_target_realm_global(&native);
+            self.record_runtime_native_call()?;
+            self.enter_sync_reentry()?;
+            let invoke = |vm: &mut Interpreter| {
+                vm.with_native_args(this_value, args, |vm, info, args| {
+                    let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(vm, stack);
+                    let mut ctx = NativeCtx::from_runtime_turn(turn, info, context);
+                    let result = call.invoke(&mut ctx, args);
+                    let (vm, stack) = ctx.cx.into_parts();
+                    Ok(result.map_err(|error| {
+                        let error = match crate::error_ops::native_error_to_committed_with_stack(
+                            vm, stack, context, error,
+                        ) {
+                            CommittedValueError::JavaScript(error)
+                            | CommittedValueError::Fatal(error) => error,
+                        };
+                        vm.record_throw_site();
+                        error
+                    }))
+                })
+            };
+            let result = match realm {
+                Some(global) => self.with_host_realm_global(global, invoke),
+                None => invoke(self),
+            };
+            self.leave_sync_reentry();
+            return result?;
         }
         if let Some(result) =
             self.call_in_live_execution(stack, context, *callee, this_value, &args)
@@ -370,50 +328,6 @@ impl Interpreter {
         }))
     }
 
-    /// [`Self::run_callable_sync_rooted`] of a native body: the body runs
-    /// directly over the runtime turn, with no staged request, classifier
-    /// pass or host frame. A body that runs JavaScript enters it through the
-    /// same turn. The call owns the argument cells until completion.
-    fn run_native_sync_rooted(
-        &mut self,
-        stack: &mut ActivationStack,
-        context: Option<&ExecutionContext>,
-        native: NativeFunction,
-        this_value: Value,
-        args: SmallVec<[Value; 8]>,
-    ) -> Result<Value, VmError> {
-        self.record_runtime_native_call()?;
-        self.enter_sync_reentry()?;
-        let call = native.call_target(&self.gc_heap);
-        let realm_global = self.native_target_realm_global(&native);
-        let invoke = |vm: &mut Interpreter| {
-            vm.with_native_args(this_value, args, |vm, info, args| {
-                let turn = crate::runtime_cx::RuntimeTurn::from_rooted_parts(vm, stack);
-                let mut ctx = NativeCtx::from_runtime_turn(turn, info, context);
-                let result = call.invoke(&mut ctx, args);
-                let (vm, stack) = ctx.cx.into_parts();
-                // A failure projects once at this boundary, as a native body's
-                // completion does in its host frame.
-                Ok(result.map_err(|error| {
-                    let error = match crate::error_ops::native_error_to_committed_with_stack(
-                        vm, stack, context, error,
-                    ) {
-                        crate::CommittedValueError::JavaScript(error)
-                        | crate::CommittedValueError::Fatal(error) => error,
-                    };
-                    vm.record_throw_site();
-                    error
-                }))
-            })
-        };
-        let result = match realm_global {
-            Some(global) => self.with_host_realm_global(global, invoke),
-            None => invoke(self),
-        };
-        self.leave_sync_reentry();
-        result?
-    }
-
     /// Synchronously construct above the current rooted activation floor.
     pub(crate) fn run_construct_sync_rooted(
         &mut self,
@@ -466,103 +380,6 @@ impl Interpreter {
             }
             Ok(proto.is_object_type().then_some(proto))
         })
-    }
-
-    /// Stage Function.prototype.apply from either bytecode form. Getters
-    /// may collect or reenter before the stack owns the request. Return
-    /// the relocated target for the forwarding site's feedback.
-    pub(crate) fn stage_apply(
-        &mut self,
-        activation: &mut DispatchFrame<'_>,
-        context: &ExecutionContext,
-        target: Value,
-        receiver: Value,
-        list: Value,
-        dst: u16,
-    ) -> Result<Value, CommittedValueError> {
-        let stack = activation.stack();
-        let target = if list.is_nullish() {
-            stack.stage_call(target, receiver, None, [], Some(dst));
-            target
-        } else {
-            self.with_handle_scope(|vm, scope| {
-                let target = vm.scoped_value(scope, target);
-                let receiver = vm.scoped_value(scope, receiver);
-                vm.with_array_like(
-                    stack,
-                    crate::runtime_cx::NativeContext::Exact(Some(context)),
-                    list,
-                    |vm, stack, values| {
-                        let target = vm.escape_scoped(target);
-                        stack.stage_call(
-                            target,
-                            vm.escape_scoped(receiver),
-                            None,
-                            values,
-                            Some(dst),
-                        );
-                        target
-                    },
-                )
-            })?
-        };
-        Ok(target)
-    }
-
-    /// Handle `Op::CallForwardArguments`: `callee.apply(this_arg, arguments)`
-    /// for a body whose every use of `arguments` is such a forward.
-    ///
-    /// `method` already holds the observable `GetV(callee, "apply")`. When it
-    /// is %Function.prototype.apply%, the activation's incoming arguments are
-    /// forwarded to `callee` directly — the arguments object is never built.
-    /// Any other method value receives the activation's arguments object,
-    /// materialized once per frame, exactly as a materialized `arguments`
-    /// binding would have supplied it.
-    pub(crate) fn stage_forward_arguments(
-        &mut self,
-        activation: &mut DispatchFrame<'_>,
-        context: &ExecutionContext,
-        function: &CodeBlock,
-        (dst, method_reg, callee_reg, this_reg): (u16, u16, u16, u16),
-    ) -> Result<Value, CommittedValueError> {
-        use CommittedValueError::{Fatal, JavaScript};
-        let read =
-            |frame: &DispatchFrame<'_>, reg| read_register(frame.frame(), reg).map_err(Fatal);
-        let method = read(activation, method_reg)?;
-        let callee = read(activation, callee_reg)?;
-        if crate::method_ops::is_function_prototype_intrinsic_value(
-            method,
-            &self.gc_heap,
-            crate::native_function::VmIntrinsicFunction::FunctionPrototypeApply,
-        ) {
-            if !self.is_callable_runtime(&callee) {
-                return Err(JavaScript(VmError::NotCallable));
-            }
-            let receiver = read(activation, this_reg)?;
-            if let Some(existing) = activation.frame().arguments_object() {
-                return self.stage_apply(
-                    activation,
-                    context,
-                    callee,
-                    receiver,
-                    Value::object(existing),
-                    dst,
-                );
-            }
-            activation.stage_incoming(self, function, callee, receiver, dst)?;
-            return Ok(callee);
-        }
-        let stack = activation.stack();
-        let arguments = self
-            .materialize_frame_arguments_object(context, stack, stack.len() - 1)
-            .map_err(JavaScript)?;
-        let method = read(activation, method_reg)?;
-        let receiver = read(activation, callee_reg)?;
-        let this_value = read(activation, this_reg)?;
-        activation
-            .stack()
-            .stage_call(method, receiver, None, [this_value, arguments], Some(dst));
-        Ok(method)
     }
 }
 

@@ -27,7 +27,7 @@
 //!
 //! # See also
 //! - [`crate::bootstrap_regexp`] owns the method bodies.
-//! - [`crate::call_ops::invoke_frame_native_call`] roots the call.
+//! - [`crate::call_ops::with_frame_native_ctx`] publishes the receiver.
 
 #![forbid(unsafe_code)]
 
@@ -201,13 +201,12 @@ impl RuntimeCall<'_> {
         let vm = self.vm.get_mut();
         let stack = self.stack.get_mut();
         let context: &crate::ExecutionContext = &self.source.context;
-        let result = crate::call_ops::invoke_frame_native_call(
+        let result = crate::call_ops::with_frame_native_ctx(
             vm,
             stack,
             crate::runtime_cx::NativeContext::Exact(Some(context)),
-            crate::native_function::NativeCallTarget::Static(body),
             receiver,
-            ValueWindow::from(arguments),
+            |ctx| body(ctx, ValueWindow::from(arguments)),
         );
         result.map_err(|error| {
             crate::error_ops::native_error_to_committed_with_stack(vm, stack, Some(context), error)

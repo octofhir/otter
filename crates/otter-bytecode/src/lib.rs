@@ -71,7 +71,7 @@ pub use relocation::BytecodeRebaseError;
 pub use retained_bytes::ModuleBytes;
 pub mod scalar_semantics;
 mod shared_scope;
-pub use shared_scope::{CONTEXT_EXTENSION_BIT, SharedScope};
+pub use shared_scope::{CONTEXT_EXTENSION_BIT, ScopeTable, SharedScope};
 pub mod span_table;
 pub mod verifier;
 pub mod wordcode;
@@ -168,7 +168,7 @@ pub struct Function {
     /// direct eval read slot names and kinds from here. Scopes that never
     /// own a slot or an eval extension are not listed.
     #[serde(default)]
-    pub scopes: Vec<ScopeDescriptor>,
+    pub scopes: ScopeTable,
     /// `true` when this compiled function body executes as strict
     /// ECMAScript code. The compiler sets this from the source type
     /// and directive prologue; runtime call setup reads it for

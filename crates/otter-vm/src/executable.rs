@@ -8,7 +8,7 @@
 //! - [`ExecutableModule`] — VM-owned function table whose CodeBlocks are
 //!   verified and built on first use.
 //! - [`CodeBlock`] — one verified function body: immutable wordcode/control
-//!   flow plus dense advisory feedback cells keyed by logical PC.
+//!   flow plus isolate caches and optional observations keyed by logical PC.
 //! - [`CodeBlockInstruction`] — allocation-free borrowed fetch view with its
 //!   canonical index and exact source owner.
 //!
@@ -37,9 +37,9 @@
 //!   wordcode freezes. Admission decides window eligibility once per body.
 //! - Annotation lists stay with the source function. Snapshot creation consumes
 //!   them directly, without a per-block bitmap or a second class table.
-//! - A tier-neutral [`crate::feedback::FeedbackVector`] owns both dense
-//!   instruction cells and their monotonic material-transition epoch. JIT
-//!   snapshots freeze the observed bits and name live cells from this owner.
+//! - [ExecutableCode] binds shared wordcode to local caches and allocation
+//!   sites. Only tiered execution or an explicit compile snapshot needs the
+//!   full observation banks. Native addresses stay stable until final drop.
 //! - Snapshot restore starts with empty function slots. Even functions built
 //!   by the donor acquire feedback and source-work leases only on first use.
 //! - A lazy record's slot holds a placeholder body until its first call
@@ -56,7 +56,7 @@
 
 #[path = "execution_code.rs"]
 mod execution_code;
-pub use execution_code::{CodeBlockInstruction, ExecutableCode};
+pub use execution_code::CodeBlockInstruction;
 
 #[path = "executable_allocation.rs"]
 pub(crate) mod allocation;
@@ -68,7 +68,7 @@ use otter_bytecode::{
 use otter_resource::{ResourceAccount, ResourceClass, ResourceError, ResourceLease};
 use std::sync::{Arc, OnceLock};
 
-use crate::feedback::FeedbackVector;
+pub use crate::feedback::ExecutableCode;
 
 /// VM-owned executable view of a bytecode module: one [`CodeBlock`] per
 /// function, verified and built the first time the function is asked for.
@@ -284,6 +284,7 @@ impl ExecutableModule {
             .fold(self._table_lease.amount(), |total, block| {
                 total
                     .saturating_add(block._lease.amount())
+                    .saturating_add(block.code.tier_bytes())
                     .saturating_add(block.source_work.retained_bytes())
             })
     }
@@ -296,14 +297,14 @@ impl ExecutableModule {
     /// Full-collector weak pass over every property IC of these functions.
     pub(crate) fn sweep_property_ics(&self, heap: &otter_gc::GcHeap) {
         for code_block in self.built() {
-            code_block.code.feedback.sweep_property_ics(heap);
+            code_block.code.sweep_property_ics(heap);
         }
     }
 
     pub(crate) fn property_ic_stats(&self) -> crate::property_ic::PropertyIcStats {
         let mut total = crate::property_ic::PropertyIcStats::default();
         for code_block in self.built() {
-            total.add(code_block.code.feedback.property_stats());
+            total.add(code_block.code.property_stats());
         }
         total
     }
@@ -314,30 +315,20 @@ impl ExecutableModule {
         kind: crate::property_ic::PropertyIcKind,
     ) -> usize {
         self.built()
-            .map(|code_block| code_block.code.feedback.polymorphic_property_count(kind))
+            .map(|code_block| code_block.code.polymorphic_property_count(kind))
             .sum()
     }
 
     pub(crate) fn property_ic_snapshots(&self) -> Vec<crate::inspect::IcSiteSnapshot> {
         let mut out = Vec::new();
         for code_block in self.built() {
-            for (instruction_index, instruction) in code_block.code.iter().enumerate() {
-                let Some(site) = instruction.property_ic_site() else {
+            for slot in code_block.code.ordered_property_slots() {
+                let Some(site) = slot.native().named_site() else {
                     continue;
                 };
-                let (kind, inspect_kind) = match code_block.op(instruction) {
-                    Op::LoadProperty | Op::HasNamedProperty | Op::CallMethodValue => (
-                        crate::property_ic::PropertyIcKind::Load,
-                        crate::inspect::IcSiteKind::Load,
-                    ),
-                    Op::StoreProperty | Op::StorePropertyStrict => (
-                        crate::property_ic::PropertyIcKind::Store,
-                        crate::inspect::IcSiteKind::Store,
-                    ),
-                    _ => continue,
-                };
-                let Some(slot) = code_block.property_feedback_at(instruction_index, kind) else {
-                    continue;
+                let inspect_kind = match slot.native().kind() {
+                    crate::property_ic::PropertyIcKind::Load => crate::inspect::IcSiteKind::Load,
+                    crate::property_ic::PropertyIcKind::Store => crate::inspect::IcSiteKind::Store,
                 };
                 out.push(crate::inspect::IcSiteSnapshot {
                     site_index: site as u32,
@@ -368,10 +359,6 @@ impl CodeBlock {
     #[must_use]
     pub(crate) fn retained_bytes(&self) -> u64 {
         otter_bytecode::text_heap_bytes(&self.module_url)
-            .saturating_add(allocation::scopes_bytes(
-                self.scopes.iter().map(|scope| scope.descriptor()),
-                otter_bytecode::ScopeDescriptor::retained_bytes,
-            ))
             .saturating_add(self.constructor.retained_bytes())
             .saturating_add(self.code.retained_bytes())
             .saturating_add(size_of_val(&*self.fixture_pcs) as u64)
@@ -641,7 +628,6 @@ impl CodeBlock {
         context: Option<&crate::ExecutionContext>,
     ) -> crate::jit::JitInstructionMetadata {
         use crate::feedback::{ArithFeedback, InstructionFeedback, PropertyFeedbackSlot};
-        use crate::property_ic::PropertyIcKind;
 
         let index = instruction.instruction_pc as usize;
         let op = instruction.op;
@@ -650,15 +636,9 @@ impl CodeBlock {
             byte_pc,
         );
         let feedback = self.feedback_at(index);
-        let property = match op {
-            Op::LoadProperty | Op::HasNamedProperty | Op::CallMethodValue => {
-                self.property_feedback_at(index, PropertyIcKind::Load)
-            }
-            Op::StoreProperty | Op::StorePropertyStrict => {
-                self.property_feedback_at(index, PropertyIcKind::Store)
-            }
-            _ => None,
-        };
+        let property = instruction
+            .property_slot()
+            .filter(|slot| slot.native().named_site().is_some());
         // An ordinary call attempt is recorded before callable resolution;
         // even a throwing or unsupported call proves the site was reached.
         overlay.call_attempted = feedback.is_some_and(InstructionFeedback::call_attempted);
@@ -726,15 +706,15 @@ impl CodeBlock {
         wordcode
             .admit_storage(&account)
             .expect("admit fixture wordcode");
-        let requested = FeedbackVector::storage_bytes(&wordcode)
+        let requested = ExecutableCode::storage_bytes(&wordcode)
             .saturating_add(allocation::array_bytes::<u32>(byte_pcs.len()))
             .saturating_add(size_of::<Self>() as u64);
         let mut lease = account
             .reserve_exact(ResourceClass::SourceModuleBytes, requested)
             .expect("admit fixture metadata");
-        let code = ExecutableCode::new(
-            FeedbackVector::new(&wordcode, 0, &mut lease).expect("admit feedback"),
-        );
+        let code = ExecutableCode::new(&wordcode, 0, &mut lease).expect("admit feedback");
+        code.prepare_tier_feedback()
+            .expect("admit fixture feedback");
         let mut body = Self {
             _lease: lease,
             id,
@@ -756,7 +736,7 @@ impl CodeBlock {
             arguments_object_kind: ArgumentsObjectKind::Unmapped,
             is_module: false,
             module_url: Default::default(),
-            scopes: Box::new([]),
+            scopes: Default::default(),
             contains_direct_eval: false,
             primordial_iteration: false,
             code,
@@ -777,7 +757,6 @@ impl CodeBlock {
         bindings: &[(u16, otter_bytecode::ArgumentBindingStorage)],
     ) {
         self.code
-            .feedback
             .seed_argument_bindings_for_test(bindings, &self._lease.account());
     }
 
@@ -793,13 +772,13 @@ impl CodeBlock {
         &self,
         index: usize,
     ) -> Option<&crate::feedback::InstructionFeedback> {
-        self.code.feedback.cell(index)
+        self.code.cell(index)
     }
 
     /// Allocation-site cell of the object or array literal at `index`.
     #[must_use]
     pub(crate) fn allocation_site_at(&self, index: usize) -> Option<&std::sync::atomic::AtomicU16> {
-        self.code.feedback.allocation_site(index)
+        self.code.allocation_site(index)
     }
 
     /// CodeBlock-wide version of material feedback transitions.
@@ -808,7 +787,7 @@ impl CodeBlock {
     /// it to require stable feedback before compilation.
     #[must_use]
     pub fn feedback_epoch(&self) -> u32 {
-        self.code.feedback.epoch()
+        self.code.epoch()
     }
 
     /// Pair one dense feedback cell with this CodeBlock's transition epoch.
@@ -817,7 +796,7 @@ impl CodeBlock {
         &self,
         index: usize,
     ) -> Option<crate::feedback::InstructionFeedbackRecorder<'_>> {
-        self.code.feedback.recorder(index)
+        self.code.recorder(index)
     }
 
     #[inline]
@@ -827,7 +806,7 @@ impl CodeBlock {
         index: usize,
         kind: crate::property_ic::PropertyIcKind,
     ) -> Option<crate::feedback::PropertyFeedbackSlot<'_>> {
-        self.code.feedback.property_slot(index, kind)
+        self.code.property_slot(index, kind)
     }
 
     /// Receiver programs the inline cache of the named property site at
@@ -835,22 +814,15 @@ impl CodeBlock {
     /// `None` when the instruction is not a named property access.
     #[must_use]
     pub(crate) fn property_site_population(&self, index: usize) -> Option<u32> {
-        let kind = match self.op_at(index)? {
-            Op::LoadProperty | Op::HasNamedProperty | Op::CallMethodValue => {
-                crate::property_ic::PropertyIcKind::Load
-            }
-            Op::StoreProperty | Op::StorePropertyStrict => {
-                crate::property_ic::PropertyIcKind::Store
-            }
-            _ => return None,
-        };
-        Some(self.property_feedback_at(index, kind)?.population())
+        let slot = self.code.get(index)?.property_slot()?;
+        slot.native().named_site()?;
+        Some(slot.population())
     }
 
     /// Advance the shared epoch for isolate-owned feedback that changed
     /// outside the dense CodeBlock cells.
     pub(crate) fn bump_feedback_epoch(&self) {
-        self.code.feedback.bump_epoch();
+        self.code.bump_epoch();
     }
 
     /// Count one interpreted entry of this function.
@@ -861,8 +833,9 @@ impl CodeBlock {
 
     /// Count one execution of the call at one canonical instruction.
     #[inline]
+    #[cfg(test)]
     pub(crate) fn note_call_execution(&self, index: usize) {
-        if let Some(slot) = self.code.feedback.call_slot(index) {
+        if let Some(slot) = self.code.call_slot(index) {
             slot.note_execution();
         }
     }
@@ -870,7 +843,7 @@ impl CodeBlock {
     /// Read the counters behind a call frequency without charging another execution.
     pub(crate) fn call_sample_at(&self, index: usize) -> Option<crate::jit_debug::JitCallSample> {
         Some(crate::jit_debug::JitCallSample {
-            executions: self.code.feedback.call_slot(index)?.executions(),
+            executions: self.code.call_slot(index)?.executions(),
             caller_entries: self.source_work.entries(),
         })
     }
@@ -879,9 +852,7 @@ impl CodeBlock {
     /// instruction.
     #[must_use]
     pub(crate) fn call_frequency_at(&self, index: usize) -> Option<f32> {
-        self.code
-            .feedback
-            .call_frequency(index, self.source_work.entries())
+        self.code.call_frequency(index, self.source_work.entries())
     }
 
     /// Bounded ordinary-call distribution at one canonical instruction.
@@ -890,12 +861,11 @@ impl CodeBlock {
         &self,
         index: usize,
     ) -> Option<crate::feedback::CallSiteDistribution> {
-        self.code.feedback.call_slot(index)?.distribution()
+        self.code.call_slot(index)?.distribution()
     }
 
     pub(crate) fn call_execution_address(&self, index: usize) -> Option<u64> {
         self.code
-            .feedback
             .call_slot(index)
             .map(crate::feedback::CallFeedbackSlot::executions_address)
     }
@@ -906,9 +876,7 @@ impl CodeBlock {
         pc: u32,
         resolve: impl FnOnce() -> Option<crate::feedback::OrdinaryCallTarget>,
     ) {
-        self.code
-            .feedback
-            .observe_baseline_call(pc as usize, resolve);
+        self.code.observe_baseline_call(pc as usize, resolve);
     }
 
     /// Record one ordinary bytecode target through the feedback facade.
@@ -918,7 +886,7 @@ impl CodeBlock {
         instruction_index: usize,
         callee_fid: u32,
     ) -> crate::feedback::CallTargetTransition {
-        self.code.feedback.record_call(
+        self.code.record_call(
             instruction_index,
             crate::feedback::OrdinaryCallTarget::Bytecode(callee_fid),
         )
@@ -930,13 +898,13 @@ impl CodeBlock {
         instruction_index: usize,
         target: crate::feedback::OrdinaryCallTarget,
     ) -> crate::feedback::CallTargetTransition {
-        self.code.feedback.record_call(instruction_index, target)
+        self.code.record_call(instruction_index, target)
     }
 
     /// Last finalized actual constructor family selected at this exact source
     /// site. No GC value or template-id alias is recorded here.
     pub(crate) fn construct_family_at(&self, index: usize) -> Option<u64> {
-        self.code.feedback.call_slot(index)?.construct_family()
+        self.code.call_slot(index)?.construct_family()
     }
 
     /// Canonical byte PC for one logical instruction index.
@@ -1193,7 +1161,7 @@ pub struct CodeBlock {
     /// `Op::CreateContext`'s scope operand. A live context names one entry by
     /// `(id, scope index)`; run-time TDZ messages and direct eval read slot
     /// names and kinds from here.
-    pub(crate) scopes: Box<[std::sync::Arc<otter_bytecode::SharedScope>]>,
+    pub(crate) scopes: otter_bytecode::ScopeTable,
     /// `true` when this function's own code contains a direct eval call
     /// site, so its activation stays materialized.
     pub(crate) contains_direct_eval: bool,
@@ -1287,21 +1255,12 @@ impl CodeBlock {
             &function.module_url
         };
         let requested = (std::mem::size_of::<Self>() as u64)
-            .saturating_add(FeedbackVector::storage_bytes(&function.code))
+            .saturating_add(ExecutableCode::storage_bytes(&function.code))
             .saturating_add(proof.constructor().retained_bytes())
-            .saturating_add(allocation::scopes_bytes(
-                function.scopes.iter(),
-                allocation::scope_copy_bytes,
-            ))
             .saturating_add(allocation::text_bytes(module_url));
         let mut lease = account.reserve_exact(ResourceClass::SourceModuleBytes, requested)?;
-        let code = ExecutableCode::new(FeedbackVector::new(
-            &function.code,
-            property_ic_site_base,
-            &mut lease,
-        )?);
+        let code = ExecutableCode::new(&function.code, property_ic_site_base, &mut lease)?;
         let module_url = allocation::try_text(module_url, &mut lease)?;
-        let scopes = allocation::try_scopes(function.scopes.iter(), &mut lease)?;
         let observes_this = !function.ignores_this;
         let mut body = Self {
             _lease: lease,
@@ -1324,7 +1283,7 @@ impl CodeBlock {
             arguments_object_kind: function.arguments_object_kind,
             is_module: function.is_module,
             module_url,
-            scopes,
+            scopes: function.scopes.clone(),
             contains_direct_eval: function.contains_direct_eval,
             primordial_iteration: function.primordial_iteration,
             code,
@@ -1395,10 +1354,10 @@ mod tests {
     }
 
     #[test]
-    fn shared_scope_index_is_admitted_before_a_body_is_published() {
-        use otter_bytecode::{ScopeDescriptor, ScopeKind, SharedScope, SlotDescriptor, SlotKind};
+    fn execution_shares_the_admitted_bytecode_scope_index() {
+        use otter_bytecode::{ScopeDescriptor, ScopeKind, SlotDescriptor, SlotKind};
         let mut source = function(vec![]);
-        source.scopes.push(ScopeDescriptor {
+        source.scopes = vec![ScopeDescriptor {
             kind: ScopeKind::Body,
             flags: Default::default(),
             slots: (0..64)
@@ -1408,37 +1367,13 @@ mod tests {
                     exported: false,
                 })
                 .collect(),
-        });
+        }]
+        .into();
         let reference = ExecutableModule::from_bytecode(&module(source));
-        let table = reference._table_lease.amount();
-        let shared_bytes = (size_of::<Arc<SharedScope>>()
-            + size_of::<SharedScope>()
-            + 2 * size_of::<usize>()
-            + 64 * (size_of::<SlotDescriptor>() + size_of::<u16>()))
-            as u64;
-        let minimum = size_of::<CodeBlock>() as u64 + shared_bytes;
-        let limit = table + minimum - 1;
-        let class = ResourceClass::SourceModuleBytes;
-        let account = ResourceAccount::new(
-            otter_resource::ResourceLimits::builder()
-                .limit(class, limit)
-                .build(),
-        );
-        let bounded =
-            ExecutableModule::lazy(reference.bytecode.clone(), None, &[], &account).unwrap();
-        for attempt in 1..=2 {
-            assert!(matches!(bounded.function_slot(0),
-                Err(ResourceError::Exhausted{class:ResourceClass::SourceModuleBytes,requested,in_use,..}) if requested>=minimum && in_use==table));
-            assert!(bounded.functions[0].get().is_none());
-            let snapshot = account.snapshot();
-            let usage = snapshot.get(class);
-            assert_eq!(
-                (usage.current(), usage.peak(), usage.rejections()),
-                (table, table, attempt)
-            );
-        }
-        drop(bounded);
-        assert_eq!(account.snapshot().get(class).current(), 0);
+        let original = &reference.bytecode.functions[0].scopes[0];
+        let block = reference.function(0).unwrap();
+        assert!(Arc::ptr_eq(original, &block.scopes[0]));
+        assert_eq!(block.scopes[0].slot_index("v63"), Some(63));
     }
 
     #[test]
@@ -1599,8 +1534,7 @@ mod tests {
         let mut wordcode = builder.finish();
         let account = ResourceAccount::default();
         wordcode.admit_storage(&account).unwrap();
-        let feedback = crate::feedback::FeedbackVector::for_fixture(&wordcode, 0);
-        let code = ExecutableCode::new(feedback);
+        let code = ExecutableCode::for_fixture(&wordcode, 0);
         let load_int = code.get(0).unwrap();
         let load_number = code.get(1).unwrap();
 
@@ -1616,8 +1550,8 @@ mod tests {
             Operand::Register(0),
             Operand::Register(1),
             Operand::ConstIndex(2),
-            Operand::Register(2),
             Operand::Register(3),
+            Operand::Register(2),
         ];
         let function = function(vec![Instruction {
             pc: 7,
@@ -1635,8 +1569,8 @@ mod tests {
         assert_eq!(function.register(instr, 0), Some(0));
         assert_eq!(function.register(instr, 1), Some(1));
         assert_eq!(function.const_index(instr, 2), Some(2));
-        assert_eq!(function.register(instr, 3), Some(2));
-        assert_eq!(function.register(instr, 4), Some(3));
+        assert_eq!(function.register(instr, 3), Some(3));
+        assert_eq!(function.register(instr, 4), Some(2));
         assert_eq!(function.register(instr, 5), None);
         assert_eq!(function.operands(instr).as_slice(), operands.as_slice());
     }
@@ -1810,7 +1744,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "invalid Call wordcode operands")]
+    #[should_panic(expected = "invalid Call count")]
     fn wordcode_builder_rejects_unverified_variadic_layout() {
         let function = function(vec![Instruction {
             pc: 0,

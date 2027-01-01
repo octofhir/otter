@@ -60,7 +60,7 @@ impl RuntimeCall<'_> {
         }
         let mut frame = active.active_mut().map_err(Fatal)?;
         let vm = self.vm.get_mut();
-        vm.record_call_attempt_feedback(function, pc);
+        let call = instruction.begin_call();
         vm.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         let apply = crate::method_ops::is_function_prototype_intrinsic_value(
             method,
@@ -135,7 +135,11 @@ impl RuntimeCall<'_> {
             .jit_runtime_stats
             .jit_to_rust_call_transitions
             .saturating_add(1);
-        vm.record_resolved_call_feedback(function, pc, result.0, Value::UNDEFINED);
+        if let Some(slot) = call
+            && let Some(target) = vm.resolved_call_target(result.0, Value::UNDEFINED)
+        {
+            slot.record(target);
+        }
         Ok(result)
     }
 }

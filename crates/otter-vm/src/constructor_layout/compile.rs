@@ -99,7 +99,10 @@ impl Interpreter {
             return Ok(());
         }
         let layout = child.construct_layout.get();
-        instruction.record_construct_family(|| {
+        let Some(slot) = instruction.call_slot() else {
+            return Ok(());
+        };
+        slot.record_construct_family(|| {
             if layout.is_null() {
                 0
             } else {

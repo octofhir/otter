@@ -677,7 +677,9 @@ impl Writer {
         self.u16(function.scratch);
         self.u16(function.param_count);
         self.u16(function.length);
-        self.seq(&function.scopes, Self::scope_descriptor);
+        self.seq(&function.scopes, |writer, scope| {
+            writer.scope_descriptor(scope)
+        });
         for flag in [
             function.is_strict,
             function.is_arrow,
@@ -1212,7 +1214,14 @@ impl<'a> Reader<'a> {
         let scratch = self.u16()?;
         let param_count = self.u16()?;
         let length = self.u16()?;
-        let scopes = self.seq(Self::scope_descriptor)?;
+        let scopes = self.seq(|reader| {
+            let scope = reader.scope_descriptor()?;
+            reader
+                .charge_allocation(crate::SharedScope::shared_bytes(scope.slots.len()) as usize)?;
+            Some(scope)
+        })?;
+        self.charge_allocation(crate::ScopeTable::table_bytes(scopes.len()) as usize)?;
+        let scopes = scopes.into();
         let is_strict = self.bool()?;
         let is_arrow = self.bool()?;
         let is_method = self.bool()?;
@@ -1555,7 +1564,7 @@ mod tests {
                 scratch: 1,
                 param_count: 1,
                 length: 1,
-                scopes: sample_scopes(),
+                scopes: sample_scopes().into(),
                 is_strict: true,
                 is_arrow: false,
                 is_method: true,
@@ -1693,7 +1702,7 @@ mod tests {
         let original = &module.functions[0];
         let decoded = &restored.module().functions[0];
         assert_eq!(decoded.scopes, original.scopes);
-        assert_eq!(decoded.scopes, sample_scopes());
+        assert_eq!(decoded.scopes, crate::ScopeTable::from(sample_scopes()));
         assert_eq!(
             decoded.code.mapped_argument_bindings()[0].storage,
             ArgumentBindingStorage::Context { reg: 1, slot: 0 }

@@ -81,7 +81,7 @@ fn function(
         id,
         name: format!("f{id}").into(),
         locals,
-        scopes,
+        scopes: scopes.into(),
         code: code.into(),
         spans,
         ..Function::default()

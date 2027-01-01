@@ -137,9 +137,6 @@ pub(crate) struct FunctionContext {
     /// references or a direct eval may see — populated by the capture
     /// pre-pass. A binding with such a name lives in a context slot.
     pub(crate) captured_names: HashSet<String>,
-    /// Simple formal names that must live in context slots so a sloppy
-    /// mapped arguments object can alias them.
-    pub(crate) mapped_argument_names: HashSet<String>,
     /// `Some` when this context is the top-level `<module-init>` of an
     /// ES-module fragment.
     pub(crate) module_state: Option<ModuleState>,
@@ -195,7 +192,6 @@ impl FunctionContext {
             annex_b_eligible_spans: crate::HashSet::default(),
             captured_names: HashSet::default(),
             arguments_forward_only: false,
-            mapped_argument_names: HashSet::default(),
             module_state: None,
             register_overflow: false,
             scratch_peak: 0,
@@ -220,12 +216,6 @@ impl FunctionContext {
     pub(crate) fn with_module_url(mut self, module_url: impl Into<String>) -> Self {
         self.module_url = module_url.into();
         self
-    }
-
-    /// Whether a binding named `name` declared in this function must live
-    /// in a context slot.
-    pub(crate) fn name_needs_slot(&self, name: &str) -> bool {
-        self.captured_names.contains(name) || self.mapped_argument_names.contains(name)
     }
 
     /// Reserve the consecutive operands of a schema register pair. Iterator
@@ -647,7 +637,7 @@ impl Compiler<'_> {
 
         slot.locals = 0;
         slot.scratch = scratch;
-        slot.scopes = frame.scope_descriptors;
+        slot.scopes = frame.scope_descriptors.into();
         slot.contains_direct_eval = frame.contains_direct_eval;
         slot.ignores_this = !frame.reads_receiver && !frame.contains_direct_eval;
         slot.number_hint_sites = frame.number_hint_sites;

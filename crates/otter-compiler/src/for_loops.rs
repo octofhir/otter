@@ -286,15 +286,20 @@ fn compile_head_rhs(
     if names.is_empty() {
         return compile_expr(cx, rhs, span);
     }
-    let (rhs_refs, rhs_eval) = cx.capture.nested_refs_in_expression(rhs);
+    let range = oxc_span::GetSpan::span(rhs);
+    let rhs_eval = cx.capture.expression_contains_eval(rhs);
     cx.enter_scope(otter_bytecode::ScopeKind::ForHead);
     let result = (|| {
         for (name, is_const) in names {
             if cx.lookup_in_current_scope(name).is_some() {
                 continue;
             }
-            let observed = rhs_eval || rhs_refs.contains(name);
-            cx.declare_binding_with_capture(name, lexical_kind(*is_const), span, observed)?;
+            let observed = cx.captured_names.contains(name)
+                && (rhs_eval
+                    || cx
+                        .capture
+                        .references_in_range(name, (range.start, range.end)));
+            cx.declare_storage(name, lexical_kind(*is_const), span, observed, None)?;
         }
         compile_expr(cx, rhs, span)
     })();

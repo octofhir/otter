@@ -335,67 +335,37 @@ impl FunctionContext {
         kind: SlotKind,
         span: (u32, u32),
     ) -> Result<BindingStorage, CompileError> {
-        self.declare_binding_with_capture(name, kind, span, true)
+        self.declare_storage(name, kind, span, self.captured_names.contains(name), None)
     }
 
-    /// [`Self::declare_binding`] where `allow_capture = false` keeps the
-    /// binding in a register regardless of the capture set.
-    pub(crate) fn declare_binding_with_capture(
-        &mut self,
-        name: &str,
-        kind: SlotKind,
-        span: (u32, u32),
-        allow_capture: bool,
-    ) -> Result<BindingStorage, CompileError> {
-        self.ensure_binding_name_available(name, span)?;
-        let storage = if allow_capture && self.name_needs_slot(name) {
-            let (ctx, slot) = self.allocate_slot(name, kind, span)?;
-            BindingStorage::Slot { ctx, slot }
-        } else {
-            let reg = self.alloc_scratch();
-            BindingStorage::Register { reg }
-        };
-        self.insert_binding_info(name, BindingInfo::new(storage, kind));
-        Ok(storage)
-    }
-
-    /// Declare `name` in a context slot of the innermost scope whatever
-    /// the capture set says. Used for compiler-internal bindings that
-    /// nested functions reach by name (class homes, private names, the
-    /// module environment) and for bindings a direct eval may see.
+    /// Compiler-owned cells and bindings that must carry a dynamic TDZ.
     pub(crate) fn declare_forced_slot(
         &mut self,
         name: &str,
         kind: SlotKind,
         span: (u32, u32),
     ) -> Result<BindingStorage, CompileError> {
-        self.ensure_binding_name_available(name, span)?;
-        let (ctx, slot) = self.allocate_slot(name, kind, span)?;
-        let storage = BindingStorage::Slot { ctx, slot };
-        self.insert_binding_info(name, BindingInfo::new(storage, kind));
-        Ok(storage)
+        self.declare_storage(name, kind, span, true, None)
     }
 
-    /// Declare one simple formal parameter over its incoming ABI register,
-    /// or in a slot when captured / mapped.
-    pub(crate) fn declare_parameter_binding(
+    /// The incoming ABI register is already reserved for a simple formal.
+    /// All other register bindings reserve a fresh location at declaration.
+    pub(crate) fn declare_storage(
         &mut self,
         name: &str,
-        argument_register: u16,
         kind: SlotKind,
         span: (u32, u32),
+        needs_slot: bool,
+        incoming: Option<u16>,
     ) -> Result<BindingStorage, CompileError> {
-        debug_assert!(
-            argument_register < self.scratch,
-            "parameter register must be inside the reserved argument window"
-        );
         self.ensure_binding_name_available(name, span)?;
-        let storage = if self.name_needs_slot(name) {
+        debug_assert!(incoming.is_none_or(|reg| reg < self.scratch));
+        let storage = if needs_slot {
             let (ctx, slot) = self.allocate_slot(name, kind, span)?;
             BindingStorage::Slot { ctx, slot }
         } else {
             BindingStorage::Register {
-                reg: argument_register,
+                reg: incoming.unwrap_or_else(|| self.alloc_scratch()),
             }
         };
         self.insert_binding_info(name, BindingInfo::new(storage, kind));

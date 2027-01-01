@@ -484,11 +484,9 @@ impl ExecutionContext {
     /// an untraced moving `Value` or GC handle.
     #[must_use]
     pub fn jit_compile_snapshot(&self, function_id: u32) -> Option<crate::jit::JitCompileSnapshot> {
-        Some(
-            self.body_slot(function_id)
-                .ok()??
-                .jit_compile_snapshot(Some(self)),
-        )
+        let body = self.body_slot(function_id).ok()??;
+        body.code.prepare_tier_feedback().ok()?;
+        Some(body.jit_compile_snapshot(Some(self)))
     }
 
     /// One past the highest dense named-property IC site id used by
@@ -783,7 +781,7 @@ mod tests {
                 scratch,
                 param_count: 0,
                 length: 0,
-                scopes: Vec::new(),
+                scopes: Default::default(),
                 is_strict: false,
                 is_arrow: false,
                 is_method: false,

@@ -367,34 +367,35 @@ pub(crate) fn lexical_kind(is_const: bool) -> otter_bytecode::SlotKind {
     }
 }
 
-/// §14.2.3 BlockDeclarationInstantiation — pre-declare a block's
-/// top-level lexical names (TDZ) at block entry, so case selectors,
-/// closures, and statements textually before the declaration resolve
-/// to the block binding instead of an outer same-named one. Only a
-/// same-scope binding suppresses the declaration. A captured name takes a
-/// slot of the block's context, which every entry into the block creates
-/// afresh. A checked name takes the same storage so branch entry cannot turn
-/// an uninitialized lexical binding into an ordinary register value.
-pub(crate) fn pre_declare_block_lexical_bindings(
+/// All clauses share a lexical scope. A name visible from another clause
+/// needs a hole, since control can skip its initializer. Query the two
+/// disjoint ranges once per declaration, even in a large switch.
+pub(crate) fn instantiate_switch(
     cx: &mut Compiler,
-    names: &[(String, bool)],
-    captured_names: &crate::HashSet<String>,
-    checked_names: &crate::HashSet<String>,
+    cases: &[oxc_ast::ast::SwitchCase<'_>],
     span: (u32, u32),
 ) -> Result<(), CompileError> {
-    for (name, is_const) in names {
-        if cx.lookup_in_current_scope(name).is_some() {
-            continue;
-        }
-        if checked_names.contains(name) {
-            cx.declare_forced_slot(name, lexical_kind(*is_const), span)?;
-        } else {
-            let captured =
-                captured_names.contains(name) || cx.captured_names.contains(name.as_str());
-            cx.declare_binding_with_capture(name, lexical_kind(*is_const), span, captured)?;
+    let (Some(first), Some(last)) = (cases.first(), cases.last()) else {
+        return Ok(());
+    };
+    let mut declarations = Declarations::default();
+    for case in cases {
+        declarations.block(&case.consequent);
+        for (name, is_const) in declarations.lexicals.drain(..) {
+            if cx.lookup_in_current_scope(&name).is_some() {
+                continue;
+            }
+            let checked = cx.captured_names.contains(&name)
+                || cx
+                    .capture
+                    .references_in_range(&name, (first.span.start, case.span.start))
+                || cx
+                    .capture
+                    .references_in_range(&name, (case.span.end, last.span.end));
+            cx.declare_storage(&name, lexical_kind(is_const), span, checked, None)?;
         }
     }
-    Ok(())
+    declarations.functions.instantiate(cx)
 }
 
 /// §14.2.3 — lower a statement list as a Block: enter a scope of `kind`,
@@ -423,12 +424,7 @@ pub(crate) fn compile_block_statements(
 ) -> Result<(), CompileError> {
     let mut declarations = Declarations::default();
     declarations.block(stmts);
-    let block_lex = declarations.lexicals;
-    let (mut block_captured, nested_eval) = cx.capture.nested_refs_in_statements(stmts);
-    if nested_eval {
-        block_captured.extend(block_lex.iter().map(|(name, _)| name.clone()));
-    }
-    pre_declare_block_lexical_bindings(cx, &block_lex, &block_captured, &HashSet::default(), span)?;
+    pre_declare_lexical_bindings(cx, &declarations.lexicals, span)?;
     declarations.functions.instantiate(cx)?;
     for stmt in stmts {
         compile_statement(cx, stmt)?;

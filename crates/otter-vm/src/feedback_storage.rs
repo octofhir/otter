@@ -1,13 +1,13 @@
 //! Allocation and indexing of isolate-local feedback for frozen wordcode.
 //!
 //! # Contents
-//! - [FeedbackVector::new] binds only the property sites selected at freeze.
-//! - [FeedbackVector] owns the immutable body, cells and typed banks.
+//! - [ExecutableCode::new] binds only the property sites selected at freeze.
+//! - [TierFeedback] attaches instruction and call observations on first use.
 //!
 //! # Invariants
 //! Each family is built in logical instruction order. Every named access gets
 //! the next linked id, even when a method and a plain access alternate.
-//! A method's property and call payloads have one owner and one ordinal.
+//! A method uses one ordinal for its property cache and optional call counter.
 //! No published bank grows. Dynamic IC storage has its own resource leases.
 //!
 //! # See also
@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    AtomicCallFeedback, FeedbackVector, InstructionFeedback, PropertyIcKind, PropertyIcSlot,
+    AtomicCallFeedback, ExecutableCode, InstructionFeedback, PropertyIcKind, PropertyIcSlot,
 };
 use crate::executable::allocation::{array_bytes, try_vec};
 #[cfg(test)]
@@ -29,13 +29,49 @@ use otter_bytecode::{
 use otter_resource::{ResourceError, ResourceLease};
 use std::sync::atomic::{AtomicU16, AtomicU32};
 
+/// These cells are read by tiering and native code only. Publication is
+/// all-or-nothing, including the lease. A refused allocation is retryable.
 #[derive(Debug)]
-pub(super) struct MethodSlot {
-    property: PropertyIcSlot,
-    call: AtomicCallFeedback,
+pub(super) struct TierFeedback {
+    pub(super) cells: Box<[InstructionFeedback]>,
+    calls: Box<[AtomicCallFeedback]>,
+    lease: ResourceLease,
 }
 
-impl FeedbackVector {
+impl ExecutableCode {
+    /// Only admission and snapshot preparation can allocate. Reading a cell,
+    /// including from a native leaf, is always an allocation-free operation.
+    pub(crate) fn prepare_tier_feedback(&self) -> Result<(), ResourceError> {
+        if self.tier.get().is_some() {
+            return Ok(());
+        }
+        self.admit_tier()
+    }
+
+    #[cold]
+    fn admit_tier(&self) -> Result<(), ResourceError> {
+        let counts = self.body.facts().sites;
+        let calls = counts.calls as usize + counts.methods as usize;
+        let requested = array_bytes::<InstructionFeedback>(self.body.len())
+            .saturating_add(array_bytes::<AtomicCallFeedback>(calls));
+        let mut lease = self
+            .source_account
+            .reserve_exact(otter_resource::ResourceClass::SourceModuleBytes, requested)?;
+        let cells = cold_bank(self.body.len(), &mut lease)?;
+        let calls = cold_bank(calls, &mut lease)?;
+        lease.resize(requested)?;
+        self.tier.get_or_init(|| TierFeedback {
+            cells,
+            calls,
+            lease,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn tier_bytes(&self) -> u64 {
+        self.tier.get().map_or(0, |bank| bank.lease.amount())
+    }
+
     /// Allocate the isolate banks and assign named ids in their common
     /// property/method order. No instruction stream is consulted here.
     pub(crate) fn new(
@@ -64,34 +100,27 @@ impl FeedbackVector {
             };
             let property = PropertyIcSlot::new(access, name);
             if site == PropertySite::Method {
-                methods.push(MethodSlot {
-                    property,
-                    call: AtomicCallFeedback::default(),
-                });
+                methods.push(property);
             } else {
                 properties.push(property);
             }
         }
         debug_assert_eq!(properties.len(), counts.properties as usize);
         debug_assert_eq!(methods.len(), counts.methods as usize);
-        let has_properties = !body.property_sites().is_empty();
-        let vector = FeedbackVector {
+        let vector = ExecutableCode {
             body: body.clone(),
-            cells: cold_bank(body.len(), lease)?,
+            tier: Default::default(),
             properties: properties.into_boxed_slice(),
             methods: methods.into_boxed_slice(),
-            calls: cold_bank(counts.calls as usize, lease)?,
             allocations: cold_bank(counts.allocations as usize, lease)?,
-            source_account: has_properties.then(|| lease.account()),
+            source_account: lease.account(),
             epoch: AtomicU32::new(0),
         };
         debug_assert_eq!(
-            (size_of_val(&*vector.cells)
-                + size_of_val(&*vector.properties)
+            (size_of_val(&*vector.properties)
                 + size_of_val(&*vector.methods)
-                + size_of_val(&*vector.calls)
                 + size_of_val(&*vector.allocations)) as u64,
-            FeedbackVector::storage_bytes(body)
+            ExecutableCode::storage_bytes(body)
         );
         Ok(vector)
     }
@@ -114,15 +143,12 @@ fn cold_bank<T: Default>(len: usize, lease: &mut ResourceLease) -> Result<Box<[T
     Ok(bank.into_boxed_slice())
 }
 
-impl FeedbackVector {
+impl ExecutableCode {
     /// Fixed allocation under the CodeBlock lease. Later overflow arrays and
     /// proof tables are charged by their individual owners when installed.
     pub(crate) fn storage_bytes(body: &FunctionCode) -> u64 {
         let n = body.facts().sites;
-        array_bytes::<InstructionFeedback>(body.len())
-            .saturating_add(array_bytes::<PropertyIcSlot>(n.properties as usize))
-            .saturating_add(array_bytes::<MethodSlot>(n.methods as usize))
-            .saturating_add(array_bytes::<AtomicCallFeedback>(n.calls as usize))
+        array_bytes::<PropertyIcSlot>(n.properties as usize + n.methods as usize)
             .saturating_add(array_bytes::<AtomicU16>(n.allocations as usize))
     }
 
@@ -131,32 +157,58 @@ impl FeedbackVector {
         let (kind, index) = self.body.site(pc, word)?;
         match kind {
             SiteKind::Load | SiteKind::Store => self.properties.get(index),
-            SiteKind::Method => Some(&self.methods.get(index)?.property),
+            SiteKind::Method => self.methods.get(index),
             _ => None,
         }
     }
 
     #[inline]
-    pub(super) fn call(&self, pc: usize) -> Option<&AtomicCallFeedback> {
-        let (kind, index) = self.body.site(pc, self.body.get(pc)?)?;
-        match kind {
-            SiteKind::Call => self.calls.get(index),
-            SiteKind::Method => Some(&self.methods.get(index)?.call),
-            _ => None,
-        }
+    pub(super) fn call_word(&self, pc: usize, word: &Instruction) -> Option<&AtomicCallFeedback> {
+        self.call_by_site(self.body.site(pc, word)?)
+    }
+
+    pub(super) fn call_by_site(
+        &self,
+        (kind, index): (SiteKind, usize),
+    ) -> Option<&AtomicCallFeedback> {
+        let offset = match kind {
+            SiteKind::Call => index,
+            SiteKind::Method => self.body.facts().sites.calls as usize + index,
+            _ => return None,
+        };
+        self.tier.get()?.calls.get(offset)
     }
 
     pub(crate) fn allocation_site(&self, pc: usize) -> Option<&AtomicU16> {
-        let (SiteKind::Allocation, index) = self.body.site(pc, self.body.get(pc)?)? else {
+        self.allocation_word(pc, self.body.get(pc)?)
+    }
+
+    pub(crate) fn allocation_word(&self, pc: usize, word: &Instruction) -> Option<&AtomicU16> {
+        let (SiteKind::Allocation, index) = self.body.site(pc, word)? else {
             return None;
         };
         self.allocations.get(index)
     }
 
+    /// Introspection preserves source order across ordinary sites and methods.
+    /// Traverse the frozen site list directly, including gaps for computed keys.
+    pub(crate) fn ordered_property_slots(
+        &self,
+    ) -> impl Iterator<Item = super::PropertyFeedbackSlot<'_>> {
+        let mut plain = self.properties.iter();
+        let mut methods = self.methods.iter();
+        self.body.property_sites().iter().map(move |site| {
+            let slot = if *site == PropertySite::Method {
+                methods.next()
+            } else {
+                plain.next()
+            };
+            self.property_view(slot.expect("frozen property bank"))
+        })
+    }
+
     pub(super) fn property_ic_slots(&self) -> impl Iterator<Item = &PropertyIcSlot> {
-        self.properties
-            .iter()
-            .chain(self.methods.iter().map(|m| &m.property))
+        self.properties.iter().chain(self.methods.iter())
     }
 }
 
@@ -196,7 +248,7 @@ mod tests {
         let positions = [0, 31, 32, 127, 128, 511];
         let body = fixture_body(ops);
         for base in [0, 10031, u32::MAX - positions.len() as u32] {
-            let feedback = FeedbackVector::for_fixture(&body, base);
+            let feedback = ExecutableCode::for_fixture(&body, base);
             for pc in 0..ops.len() {
                 let expected = positions
                     .iter()
@@ -236,7 +288,12 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let body = fixture_body(ops.iter().copied());
-        let banks = FeedbackVector::for_fixture(&body, 0);
+        let banks = ExecutableCode::for_fixture(&body, 0);
+        assert_eq!(banks.tier_bytes(), 0);
+        assert!(banks.cell(0).is_none());
+        assert!(banks.call_slot(2).is_none());
+        banks.prepare_tier_feedback().unwrap();
+        let tier = banks.tier.get().unwrap();
         let mut properties = 0;
         let mut calls = 0;
         let mut methods = 0;
@@ -249,12 +306,12 @@ mod tests {
                     properties += 1;
                 }
                 Op::CallMethodValue => {
-                    expected.0 = Some(&banks.methods[methods].property);
-                    expected.1 = Some(&banks.methods[methods].call);
+                    expected.0 = Some(&banks.methods[methods]);
+                    expected.1 = Some(&tier.calls[body.facts().sites.calls as usize + methods]);
                     methods += 1;
                 }
                 Op::Call | Op::New => {
-                    expected.1 = Some(&banks.calls[calls]);
+                    expected.1 = Some(&tier.calls[calls]);
                     calls += 1;
                 }
                 Op::NewArray => {
@@ -268,7 +325,7 @@ mod tests {
                 expected.0.map(std::ptr::from_ref)
             );
             assert_eq!(
-                banks.call(pc).map(std::ptr::from_ref),
+                banks.call_word(pc, &body[pc]).map(std::ptr::from_ref),
                 expected.1.map(std::ptr::from_ref)
             );
             assert_eq!(

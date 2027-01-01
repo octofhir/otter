@@ -473,16 +473,7 @@ pub(crate) fn compile_switch_statement(
     // names (TDZ) and function declarations on entry, across every
     // clause and before any selector expression runs, so selectors
     // and early closures resolve to the block bindings.
-    let (declarations, case_checked) = crate::switch_bindings::declarations(&cx.capture, &s.cases);
-    let case_lex = declarations.lexicals;
-    let (mut case_captured, nested_eval) = cx
-        .capture
-        .nested_refs_in_statements(s.cases.iter().flat_map(|case| case.consequent.iter()));
-    if nested_eval {
-        case_captured.extend(case_lex.iter().map(|(name, _)| name.clone()));
-    }
-    pre_declare_block_lexical_bindings(cx, &case_lex, &case_captured, &case_checked, span)?;
-    declarations.functions.instantiate(cx)?;
+    instantiate_switch(cx, &s.cases, span)?;
     let mut entries = Vec::with_capacity(s.cases.len());
     let mut default = None;
     for (idx, case) in s.cases.iter().enumerate() {

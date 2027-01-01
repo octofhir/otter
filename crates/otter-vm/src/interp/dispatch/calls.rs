@@ -48,14 +48,12 @@ impl Interpreter {
         if op == Op::TailCall && self.interrupt.is_set() {
             return Err(JavaScript(VmError::Interrupted));
         }
-        if run.tier.is_some()
-            && matches!(
-                op,
-                Op::Call | Op::CallWithThis | Op::TailCall | Op::New | Op::CallForwardArguments
-            )
-        {
-            self.record_call_attempt_feedback(run.function, instr.instruction_pc);
-        }
+        let feedback = run.tier.and_then(|_| match op {
+            Op::Call | Op::CallWithThis | Op::TailCall | Op::New | Op::CallForwardArguments => {
+                instr.begin_call()
+            }
+            _ => instr.call_slot(),
+        });
         let CallOperands {
             dst,
             callee: reg,
@@ -121,11 +119,10 @@ impl Interpreter {
                 (callee, Value::UNDEFINED)
             }
         };
-        let target = run
-            .tier
-            .and_then(|_| self.opcode_call_target(op, callee, receiver));
-        if let Some(target) = target {
-            let _ = self.record_ordinary_call_feedback(run.function, instr.instruction_pc, target);
+        if let Some(slot) = feedback
+            && let Some(target) = self.opcode_call_target(op, callee, receiver)
+        {
+            slot.record(target);
         }
         Ok(step)
     }
@@ -142,13 +139,14 @@ impl Interpreter {
         let function_id = run.function_id;
         let operands = instr.method_operands();
         if run.tier.is_none() {
-            return self.invoke_method(run, instr, operands);
+            return self.invoke_method(run, operands, instr.property_slot(), None);
         }
-        self.record_call_attempt_feedback(function, instr.instruction_pc);
+        let (property, call) = instr.begin_method().ok_or(Fatal(VmError::InvalidOperand))?;
+        let slot = Some(property);
         // Only the immutable proof and leaf id survive the call. The
         // receiver can move both while migrating its shape and on entry.
-        let capture = instr
-            .property_ic_site()
+        let capture = slot
+            .and_then(|s| s.native().named_site())
             .filter(|&site| !self.method_site_feedback_saturated(site))
             .and_then(|site| {
                 let reg = operands.receiver;
@@ -156,10 +154,6 @@ impl Interpreter {
                 let mut receiver = run.activation.frame().registers.get(reg as usize)?;
                 receiver.as_object()?;
                 let argc = operands.args.len();
-                let slot = function.property_feedback_at(
-                    instr.instruction_pc as usize,
-                    crate::property_ic::PropertyIcKind::Load,
-                );
                 if self
                     .recorded_method_call(site, slot, receiver, argc)
                     .is_some()
@@ -176,7 +170,7 @@ impl Interpreter {
                 let leaf = self.method_slot_native_leaf(context, function_id, name, argc, receiver);
                 Some((site, proof, leaf))
             });
-        let step = self.invoke_method(run, instr, operands)?;
+        let step = self.invoke_method(run, operands, slot, call)?;
         if let Some((feedback_site, site, native_leaf)) = capture {
             let request = run.activation.stack().staged_target();
             use crate::interp::MethodFeedbackTarget;
@@ -262,8 +256,9 @@ impl Interpreter {
     fn invoke_method(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        instruction: CodeBlockInstruction<'_>,
         operands: MethodOperands<'_>,
+        property_slot: Option<crate::feedback::PropertyFeedbackSlot<'_>>,
+        call: Option<crate::feedback::CallFeedbackSlot<'_>>,
     ) -> Result<OpStep, CommittedValueError> {
         let MethodOperands {
             dst,
@@ -275,7 +270,6 @@ impl Interpreter {
         let activation = &mut *run.activation;
         let caller = activation.frame();
         let recv_value = read_register(caller, recv_reg).map_err(Fatal)?;
-        let property_slot = instruction.property_slot();
         if recv_value.is_nullish() {
             let name = context.string_constant_str(name_idx);
             return Err(JavaScript(self.nullish_read_error(&recv_value, name)));
@@ -337,15 +331,11 @@ impl Interpreter {
         // Getters can move the receiver. Only the actual method value
         // determines invocation, even if the property has an intrinsic name.
         let receiver = read_register(activation.frame(), recv_reg).map_err(Fatal)?;
-        if let Some(function) = run.tier
+        if let Some(slot) = call
             && method.as_native_function().is_some()
+            && let Some(target) = self.resolved_call_target(method, receiver)
         {
-            self.record_resolved_call_feedback(
-                function,
-                instruction.instruction_pc,
-                method,
-                receiver,
-            );
+            slot.record(target);
         }
         self.dispatch_register_call(run, method, receiver, dst, args, None)
             .map_err(Fatal)

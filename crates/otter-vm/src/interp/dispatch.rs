@@ -619,7 +619,7 @@ mod tests {
         let mut vm = Interpreter::new().unwrap();
         let mut module = crate::test_support::minimal_bytecode_module("context-load.js");
         let function = &mut module.functions[0];
-        function.scopes.push(ScopeDescriptor {
+        function.scopes = vec![ScopeDescriptor {
             kind: ScopeKind::Body,
             flags: Default::default(),
             slots: vec![SlotDescriptor {
@@ -627,7 +627,8 @@ mod tests {
                 kind: SlotKind::Let,
                 exported: false,
             }],
-        });
+        }]
+        .into();
         let mut code = FunctionCodeBuilder::new();
         let coordinate = ContextCoord::new(0, 0).unwrap().to_imm32();
         code.push(Op::LoadUndefined, &[Register(0)]);
@@ -678,7 +679,7 @@ mod tests {
         let mut module = crate::test_support::minimal_bytecode_module("context-numeric.js");
         let function = &mut module.functions[0];
         function.locals = 4;
-        function.scopes.push(ScopeDescriptor {
+        function.scopes = vec![ScopeDescriptor {
             kind: ScopeKind::Body,
             flags: Default::default(),
             slots: vec![SlotDescriptor {
@@ -686,7 +687,8 @@ mod tests {
                 kind: SlotKind::Let,
                 exported: false,
             }],
-        });
+        }]
+        .into();
         let mut code = FunctionCodeBuilder::new();
         let coord = Imm32(ContextCoord::new(0, 0).unwrap().to_imm32());
         code.push(Op::LoadUndefined, &[Register(0)]);

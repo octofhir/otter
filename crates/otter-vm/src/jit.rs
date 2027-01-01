@@ -2873,7 +2873,7 @@ impl JitCompileSnapshot {
     pub fn seed_scopes_for_test(&mut self, scopes: Vec<otter_bytecode::ScopeDescriptor>) {
         let code = std::sync::Arc::get_mut(&mut self.code_block)
             .expect("backend test snapshot uniquely owns its CodeBlock");
-        code.scopes = scopes.into_iter().map(std::sync::Arc::from).collect();
+        code.scopes = scopes.into();
     }
 
     /// Set compiler-owned argument mapping in a backend-test snapshot.

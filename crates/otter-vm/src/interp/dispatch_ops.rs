@@ -705,9 +705,7 @@ impl Interpreter {
             otter_gc::SitePlacement,
         ) -> Result<Value, VmError>,
     ) -> Result<OpStep, CommittedValueError> {
-        let cell = run
-            .function
-            .allocation_site_at(instr.instruction_pc as usize);
+        let cell = instr.allocation_site();
         let site = self.literal_site_placement(cell);
         let value = self
             .in_literal_realm(run.function_id, |vm| allocate(vm, run.activation, site))

@@ -352,7 +352,7 @@ fn compile_class_strict(
                 contains_eval |= p
                     .value
                     .as_ref()
-                    .is_some_and(|expr| cx.capture.initializer_contains_eval(expr));
+                    .is_some_and(|expr| cx.capture.expression_contains_eval(expr));
                 instance_fields.push(&**p);
             }
             ClassElement::StaticBlock(block) => statics.push(PendingStatic::Block(block)),

@@ -223,11 +223,16 @@ pub(crate) fn interpreter_turn(
         }
         _ => return Err(VmError::InvalidOperand),
     };
-    if invocation {
-        vm.work_budget_stats.record_bytecode_calls(1);
-        if vm.jit_hook.is_some() {
+    if vm.jit_hook.is_some() {
+        body.code
+            .prepare_tier_feedback()
+            .map_err(|error| vm.err_resource(error))?;
+        if invocation {
             body.note_interpreted_entry();
         }
+    }
+    if invocation {
+        vm.work_budget_stats.record_bytecode_calls(1);
         if (body.is_generator || body.is_async)
             && let Err(error) = vm.begin_suspendable_activation(active, body)
         {

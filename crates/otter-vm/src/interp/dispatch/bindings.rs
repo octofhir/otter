@@ -92,20 +92,19 @@ impl Interpreter {
             Some(i) => read_register(run.activation.frame(), site.word(i) as u16).map_err(Fatal),
             None => Ok(Value::UNDEFINED),
         };
-        if let Some(operation) = schema.binding {
-            let [first, second] = operation.value_operands();
-            let values = (input(first)?, input(second)?);
-            let result =
-                site.execute(self, run.activation.stack(), operation, values.0, values.1)?;
-            if let Some(index) = operation.result_operand() {
+        let [first, second] = schema.binding_inputs;
+        let first = input(first)?;
+        if let Some(access) = schema.binding {
+            let second = input(second)?;
+            let result = site.execute(self, run.activation.stack(), access, first, second)?;
+            if let Some(index) = schema.binding_result {
                 return run.write_result(site.word(index) as u16, result);
             }
         } else {
             let declaration = schema
                 .global_declaration
                 .expect("global declaration opcode");
-            let value = input(declaration.value_operands()[0])?;
-            site.declare(self, run.activation.stack(), declaration, value)?;
+            site.declare(self, run.activation.stack(), declaration, first)?;
         }
         Ok(OpStep::Next)
     }

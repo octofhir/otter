@@ -40,7 +40,7 @@ use crate::{
 mod drivers;
 mod elements;
 mod indexed_set;
-pub(crate) use indexed_set::{IndexedSet, StoreSite};
+pub(crate) use indexed_set::IndexedSet;
 mod jit_runtime;
 mod keyed;
 mod properties;

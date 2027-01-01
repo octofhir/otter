@@ -106,16 +106,18 @@ impl<'r> Formals<'r> {
     }
 
     /// Declare all bindings before any initializer runs (§10.2.11 steps 21–26).
-    pub fn declare(&self, parent: &mut Compiler, span: (u32, u32)) -> Result<(), CompileError> {
+    pub fn declare(
+        &self,
+        parent: &mut Compiler,
+        mapped: bool,
+        span: (u32, u32),
+    ) -> Result<(), CompileError> {
         let kind = otter_bytecode::SlotKind::Param {
             checked: self.has_expressions,
         };
         for &name in &self.names {
-            if let Some(reg) = self.registers[name] {
-                parent.declare_parameter_binding(name, reg, kind, span)?;
-            } else {
-                parent.declare_binding(name, kind, span)?;
-            }
+            let needs_slot = mapped || parent.captured_names.contains(name);
+            parent.declare_storage(name, kind, span, needs_slot, self.registers[name])?;
         }
         Ok(())
     }

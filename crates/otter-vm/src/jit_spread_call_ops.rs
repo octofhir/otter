@@ -51,7 +51,13 @@ impl Interpreter {
             .exec_function(function_id)
             .ok_or(VmError::InvalidOperand)
             .map_err(CommittedValueError::Fatal)?;
-        self.record_call_attempt_feedback(function, call_pc);
+        let instruction = function
+            .instr_at_index(call_pc as usize)
+            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+        let (property, call) = instruction
+            .begin_method()
+            .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+        let property_slot = Some(property);
         self.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         let mut receiver = self.escape_scoped(receiver_root);
         if receiver.is_nullish() {
@@ -62,12 +68,7 @@ impl Interpreter {
                 self.nullish_read_error(&receiver, name.as_deref()),
             ));
         }
-        let feedback_site = context.property_ic_site(function_id, call_pc);
-        let property_slot = context.property_feedback_slot(
-            function_id,
-            call_pc,
-            crate::property_ic::PropertyIcKind::Load,
-        );
+        let feedback_site = property_slot.and_then(|slot| slot.native().named_site());
         let capture_site =
             feedback_site.is_some_and(|site| !self.method_site_feedback_saturated(site));
         // The interpreter and compiled site share one data handler.
@@ -168,8 +169,10 @@ impl Interpreter {
         // `f.call(thisArg, ...)` with the intrinsic `call` runs `f`: the
         // site records that target for the optimizing tier.
         let receiver = self.escape_scoped(receiver_root);
-        if let Some(target) = self.function_prototype_call_target(method, receiver) {
-            let _ = self.record_ordinary_call_feedback(function, call_pc, target);
+        if let Some(slot) = call
+            && let Some(target) = self.function_prototype_call_target(method, receiver)
+        {
+            slot.record(target);
         }
         Ok(method)
     }
@@ -240,13 +243,20 @@ impl Interpreter {
         let function = context
             .exec_function(function_id)
             .ok_or(VmError::InvalidOperand)?;
-        self.record_call_attempt_feedback(function, call_pc);
+        let instruction = function
+            .instr_at_index(call_pc as usize)
+            .ok_or(VmError::InvalidOperand)?;
+        let call = instruction.begin_call();
         self.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         self.jit_runtime_stats.jit_to_rust_call_transitions = self
             .jit_runtime_stats
             .jit_to_rust_call_transitions
             .saturating_add(1);
-        self.record_resolved_call_feedback(function, call_pc, callee, receiver);
+        if let Some(slot) = call
+            && let Some(target) = self.resolved_call_target(callee, receiver)
+        {
+            slot.record(target);
+        }
         self.run_callable_sync_rooted(stack, Some(context), &callee, receiver, args)
     }
 
@@ -265,7 +275,10 @@ impl Interpreter {
         let function = context
             .exec_function(function_id)
             .ok_or(VmError::InvalidOperand)?;
-        self.record_call_attempt_feedback(function, call_pc);
+        let instruction = function
+            .instr_at_index(call_pc as usize)
+            .ok_or(VmError::InvalidOperand)?;
+        let call = instruction.begin_call();
         self.record_jit_runtime_stub_class(crate::native_abi::RuntimeStubClass::Reentrant);
         // §13.3.5.1.1 step 7 — `new` of a value without [[Construct]] throws,
         // exactly as the interpreter's `Op::New`; natives that are callable
@@ -277,8 +290,10 @@ impl Interpreter {
             .jit_runtime_stats
             .jit_to_rust_call_transitions
             .saturating_add(1);
-        if let Some(target) = self.staged_bytecode_target(callee) {
-            let _ = self.record_ordinary_call_feedback(function, call_pc, target);
+        if let Some(slot) = call
+            && let Some(target) = self.staged_bytecode_target(callee)
+        {
+            slot.record(target);
         }
         let mut callee = callee;
         let mut new_target = callee;

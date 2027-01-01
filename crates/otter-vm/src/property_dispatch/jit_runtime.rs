@@ -74,9 +74,7 @@ fn named_property_site<'a>(
     let key = context
         .property_atom(name_index)
         .ok_or(VmError::InvalidOperand)?;
-    let slot = function
-        .property_feedback_at(instruction_pc as usize, kind)
-        .ok_or(VmError::InvalidOperand)?;
+    let slot = instruction.property_slot().ok_or(VmError::InvalidOperand)?;
     Ok((key, slot))
 }
 
@@ -603,19 +601,25 @@ impl Interpreter {
                 .then_some((function, instr))
         });
         let feedback = source.and_then(|(function, _)| function.feedback_recorder_at(index));
-        let site = match source {
-            Some((function, instr)) => super::StoreSite::at(function, instr),
-            None => super::StoreSite::unbound(context.function_is_strict(function_id)),
-        };
         let operands = super::IndexedSet {
             receiver,
             key: key_value,
             value,
         };
-        let Err(pending) = site.probe(self, feedback, &operands) else {
+        let Err(pending) = self.probe_element_store(
+            source.map(|(_, instr)| instr),
+            feedback,
+            receiver,
+            key_value,
+            value,
+        ) else {
             return Ok(());
         };
-        self.finish_indexed_set(stack, context, site, operands, pending)
+        let strict = source.map_or_else(
+            || context.function_is_strict(function_id),
+            |(function, instr)| function.is_strict || instr.op == Op::StoreElementStrict,
+        );
+        self.finish_indexed_set(stack, context, strict, operands, pending)
     }
 
     /// Run the GC write barrier after an inline pointer-valued property store.

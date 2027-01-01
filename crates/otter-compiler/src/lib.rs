@@ -78,7 +78,6 @@ mod property_key;
 mod scope;
 mod statements;
 pub(crate) mod strict_validation;
-mod switch_bindings;
 mod template;
 mod try_catch;
 mod ts_erasure;

@@ -14,8 +14,7 @@
 
 use crate::{
     BoilerplateElement, BytecodeModule, ClassHintSite, Constant, Function, ImportBinding,
-    LazyEnvironment, ModuleInit, ModuleRequests, ModuleResolution, ScopeDescriptor, SlotDescriptor,
-    TemplateSite, text_heap_bytes,
+    LazyEnvironment, ModuleInit, ModuleRequests, ModuleResolution, TemplateSite, text_heap_bytes,
 };
 use rustc_hash::FxHashSet;
 
@@ -37,21 +36,18 @@ impl ModuleBytes {
 
     pub(crate) fn record(&mut self, function: &Function, owners: &mut FxHashSet<usize>) {
         self.metadata = self.metadata.saturating_add(function.metadata_bytes());
+        if function
+            .scopes
+            .identity()
+            .is_some_and(|id| owners.insert(id))
+        {
+            self.wordcode = self
+                .wordcode
+                .saturating_add(function.scopes.retained_bytes());
+        }
         if owners.insert(function.code.storage_identity()) {
             self.wordcode = self.wordcode.saturating_add(function.code.retained_bytes());
         }
-    }
-}
-
-impl ScopeDescriptor {
-    /// Heap bytes this descriptor retains beyond its own record.
-    #[must_use]
-    pub fn retained_bytes(&self) -> u64 {
-        self.slots.iter().fold(
-            (self.slots.capacity() as u64)
-                .saturating_mul(std::mem::size_of::<SlotDescriptor>() as u64),
-            |total, slot| total.saturating_add(text_heap_bytes(&slot.name)),
-        )
     }
 }
 
@@ -180,20 +176,13 @@ impl Function {
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
         self.metadata_bytes()
+            .saturating_add(self.scopes.retained_bytes())
             .saturating_add(self.code.retained_bytes())
     }
 
     fn metadata_bytes(&self) -> u64 {
-        let mut total =
-            text_heap_bytes(&self.name).saturating_add(text_heap_bytes(&self.module_url));
-        total = total.saturating_add(
-            (self.scopes.capacity() as u64)
-                .saturating_mul(std::mem::size_of::<ScopeDescriptor>() as u64),
-        );
-        for scope in &self.scopes {
-            total = total.saturating_add(scope.retained_bytes());
-        }
-        total
+        text_heap_bytes(&self.name)
+            .saturating_add(text_heap_bytes(&self.module_url))
             .saturating_add(self.spans.retained_bytes())
             .saturating_add(
                 (self.number_hint_sites.capacity() as u64)

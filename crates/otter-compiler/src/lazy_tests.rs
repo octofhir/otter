@@ -24,7 +24,7 @@ fn render(module: &BytecodeModule, function: &Function) -> String {
         function.needs_arguments,
         function.contains_direct_eval,
     );
-    for scope in &function.scopes {
+    for scope in function.scopes.iter() {
         out.push_str(&format!("  scope {:?}\n", scope));
     }
     for instr in function.code.iter() {
@@ -100,7 +100,7 @@ fn assert_lazy_matches_eager(source: &str) -> usize {
             .scopes
             .first()
             .map(|descriptor| EvalCallerScope {
-                descriptor: descriptor.clone().into(),
+                descriptor: descriptor.clone(),
                 extension_names: Vec::new(),
             })
             .into_iter()
@@ -308,7 +308,7 @@ fn assert_skipping_changes_nothing(source: &str) -> usize {
             .scopes
             .first()
             .map(|descriptor| EvalCallerScope {
-                descriptor: descriptor.clone().into(),
+                descriptor: descriptor.clone(),
                 extension_names: Vec::new(),
             })
             .into_iter()
@@ -372,7 +372,7 @@ fn assert_skipping_changes_nothing(source: &str) -> usize {
                 .iter()
                 .rev()
                 .map(|descriptor| EvalCallerScope {
-                    descriptor: descriptor.clone().into(),
+                    descriptor: descriptor.clone(),
                     extension_names: Vec::new(),
                 })
                 .chain(chain.scopes.iter().cloned())

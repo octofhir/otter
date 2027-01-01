@@ -8,7 +8,7 @@
 //!
 //! # Contents
 //! - [`ArithFeedback`] — decoded arithmetic representation bits.
-//! - [`FeedbackVector`] binds the canonical body, live banks and one transition epoch.
+//! - [`ExecutableCode`] binds the canonical body, live banks and one transition epoch.
 //! - [`InstructionFeedback`] — one two-byte cell per CodeBlock instruction.
 //! - [`InstructionFeedbackRecorder`] — a vector-bound recording view that
 //!   advances the owning vector epoch on material transitions.
@@ -61,7 +61,7 @@
 //!   [`crate::interp::MethodFeedbackDirectory`].
 //!
 //! # See also
-//! - [`crate::CodeBlock`] — owner of the live [`FeedbackVector`].
+//! - [`crate::CodeBlock`] — owner of the live [`ExecutableCode`].
 
 #![forbid(unsafe_code)]
 
@@ -409,7 +409,7 @@ impl AtomicCallFeedback {
 /// Typed view over one `LoadProperty` or `StoreProperty` cache.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PropertyFeedbackSlot<'a> {
-    vector: &'a FeedbackVector,
+    vector: &'a ExecutableCode,
     slot: &'a PropertyIcSlot,
     _vm_thread_only: std::marker::PhantomData<std::rc::Rc<()>>,
 }
@@ -632,12 +632,17 @@ impl<'a> PropertyFeedbackSlot<'a> {
 /// Typed view over the bounded target distribution for one ordinary call.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallFeedbackSlot<'a> {
+    vector: &'a ExecutableCode,
     feedback: &'a AtomicCallFeedback,
 }
 
 impl CallFeedbackSlot<'_> {
-    fn record(self, target: OrdinaryCallTarget) -> CallTargetTransition {
-        self.feedback.record(target)
+    pub(crate) fn record(self, target: OrdinaryCallTarget) -> CallTargetTransition {
+        let transition = self.feedback.record(target);
+        if transition.state_changed() {
+            self.vector.bump_epoch();
+        }
+        transition
     }
 
     /// Count one execution of the site on the isolate mutator.
@@ -664,6 +669,38 @@ impl CallFeedbackSlot<'_> {
     #[must_use]
     pub(crate) fn distribution(self) -> Option<CallSiteDistribution> {
         self.feedback.snapshot()
+    }
+
+    /// Observe one finalized actual family without cycling between closures.
+    ///
+    /// Initial provisional observations retain the unseen state. A first
+    /// finalized identity enables a guarded receiver plan; a different family
+    /// or a later provisional family permanently declines that specialization.
+    /// Already baked plans remain safe through their exact live family/root and
+    /// prototype guards. Only these two material transitions advance the epoch.
+    /// The scalar never keeps the family or its base code live. The noalloc
+    /// observation is not invoked for an absent or terminal exact source cell.
+    pub(crate) fn record_construct_family(self, observe: impl FnOnce() -> u64) {
+        let current = self.feedback.construct_family.load(Ordering::Acquire);
+        if current == CONSTRUCT_FAMILY_UNPREPARED {
+            return;
+        }
+        // The observation is borrowed for this synchronous noalloc operation;
+        // terminal feedback never needs to reread a live family payload.
+        let family = observe();
+        debug_assert_ne!(family, CONSTRUCT_FAMILY_UNPREPARED);
+        let next = match current {
+            0 if family == 0 => return,
+            0 => family,
+            identity if identity == family => return,
+            _ => CONSTRUCT_FAMILY_UNPREPARED,
+        };
+        // Executable feedback has one VM-thread writer. Publish the complete
+        // scalar state before advancing its owning vector's transition epoch.
+        self.feedback
+            .construct_family
+            .store(next, Ordering::Release);
+        self.vector.bump_epoch();
     }
 
     pub(crate) fn construct_family(self) -> Option<u64> {
@@ -1029,26 +1066,20 @@ impl InstructionFeedback {
     }
 }
 
-/// Dense feedback cells and their single material-transition epoch.
-///
-/// Keeping the transition epoch beside the cells makes feedback one owned
-/// runtime artifact instead of a `CodeBlock` field plus a separately
-/// coordinated counter. Property, call, and arithmetic feedback can evolve
-/// behind this boundary without teaching executable code how each slot family
-/// publishes changes.
+/// The interpreter owns property caches and literal placement. Tier observations
+/// are attached on demand and cannot move after publishing native addresses.
 #[derive(Debug)]
-pub struct FeedbackVector {
-    cells: Box<[InstructionFeedback]>,
+pub struct ExecutableCode {
     body: otter_bytecode::FunctionCode,
     properties: Box<[PropertyIcSlot]>,
-    methods: Box<[storage::MethodSlot]>,
-    calls: Box<[AtomicCallFeedback]>,
+    methods: Box<[PropertyIcSlot]>,
     allocations: Box<[AtomicU16]>,
+    tier: std::sync::OnceLock<storage::TierFeedback>,
     epoch: AtomicU32,
-    source_account: Option<ResourceAccount>,
+    source_account: ResourceAccount,
 }
 
-impl FeedbackVector {
+impl ExecutableCode {
     /// Only a synthetic fixture can replace its body. Preserve every instruction
     /// and site index so its observations remain attached to the same operations.
     pub(crate) fn seed_argument_bindings_for_test(
@@ -1073,20 +1104,18 @@ impl FeedbackVector {
 
     /// The same frozen records index the live banks and execute the body.
     #[inline]
-    pub(crate) fn wordcode(&self) -> &otter_bytecode::FunctionCode {
+    pub fn wordcode(&self) -> &otter_bytecode::FunctionCode {
         &self.body
     }
 
     fn property_account(&self) -> &ResourceAccount {
-        self.source_account
-            .as_ref()
-            .expect("typed feedback banks have a source account")
+        &self.source_account
     }
 
     /// Read one canonical instruction cell.
     #[must_use]
     pub(crate) fn cell(&self, index: usize) -> Option<&InstructionFeedback> {
-        self.cells.get(index)
+        self.tier.get()?.cells.get(index)
     }
 
     /// Pair one canonical cell with this vector's transition epoch.
@@ -1115,11 +1144,15 @@ impl FeedbackVector {
         index: usize,
         word: &otter_bytecode::wordcode::Instruction,
     ) -> Option<PropertyFeedbackSlot<'_>> {
-        Some(PropertyFeedbackSlot {
+        Some(self.property_view(self.property(index, word)?))
+    }
+
+    fn property_view<'a>(&'a self, slot: &'a PropertyIcSlot) -> PropertyFeedbackSlot<'a> {
+        PropertyFeedbackSlot {
             vector: self,
-            slot: self.property(index, word)?,
+            slot,
             _vm_thread_only: std::marker::PhantomData,
-        })
+        }
     }
 
     /// Whether this instruction owns isolate-local method feedback in the
@@ -1135,8 +1168,38 @@ impl FeedbackVector {
     /// Ordinary-call payload for one call instruction.
     #[must_use]
     pub(crate) fn call_slot(&self, index: usize) -> Option<CallFeedbackSlot<'_>> {
-        self.call(index)
-            .map(|feedback| CallFeedbackSlot { feedback })
+        self.call_at_word(index, self.body.get(index)?)
+    }
+
+    pub(crate) fn call_at_word(
+        &self,
+        index: usize,
+        word: &otter_bytecode::wordcode::Instruction,
+    ) -> Option<CallFeedbackSlot<'_>> {
+        self.call_word(index, word)
+            .map(|feedback| CallFeedbackSlot {
+                vector: self,
+                feedback,
+            })
+    }
+
+    /// Both halves of a method use one frozen ordinal. The property cache
+    /// is always available, the call bank exists only for tiered execution.
+    pub(crate) fn method_at_word(
+        &self,
+        pc: usize,
+        word: &otter_bytecode::wordcode::Instruction,
+    ) -> Option<(PropertyFeedbackSlot<'_>, Option<CallFeedbackSlot<'_>>)> {
+        let site = self.body.site(pc, word)?;
+        let (otter_bytecode::wordcode::SiteKind::Method, index) = site else {
+            return None;
+        };
+        let slot = self.property_view(self.methods.get(index)?);
+        let call = self.call_by_site(site).map(|feedback| CallFeedbackSlot {
+            vector: self,
+            feedback,
+        });
+        Some((slot, call))
     }
 
     /// Record bounded ordinary-call state through one intent-level operation.
@@ -1149,11 +1212,7 @@ impl FeedbackVector {
         let Some(slot) = self.call_slot(index) else {
             return CallTargetTransition::Unchanged;
         };
-        let transition = slot.record(target);
-        if transition.state_changed() {
-            self.bump_epoch();
-        }
-        transition
+        slot.record(target)
     }
 
     /// Initialize an empty Template call site once. Only the VM thread writes
@@ -1172,48 +1231,13 @@ impl FeedbackVector {
         }
         match resolve() {
             Some(target) => {
-                let _ = slot.record(target);
+                let _ = slot.feedback.record(target);
             }
             None => slot
                 .feedback
                 .state
                 .store(CALL_DISTRIBUTION_MEGAMORPHIC, Ordering::Release),
         }
-        self.bump_epoch();
-    }
-
-    /// Observe one finalized actual family without cycling between closures.
-    ///
-    /// Initial provisional observations retain the unseen state. A first
-    /// finalized identity enables a guarded receiver plan; a different family
-    /// or a later provisional family permanently declines that specialization.
-    /// Already baked plans remain safe through their exact live family/root and
-    /// prototype guards. Only these two material transitions advance the epoch.
-    /// The scalar never keeps the family or its base code live. The noalloc
-    /// observation is not invoked for an absent or terminal exact source cell.
-    pub(crate) fn record_construct_family(&self, index: usize, observe: impl FnOnce() -> u64) {
-        let Some(slot) = self.call_slot(index) else {
-            return;
-        };
-        let current = slot.feedback.construct_family.load(Ordering::Acquire);
-        if current == CONSTRUCT_FAMILY_UNPREPARED {
-            return;
-        }
-        // The observation is borrowed for this synchronous noalloc operation;
-        // terminal feedback never needs to reread a live family payload.
-        let family = observe();
-        debug_assert_ne!(family, CONSTRUCT_FAMILY_UNPREPARED);
-        let next = match current {
-            0 if family == 0 => return,
-            0 => family,
-            identity if identity == family => return,
-            _ => CONSTRUCT_FAMILY_UNPREPARED,
-        };
-        // Executable feedback has one VM-thread writer. Publish the complete
-        // scalar state before advancing its owning vector's transition epoch.
-        slot.feedback
-            .construct_family
-            .store(next, Ordering::Release);
         self.bump_epoch();
     }
 
@@ -1271,12 +1295,12 @@ impl FeedbackVector {
 /// making the rare transition path advance the single function-wide epoch.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InstructionFeedbackRecorder<'a> {
-    vector: &'a FeedbackVector,
+    vector: &'a ExecutableCode,
     cell: &'a InstructionFeedback,
 }
 
 impl<'a> InstructionFeedbackRecorder<'a> {
-    const fn new(vector: &'a FeedbackVector, cell: &'a InstructionFeedback) -> Self {
+    const fn new(vector: &'a ExecutableCode, cell: &'a InstructionFeedback) -> Self {
         Self { vector, cell }
     }
 
@@ -1380,8 +1404,10 @@ mod tests {
     use super::*;
     use crate::heap_read::RootCurrent as _;
 
-    fn feedback_for(ops: impl IntoIterator<Item = Op>) -> FeedbackVector {
-        FeedbackVector::for_fixture(&storage::fixture_body(ops), 0)
+    fn feedback_for(ops: impl IntoIterator<Item = Op>) -> ExecutableCode {
+        let code = ExecutableCode::for_fixture(&storage::fixture_body(ops), 0);
+        code.prepare_tier_feedback().unwrap();
+        code
     }
 
     #[test]
@@ -1727,23 +1753,29 @@ mod tests {
         ] {
             let vector = feedback_for([op]);
             for _ in 0..7 {
-                vector.record_construct_family(0, || 0);
+                vector.call_slot(0).unwrap().record_construct_family(|| 0);
                 assert_eq!(vector.epoch(), 0, "{op:?}: provisional sampling");
                 assert_eq!(vector.call_slot(0).unwrap().construct_family(), None);
             }
-            vector.record_construct_family(0, || u64::MAX - 1);
+            vector
+                .call_slot(0)
+                .unwrap()
+                .record_construct_family(|| u64::MAX - 1);
             assert_eq!(vector.epoch(), 1);
             assert_eq!(
                 vector.call_slot(0).unwrap().construct_family(),
                 Some(u64::MAX - 1)
             );
-            vector.record_construct_family(0, || u64::MAX - 1);
+            vector
+                .call_slot(0)
+                .unwrap()
+                .record_construct_family(|| u64::MAX - 1);
             assert_eq!(vector.epoch(), 1);
-            vector.record_construct_family(0, || 17);
+            vector.call_slot(0).unwrap().record_construct_family(|| 17);
             assert_eq!(vector.epoch(), 2);
             assert_eq!(vector.call_slot(0).unwrap().construct_family(), None);
             for family in [0, 17, 19, u64::MAX - 1, 0, 17] {
-                vector.record_construct_family(0, || {
+                vector.call_slot(0).unwrap().record_construct_family(|| {
                     panic!("{op:?}: terminal cell must not observe family {family}")
                 });
                 assert_eq!(vector.epoch(), 2, "{op:?}: terminal fallback");
@@ -1755,13 +1787,13 @@ mod tests {
     #[test]
     fn a_provisional_family_after_a_prepared_family_declines_once() {
         let vector = feedback_for([Op::New]);
-        vector.record_construct_family(0, || 41);
+        vector.call_slot(0).unwrap().record_construct_family(|| 41);
         assert_eq!(vector.epoch(), 1);
-        vector.record_construct_family(0, || 0);
+        vector.call_slot(0).unwrap().record_construct_family(|| 0);
         assert_eq!(vector.epoch(), 2);
         assert_eq!(vector.call_slot(0).unwrap().construct_family(), None);
         for family in [41, 0, 43, 41] {
-            vector.record_construct_family(0, || {
+            vector.call_slot(0).unwrap().record_construct_family(|| {
                 panic!("terminal provisional cell must not observe family {family}")
             });
             assert_eq!(vector.epoch(), 2);
@@ -1851,7 +1883,7 @@ mod tests {
     #[test]
     fn typed_atomic_slots_keep_code_blocks_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<FeedbackVector>();
+        assert_send_sync::<ExecutableCode>();
     }
 
     #[test]

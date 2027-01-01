@@ -1,9 +1,9 @@
 //! Probe a computed assignment and finish its miss after publication.
 //!
 //! # Contents
-//! - [StoreSite] ties strictness and optional local handlers to the source.
+//! - [StoreMiss] carries a single resolved IC slot only for ordinary objects.
 //! - [IndexedSet] carries copies of the three inputs, never a frame borrow.
-//! - [StoreSite::probe_miss] handles a classified element miss without retrying the receiver.
+//! - [Interpreter::probe_element_store] probes the receiver before publication.
 //! - [Interpreter::finish_indexed_set] consumes one classified miss.
 //!
 //! # Invariants
@@ -22,13 +22,8 @@
 use super::StoreAction;
 use crate::activation_stack::ActivationStack;
 use crate::element_feedback::StoreMiss;
-use crate::executable::CodeBlockInstruction;
-use crate::feedback::{InstructionFeedbackRecorder, PropertyFeedbackSlot};
 use crate::native_abi::CommittedValueError;
-use crate::property_atom::AtomId;
-use crate::property_ic::{NamedStore, PropertyIcKind};
-use crate::{CodeBlock, ExecutionContext, Interpreter, Value, VmPropertyKey, array, object};
-use otter_bytecode::Op;
+use crate::{ExecutionContext, Interpreter, Value, VmPropertyKey, array, object};
 
 pub(crate) struct IndexedSet {
     pub(crate) receiver: Value,
@@ -36,90 +31,17 @@ pub(crate) struct IndexedSet {
     pub(crate) value: Value,
 }
 
-pub(crate) enum SetMiss<'a> {
-    Element(StoreMiss),
-    Bound(AtomId, NamedStore<'a>),
-}
-
-pub(crate) struct StoreSite<'a> {
-    source: Option<(&'a CodeBlock, usize)>,
-    strict: bool,
-}
-
-impl<'a> StoreSite<'a> {
-    pub(crate) fn at(function: &'a CodeBlock, instr: CodeBlockInstruction<'_>) -> Self {
-        Self {
-            source: Some((function, instr.instruction_pc as usize)),
-            strict: function.is_strict || instr.op == Op::StoreElementStrict,
-        }
-    }
-
-    pub(super) fn unbound(strict: bool) -> Self {
-        Self {
-            source: None,
-            strict,
-        }
-    }
-
-    /// Trial writes never collect. Interpreter frames and generated-code
-    /// misses use the same probe and finish any remaining effect once.
-    #[inline]
-    pub(crate) fn probe(
-        &self,
-        vm: &mut Interpreter,
-        feedback: Option<InstructionFeedbackRecorder<'_>>,
-        inputs: &IndexedSet,
-    ) -> Result<(), SetMiss<'a>> {
-        match vm.probe_element_store(feedback, inputs.receiver, inputs.key, inputs.value) {
-            Ok(()) => Ok(()),
-            Err(miss) => self.probe_miss(vm, inputs, miss),
-        }
-    }
-
-    /// Only a computed object key needs a site before publication. Other
-    /// misses carry their existing reservation or conversion directly out.
-    pub(crate) fn probe_miss(
-        &self,
-        vm: &mut Interpreter,
-        inputs: &IndexedSet,
-        miss: StoreMiss,
-    ) -> Result<(), SetMiss<'a>> {
-        if miss != StoreMiss::Object {
-            return Err(SetMiss::Element(miss));
-        }
-        let obj = inputs
-            .receiver
-            .as_object()
-            .expect("ordinary store candidate");
-        let unbound = || SetMiss::Element(StoreMiss::Object);
-        let slot = self.slot().ok_or_else(unbound)?;
-        let atom = slot.bound_atom(vm, obj, inputs.key).ok_or_else(unbound)?;
-        match slot
-            .native()
-            .probe_store(obj, &mut vm.gc_heap, inputs.value)
-        {
-            NamedStore::Complete => Ok(()),
-            pending => Err(SetMiss::Bound(atom, pending)),
-        }
-    }
-
-    fn slot(&self) -> Option<PropertyFeedbackSlot<'a>> {
-        let (function, index) = self.source?;
-        function.property_feedback_at(index, PropertyIcKind::Store)
-    }
-}
-
 impl Interpreter {
     pub(crate) fn finish_indexed_set<'a>(
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        site: StoreSite<'a>,
+        strict: bool,
         mut inputs: IndexedSet,
-        pending: SetMiss<'a>,
+        pending: StoreMiss<'a>,
     ) -> Result<(), CommittedValueError> {
         match pending {
-            SetMiss::Element(StoreMiss::Reserve(index)) => {
+            StoreMiss::Reserve(index) => {
                 let array = inputs
                     .receiver
                     .as_array()
@@ -132,27 +54,19 @@ impl Interpreter {
                 )
                 .map_err(|error| CommittedValueError::JavaScript(error.into()));
             }
-            SetMiss::Element(pending @ (StoreMiss::Typed(_) | StoreMiss::InvalidTyped)) => {
-                let index = match pending {
-                    StoreMiss::Typed(index) => Some(index),
-                    _ => None,
-                };
+            StoreMiss::Typed(index) => {
                 let view = inputs
                     .receiver
                     .as_typed_array(&self.gc_heap)
                     .expect("published typed receiver");
                 return self.store_typed_element(stack, context, view, index, inputs.value);
             }
-            SetMiss::Element(StoreMiss::Object) | SetMiss::Bound(..) => {
-                let bound = match pending {
-                    SetMiss::Bound(atom, probe) => Some((atom, probe)),
-                    _ => None,
-                };
-                match self.try_keyed_store(stack, site.slot(), &mut inputs, bound)? {
+            StoreMiss::Object { slot, bound } => {
+                match self.try_keyed_store(stack, slot, &mut inputs, bound)? {
                     StoreAction::Complete => return Ok(()),
                     StoreAction::Reject => {
                         return self
-                            .failed_set_result(site.strict, "Cannot assign to property")
+                            .failed_set_result(strict, "Cannot assign to property")
                             .map_err(CommittedValueError::JavaScript);
                     }
                     StoreAction::Setter(setter) => {
@@ -169,7 +83,7 @@ impl Interpreter {
                     StoreAction::Miss => {}
                 }
             }
-            SetMiss::Element(StoreMiss::ArrayName) => {
+            StoreMiss::ArrayName => {
                 if self
                     .try_array_name_store(&inputs)
                     .map_err(CommittedValueError::JavaScript)?
@@ -177,9 +91,9 @@ impl Interpreter {
                     return Ok(());
                 }
             }
-            SetMiss::Element(StoreMiss::Other) => {}
+            StoreMiss::Other => {}
         }
-        self.observable_indexed_set(stack, context, inputs, site.strict)
+        self.observable_indexed_set(stack, context, inputs, strict)
     }
 
     /// Expando creation and replacement are disjoint. An absent bag may

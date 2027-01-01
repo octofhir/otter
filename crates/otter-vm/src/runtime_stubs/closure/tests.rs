@@ -60,7 +60,8 @@ fn context() -> ExecutionContext {
             kind: SlotKind::Let,
             exported: false,
         }],
-    }];
+    }]
+    .into();
     for (id, arrow) in [(1, false), (2, true)] {
         let mut code = FunctionCodeBuilder::new();
         code.push(Op::ReturnUndefined, &[]);

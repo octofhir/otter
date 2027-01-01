@@ -527,7 +527,8 @@ fn derived_context_source() -> crate::ExecutionContext {
             kind: SlotKind::DerivedThis,
             exported: false,
         }],
-    }];
+    }]
+    .into();
     // A constructor with an own DerivedThis cell must complete through the
     // canonical derived-return instruction. The test publishes this cell through
     // the real CreateContext owner below; this source supplies its verified scope

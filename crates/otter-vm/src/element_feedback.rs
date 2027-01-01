@@ -3,7 +3,7 @@
 //! # Contents
 //! - Dense reads share storage only while the receiver and heap remain stable.
 //! - Dense probes keep typed-view conversions outside the Array hit path.
-//! - [LoadMiss] and [StoreMiss] carry only scalar work across the publication boundary.
+//! - [LoadMiss] and [StoreMiss] retain no borrows of the heap across the publication boundary.
 //! - Number element probes borrow a typed view once for its kind and extent.
 //! - Recording one receiver family at a `LoadElement` / `StoreElement` site,
 //!   or the array a fast iterator record steps at an `IteratorNext` site.
@@ -30,6 +30,10 @@
 
 use crate::array::index_from_number;
 use crate::binary::typed_array::{TypedArrayBodyGc, TypedArrayKind};
+use crate::executable::CodeBlockInstruction;
+use crate::feedback::PropertyFeedbackSlot;
+use crate::property_atom::AtomId;
+use crate::property_ic::NamedStore;
 mod reads;
 use crate::heap_read::CurrentPayload as _;
 use crate::jit::{JitElementFamily, JitElementRepr};
@@ -54,13 +58,14 @@ pub(crate) enum LoadMiss {
 /// Work left after a noncollecting computed write. A reservation consumes
 /// its index before reentry. A typed conversion must consult the current
 /// extent *after* coercion, even when the old view was too short.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum StoreMiss {
+pub(crate) enum StoreMiss<'a> {
     Reserve(usize),
     ArrayName,
-    Object,
-    Typed(usize),
-    InvalidTyped,
+    Object {
+        slot: Option<PropertyFeedbackSlot<'a>>,
+        bound: Option<(AtomId, NamedStore<'a>)>,
+    },
+    Typed(Option<usize>),
     Other,
 }
 
@@ -127,13 +132,14 @@ impl Interpreter {
     /// Complete the noncollecting operation or return the exact next action.
     /// Only protected array writes can request a collecting reservation.
     #[inline(always)]
-    pub(crate) fn probe_element_store(
+    pub(crate) fn probe_element_store<'a>(
         &mut self,
+        instruction: Option<CodeBlockInstruction<'a>>,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
         receiver: Value,
         key: Value,
         value: Value,
-    ) -> Result<(), StoreMiss> {
+    ) -> Result<(), StoreMiss<'a>> {
         if let Some(array) = receiver.as_array() {
             let Some(index) = key.as_number().and_then(index_from_number) else {
                 // A named property still supplies receiver feedback, but
@@ -155,17 +161,18 @@ impl Interpreter {
                 feedback,
             );
         }
-        self.probe_non_array_store(feedback, receiver, key, value)
+        self.probe_non_array_store(instruction, feedback, receiver, key, value)
     }
 
     #[inline(never)]
-    fn probe_non_array_store(
+    fn probe_non_array_store<'a>(
         &mut self,
+        instruction: Option<CodeBlockInstruction<'a>>,
         feedback: Option<InstructionFeedbackRecorder<'_>>,
         receiver: Value,
         key: Value,
         value: Value,
-    ) -> Result<(), StoreMiss> {
+    ) -> Result<(), StoreMiss<'a>> {
         let view = receiver.as_typed_array_gc().map(|handle| {
             self.gc_heap
                 .read_payload(handle, TypedArrayBodyGc::indexed_view)
@@ -183,7 +190,7 @@ impl Interpreter {
                 return if converted {
                     Ok(())
                 } else {
-                    Err(StoreMiss::InvalidTyped)
+                    Err(StoreMiss::Typed(None))
                 };
             };
             if converted {
@@ -201,7 +208,7 @@ impl Interpreter {
             {
                 feedback.record_element_out_of_bounds();
             }
-            return Err(StoreMiss::Typed(index));
+            return Err(StoreMiss::Typed(Some(index)));
         }
         let object = receiver.as_object().ok_or(StoreMiss::Other)?;
         if let Some(feedback) = feedback {
@@ -211,7 +218,20 @@ impl Interpreter {
                 })
             });
         }
-        Err(StoreMiss::Object)
+        // Keep the same slot through publication. Dense stores and typed
+        // conversions never consult the ordinary object cache.
+        let slot = instruction.and_then(CodeBlockInstruction::property_slot);
+        let bound = if let Some(slot) = slot
+            && let Some(atom) = slot.bound_atom(self, object, key)
+        {
+            match slot.native().probe_store(object, &mut self.gc_heap, value) {
+                NamedStore::Complete => return Ok(()),
+                pending => Some((atom, pending)),
+            }
+        } else {
+            None
+        };
+        Err(StoreMiss::Object { slot, bound })
     }
 }
 
@@ -257,14 +277,16 @@ mod tests {
             if site.instr_at_index(0).unwrap().op == Op::LoadElement {
                 let _ = interpreter.probe_element_load(Some(feedback), receiver, key);
             } else {
-                assert_ne!(
-                    interpreter.probe_element_store(
-                        Some(feedback),
-                        receiver,
-                        key,
-                        Value::undefined()
-                    ),
-                    Ok(())
+                assert!(
+                    interpreter
+                        .probe_element_store(
+                            None,
+                            Some(feedback),
+                            receiver,
+                            key,
+                            Value::undefined()
+                        )
+                        .is_err()
                 );
             }
             !before && feedback.element_out_of_bounds()
@@ -348,15 +370,16 @@ mod tests {
                 vm.probe_element_load(load.feedback_recorder_at(0), receiver, key),
                 Err(LoadMiss::Property)
             );
-            assert_eq!(
+            assert!(matches!(
                 vm.probe_element_store(
+                    None,
                     store.feedback_recorder_at(0),
                     receiver,
                     key,
                     Value::number_i32(88)
                 ),
                 Err(StoreMiss::ArrayName)
-            );
+            ));
         }
         for site in [load, store] {
             let recorded = site.feedback_at(0).unwrap();
@@ -390,22 +413,22 @@ mod tests {
         let feedback = code.feedback_recorder_at(0).unwrap();
 
         vm.array_index_accessor_protector = true;
-        assert_eq!(
-            vm.probe_element_store(None, receiver, key, value),
+        assert!(matches!(
+            vm.probe_element_store(None, None, receiver, key, value),
             Err(StoreMiss::Other)
-        );
+        ));
         vm.array_index_accessor_protector = false;
-        assert_eq!(
-            vm.probe_element_store(None, receiver, Value::number_i32(4), value),
+        assert!(matches!(
+            vm.probe_element_store(None, None, receiver, Value::number_i32(4), value),
             Err(StoreMiss::Reserve(4))
-        );
+        ));
         assert_eq!(array::len(array, &vm.gc_heap), 3);
 
         let before = vm.gc_heap.gc_cycle_counts();
-        assert_eq!(
-            vm.probe_element_store(Some(feedback), receiver, key, value),
+        assert!(matches!(
+            vm.probe_element_store(None, Some(feedback), receiver, key, value),
             Ok(())
-        );
+        ));
         assert_eq!(vm.gc_heap.gc_cycle_counts(), before);
         assert_eq!(array::len(array, &vm.gc_heap), 4);
         assert_eq!(vm.probe_element_load(None, receiver, key), Ok(value));
@@ -427,12 +450,15 @@ mod tests {
         let array = array::alloc_array_old_for_fixture(&mut vm.gc_heap).unwrap();
         vm.with_handle_scope(|vm, scope| {
             let root = vm.scoped_value(scope, Value::array(array));
-            for (index, expected) in [(2, Err(StoreMiss::Reserve(2))), (6, Ok(()))] {
+            for index in [2, 6] {
                 let receiver = vm.escape_scoped(root);
                 let key = Value::number_i32(index);
                 let value = Value::number_i32(index + 20);
-                let probe = vm.probe_element_store(None, receiver, key, value);
-                assert_eq!(probe, expected);
+                let probe = vm.probe_element_store(None, None, receiver, key, value);
+                assert!(matches!(
+                    (&probe, index),
+                    (Err(StoreMiss::Reserve(2)), 2) | (Ok(()), 6)
+                ));
                 if let Err(StoreMiss::Reserve(index)) = probe {
                     array::finish_dense_reservation(
                         receiver.as_array().unwrap(),
@@ -463,15 +489,16 @@ mod tests {
             [Value::number_i32(1), Value::hole()],
         )
         .unwrap();
-        assert_eq!(
+        assert!(matches!(
             vm.probe_element_store(
+                None,
                 None,
                 Value::array(array),
                 Value::number_i32(1),
                 Value::double(2.5)
             ),
             Ok(())
-        );
+        ));
         assert_eq!(
             array::dense_element_family(array, &vm.gc_heap),
             JitElementFamily::DenseFloat64
@@ -501,20 +528,20 @@ mod tests {
         let feedback = code.feedback_recorder_at(0).unwrap();
         let value = Value::double(2.5);
 
-        assert_eq!(
-            vm.probe_element_store(Some(feedback), receiver, Value::number_i32(1), value),
+        assert!(matches!(
+            vm.probe_element_store(None, Some(feedback), receiver, Value::number_i32(1), value),
             Err(StoreMiss::Reserve(1))
-        );
+        ));
         assert!(feedback.element_out_of_bounds());
         assert!(array::has_shared_elements(array, &vm.gc_heap));
         assert_eq!(
             vm.probe_element_load(None, receiver, Value::double(-0.0)),
             Ok(Value::number_i32(9))
         );
-        assert_eq!(
-            vm.probe_element_store(Some(feedback), receiver, Value::double(-0.0), value),
+        assert!(matches!(
+            vm.probe_element_store(None, Some(feedback), receiver, Value::double(-0.0), value),
             Ok(())
-        );
+        ));
         assert!(!array::has_shared_elements(array, &vm.gc_heap));
         assert_eq!(
             code.feedback_at(0).unwrap().element_family(),
@@ -544,10 +571,10 @@ mod tests {
         let feedback = site.feedback_recorder_at(0).unwrap();
         let zero = Value::double(-0.0);
         let value = Value::double(4_294_967_303.0);
-        assert_eq!(
-            vm.probe_element_store(Some(feedback), receiver, zero, value),
+        assert!(matches!(
+            vm.probe_element_store(None, Some(feedback), receiver, zero, value),
             Ok(())
-        );
+        ));
         assert_eq!(
             site.feedback_at(0).unwrap().element_family(),
             JitElementFamily::Typed(TypedArrayKind::Uint32)
@@ -562,16 +589,16 @@ mod tests {
             vm.probe_element_load(None, receiver, zero),
             Ok(Value::undefined())
         );
-        assert_eq!(
-            vm.probe_element_store(Some(feedback), receiver, zero, receiver),
-            Err(StoreMiss::Typed(0))
-        );
+        assert!(matches!(
+            vm.probe_element_store(None, Some(feedback), receiver, zero, receiver),
+            Err(StoreMiss::Typed(Some(0)))
+        ));
         assert!(feedback.element_out_of_bounds());
         let epoch = site.feedback_epoch();
-        assert_eq!(
-            vm.probe_element_store(Some(feedback), receiver, zero, Value::number_i32(42)),
+        assert!(matches!(
+            vm.probe_element_store(None, Some(feedback), receiver, zero, Value::number_i32(42)),
             Ok(())
-        );
+        ));
         assert_eq!(site.feedback_epoch(), epoch);
         assert!(buffer.resize(&mut vm.gc_heap, 12));
         assert_eq!(
@@ -583,7 +610,10 @@ mod tests {
             7.0
         );
         buffer.detach(&mut vm.gc_heap);
-        assert_eq!(vm.probe_element_store(None, receiver, zero, value), Ok(()));
+        assert!(matches!(
+            vm.probe_element_store(None, None, receiver, zero, value),
+            Ok(())
+        ));
         assert_eq!(
             vm.probe_element_load(None, receiver, zero),
             Ok(Value::undefined())
@@ -603,10 +633,10 @@ mod tests {
             vm.probe_element_load(None, receiver, zero),
             Err(LoadMiss::BigInt(0))
         );
-        assert_eq!(
-            vm.probe_element_store(None, receiver, zero, zero),
-            Err(StoreMiss::Typed(0))
-        );
+        assert!(matches!(
+            vm.probe_element_store(None, None, receiver, zero, zero),
+            Err(StoreMiss::Typed(Some(0)))
+        ));
     }
 
     #[test]

@@ -3,7 +3,6 @@
 //! # Contents
 //! - [`ExecutableCode`] fetches the exact frozen body bound to its feedback banks.
 //! - [`CodeBlockInstruction`] resolves property feedback from the borrowed word and its owner.
-//! - [`FeedbackVector`] owns instruction feedback and named site ids.
 //!
 //! # Invariants
 //! - The physical wordcode owner also owns its lease; snapshots share both.
@@ -16,28 +15,12 @@
 //! - `super::CodeBlock` owns feedback, CFG and the metadata lease.
 //! - `otter_bytecode::FunctionCode` owns canonical words and their physical lease.
 
-use crate::feedback::FeedbackVector;
-use otter_bytecode::{FunctionCode, wordcode::Instruction};
-
-/// Isolate-local metadata over one shared immutable instruction body.
-#[derive(Debug)]
-pub struct ExecutableCode {
-    pub(super) feedback: FeedbackVector,
-}
+use crate::feedback::ExecutableCode;
+use otter_bytecode::wordcode::Instruction;
 
 impl ExecutableCode {
-    pub(super) fn new(feedback: FeedbackVector) -> Self {
-        Self { feedback }
-    }
-
     pub(super) fn retained_bytes(&self) -> u64 {
-        FeedbackVector::storage_bytes(self.wordcode())
-    }
-
-    /// Canonical wordcode, shared with the compiler/module and native snapshots.
-    #[must_use]
-    pub fn wordcode(&self) -> &FunctionCode {
-        self.feedback.wordcode()
+        ExecutableCode::storage_bytes(self.wordcode())
     }
 
     /// Number of canonical instructions.
@@ -87,17 +70,51 @@ impl std::ops::Deref for CodeBlockInstruction<'_> {
 }
 
 impl<'a> CodeBlockInstruction<'a> {
-    pub(crate) fn record_construct_family(self, observe: impl FnOnce() -> u64) {
+    /// A call retains this same counter through argument staging and lookup.
+    pub(crate) fn call_slot(self) -> Option<crate::feedback::CallFeedbackSlot<'a>> {
         self.code
-            .feedback
-            .record_construct_family(self.instruction_pc as usize, observe);
+            .call_at_word(self.instruction_pc as usize, self.source)
+    }
+
+    pub(crate) fn begin_call(self) -> Option<crate::feedback::CallFeedbackSlot<'a>> {
+        let call = self.call_slot();
+        self.note_call_attempt(call);
+        call
+    }
+
+    /// A method lookup and a call are attempted before the getter can throw.
+    pub(crate) fn begin_method(
+        self,
+    ) -> Option<(
+        crate::feedback::PropertyFeedbackSlot<'a>,
+        Option<crate::feedback::CallFeedbackSlot<'a>>,
+    )> {
+        let (slot, call) = self
+            .code
+            .method_at_word(self.instruction_pc as usize, self.source)?;
+        self.note_call_attempt(call);
+        slot.record_attempt();
+        Some((slot, call))
+    }
+
+    fn note_call_attempt(self, call: Option<crate::feedback::CallFeedbackSlot<'a>>) {
+        if let Some(slot) = call {
+            slot.note_execution();
+        }
+        if let Some(cell) = self.code.recorder(self.instruction_pc as usize) {
+            cell.record_call_attempted();
+        }
+    }
+
+    pub(crate) fn allocation_site(self) -> Option<&'a std::sync::atomic::AtomicU16> {
+        self.code
+            .allocation_word(self.instruction_pc as usize, self.source)
     }
 
     /// Resolve the page and ordinal without fetching this instruction again.
     #[inline]
     pub(crate) fn property_slot(self) -> Option<crate::feedback::PropertyFeedbackSlot<'a>> {
         self.code
-            .feedback
             .property_word(self.instruction_pc as usize, self.source)
     }
 

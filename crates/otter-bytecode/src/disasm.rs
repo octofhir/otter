@@ -387,7 +387,8 @@ mod tests {
                             exported: true,
                         },
                     ],
-                }],
+                }]
+                .into(),
                 code: code.into(),
                 ..Function::default()
             }],

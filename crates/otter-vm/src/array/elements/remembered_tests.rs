@@ -264,10 +264,10 @@ fn dense_replacement_remembers_only_the_slab_even_when_widening() {
     for marker in [710, 711] {
         let child = child_value(&mut heap, marker);
         let before = child.as_raw_gc();
-        assert_eq!(
+        assert!(matches!(
             array::set_plain_dense_slot(owner.for_store(&heap), &mut heap, 0, child, true, None,),
             Ok(())
-        );
+        ));
         assert!(!owner.borrow(&heap).is_remembered());
         owner.read(&heap, |body| {
             assert_eq!(body.length(), 37);

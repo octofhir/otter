@@ -336,7 +336,7 @@ fn seed_calls() -> BytecodeModule {
                 id: 0,
                 name: "<main>".into(),
                 locals: 5,
-                scopes: vec![scope(ScopeKind::Block, &[("x", SlotKind::Let)])],
+                scopes: vec![scope(ScopeKind::Block, &[("x", SlotKind::Let)])].into(),
                 code: main.finish(),
                 module_url: "file:///calls.js".into(),
                 ..Default::default()
@@ -745,7 +745,8 @@ fn seed_classes() -> BytecodeModule {
                         kind: SlotKind::DerivedThis,
                         exported: false,
                     }],
-                }],
+                }]
+                .into(),
                 code: constructor.finish(),
                 module_url: "file:///classes.js".into(),
                 ..Default::default()
@@ -1000,7 +1001,7 @@ fn seed_contexts() -> BytecodeModule {
                 needs_arguments: true,
                 contains_direct_eval: true,
                 arguments_object_kind: ArgumentsObjectKind::Mapped,
-                scopes: vec![params, scope(ScopeKind::ForHead, &[("i", SlotKind::Let)])],
+                scopes: vec![params, scope(ScopeKind::ForHead, &[("i", SlotKind::Let)])].into(),
                 code: main.finish(),
                 module_url: "file:///contexts.js".into(),
                 ..Default::default()
@@ -1022,7 +1023,8 @@ fn seed_contexts() -> BytecodeModule {
                         kind: SlotKind::DerivedThis,
                         exported: false,
                     }],
-                }],
+                }]
+                .into(),
                 code: constructor.finish(),
                 module_url: "file:///contexts.js".into(),
                 ..Default::default()
@@ -1227,7 +1229,7 @@ fn structural_mutations_are_typed_rejections() {
     };
     let dangling_context_scope = {
         let mut module = seed_calls();
-        module.functions[0].scopes.clear();
+        module.functions[0].scopes = Default::default();
         module
     };
     let dangling_class_hint = {
@@ -1289,18 +1291,31 @@ fn structural_mutations_are_typed_rejections() {
     };
     let truncated_scope_table = {
         let mut module = seed_contexts();
-        module.functions[0].scopes.truncate(1);
+        module.functions[0].scopes =
+            vec![module.functions[0].scopes[0].descriptor().clone()].into();
         module
     };
     let strict_extension_anchor = {
         let mut module = seed_contexts();
-        module.functions[0].scopes[0].flags.strict = true;
+        let mut descriptors: Vec<_> = module.functions[0]
+            .scopes
+            .iter()
+            .map(|scope| scope.descriptor().clone())
+            .collect();
+        descriptors[0].flags.strict = true;
+        module.functions[0].scopes = descriptors.into();
         module
     };
     let duplicate_scope_slot = {
         let mut module = seed_contexts();
         let first = module.functions[0].scopes[0].slots[0].clone();
-        module.functions[0].scopes[0].slots.push(first);
+        let mut descriptors: Vec<_> = module.functions[0]
+            .scopes
+            .iter()
+            .map(|scope| scope.descriptor().clone())
+            .collect();
+        descriptors[0].slots.push(first);
+        module.functions[0].scopes = descriptors.into();
         module
     };
     let forwarded_arguments_name_another_context = {

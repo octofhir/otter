@@ -22,7 +22,7 @@ use super::{
 };
 use crate::element_feedback::LoadMiss;
 use crate::property_cache::{NamedMiss, ProjectedSource};
-use crate::property_dispatch::{IndexedSet, StoreSite};
+use crate::property_dispatch::IndexedSet;
 use crate::property_ic::{LoadHit, NamedStore};
 
 impl Interpreter {
@@ -145,23 +145,20 @@ impl Interpreter {
         if let Some(cell) = feedback {
             cell.record_arith(value, value);
         }
-        if let Err(miss) = self.probe_element_store(feedback, receiver, key, value) {
-            let site = StoreSite::at(run.function, view);
-            let inputs = IndexedSet {
-                receiver,
-                key,
-                value,
-            };
-            if let Err(pending) = site.probe_miss(self, &inputs, miss) {
-                run.publish(view.instruction_pc);
-                self.finish_indexed_set(
-                    run.activation.stack(),
-                    run.context,
-                    site,
-                    inputs,
-                    pending,
-                )?;
-            }
+        let inputs = IndexedSet {
+            receiver,
+            key,
+            value,
+        };
+        if let Err(pending) = self.probe_element_store(Some(view), feedback, receiver, key, value) {
+            run.publish(view.instruction_pc);
+            self.finish_indexed_set(
+                run.activation.stack(),
+                run.context,
+                run.function.is_strict || view.op == Op::StoreElementStrict,
+                inputs,
+                pending,
+            )?;
         }
         Ok(OpStep::Next)
     }

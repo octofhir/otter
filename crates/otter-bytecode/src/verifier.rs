@@ -57,7 +57,6 @@
 
 use crate::constructor::{Analysis, ConstructorSource};
 use crate::encoding::{VerifyError, scan_wordcode, verify_wordcode_storage};
-use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use crate::opcode_schema::{ImmediateDomain, OperandPool, RegisterAccess};
@@ -291,6 +290,7 @@ impl VerifiedBytecodeModule {
         let mut owners = rustc_hash::FxHashSet::default();
         for function in &mut self.module.functions {
             function.code.admit_storage(account)?;
+            function.scopes.admit(account)?;
             bytes.record(function, &mut owners);
         }
         Ok(bytes)
@@ -1313,7 +1313,13 @@ fn verify_function(
         })?;
     }
 
-    verify_scope_descriptors(function, function_index)?;
+    if let Some((scope_index, defect)) = function.scopes.defect() {
+        return Err(BytecodeVerifyError::ScopeDescriptor {
+            function_index,
+            scope_index,
+            defect,
+        });
+    }
     let (mapped_context, source) =
         verify_mapped_arguments(function, function_index, register_count)?;
     let argument_source = source.filter(|source| match source {
@@ -1472,53 +1478,6 @@ fn verify_function(
                 register: handler.exception,
                 register_count,
             });
-        }
-    }
-    Ok(())
-}
-
-/// Check the function's scope table: sizes fit a context's `u16` fields,
-/// slot names are unique per scope, and no strict scope carries an eval
-/// extension.
-fn verify_scope_descriptors(
-    function: &Function,
-    function_index: usize,
-) -> Result<(), BytecodeVerifyError> {
-    if function.scopes.len() > usize::from(crate::CONTEXT_EXTENSION_BIT) {
-        return Err(BytecodeVerifyError::ScopeDescriptor {
-            function_index,
-            scope_index: function.scopes.len(),
-            defect: ScopeDescriptorDefect::TooManyScopes {
-                scope_count: function.scopes.len(),
-            },
-        });
-    }
-    for (scope_index, scope) in function.scopes.iter().enumerate() {
-        let defect = |defect| BytecodeVerifyError::ScopeDescriptor {
-            function_index,
-            scope_index,
-            defect,
-        };
-        if scope.slots.len() > usize::from(ContextCoord::MAX_SLOT) + 1 {
-            return Err(defect(ScopeDescriptorDefect::TooManySlots {
-                slot_count: scope.slots.len(),
-            }));
-        }
-        if scope.flags.strict && scope.flags.has_extension {
-            return Err(defect(ScopeDescriptorDefect::StrictExtension));
-        }
-        let mut names = HashSet::with_capacity(scope.slots.len());
-        let mut owns_this = false;
-        for (slot_index, slot) in scope.slots.iter().enumerate() {
-            if slot.kind == crate::SlotKind::DerivedThis && std::mem::replace(&mut owns_this, true)
-            {
-                return Err(defect(ScopeDescriptorDefect::DuplicateDerivedThis));
-            }
-            if !names.insert(slot.name.as_str()) {
-                return Err(defect(ScopeDescriptorDefect::DuplicateSlotName {
-                    slot_index,
-                }));
-            }
         }
     }
     Ok(())
@@ -2124,7 +2083,7 @@ mod tests {
                 scope_count: 0,
             })
         );
-        module.functions[0].scopes = vec![scope(ScopeKind::Block, &[("x", SlotKind::Let)])];
+        module.functions[0].scopes = vec![scope(ScopeKind::Block, &[("x", SlotKind::Let)])].into();
         verify_module(&module).expect("scope 0 exists");
 
         let negative = module_with_instruction(Op::CreateContext, &operands(-1));
@@ -2317,7 +2276,8 @@ mod tests {
                 ScopeKind::Body,
                 &[("x", SlotKind::Var), ("x", SlotKind::FunctionDecl)],
             ),
-        ];
+        ]
+        .into();
         assert_eq!(
             verify_module(&module),
             Err(BytecodeVerifyError::ScopeDescriptor {
@@ -2327,14 +2287,17 @@ mod tests {
             })
         );
 
-        module.functions[0].scopes[1] = scope(ScopeKind::Body, &[("x", SlotKind::Var)]);
-        module.functions[0].scopes[1].flags = ScopeFlags {
+        let mut second = scope(ScopeKind::Body, &[("x", SlotKind::Var)]);
+        second.flags = ScopeFlags {
             strict: false,
             var_scope: true,
             has_extension: true,
         };
+        let first = module.functions[0].scopes[0].descriptor().clone();
+        module.functions[0].scopes = vec![first.clone(), second.clone()].into();
         verify_module(&module).expect("sloppy extension anchor");
-        module.functions[0].scopes[1].flags.strict = true;
+        second.flags.strict = true;
+        module.functions[0].scopes = vec![first, second].into();
         assert_eq!(
             verify_module(&module),
             Err(BytecodeVerifyError::ScopeDescriptor {
@@ -2354,7 +2317,8 @@ mod tests {
                     exported: false,
                 })
                 .collect(),
-        }];
+        }]
+        .into();
         assert_eq!(
             verify_module(&module),
             Err(BytecodeVerifyError::ScopeDescriptor {
@@ -2365,7 +2329,9 @@ mod tests {
                 },
             })
         );
-        module.functions[0].scopes[0].slots.pop();
+        let mut full = module.functions[0].scopes[0].descriptor().clone();
+        full.slots.pop();
+        module.functions[0].scopes = vec![full].into();
         verify_module(&module).expect("a full context is addressable");
 
         module.functions[0].scopes = vec![scope(
@@ -2374,7 +2340,8 @@ mod tests {
                 ("one", SlotKind::DerivedThis),
                 ("two", SlotKind::DerivedThis),
             ],
-        )];
+        )]
+        .into();
         assert!(matches!(
             verify_module(&module),
             Err(BytecodeVerifyError::ScopeDescriptor {
@@ -2383,11 +2350,11 @@ mod tests {
             })
         ));
         module.functions[0].scopes =
-            vec![scope(ScopeKind::Block, &[]); usize::from(crate::CONTEXT_EXTENSION_BIT)];
+            vec![scope(ScopeKind::Block, &[]); usize::from(crate::CONTEXT_EXTENSION_BIT)].into();
         verify_module(&module).expect("the highest scope index fits below the extension flag");
-        module.functions[0]
-            .scopes
-            .push(scope(ScopeKind::Block, &[]));
+        module.functions[0].scopes =
+            vec![scope(ScopeKind::Block, &[]); usize::from(crate::CONTEXT_EXTENSION_BIT) + 1]
+                .into();
         assert!(matches!(
             verify_module(&module),
             Err(BytecodeVerifyError::ScopeDescriptor {
@@ -2551,7 +2518,7 @@ mod tests {
         );
         module.functions[0].is_derived_constructor = true;
         let derived_this = scope(ScopeKind::Params, &[("this", SlotKind::DerivedThis)]);
-        module.functions[0].scopes = vec![derived_this.clone()];
+        module.functions[0].scopes = vec![derived_this.clone()].into();
         verify_module(&module).expect("derived constructor return");
 
         // A frame-held `this` keeps the ordinary return family.
@@ -2561,7 +2528,7 @@ mod tests {
 
         let mut plain = returning_module();
         plain.functions[0].is_derived_constructor = true;
-        plain.functions[0].scopes = vec![derived_this];
+        plain.functions[0].scopes = vec![derived_this].into();
         assert_eq!(
             verify_module(&plain),
             Err(BytecodeVerifyError::DerivedConstructorReturn {

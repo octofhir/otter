@@ -170,7 +170,8 @@ impl Interpreter {
         // collection in the lower tier that reads it.
         // SAFETY: the entered child keeps its suspended caller chain
         // published throughout this noncollecting observation.
-        if let Some(caller) = unsafe { frame.caller_frame().as_ref() }
+        if self.jit_hook.is_some()
+            && let Some(caller) = unsafe { frame.caller_frame().as_ref() }
             && caller.header.kind != crate::native_abi::NativeFrameKind::Optimizing
         {
             self.record_prepared_construct_family(context, caller, frame)?;

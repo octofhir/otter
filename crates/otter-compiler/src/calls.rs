@@ -483,7 +483,6 @@ fn binding_commutes_with_method_lookup(cx: &Compiler, name: &str) -> bool {
     info.is_const
         || (resolved.access == Access::Own
             && matches!(info.storage, BindingStorage::Register { .. })
-            && !cx.name_needs_slot(name)
             && !cx.contains_direct_eval)
 }
 

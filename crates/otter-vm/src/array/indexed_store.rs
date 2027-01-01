@@ -52,7 +52,7 @@ pub(crate) fn set_plain_dense_slot(
     value: Value,
     no_inherited_indices: bool,
     feedback: Option<crate::feedback::InstructionFeedbackRecorder<'_>>,
-) -> Result<(), StoreMiss> {
+) -> Result<(), StoreMiss<'static>> {
     let write = heap.read_payload(arr, |body| {
         let len = body.dense_len();
         let own = body.observe_dense_access(heap, feedback);

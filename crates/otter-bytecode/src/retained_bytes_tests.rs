@@ -56,7 +56,6 @@ fn retained_module_counts_spare_rows_nested_strings_and_exception_capacity() {
         function.code.retained_bytes() - before.retained_bytes(),
         size_of::<ExceptionHandler>() as u64
     );
-    function.scopes.try_reserve_exact(2).unwrap();
     let mut scope = ScopeDescriptor {
         kind: ScopeKind::Body,
         flags: ScopeFlags::default(),
@@ -74,12 +73,12 @@ fn retained_module_counts_spare_rows_nested_strings_and_exception_capacity() {
     });
     let scope_bytes =
         (scope.slots.capacity() * std::mem::size_of::<SlotDescriptor>() + name_capacity) as u64;
-    assert_eq!(scope.retained_bytes(), scope_bytes);
     let expected = function.code.retained_bytes()
         + function.name.capacity() as u64
-        + (function.scopes.capacity() * std::mem::size_of::<ScopeDescriptor>()) as u64
+        + crate::ScopeTable::table_bytes(1)
+        + SharedScope::shared_bytes(1)
         + scope_bytes;
-    function.scopes.push(scope);
+    function.scopes = vec![scope].into();
     assert_eq!(function.retained_bytes(), expected);
     module.functions.push(function);
     assert_eq!(module.retained_bytes(), base + expected);
@@ -99,12 +98,11 @@ fn scoped_ordinals_cover_the_last_verified_slot_without_truncation() {
         })
         .collect::<Vec<_>>();
     slots[count - 1].kind = SlotKind::DerivedThis;
-    let scope = SharedScope::try_new(ScopeDescriptor {
+    let scope = SharedScope::new(ScopeDescriptor {
         kind: ScopeKind::Params,
         flags: ScopeFlags::default(),
         slots,
-    })
-    .unwrap();
+    });
     assert_eq!(scope.slot_index("s00001"), Some(count - 1));
     assert_eq!(scope.derived_this_slot(), Some(ContextCoord::MAX_SLOT));
     assert_eq!(scope.slot_index("s00000"), None);

@@ -2261,7 +2261,7 @@ mod tests {
                     scratch: 0,
                     param_count: 0,
                     length: 0,
-                    scopes: Vec::new(),
+                    scopes: Default::default(),
                     is_strict: false,
                     is_arrow: false,
                     is_method: false,

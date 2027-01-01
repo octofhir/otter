@@ -2383,10 +2383,10 @@ mod tests {
         set_indexed_integrity_level(array, &mut heap, false).unwrap();
         assert_eq!(exceptions(&heap), None);
         assert!(!can_fast_fill_dense_range(array, &heap, 0, 1));
-        assert_eq!(
+        assert!(matches!(
             set_plain_dense_slot(array, &mut heap, 0, Value::null(), false, None),
             Err(crate::element_feedback::StoreMiss::Other)
-        );
+        ));
         assert!(!delete_index_property(array, &mut heap, 3));
         assert!(!set_length_checked(array, &mut heap, 1).unwrap());
         assert_eq!(len(array, &heap), 4096);

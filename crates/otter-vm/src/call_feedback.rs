@@ -1,13 +1,8 @@
 //! Call execution and target recording into CodeBlock-owned feedback.
 //!
 //! # Contents
-//! - [`Interpreter::record_call_attempt_feedback`] — monotonic pre-effect
-//!   execution feedback shared by plain and method calls.
-//! - [`Interpreter::record_ordinary_call_feedback`] — typed recording keyed by
-//!   the canonical instruction index in the supplied CodeBlock.
+//! - [`crate::CodeBlockInstruction::begin_call`] records attempted execution.
 //! - [`Interpreter::opcode_call_target`] selects the target during staging.
-//! - [`Interpreter::record_resolved_call_feedback`] — generated-call
-//!   target publication before committed callee entry.
 //! - [`Interpreter::commit_method_call_feedback_transition`] — epoch
 //!   publication for isolate-owned method-target growth.
 //!
@@ -38,29 +33,6 @@ use crate::{
 };
 
 impl Interpreter {
-    /// Record one plain/method call attempt before any observable operation,
-    /// returning whether the site's feedback changed. Installed code is kept:
-    /// a body that represented this instruction as a cold exit leaves through
-    /// that exit, and the next compilation reads the new state.
-    pub(crate) fn record_call_attempt_feedback(
-        &mut self,
-        code_block: &CodeBlock,
-        instruction_pc: u32,
-    ) -> bool {
-        code_block.note_call_execution(instruction_pc as usize);
-        let call_changed = code_block
-            .feedback_recorder_at(instruction_pc as usize)
-            .is_some_and(|feedback| feedback.record_call_attempted());
-        let property_changed = code_block
-            .property_feedback_at(
-                instruction_pc as usize,
-                crate::property_ic::PropertyIcKind::Load,
-            )
-            .is_some_and(|slot| slot.record_attempt());
-
-        call_changed || property_changed
-    }
-
     /// Publish one isolate-owned method-target population transition.
     ///
     /// Repeat hits are deliberately ignored. A new shape/target advances the
@@ -223,24 +195,6 @@ impl Interpreter {
                     .map(OrdinaryCallTarget::Bytecode)
             })
             .or_else(|| self.native_call_target(callee))
-    }
-
-    /// Publish an already-resolved callable at a generated call site.
-    /// This leaf observation never allocates in the GC heap or invokes user
-    /// code. Exact declared bootstrap leaves retain priority over general native kind,
-    /// and `%Function.prototype.call%` records the function it runs.
-    pub(crate) fn record_resolved_call_feedback(
-        &mut self,
-        code_block: &CodeBlock,
-        instruction_pc: u32,
-        callee: crate::Value,
-        receiver: crate::Value,
-    ) {
-        let target = self.resolved_call_target(callee, receiver);
-        let Some(target) = target else {
-            return;
-        };
-        let _ = self.record_ordinary_call_feedback(code_block, instruction_pc, target);
     }
 
     /// Record both compact and bounded ordinary-call feedback for one site.
@@ -428,7 +382,8 @@ mod tests {
         let mut interpreter = Interpreter::new().expect("fixture interpreter bootstrap");
 
         assert!(!code_block.jit_compile_snapshot(None).instructions[0].call_attempted);
-        assert!(interpreter.record_call_attempt_feedback(&code_block, 0));
+        let view = code_block.code.get(0).unwrap();
+        view.begin_call();
         assert_eq!(code_block.feedback_epoch(), 1);
         assert!(code_block.jit_compile_snapshot(None).instructions[0].call_attempted);
 
@@ -442,7 +397,7 @@ mod tests {
         );
         assert_eq!(code_block.feedback_epoch(), 2);
 
-        assert!(!interpreter.record_call_attempt_feedback(&code_block, 0));
+        view.begin_call();
         assert_eq!(
             interpreter.record_ordinary_call_feedback(
                 &code_block,

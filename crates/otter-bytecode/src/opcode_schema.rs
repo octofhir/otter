@@ -1051,6 +1051,13 @@ pub struct OpcodeSchema {
     pub binding: Option<BindingSemantics>,
     /// Typed global declaration/initialization semantics.
     pub global_declaration: Option<GlobalDeclarationSemantics>,
+    /// Boxed inputs and destination, resolved at compile time from the binding
+    /// semantics. The instruction only supplies the actual register numbers.
+    #[serde(skip)]
+    pub binding_inputs: [Option<u8>; 2],
+    /// Destination field for a result-producing binding.
+    #[serde(skip)]
+    pub binding_result: Option<u8>,
     /// Conservative execution effects.
     pub effects: OpcodeEffects,
     /// Baseline-tier coverage policy.
@@ -1062,6 +1069,13 @@ pub struct OpcodeSchema {
 impl OpcodeSchema {
     const fn new(op: Op, operand_shape: OperandShape, control_flow: ControlFlow) -> Self {
         let binding = binding_semantics(op);
+        let global_declaration = global_declaration_semantics(op);
+        let (binding_inputs, binding_result) = match (binding, global_declaration) {
+            (Some(access), None) => (access.value_operands(), access.result_operand()),
+            (None, Some(decl)) => (decl.value_operands(), None),
+            (None, None) => ([None, None], None),
+            _ => panic!("ambiguous binding operation"),
+        };
         let effects = effects(op);
         Self {
             op,
@@ -1075,7 +1089,9 @@ impl OpcodeSchema {
                 None => feedback(op),
             },
             binding,
-            global_declaration: global_declaration_semantics(op),
+            global_declaration,
+            binding_inputs,
+            binding_result,
             effects,
             baseline: baseline_support(op),
             optimizer: TierSupport::ExperimentalOnly,

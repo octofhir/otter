@@ -35,7 +35,8 @@ fn function(operations: Vec<(Op, Vec<Operand>)>) -> Function {
                 kind: SlotKind::Let,
                 exported: false,
             }],
-        }],
+        }]
+        .into(),
         code: operations
             .into_iter()
             .enumerate()
@@ -258,18 +259,22 @@ fn copied_context_fixture(operations: Vec<(Op, Vec<Operand>)>) -> Function {
     let mut function = captured_read(operations);
     // Scope zero retains the captured fixture's one-slot shape. The fresh
     // local scope has two slots and writes only coordinate one.
-    function.scopes.push(ScopeDescriptor {
-        kind: ScopeKind::Block,
-        flags: ScopeFlags::default(),
-        slots: ["unused", "iteration"]
-            .into_iter()
-            .map(|name| SlotDescriptor {
-                name: name.into(),
-                kind: SlotKind::Let,
-                exported: false,
-            })
-            .collect(),
-    });
+    function.scopes = vec![
+        function.scopes[0].descriptor().clone(),
+        ScopeDescriptor {
+            kind: ScopeKind::Block,
+            flags: ScopeFlags::default(),
+            slots: ["unused", "iteration"]
+                .into_iter()
+                .map(|name| SlotDescriptor {
+                    name: name.into(),
+                    kind: SlotKind::Let,
+                    exported: false,
+                })
+                .collect(),
+        },
+    ]
+    .into();
     function
 }
 

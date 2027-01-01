@@ -725,7 +725,7 @@ fn compile_program_parts(
         .with_module_url(script_module_url);
     // A nested closure or direct eval reaching a body binding keeps it in
     // a slot (every body binding when the body contains a direct eval).
-    top.captured_names = unit_capture.captured(unit_capture.unit(), false);
+    top.captured_names = unit_capture.captured(unit_capture.unit(), false, false);
     top.new_target_allowed = new_target_allowed;
     top.contains_direct_eval = unit_capture.unit_contains_eval();
 
@@ -996,7 +996,7 @@ pub fn compile_module_program(
     let mut top = FunctionContext::new(Rc::clone(&module))
         .with_strict(true)
         .with_module_url(host.module_url.clone());
-    top.captured_names = unit_capture.captured(unit_capture.unit(), false);
+    top.captured_names = unit_capture.captured(unit_capture.unit(), false, false);
     // Hoisted function declarations instantiate during the link-phase
     // init invocation; the evaluation-phase invocation (a separate
     // frame over the same module context) must observe the same closure

@@ -16,8 +16,7 @@
 //!   and element reads; for the whole unit, the source position of every
 //!   identifier reference, write and direct eval, answering "does this range mention
 //!   `x`" by binary search.
-//! - [`CaptureFacts::nested_refs_in_statements`] and friends — region queries
-//!   for block, `switch` and loop-head predeclaration.
+//! - Block and loop lowering query the same reference and eval positions.
 //! - Object literals needing a home slot for a method's lexical super or eval.
 //! - Top-level suspension, receiver capture, `with` reachability and legacy `.arguments` reads.
 //! - [`CaptureFacts::of_checked_unit`] — the same pass feeding the unit's
@@ -39,7 +38,7 @@
 //!   analyzed unit.
 //!
 //! # See also
-//! - `switch_bindings` uses reference positions to prove clause-local storage.
+//! - `hoist` uses reference positions to prove clause-local storage.
 //! - `hoist` chooses context storage from capture and branch-entry facts.
 
 use crate::HashSet;
@@ -335,26 +334,19 @@ impl CaptureFacts {
     /// Own names that a nested function references — every own name when a
     /// direct eval reaches the scope. `with_arguments` counts the scope's
     /// `arguments` binding among its own names.
-    pub(crate) fn captured(&self, scope: &ScopeFacts, with_arguments: bool) -> HashSet<String> {
+    pub(crate) fn captured(
+        &self,
+        scope: &ScopeFacts,
+        with_arguments: bool,
+        expose_all: bool,
+    ) -> HashSet<String> {
         let arguments = with_arguments.then_some(ARGUMENTS);
         scope
             .own
             .iter()
             .copied()
             .chain(arguments)
-            .filter(|id| scope.nested_eval || scope.inner.contains(id))
-            .map(|id| self.names[id as usize].to_string())
-            .collect()
-    }
-
-    /// Every name the scope declares, `arguments` included when asked.
-    pub(crate) fn own_names(&self, scope: &ScopeFacts, with_arguments: bool) -> HashSet<String> {
-        let arguments = with_arguments.then_some(ARGUMENTS);
-        scope
-            .own
-            .iter()
-            .copied()
-            .chain(arguments)
+            .filter(|id| expose_all || scope.nested_eval || scope.inner.contains(id))
             .map(|id| self.names[id as usize].to_string())
             .collect()
     }
@@ -418,7 +410,7 @@ impl CaptureFacts {
 
     /// Field initializers run in a different frame from their computed key.
     /// A skipped nested function contributes its eval at its start position.
-    pub(crate) fn initializer_contains_eval(&self, expr: &Expression<'_>) -> bool {
+    pub(crate) fn expression_contains_eval(&self, expr: &Expression<'_>) -> bool {
         let span = oxc_span::GetSpan::span(expr);
         any_within(&self.evals, (span.start, span.end))
     }
@@ -426,29 +418,6 @@ impl CaptureFacts {
     /// Whether the unit contains a direct eval anywhere.
     pub(crate) fn unit_contains_eval(&self) -> bool {
         !self.evals.is_empty()
-    }
-
-    /// Names referenced from functions nested in `stmts`, and whether such a
-    /// function or the statements themselves contain a direct eval.
-    pub(crate) fn nested_refs_in_statements<'s, 'a: 's>(
-        &self,
-        stmts: impl IntoIterator<Item = &'s Statement<'a>>,
-    ) -> (HashSet<String>, bool) {
-        let mut region = Region::new(self);
-        for stmt in stmts {
-            region.visit_statement(stmt);
-        }
-        region.finish()
-    }
-
-    /// [`Self::nested_refs_in_statements`] for one expression.
-    pub(crate) fn nested_refs_in_expression(
-        &self,
-        expr: &Expression<'_>,
-    ) -> (HashSet<String>, bool) {
-        let mut region = Region::new(self);
-        region.visit_expression(expr);
-        region.finish()
     }
 
     /// Record a reference to `id` at source offset `at`.
@@ -1425,77 +1394,6 @@ impl<'a> Visit<'a> for Builder<'_> {
             self.arguments_read = Some(it.object.span().start);
         }
         walk::walk_computed_member_expression(self, it);
-    }
-}
-
-/// Collector of the names nested functions in one region reference, reading
-/// each nested scope's escaping names from the unit's facts.
-struct Region<'f> {
-    facts: &'f CaptureFacts,
-    refs: FxHashSet<NameId>,
-    eval: bool,
-    field_depth: u32,
-}
-
-impl<'f> Region<'f> {
-    fn new(facts: &'f CaptureFacts) -> Self {
-        Self {
-            facts,
-            refs: FxHashSet::default(),
-            eval: false,
-            field_depth: 0,
-        }
-    }
-
-    fn absorb(&mut self, scope: &ScopeFacts) {
-        self.refs.extend(scope.escape.iter().copied());
-        self.eval |= scope.escape_eval;
-    }
-
-    fn finish(self) -> (HashSet<String>, bool) {
-        let names = self
-            .refs
-            .into_iter()
-            .map(|id| self.facts.names[id as usize].to_string())
-            .collect();
-        (names, self.eval)
-    }
-}
-
-impl<'a> Visit<'a> for Region<'_> {
-    fn visit_function(&mut self, it: &Function<'a>, _flags: oxc_syntax::scope::ScopeFlags) {
-        if let Some(body) = it.body.as_deref() {
-            self.absorb(self.facts.function(crate::body::Body::Block(body)));
-        }
-    }
-
-    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        self.absorb(self.facts.function(crate::body::Body::Arrow(&it.body)));
-    }
-
-    fn visit_static_block(&mut self, it: &oxc_ast::ast::StaticBlock<'a>) {
-        self.absorb(self.facts.static_block(&it.body));
-    }
-
-    fn visit_property_definition(&mut self, it: &oxc_ast::ast::PropertyDefinition<'a>) {
-        self.field_depth += 1;
-        walk::walk_property_definition(self, it);
-        self.field_depth -= 1;
-    }
-
-    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
-        if self.field_depth > 0
-            && let Some(id) = self.facts.id_of(it.name.as_str())
-        {
-            self.refs.insert(id);
-        }
-    }
-
-    fn visit_call_expression(&mut self, it: &oxc_ast::ast::CallExpression<'a>) {
-        if crate::calls::is_direct_eval(&it.callee, it.optional) {
-            self.eval = true;
-        }
-        walk::walk_call_expression(self, it);
     }
 }
 

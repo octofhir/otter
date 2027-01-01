@@ -70,7 +70,7 @@ impl Interpreter {
         }
         run.publish(pc);
         let site = if op == BinaryOperator::Add {
-            run.function.allocation_site_at(pc as usize)
+            inst.allocation_site()
         } else {
             None
         };

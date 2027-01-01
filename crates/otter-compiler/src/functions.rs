@@ -353,38 +353,20 @@ pub(crate) fn compile_function_impl(
     child.proper_tail_calls = !is_async && !is_generator && !class_ctor;
     let mut self_name_referenced = false;
     if let Some(facts) = facts {
-        child.captured_names = unit.captured(facts, true);
-        if is_arrow {
-            child.captured_names.remove("arguments");
-        }
+        child.captured_names = unit.captured(
+            facts,
+            !is_arrow || child.binds_arguments,
+            contains_direct_eval,
+        );
+
         let self_name_in_inner = contains_direct_eval || unit.inner_references(facts, name);
         self_name_referenced = contains_direct_eval || unit.references(facts, name);
         if nfe_self && self_name_in_inner {
             child.captured_names.insert(name.to_string());
         }
-        // A nested closure referencing `arguments` (in a parameter default
-        // or the body) reads the object through a slot.
-        if body_needs_arguments_object && unit.inner_references(facts, "arguments") {
-            child.captured_names.insert("arguments".to_string());
-        }
-        if contains_direct_eval {
-            child.captured_names.extend(unit.own_names(facts, true));
-            if is_arrow {
-                child.captured_names.remove("arguments");
-                if child.binds_arguments {
-                    child.captured_names.insert("arguments".to_string());
-                }
-            }
-        }
     }
     child.contains_direct_eval = contains_direct_eval;
     child.arguments_forward_only = arguments_forward_only;
-    if aliased_formals {
-        child
-            .mapped_argument_names
-            .extend(formals.names.iter().map(|&name| name.to_owned()));
-    }
-
     let parent_ctx = parent.innermost_ctx();
     child.closure_context_empty = parent_ctx == CtxReg::Closure && parent.closure_context_empty;
     parent.push(child);
@@ -635,7 +617,7 @@ fn compile_function_scopes(
         crate::class::initialize_base_instance(parent, span)?;
     }
 
-    f.formals.declare(parent, span)?;
+    f.formals.declare(parent, f.aliased_formals, span)?;
     // §10.2.11 step 22 — bind `arguments` BEFORE the formals are
     // initialized, so a parameter default can read it.
     if f.body_needs_arguments_object

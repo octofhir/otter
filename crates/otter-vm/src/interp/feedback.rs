@@ -21,7 +21,7 @@
 //!   may advance to another recipe with the same receiver handle.
 //!
 //! # See also
-//! - [`crate::feedback::FeedbackVector`]
+//! - [`crate::feedback::ExecutableCode`]
 //! - [`ExecutionContext::property_ic_site`]
 
 use crate::method_ops::MethodCallIc;
@@ -588,6 +588,6 @@ mod tests {
     #[test]
     fn codeblock_feedback_is_send_sync_without_interior_locks() {
         fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<crate::feedback::FeedbackVector>();
+        assert_send_sync::<crate::feedback::ExecutableCode>();
     }
 }

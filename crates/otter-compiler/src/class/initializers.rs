@@ -94,17 +94,14 @@ pub(super) fn compile_class_body(
         }
         ClassBody::Block(statements) => {
             let facts = cx.capture.static_block(statements);
-            child.captured_names = cx.capture.captured(facts, false);
             child.contains_direct_eval = cx.capture.contains_eval(facts);
-            if child.contains_direct_eval {
-                child
-                    .captured_names
-                    .extend(cx.capture.own_names(facts, false));
-            }
+            child.captured_names = cx
+                .capture
+                .captured(facts, false, child.contains_direct_eval);
             (SuperBinding::Static, format!("{name}.<static-init>"))
         }
         ClassBody::Field(expr, _) => {
-            child.contains_direct_eval = cx.capture.initializer_contains_eval(expr);
+            child.contains_direct_eval = cx.capture.expression_contains_eval(expr);
             (SuperBinding::Static, format!("{name}.<static-field-init>"))
         }
     };

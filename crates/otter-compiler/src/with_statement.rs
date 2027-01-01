@@ -62,20 +62,14 @@ pub(crate) fn compile_with_statement(
         span,
     );
     cx.enter_scope(otter_bytecode::ScopeKind::With);
-    let storage = if cx.capture.with_needs_context(w.span.start) {
-        cx.declare_forced_slot(
-            WITH_OBJECT_BINDING,
-            otter_bytecode::SlotKind::WithObject,
-            span,
-        )
-    } else {
-        cx.declare_binding_with_capture(
-            WITH_OBJECT_BINDING,
-            otter_bytecode::SlotKind::WithObject,
-            span,
-            false,
-        )
-    };
+    let captured = cx.capture.with_needs_context(w.span.start);
+    let storage = cx.declare_storage(
+        WITH_OBJECT_BINDING,
+        otter_bytecode::SlotKind::WithObject,
+        span,
+        captured,
+        None,
+    );
     let storage = match storage {
         Ok(storage) => storage,
         Err(error) => {

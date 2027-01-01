@@ -251,19 +251,6 @@ impl Compiler<'_> {
             .expect("compiler pop on empty context stack")
     }
 
-    /// Location of scope `scope` in the current frame.
-    pub(crate) fn here(&self, scope: usize) -> ScopeLocation {
-        ScopeLocation::Frame {
-            frame: self.stack.len() - 1,
-            scope,
-        }
-    }
-
-    /// Location of the innermost scope of the current frame.
-    pub(crate) fn innermost_location(&self) -> ScopeLocation {
-        self.here(self.scopes.len().saturating_sub(1))
-    }
-
     /// Walk the static chain innermost-first — the current frame's scopes,
     /// each enclosing frame's scopes, then the eval caller chain — until
     /// `visit` returns `Some`. `visit` sees each scope before it is counted
@@ -400,14 +387,30 @@ impl Compiler<'_> {
         })
     }
 
-    /// Resolve `name` as declared directly in the scope at `location`.
-    pub(crate) fn resolve_at(&self, location: ScopeLocation, name: &str) -> Option<Resolved> {
-        self.walk_chain(|entry, state| {
-            if entry.location != location {
-                return None;
-            }
-            let info = self.binding_at(location, name)?;
-            self.resolve_entry(entry, state, info)
+    /// Hidden lexical keys cannot be intercepted by a dynamic environment.
+    pub(crate) fn resolve_internal(&self, name: &str) -> Option<Resolved> {
+        let mut binding = self.resolve_name(name)?;
+        binding.lookup = None;
+        Some(binding)
+    }
+
+    /// A hidden slot alongside an already resolved binding. Preserve the
+    /// exact declaring scope and closure depth. Synthetic keys cannot be
+    /// shadowed by eval or a with object.
+    pub(crate) fn sibling_slot(&self, anchor: &Resolved, name: &str) -> Option<Resolved> {
+        let info = self.binding_at(anchor.location, name)?;
+        let BindingStorage::Slot { slot, .. } = info.storage else {
+            return None;
+        };
+        let access = match anchor.access {
+            Access::Own => Access::Own,
+            Access::Outer { depth, .. } => Access::Outer { depth, slot },
+        };
+        Some(Resolved {
+            location: anchor.location,
+            info,
+            access,
+            lookup: None,
         })
     }
 

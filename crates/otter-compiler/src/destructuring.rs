@@ -181,7 +181,7 @@ pub(crate) fn with_array_iterator<T>(
     element: impl Fn(&mut Compiler, &T, u16, u16) -> Result<(), CompileError>,
     rest: impl FnOnce(&mut Compiler, u16) -> Result<bool, CompileError>,
 ) -> Result<(), CompileError> {
-    let iterator = cx.alloc_iterator_record();
+    let iterator = cx.alloc_scratch_pair();
     cx.emit(
         Op::GetIterator,
         [Operand::Register(iterator), Operand::Register(source)],
@@ -288,51 +288,6 @@ fn bind_array(
     )
 }
 
-/// Object patterns evaluate the key before resolving the destination
-/// reference and perform GetV only after resolving it.
-#[derive(Clone, Copy)]
-pub(crate) enum PatternKey {
-    Named(u32),
-    Computed(u16),
-}
-
-impl PatternKey {
-    pub(crate) fn prepare(
-        cx: &mut Compiler,
-        key: &oxc_ast::ast::PropertyKey<'_>,
-        computed: bool,
-        span: (u32, u32),
-    ) -> Result<Self, CompileError> {
-        use oxc_ast::ast::PropertyKey;
-        if !computed {
-            let name = match key {
-                PropertyKey::StaticIdentifier(id) => {
-                    Some(cx.intern_string_constant(id.name.as_str()))
-                }
-                PropertyKey::StringLiteral(lit) => {
-                    lit.value.as_str().map(|s| cx.intern_string_constant(s))
-                }
-                PropertyKey::NumericLiteral(lit) => numeric_literal_to_property_key(lit.value)
-                    .map(|s| cx.intern_string_constant(&s)),
-                _ => None,
-            };
-            if let Some(name) = name {
-                return Ok(Self::Named(name));
-            }
-        }
-        // Preserve lone surrogates. VM coercion also owns the spelling of
-        // non-integral numbers and BigInt literals of every radix.
-        let raw = compile_expr_as_property_key(cx, key, span)?;
-        let key = cx.alloc_scratch();
-        cx.emit(
-            Op::ToPropertyKey,
-            [Operand::Register(key), Operand::Register(raw)],
-            span,
-        );
-        Ok(Self::Computed(key))
-    }
-}
-
 /// Only rest patterns retain exclusions. One key travels in its own
 /// register. Multiple keys populate a private list in evaluation order.
 pub(crate) enum RestKeys {
@@ -350,31 +305,16 @@ impl RestKeys {
     pub(crate) fn read(
         &mut self,
         cx: &mut Compiler,
-        key: PatternKey,
+        key: MemberKey,
         src: u16,
         dst: u16,
         span: (u32, u32),
     ) {
-        match key {
-            PatternKey::Named(id) => MemberReference::Named(src, id),
-            PatternKey::Computed(reg) => MemberReference::Computed(src, reg),
-        }
-        .load(cx, dst, span);
+        MemberReference::Public(src, key).load(cx, dst, span);
         if matches!(self, Self::Unused) {
             return;
         }
-        let register = match key {
-            PatternKey::Computed(reg) => reg,
-            PatternKey::Named(id) => {
-                let reg = cx.alloc_scratch();
-                cx.emit(
-                    Op::LoadString,
-                    [Operand::Register(reg), Operand::ConstIndex(id)],
-                    span,
-                );
-                reg
-            }
-        };
+        let register = key.into_register(cx, span);
         match *self {
             Self::Empty => *self = Self::One(register),
             Self::One(first) => {
@@ -417,7 +357,7 @@ fn bind_object(
     let mut keys = RestKeys::new(pattern.rest.is_some());
     for prop in &pattern.properties {
         let span = (prop.span.start, prop.span.end);
-        let key = PatternKey::prepare(cx, &prop.key, prop.computed, span)?;
+        let key = MemberKey::prepare(cx, &prop.key, prop.computed, span)?;
         bind_element(cx, &prop.value, mode, span, |cx, _| {
             let value = cx.alloc_scratch();
             keys.read(cx, key, src, value, span);

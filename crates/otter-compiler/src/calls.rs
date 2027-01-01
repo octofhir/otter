@@ -45,7 +45,7 @@ pub(crate) fn compile_call(
     let call_mark = cx.scratch;
     let callee = unwrap_ts_expr(&call.callee);
     if matches!(callee, Expression::Super(_)) {
-        return crate::expr::construct::compile_construct(cx, callee, &call.arguments, span);
+        return crate::expr::construct::compile_super_call(cx, Some(&call.arguments), span);
     }
     // `import.meta.resolve(specifier)` — sync URL join against the
     // active module's URL. HTML spec returns a string; foundation
@@ -318,7 +318,7 @@ fn eval_source(cx: &mut Compiler, args: &ValueList, span: (u32, u32)) -> u16 {
             [Operand::Register(index), Operand::Imm32(0)],
             span,
         );
-        MemberReference::Computed(array, index).load(cx, source, span);
+        MemberReference::Public(array, MemberKey::Computed(index)).load(cx, source, span);
         cx.patch_branch_to_here(empty);
     }
     source

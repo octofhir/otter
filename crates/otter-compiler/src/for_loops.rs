@@ -52,7 +52,7 @@ pub(crate) fn compile_for_of_statement(
     let iter_reg = if is_for_await {
         cx.alloc_scratch()
     } else {
-        cx.alloc_iterator_record()
+        cx.alloc_scratch_pair()
     };
     if is_for_await {
         cx.emit(
@@ -311,7 +311,7 @@ pub(crate) fn compile_for_in_statement(
         span,
     );
     let exit_jmp = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(has_next_reg), span);
-    MemberReference::Computed(keys_reg, index_reg).load(cx, value_reg, span);
+    MemberReference::Public(keys_reg, MemberKey::Computed(index_reg)).load(cx, value_reg, span);
     cx.emit(
         Op::Increment,
         [

@@ -601,6 +601,7 @@ fn derived_this_observed_by_an_arrow_lives_in_a_slot() {
     assert_eq!(slot_names(this_scope)[0], "this");
     let code = ops(ctor);
     assert!(code.contains(&Op::BindThisContextSlot), "{code:?}");
+    assert!(!code.contains(&Op::BindThisValue), "{code:?}");
     assert!(code.contains(&Op::ReturnDerived));
     assert!(
         !code
@@ -629,6 +630,45 @@ fn derived_this_observed_by_an_arrow_lives_in_a_slot() {
         .unwrap();
     assert!(ctor.scopes.is_empty());
     assert!(ops(ctor).contains(&Op::BindThisValue));
+}
+
+#[test]
+fn super_references_and_initializers_follow_the_binding_site() {
+    let module = compile(
+        "class A {} class B extends A { n = 1; constructor(p) { if (p) super(); else return super(); super.x += 1; } }",
+    );
+    let ctor = function(&module, "B");
+    let code = &ctor.code;
+    let mut pair = None;
+    let mut events = Vec::new();
+    for inst in code.iter() {
+        match inst.op {
+            Op::LoadSuperProperty => pair = register(code.operand(inst, 1)),
+            Op::SetSuperProperty => {
+                assert!(pair.is_some());
+                assert_eq!(pair, register(code.operand(inst, 0)));
+            }
+            Op::GetPrototype | Op::BindThisValue | Op::CallWithThis | Op::SuperConstruct => {}
+            _ => continue,
+        }
+        events.push(inst.op);
+    }
+    assert_eq!(
+        events,
+        [
+            Op::GetPrototype,
+            Op::SuperConstruct,
+            Op::BindThisValue,
+            Op::CallWithThis,
+            Op::GetPrototype,
+            Op::SuperConstruct,
+            Op::BindThisValue,
+            Op::CallWithThis,
+            Op::GetPrototype,
+            Op::LoadSuperProperty,
+            Op::SetSuperProperty,
+        ]
+    );
 }
 
 #[test]

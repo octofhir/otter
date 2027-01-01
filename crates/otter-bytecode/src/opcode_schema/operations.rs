@@ -378,7 +378,7 @@ opcodes! {
     /// §7.4.11 Close a non-exhausted iterator. The completion mode
     /// determines whether a failed `return` replaces the incoming result.
     /// Operands are Register(iter) naming a pair and Imm32([IteratorCloseMode]).
-    IteratorClose => "ITERATOR_CLOSE", Fixed(&[ITER_R, CLOSE_MODE]), Fallthrough;
+    IteratorClose => "ITERATOR_CLOSE", Fixed(&[PAIR_R, CLOSE_MODE]), Fallthrough;
     /// §7.4.11 AsyncIteratorClose steps 3-5: read the iterator's
     /// `return`, and call it when it is neither `undefined` nor `null`.
     /// Operands: `Register(result_dst), Register(called_dst),
@@ -444,29 +444,18 @@ opcodes! {
     /// constructor's completion reads `this` through
     /// [`Op::ReturnDerived`].
     BindThisValue => "BIND_THIS_VALUE", Fixed(&[R]), Fallthrough;
-    /// `super.name` read (§13.3.5 MakeSuperPropertyReference +
-    /// GetValue). Operands: `Register(dst), Register(home),
-    /// ConstIndex(name)`. Resolves against
-    /// `Object.getPrototypeOf(home)` but invokes any accessor getter
-    /// with the *current* frame's `this` as the receiver. Throws a
-    /// ReferenceError if `this` is in the TDZ and a TypeError if the
-    /// resolved super-base is `null`/`undefined`.
-    LoadSuperProperty => "LOAD_SUPER_PROPERTY", Fixed(&[W, R, CONST]), Fallthrough;
-    /// `super[key]` read — computed-key form of
-    /// [`Self::LoadSuperProperty`]. Operands: `Register(dst),
-    /// Register(home), Register(key)`.
-    LoadSuperElement => "LOAD_SUPER_ELEMENT", Fixed(&[W, R, R]), Fallthrough;
-    /// `super.name = value` write (§13.3.5 + §6.2.5.5 PutValue
-    /// step 6.b). Operands: `Register(home), ConstIndex(name),
-    /// Register(value)`. Resolves any accessor setter against
-    /// `Object.getPrototypeOf(home)` and invokes it with the current
-    /// `this` as receiver; otherwise writes an own data property onto
-    /// `this`. TDZ / null-base errors match [`Self::LoadSuperProperty`].
-    SetSuperProperty => "SET_SUPER_PROPERTY", Fixed(&[R, CONST, R]), Fallthrough;
-    /// `super[key] = value` write — computed-key form of
-    /// [`Self::SetSuperProperty`]. Operands: `Register(home),
-    /// Register(key), Register(value)`.
-    SetSuperElement => "SET_SUPER_ELEMENT", Fixed(&[R, R, R]), Fallthrough;
+    /// GetValue of a super reference. The register pair holds the live
+    /// prototype captured by MakeSuperPropertyReference and the lexical
+    /// receiver, in that order. GetThisBinding has already checked the TDZ.
+    /// The base may be null, which fails only when the reference is used.
+    LoadSuperProperty => "LOAD_SUPER_PROPERTY", Fixed(&[W, PAIR_R, CONST]), Fallthrough;
+    /// Computed GetValue. The key remains uncoerced until the access.
+    LoadSuperElement => "LOAD_SUPER_ELEMENT", Fixed(&[W, PAIR_R, R]), Fallthrough;
+    /// PutValue uses the same pair, including when an intervening effect
+    /// changes the home object's prototype. The last register is the value.
+    SetSuperProperty => "SET_SUPER_PROPERTY", Fixed(&[PAIR_R, CONST, R]), Fallthrough;
+    /// Computed PutValue performs its own observable key conversion.
+    SetSuperElement => "SET_SUPER_ELEMENT", Fixed(&[PAIR_R, R, R]), Fallthrough;
     /// `r<dst> = bool` — whether the global environment currently has a
     /// binding named by the string constant (script lexicals or a
     /// global-object property, own or inherited). Snapshot taken when a

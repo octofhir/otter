@@ -4,8 +4,8 @@
 //! - Operand decoding for named and computed super loads and stores.
 //!
 //! # Invariants
-//! - Loads take [destination, home, key]. Stores take [base, key, value].
-//!   The compiler captures the store base before the RHS can change it.
+//! - Both forms read a verified base/receiver pair. Only the compiler
+//!   resolves the lexical receiver and captures the live prototype.
 //! - The base and original receiver survive observable key conversion.
 //! - The caller owns instruction completion and the source PC.
 //!
@@ -31,21 +31,19 @@ impl Interpreter {
     ) -> Result<(), CommittedValueError> {
         let fatal = CommittedValueError::Fatal;
         let js = CommittedValueError::JavaScript;
-        let load = matches!(op, Op::LoadSuperProperty | Op::LoadSuperElement);
-        let frame = active.frame();
-        let receiver = frame.this_value();
-        if receiver.is_hole() {
-            return Err(js(self.err_this_uninit(
-                "must call super constructor in derived class before accessing 'this' or returning from derived constructor".into(),
-            )));
-        }
-        let start = usize::from(load);
-        let source = read_register(frame, words[start] as u16).map_err(fatal)?;
-        let base = if load {
-            self.get_prototype_for_op(&source).map_err(js)?
-        } else {
-            source
+        let (pair, operand, load) = match op {
+            Op::LoadSuperProperty | Op::LoadSuperElement => (words[1], words[2], true),
+            Op::SetSuperProperty | Op::SetSuperElement => (words[0], words[1], false),
+            _ => return Err(fatal(VmError::InvalidOperand)),
         };
+        let pair = pair as u16;
+        let frame = active.frame();
+        let base = read_register(frame, pair).map_err(fatal)?;
+        let receiver = read_register(
+            frame,
+            pair.checked_add(1).ok_or(fatal(VmError::InvalidOperand))?,
+        )
+        .map_err(fatal)?;
         if base.is_null() || base.is_undefined() {
             return Err(js(self.err_type(
                 "cannot access property of null or undefined super reference".into(),
@@ -54,7 +52,6 @@ impl Interpreter {
         self.with_handle_scope(|vm, scope| {
             let base = vm.scoped_value(scope, base);
             let owner = vm.scoped_value(scope, receiver);
-            let operand = words[start + 1];
             let mut spelling = Default::default();
             let key = match op {
                 Op::LoadSuperProperty | Op::SetSuperProperty => VmPropertyKey::atom(

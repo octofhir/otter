@@ -279,25 +279,25 @@ impl Compiler<'_> {
         }
     }
 
-    /// Load a compiler-internal binding (`%home`, `#name`, …) resolved by
-    /// name, or `None` when no enclosing scope declares it.
+    /// Internal names are not source identifiers. Dynamic environments
+    /// cannot shadow them, even in sloppy functions containing direct eval.
     pub(crate) fn load_internal(&mut self, name: &str, span: (u32, u32)) -> Option<u16> {
-        let resolved = self.resolve_name(name)?;
+        let binding = self.resolve_internal(name)?;
         let dst = self.alloc_scratch();
-        self.emit_binding_load(dst, name, &resolved, span);
+        self.emit_binding_load(dst, name, &binding, span);
         Some(dst)
     }
 
-    /// Load `name` as declared in the scope at `location`.
-    pub(crate) fn load_at(
+    /// Load a hidden slot in the declaring scope of another binding.
+    pub(crate) fn load_sibling(
         &mut self,
-        location: ScopeLocation,
+        anchor: &Resolved,
         name: &str,
         span: (u32, u32),
     ) -> Option<u16> {
-        let resolved = self.resolve_at(location, name)?;
+        let binding = self.sibling_slot(anchor, name)?;
         let dst = self.alloc_scratch();
-        self.emit_binding_load(dst, name, &resolved, span);
+        self.emit_binding_load(dst, name, &binding, span);
         Some(dst)
     }
 
@@ -356,12 +356,9 @@ impl Compiler<'_> {
                 ctx,
                 span,
             );
-            if ctx == CtxReg::Closure {
-                return;
-            }
+        } else {
+            self.emit(Op::BindThisValue, [Operand::Register(value)], span);
         }
-        // Keep the constructor frame in step for implicit receiver reads.
-        self.emit(Op::BindThisValue, [Operand::Register(value)], span);
     }
 
     // ------------------------------------------------------------------
@@ -410,27 +407,10 @@ impl Compiler<'_> {
         }
         match resolved.access {
             Access::Own => self.emit_store_property(0, name, value_reg, span),
-            Access::Outer { depth, .. } => {
-                let Some(BindingInfo {
-                    storage: BindingStorage::Slot { slot, .. },
-                    ..
-                }) = self.binding_at(resolved.location, MODULE_ENV_BINDING)
-                else {
-                    return;
-                };
-                let env = self.alloc_scratch();
-                self.emit_ctx(
-                    Op::LoadContextSlot,
-                    [
-                        Operand::Register(env),
-                        Operand::Register(0),
-                        Operand::Imm32(Self::coord(depth, slot)),
-                    ],
-                    1,
-                    CtxReg::Closure,
-                    span,
-                );
-                self.emit_store_property(env, name, value_reg, span);
+            Access::Outer { .. } => {
+                if let Some(env) = self.load_sibling(resolved, MODULE_ENV_BINDING, span) {
+                    self.emit_store_property(env, name, value_reg, span);
+                }
             }
         }
     }

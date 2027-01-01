@@ -2,17 +2,15 @@
 //!
 //! # Contents
 //! - [`compile_class`] - lower class declarations and expressions into bytecode.
-//! - [`is_top_level_super_call`] - detect constructor-level `super(...)` calls.
-//! - [`load_synthetic_capture`] - resolve synthetic class capture bindings.
-//! - [`constructor`] - constructor and instance-field lowering helpers.
-//! - [`static_block`] - static field and block lowering.
-//! - [`super_ops`] - `super` call and member lowering.
+//! - [`environment`] owns private names, home objects and class slots.
+//! - [`initializers`] owns class-scoped field code and default constructors.
+//! - [`emit_super_base`] captures the live prototype for a property reference.
 //! - [`load_private_key`] resolves private keys and their declaring brand.
 //!
 //! # Invariants
 //! - Heritage and keys use the enclosing home. Each method consumes its
 //!   key immediately. Static field keys stay in registers until initialization.
-//!   Instance keys escape into the constructor's class context.
+//!   Instance keys are captured by the class initializer.
 //! - Capture analysis validates private names and super permissions.
 //! - Lexical slots own private names and brands for eager, eval and lazy code.
 //! - Each class evaluation gets fresh lexical bindings. A nested home
@@ -27,21 +25,29 @@
 //! # See also
 //! - `functions` and `scope`
 
-mod constructor;
-mod static_block;
-mod super_ops;
+mod environment;
+mod initializers;
 
-pub(crate) use constructor::*;
-use static_block::{StaticInitializer, emit_static_initializer};
-pub(crate) use super_ops::*;
+use environment::{
+    CLASS_SELF_NAME, INSTANCE_INITIALIZER, PRIVATE_BRAND_BINDING, declare_private_key,
+    field_key_binding_name, private_name_binding,
+};
+pub(crate) use environment::{
+    declare_home, emit_super_base, emit_super_constructor, load_private_key,
+};
+
+use initializers::{
+    ClassBody, compile_class_body, compile_constructor, emit_field, emit_static_initializer,
+};
+pub(crate) use initializers::{initialize_base_instance, initialize_instance};
 
 use crate::*;
 use otter_bytecode::{MemberDefinition, MemberKind};
 use oxc_ast::ast::{ClassElement, MethodDefinitionKind, PropertyKey};
 
 /// Lower a class in source order. Prepare private names, install methods
-/// on the prototype and statics, and compile the constructor with the
-/// collected instance initializers. Static initialization follows MakeClass.
+/// on the prototype and statics, then compile instance initialization and
+/// constructor entry separately. Static initialization follows MakeClass.
 pub(crate) fn compile_class(
     cx: &mut Compiler,
     class: &oxc_ast::ast::Class<'_>,
@@ -49,9 +55,6 @@ pub(crate) fn compile_class(
 ) -> Result<u16, CompileError> {
     let span = (class.span.start, class.span.end);
 
-    // Reject features explicitly out of scope for the foundation
-    // slice. Surface clear diagnostics so callers can tell what's
-    // not supported yet.
     if !class.decorators.is_empty() {
         return Err(CompileError::Unsupported {
             node: "ClassDeclaration: decorators".to_string(),
@@ -89,18 +92,6 @@ pub(crate) fn compile_class(
     result
 }
 
-/// Declare one class-scope slot. Each class evaluation creates the scope's
-/// context afresh, so a class expression evaluated in a loop gets distinct
-/// bindings per evaluation.
-fn declare_class_slot(
-    cx: &mut Compiler,
-    name: &str,
-    kind: otter_bytecode::SlotKind,
-    span: (u32, u32),
-) -> Result<crate::scope::BindingStorage, CompileError> {
-    cx.declare_forced_slot(name, kind, span)
-}
-
 fn compile_class_strict(
     cx: &mut Compiler,
     class: &oxc_ast::ast::Class<'_>,
@@ -117,7 +108,7 @@ fn compile_class_strict(
     // property but binds nothing (`let C = class { static f = C }`
     // still reads the OUTER `C`, hitting its TDZ).
     let class_binding = if let Some(name) = class_name.filter(|_| class.id.is_some()) {
-        let storage = declare_class_slot(cx, name, otter_bytecode::SlotKind::Class, span)?;
+        let storage = cx.declare_forced_slot(name, otter_bytecode::SlotKind::Class, span)?;
         cx.mark_fn_self_name(name);
         Some((name, storage))
     } else {
@@ -201,26 +192,16 @@ fn compile_class_strict(
             continue;
         }
         needs_brand |= kind == SlotKind::PrivateMethod;
-        let scratch_mark = cx.scratch;
-        let storage = declare_class_slot(cx, &binding, kind, span)?;
-        let key_reg = emit_private_symbol_key(cx, name, span)?;
-        cx.emit_store_storage(key_reg, storage, span);
-        cx.mark_initialized(&binding);
-        cx.reset_scratch(scratch_mark);
+        declare_private_key(cx, &binding, name, kind, span)?;
     }
-
     if needs_brand {
-        let storage = declare_class_slot(
+        declare_private_key(
             cx,
             PRIVATE_BRAND_BINDING,
-            otter_bytecode::SlotKind::PrivateBrand,
+            "brand",
+            SlotKind::PrivateBrand,
             span,
         )?;
-        let mark = cx.scratch;
-        let key_reg = emit_private_symbol_key(cx, "brand", span)?;
-        cx.emit_store_storage(key_reg, storage, span);
-        cx.mark_initialized(PRIVATE_BRAND_BINDING);
-        cx.reset_scratch(mark);
     }
 
     // Build the prototype object up-front so methods can be
@@ -278,7 +259,6 @@ fn compile_class_strict(
         cx.reset_scratch(mark);
     }
 
-    let brand = needs_brand.then(|| cx.innermost_location());
     // Direct eval and lazy arrows see the complete descriptor, even slots
     // appended after their creation. Keep the new home out of their chain
     // when a heritage expression or key can refer to an enclosing method.
@@ -286,10 +266,8 @@ fn compile_class_strict(
     if separate_home {
         cx.enter_scope(otter_bytecode::ScopeKind::ObjectHome);
     }
-    let home = declare_class_slot(cx, SUPER_HOME_NAME, SlotKind::SuperHome, span)?;
-    cx.emit_store_storage(prototype_reg, home, span);
-    cx.mark_initialized(SUPER_HOME_NAME);
-    let class_self_storage = declare_class_slot(cx, CLASS_SELF_NAME, SlotKind::ClassSelf, span)?;
+    declare_home(cx, prototype_reg, span)?;
+    let class_self_storage = cx.declare_forced_slot(CLASS_SELF_NAME, SlotKind::ClassSelf, span)?;
 
     // §15.7.14 step 17 — `proto.constructor` is created BEFORE the
     // class elements run, so among the prototype's string keys it
@@ -335,7 +313,7 @@ fn compile_class_strict(
     }
     let mut statics = Vec::new();
     let mut instance_fields = Vec::new();
-    let mut fields_contain_eval = false;
+    let mut contains_eval = false;
     for element in &class.body.body {
         match element {
             ClassElement::MethodDefinition(m) if m.kind != MethodDefinitionKind::Constructor => {
@@ -364,14 +342,14 @@ fn compile_class_strict(
                 }
                 if p.computed {
                     let binding = field_key_binding_name(instance_fields.len());
-                    let storage = declare_class_slot(cx, &binding, SlotKind::Synthetic, pspan)?;
+                    let storage = cx.declare_forced_slot(&binding, SlotKind::Synthetic, pspan)?;
                     let mark = cx.scratch;
                     let key = emit_computed_key(cx, &p.key, false, pspan)?;
                     cx.emit_store_storage(key, storage, pspan);
                     cx.mark_initialized(&binding);
                     cx.reset_scratch(mark);
                 }
-                fields_contain_eval |= p
+                contains_eval |= p
                     .value
                     .as_ref()
                     .is_some_and(|expr| cx.capture.initializer_contains_eval(expr));
@@ -382,21 +360,34 @@ fn compile_class_strict(
         }
     }
 
-    // Compile the constructor body. When the user didn't write one,
-    // synthesize the spec defaults: a base class gets an empty body,
-    // a derived class gets `constructor(...args) { super(...args); }`.
-    let display_name = class_name.unwrap_or("<class>").to_string();
-
-    let injection = FieldInjection {
-        fields: &instance_fields,
-        contains_eval: fields_contain_eval,
-        is_derived: super_reg.is_some(),
-        brand,
+    let display_name = class_name.unwrap_or("<class>");
+    // Fields belong to the class environment, never to a constructor's
+    // parameters, body declarations or the arrow/eval that calls super().
+    if needs_brand || !instance_fields.is_empty() {
+        let storage = cx.declare_forced_slot(INSTANCE_INITIALIZER, SlotKind::Synthetic, span)?;
+        let record = compile_class_body(
+            cx,
+            display_name,
+            ClassBody::Instance {
+                fields: &instance_fields,
+                brand: needs_brand,
+                contains_eval,
+            },
+            span,
+        )?;
+        let mark = cx.scratch;
+        let callable = cx.alloc_scratch();
+        emit_make_callable(cx, callable, &record, span);
+        cx.emit_store_storage(callable, storage, span);
+        cx.mark_initialized(INSTANCE_INITIALIZER);
+        cx.reset_scratch(mark);
+    }
+    let kind = if super_reg.is_some() {
+        ClassConstructor::Derived
+    } else {
+        ClassConstructor::Base
     };
-    let ctor_record = match ctor_method {
-        Some(m) => compile_class_constructor(cx, &display_name, m, injection)?,
-        None => compile_synthetic_constructor(cx, &display_name, span, injection)?,
-    };
+    let ctor_record = compile_constructor(cx, display_name, ctor_method, kind, span)?;
 
     // Give the class name a runtime identity that a `p: C` annotation can be
     // resolved against. A second class of the same name makes the name
@@ -459,47 +450,21 @@ fn compile_class_strict(
     for element in statics {
         let mark = cx.scratch;
         match element {
-            PendingStatic::Field(p, computed) => {
-                let pspan = (p.span.start, p.span.end);
-                let (key_reg, inferred_name) = match computed {
-                    Some(key) => (key, None),
-                    None => emit_literal_key(cx, &p.key, pspan)?,
-                };
-                let value_reg = if let Some(expr) = &p.value {
-                    emit_static_initializer(
-                        cx,
-                        &display_name,
-                        class_reg,
-                        StaticInitializer::Field(expr, inferred_name.as_deref()),
-                        pspan,
-                    )?
-                } else {
-                    let dst = cx.alloc_scratch();
-                    cx.emit(Op::LoadUndefined, [Operand::Register(dst)], pspan);
-                    dst
-                };
-                if matches!(p.key, PropertyKey::PrivateIdentifier(_)) {
-                    MemberReference::Computed(statics_reg, key_reg).store(cx, value_reg, pspan);
-                } else {
-                    if inferred_name.is_none() {
-                        name_field_initializer(cx, p, value_reg, key_reg, pspan);
-                    }
-                    emit_define_member(
-                        cx,
-                        statics_reg,
-                        key_reg,
-                        value_reg,
-                        MemberDefinition::FIELD,
-                        pspan,
-                    );
-                }
+            PendingStatic::Field(field, computed) => {
+                emit_field(
+                    cx,
+                    field,
+                    computed,
+                    statics_reg,
+                    Some((display_name, class_reg)),
+                )?;
             }
             PendingStatic::Block(s) => {
                 emit_static_initializer(
                     cx,
-                    &display_name,
+                    display_name,
                     class_reg,
-                    StaticInitializer::Block(&s.body),
+                    ClassBody::Block(&s.body),
                     (s.span.start, s.span.end),
                 )?;
             }
@@ -532,7 +497,7 @@ fn emit_computed_key(
     } else {
         None
     };
-    let result = crate::synthetic::emit_property_key(cx, key, None, span);
+    let result = crate::property_key::emit_property_key(cx, key, None, span);
     if let Some(scope) = home {
         cx.scopes.push(scope);
     }
@@ -561,25 +526,9 @@ fn emit_literal_key(
             Some(format!("#{id}")),
         ));
     }
-    let name = crate::synthetic::literal_property_name(key);
-    let reg = crate::synthetic::emit_property_key(cx, key, name.as_deref(), span)?;
+    let name = crate::property_key::literal_property_name(key);
+    let reg = crate::property_key::emit_property_key(cx, key, name.as_deref(), span)?;
     Ok((reg, name))
-}
-
-fn name_field_initializer(
-    cx: &mut Compiler,
-    field: &oxc_ast::ast::PropertyDefinition<'_>,
-    value: u16,
-    key: u16,
-    span: (u32, u32),
-) {
-    if field
-        .value
-        .as_ref()
-        .is_some_and(crate::expr::object_array::expression_is_anonymous_function)
-    {
-        crate::synthetic::emit_function_name(cx, value, key, "", span);
-    }
 }
 
 fn emit_method(
@@ -643,7 +592,7 @@ fn emit_method(
     emit_make_callable_object(cx, m_reg, &m_record, method_span);
 
     if !private && (name.is_none() || !prefix.is_empty()) {
-        crate::synthetic::emit_function_name(cx, m_reg, key, prefix, method_span);
+        crate::property_key::emit_function_name(cx, m_reg, key, prefix, method_span);
     }
     emit_define_member(
         cx,
@@ -659,138 +608,6 @@ fn emit_method(
         method_span,
     );
     Ok(())
-}
-
-/// for instance-field initialisers per §15.7.10 step 9.
-pub(crate) fn is_top_level_super_call(stmt: &Statement<'_>) -> bool {
-    let Statement::ExpressionStatement(es) = stmt else {
-        return false;
-    };
-    let Expression::CallExpression(call) = &es.expression else {
-        return false;
-    };
-    matches!(call.callee, Expression::Super(_))
-}
-
-/// `super(...), rest…` as an expression statement: the leading super call
-/// and the expressions after it.
-pub(crate) fn leading_super_call_in_sequence<'s, 'a>(
-    stmt: &'s Statement<'a>,
-) -> Option<(&'s Expression<'a>, &'s [Expression<'a>])> {
-    let Statement::ExpressionStatement(es) = stmt else {
-        return None;
-    };
-    let Expression::SequenceExpression(sequence) = &es.expression else {
-        return None;
-    };
-    let (first, rest) = sequence.expressions.split_first()?;
-    let Expression::CallExpression(call) = first else {
-        return None;
-    };
-    matches!(call.callee, Expression::Super(_)).then_some((first, rest))
-}
-
-/// Class-scope slot holding the prototype object instance methods belong
-/// to — their [[HomeObject]]; `super.x` walks one hop up its
-/// `[[Prototype]]` chain.
-pub(crate) const SUPER_HOME_NAME: &str = "%home";
-
-/// The actual class constructor is the home of static members and the
-/// source of the live parent constructor for `super()`.
-pub(crate) const CLASS_SELF_NAME: &str = "%class";
-
-/// Class-scope slot holding the private-methods brand symbol.
-pub(crate) const PRIVATE_BRAND_BINDING: &str = "%brand";
-
-/// Class-scope slot name of private name `#name`.
-pub(crate) fn private_name_binding(name: &str) -> String {
-    format!("#{name}")
-}
-
-/// Which home-object slot `super.x` resolves through in the current
-/// context (statics side for static elements, prototype side
-/// otherwise).
-pub(crate) fn super_home_binding_name(cx: &Compiler) -> &'static str {
-    if cx.super_binding == otter_bytecode::SuperBinding::Static {
-        CLASS_SELF_NAME
-    } else {
-        SUPER_HOME_NAME
-    }
-}
-
-/// Class-scope slot of the `idx`-th instance field's computed property
-/// key, evaluated once at class-definition time per §15.7.14.
-pub(crate) fn field_key_binding_name(idx: usize) -> String {
-    format!("%fieldkey_{idx}")
-}
-
-/// Load a class-scope binding (`%home`, `%class`, …) resolved by name.
-/// Returns [`CompileError::Unsupported`] when no enclosing class declares
-/// it, which is what the user sees on stray `super` usages.
-pub(crate) fn load_synthetic_capture(
-    cx: &mut Compiler,
-    name: &str,
-    span: (u32, u32),
-) -> Result<u16, CompileError> {
-    cx.load_internal(name, span)
-        .ok_or_else(|| CompileError::Unsupported {
-            node: format!("super used outside a class method (`{name}` not in scope)"),
-            span,
-        })
-}
-
-/// Resolve a private reference once. Only instance methods and accessors
-/// require the receiver to carry the declaring class's own brand. Class
-/// definitions and `#name in object` request just the key, without a receiver.
-pub(crate) fn load_private_key(
-    cx: &mut Compiler,
-    receiver: Option<u16>,
-    name: &str,
-    span: (u32, u32),
-) -> Result<u16, CompileError> {
-    let binding = private_name_binding(name);
-    let resolved = cx
-        .resolve_name(&binding)
-        .ok_or_else(|| CompileError::Unsupported {
-            node: format!("private name `#{name}` missing runtime key binding"),
-            span,
-        })?;
-    if let Some(receiver) = receiver
-        && resolved.info.kind == otter_bytecode::SlotKind::PrivateMethod
-    {
-        let brand = cx
-            .load_at(resolved.location, PRIVATE_BRAND_BINDING, span)
-            .ok_or_else(|| CompileError::Unsupported {
-                node: format!("missing class brand for private method `#{name}`"),
-                span,
-            })?;
-        cx.emit(
-            Op::PrivateBrandCheck,
-            [Operand::Register(receiver), Operand::Register(brand)],
-            span,
-        );
-    }
-    let dst = cx.alloc_scratch();
-    cx.emit_binding_load(dst, &binding, &resolved, span);
-    Ok(dst)
-}
-
-fn emit_private_symbol_key(
-    cx: &mut Compiler,
-    name: &str,
-    span: (u32, u32),
-) -> Result<u16, CompileError> {
-    // §6.2.12 — a dedicated Private Name carrier (not a plain
-    // `Symbol(...)` call): the runtime marker keeps private access
-    // out of Proxy traps and arms the §7.3.28 extensibility check.
-    let key_reg = cx.alloc_scratch();
-    let desc = cx.intern_string_constant(&format!("#{name}"));
-    cx.emit(
-        Op::NewPrivateName,
-        [Operand::Register(key_reg), Operand::ConstIndex(desc)],
-        span,
-    );
-    Ok(key_reg)
 }
 
 /// Define `value` on `target` under the property key in `key` as the

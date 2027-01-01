@@ -453,7 +453,7 @@ impl Interpreter {
         }
     }
 
-    /// Loads have [dst, base, key], stores have [base, key, value].
+    /// Loads have [dst, pair, key], stores have [pair, key, value].
     /// The kernels root the base and receiver before computed key coercion.
     #[inline(never)]
     pub(super) fn op_super_access(

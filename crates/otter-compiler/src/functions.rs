@@ -23,8 +23,8 @@
 //! # Contents
 //! - [`compile_function_full`] / [`compile_arrow_function`] — lower one
 //!   function into the module's function table.
-//! - [`compile_function_impl`] — the shared lowering, with optional class
-//!   instance-field injection for constructors.
+//! - [`compile_function_impl`] — shared function lowering, including the base
+//!   constructor entry before parameter initialization.
 //! - [`ClosureRecord`] / [`emit_make_callable`] — materialize the callable
 //!   over the creator's innermost context.
 //! - [`Compiler::finish_body`] publishes the frame in its reserved record.
@@ -57,21 +57,18 @@ pub(crate) struct ClosureRecord {
     pub(crate) is_arrow: bool,
 }
 
-/// Instance initialization is local to the constructor being compiled.
-/// A brand can exist even when the class has no fields.
-pub(crate) struct FieldInjection<'r, 'a> {
-    pub(crate) fields: &'r [&'r oxc_ast::ast::PropertyDefinition<'a>],
-    pub(crate) is_derived: bool,
-    pub(crate) brand: Option<crate::compiler::ScopeLocation>,
-    pub(crate) contains_eval: bool,
+/// Constructor entry determines the owner of instance initialization.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClassConstructor {
+    Base,
+    Derived,
 }
 
-impl FieldInjection<'_, '_> {
-    pub(crate) fn super_binding(&self) -> SuperBinding {
-        if self.is_derived {
-            SuperBinding::Derived
-        } else {
-            SuperBinding::Instance
+impl ClassConstructor {
+    pub(crate) fn home(self) -> SuperBinding {
+        match self {
+            Self::Base => SuperBinding::Instance,
+            Self::Derived => SuperBinding::Derived,
         }
     }
 }
@@ -89,7 +86,7 @@ pub(crate) struct FunctionSpec<'r, 'a> {
     /// Named function expression: bind the self name (§15.2.5 funcEnv).
     pub(crate) nfe_self: bool,
     /// Present for every class constructor, even one without fields.
-    pub(crate) constructor: Option<FieldInjection<'r, 'a>>,
+    pub(crate) constructor: Option<ClassConstructor>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -194,7 +191,7 @@ pub(crate) fn compile_function_impl(
     let is_method = method_home.allows_property();
     let class_ctor = constructor.is_some();
     let super_binding = if let Some(ctor) = &constructor {
-        ctor.super_binding()
+        ctor.home()
     } else if is_arrow {
         parent.super_binding
     } else {
@@ -284,16 +281,11 @@ pub(crate) fn compile_function_impl(
             },
         ));
     }
-    let fields = constructor.filter(|ctor| !ctor.fields.is_empty() || ctor.brand.is_some());
-    let fields_contain_eval = fields
-        .as_ref()
-        .is_some_and(|injection| injection.contains_eval);
     // Any direct eval inside (nested functions included) can read every
     // binding it can see, so every own binding becomes a slot.
     let unit = Rc::clone(&parent.capture);
     let facts = body.map(|b| unit.function(b));
-    let contains_direct_eval =
-        facts.is_some_and(|facts| unit.contains_eval(facts)) || fields_contain_eval;
+    let contains_direct_eval = facts.is_some_and(|facts| unit.contains_eval(facts));
     // A sloppy direct eval in the function's OWN code creates `var`s in the
     // variable environment: that scope anchors the eval extension.
     let params_eval = formals.has_expressions
@@ -385,9 +377,6 @@ pub(crate) fn compile_function_impl(
             }
         }
     }
-    if fields_contain_eval {
-        child.captured_names.insert("arguments".to_string());
-    }
     child.contains_direct_eval = contains_direct_eval;
     child.arguments_forward_only = arguments_forward_only;
     if aliased_formals {
@@ -453,7 +442,7 @@ pub(crate) fn compile_function_impl(
             derived_this,
             body_needs_arguments_object,
             aliased_formals,
-            fields,
+            base_constructor: constructor == Some(ClassConstructor::Base),
         },
     );
     let mut child = parent.pop();
@@ -560,7 +549,7 @@ struct FunctionScopes<'r, 'a> {
     derived_this: bool,
     body_needs_arguments_object: bool,
     aliased_formals: bool,
-    fields: Option<FieldInjection<'r, 'a>>,
+    base_constructor: bool,
 }
 
 /// Lower the function's scopes and body into the frame on top of the
@@ -643,10 +632,8 @@ fn compile_function_scopes(
     // §15.7.10 — a base class runs field initializers from [[Construct]]
     // before the constructor binds its parameters: they never observe the
     // constructor's parameter bindings.
-    if let Some(injection) = &f.fields
-        && !injection.is_derived
-    {
-        crate::class::emit_instance_field_inits(parent, injection)?;
+    if f.base_constructor {
+        crate::class::initialize_base_instance(parent, span)?;
     }
 
     f.formals.declare(parent, span)?;
@@ -742,59 +729,10 @@ fn compile_function_scopes(
         if f.is_generator {
             parent.emit(Op::GeneratorStart, [], span);
         }
-        let derived_fields = f.fields.as_ref().filter(|injection| injection.is_derived);
-        let mut fields_emitted = derived_fields.is_none();
         for stmt in &body.statements {
-            // `super(), this.#x = …` — the shape minifiers join a
-            // constructor's statements into. The fields are initialized as
-            // the `super(...)` returns (§13.3.7.1 step 11), before the rest
-            // of the sequence touches them.
-            if !fields_emitted
-                && let Some((call, rest)) = crate::class::leading_super_call_in_sequence(stmt)
-            {
-                let mark = parent.scratch;
-                crate::expr::compile_expr(parent, call, {
-                    let s = oxc_span::GetSpan::span(call);
-                    (s.start, s.end)
-                })?;
-                parent.scratch = mark;
-                crate::class::emit_instance_field_inits(
-                    parent,
-                    derived_fields.expect("derived field injection"),
-                )?;
-                fields_emitted = true;
-                for expr in rest {
-                    let mark = parent.scratch;
-                    crate::expr::compile_expr(parent, expr, {
-                        let s = oxc_span::GetSpan::span(expr);
-                        (s.start, s.end)
-                    })?;
-                    parent.scratch = mark;
-                }
-                continue;
-            }
             compile_discarded_statement(parent, stmt)?;
-            // Derived classes initialize fields once the constructor's
-            // statement-level `super(...)` returns.
-            if !fields_emitted && crate::class::is_top_level_super_call(stmt) {
-                crate::class::emit_instance_field_inits(
-                    parent,
-                    derived_fields.expect("derived field injection"),
-                )?;
-                fields_emitted = true;
-            }
-        }
-        if !fields_emitted {
-            crate::class::emit_instance_field_inits(
-                parent,
-                derived_fields.expect("derived field injection"),
-            )?;
         }
         ends_with_return = matches!(body.statements.last(), Some(Statement::ReturnStatement(_)));
-    } else if let Some(injection) = &f.fields
-        && injection.is_derived
-    {
-        crate::class::emit_instance_field_inits(parent, injection)?;
     }
     if !ends_with_return {
         parent.emit(Op::ReturnUndefined, [], span);

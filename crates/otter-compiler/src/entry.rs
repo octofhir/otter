@@ -882,7 +882,7 @@ fn compile_program_parts(
     // `eval` completion value (so `eval('"x"')` evaluates to `"x"`).
     for directive in program.directives {
         let dst = cx.alloc_scratch();
-        let const_idx = intern_js_string(&mut cx, directive.expression.value);
+        let const_idx = cx.intern_string_literal(directive.expression.value);
         cx.emit(
             Op::LoadString,
             [Operand::Register(dst), Operand::ConstIndex(const_idx)],

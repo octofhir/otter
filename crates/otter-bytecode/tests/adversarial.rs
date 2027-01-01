@@ -588,17 +588,21 @@ fn seed_classes() -> BytecodeModule {
     );
     constructor.push(Op::BindThisValue, &[Operand::Register(1)]);
     constructor.push(
+        Op::GetPrototype,
+        &[Operand::Register(0), Operand::Register(1)],
+    );
+    constructor.push(
         Op::LoadSuperProperty,
         &[
             Operand::Register(2),
-            Operand::Register(1),
+            Operand::Register(0),
             Operand::ConstIndex(0),
         ],
     );
     constructor.push(
         Op::SetSuperProperty,
         &[
-            Operand::Register(1),
+            Operand::Register(0),
             Operand::ConstIndex(0),
             Operand::Register(2),
         ],
@@ -607,14 +611,14 @@ fn seed_classes() -> BytecodeModule {
         Op::LoadSuperElement,
         &[
             Operand::Register(3),
-            Operand::Register(1),
+            Operand::Register(0),
             Operand::Register(2),
         ],
     );
     constructor.push(
         Op::SetSuperElement,
         &[
-            Operand::Register(1),
+            Operand::Register(0),
             Operand::Register(2),
             Operand::Register(3),
         ],

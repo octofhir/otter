@@ -8,7 +8,6 @@
 //! - [`branch_if_non_object`] — object checks for environments, literals and iterators.
 //! - [`compile_condition`] — lowering of an expression only branched on.
 //! - [`compile_expr_to`] — one dispatcher for temporaries, named evaluation and binding writes.
-//! - [`compile_expr_as_property_key`] — property-key coercion for patterns.
 //! - [`identifier`] — identifier expression lowering.
 //! - [`literal`] — literal expression lowering.
 //! - [`unary`] — unary and update expression lowering.
@@ -401,7 +400,7 @@ pub(crate) fn compile_expr_to(
         Expression::BinaryExpression(b) => binary::compile_binary(cx, b, destination),
 
         Expression::CallExpression(call) => compile_call(cx, call, false, None),
-        Expression::NewExpression(new_expr) => construct::compile_construct(
+        Expression::NewExpression(new_expr) => construct::compile_new(
             cx,
             unwrap_ts_expr(&new_expr.callee),
             &new_expr.arguments,
@@ -528,40 +527,5 @@ pub(crate) fn place_expression_result(
 ) {
     if source != destination && !cx.retarget_last_write(source, destination) {
         cx.emit_move(destination, source, span);
-    }
-}
-
-/// Lower a non-static `PropertyKey` to a register holding the
-/// runtime key value. Used by destructuring patterns when the
-/// key is a computed expression or a primitive literal that we
-/// need at runtime (e.g. for delete in object-rest exclusion).
-pub(crate) fn compile_expr_as_property_key(
-    cx: &mut Compiler,
-    key: &oxc_ast::ast::PropertyKey<'_>,
-    span: (u32, u32),
-) -> Result<u16, CompileError> {
-    use oxc_ast::ast::PropertyKey;
-    if let Some(expr) = key.as_expression() {
-        return compile_expr(cx, expr, span);
-    }
-    match key {
-        PropertyKey::StaticIdentifier(id) => {
-            let r = cx.alloc_scratch();
-            let s = cx.intern_string_constant(id.name.as_str());
-            cx.emit(
-                Op::LoadString,
-                [Operand::Register(r), Operand::ConstIndex(s)],
-                span,
-            );
-            Ok(r)
-        }
-        PropertyKey::PrivateIdentifier(_) => Err(CompileError::Unsupported {
-            node: "PrivateIdentifier as property key in pattern".to_string(),
-            span,
-        }),
-        _ => Err(CompileError::Unsupported {
-            node: format!("PropertyKey ({key:?}) in pattern"),
-            span,
-        }),
     }
 }

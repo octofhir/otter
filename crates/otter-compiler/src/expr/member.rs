@@ -1,10 +1,12 @@
-//! Evaluate ordinary property references for reads, calls, deletes and writes.
+//! Evaluate property references for reads, calls, deletes and writes.
 //!
 //! # Contents
 //! - [MemberReference] saves a base and key through the operation using them.
 //! - [compile_member] lowers a read, a callee or a delete, including super.
 //!
 //! # Invariants
+//! - GetThisBinding precedes a computed super key. Both accesses retain the
+//!   same prototype and receiver even when the key or RHS runs JavaScript.
 //! - A nullish guard precedes the key and any private brand check.
 //! - Computed keys stay as values until the VM performs the property operation.
 //! - A callee keeps the original receiver through argument evaluation. A
@@ -39,7 +41,12 @@ impl MemberReference {
             None => compile_expr(cx, expr, span),
         };
         let object = member.object();
-        let base = if let Some(exits) = exits {
+        let is_super = matches!(object, Expression::Super(_));
+        let base = if is_super {
+            let pair = cx.alloc_scratch_pair();
+            cx.emit_load_this(pair.saturating_add(1), span);
+            pair
+        } else if let Some(exits) = exits {
             let base = crate::chain::compile_chain_object(cx, object, exits)?;
             if member.optional() {
                 exits.push(cx.emit_branch_placeholder(Op::JumpIfNullish, Some(base), span));
@@ -48,18 +55,31 @@ impl MemberReference {
         } else {
             operand(cx, object)?
         };
-        Ok(match member {
+        let key = match member {
             MemberExpression::StaticMemberExpression(m) => {
-                Self::Named(base, cx.intern_string_constant(m.property.name.as_str()))
+                MemberKey::Named(cx.intern_string_constant(m.property.name.as_str()))
             }
             MemberExpression::ComputedMemberExpression(m) => {
-                Self::Computed(base, operand(cx, &m.expression)?)
+                MemberKey::Computed(operand(cx, &m.expression)?)
             }
-            MemberExpression::PrivateFieldExpression(m) => Self::Private(
-                base,
-                crate::class::load_private_key(cx, Some(base), m.field.name.as_str(), span)?,
-            ),
-        })
+            MemberExpression::PrivateFieldExpression(m) => {
+                if is_super {
+                    return Err(CompileError::Unsupported {
+                        node: "private super member".into(),
+                        span,
+                    });
+                }
+                let key =
+                    crate::class::load_private_key(cx, Some(base), m.field.name.as_str(), span)?;
+                return Ok(Self::Private(base, key));
+            }
+        };
+        if is_super {
+            crate::class::emit_super_base(cx, base, span)?;
+            Ok(Self::Super(base, key))
+        } else {
+            Ok(Self::Public(base, key))
+        }
     }
 }
 
@@ -69,47 +89,9 @@ pub(crate) fn compile_member(
     usage: MemberUse,
     exits: Option<&mut Vec<u32>>,
 ) -> Result<(u16, Option<u16>), CompileError> {
-    use MemberExpression::*;
     let source = member.span();
     let span = (source.start, source.end);
     let callee = matches!(usage, MemberUse::Callee(_));
-    if matches!(member.object(), Expression::Super(_)) {
-        if usage == MemberUse::Delete {
-            // GetThisBinding precedes the key. Deletion throws before ToPropertyKey.
-            let this = cx.alloc_scratch();
-            cx.emit_load_this(this, span);
-            if let ComputedMemberExpression(m) = member {
-                compile_expr(cx, &m.expression, span)?;
-            }
-            return Ok((
-                cx.emit_throw_error(
-                    otter_bytecode::ErrorKind::ReferenceError,
-                    "Cannot delete a super property",
-                    span,
-                ),
-                None,
-            ));
-        }
-        return match member {
-            StaticMemberExpression(m) => {
-                let value = compile_super_member_load(cx, m.property.name.as_str(), span)?;
-                let receiver = callee.then(|| {
-                    let reg = cx.alloc_scratch();
-                    cx.emit_load_this(reg, span);
-                    reg
-                });
-                Ok((value, receiver))
-            }
-            ComputedMemberExpression(m) => {
-                let (value, receiver) = compile_super_element(cx, &m.expression, span)?;
-                Ok((value, callee.then_some(receiver)))
-            }
-            PrivateFieldExpression(_) => Err(CompileError::Unsupported {
-                node: "private super member".into(),
-                span,
-            }),
-        };
-    }
     let mark = cx.scratch;
     let end = match usage {
         MemberUse::Callee(end) => end,
@@ -124,7 +106,7 @@ pub(crate) fn compile_member(
         reference.delete(cx, dst, span)?;
         return Ok((dst, None));
     }
-    if matches!(reference, MemberReference::Named(..)) {
+    if reference.is_named_property() {
         crate::type_hints::mark_class_receiver(cx, member.object());
     }
     let receiver = reference.load(cx, dst, span);

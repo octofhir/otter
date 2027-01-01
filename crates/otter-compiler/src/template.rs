@@ -21,7 +21,7 @@ pub(crate) fn intern_template_quasi(
     cx: &mut Compiler,
     quasi: &oxc_ast::ast::TemplateElement<'_>,
 ) -> u32 {
-    intern_js_string(cx, quasi.value.cooked.unwrap_or(oxc_str::JSStr::empty()))
+    cx.intern_string_literal(quasi.value.cooked.unwrap_or(oxc_str::JSStr::empty()))
 }
 
 /// Evaluate substitutions left to right, using the string hint before

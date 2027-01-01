@@ -23,20 +23,6 @@ use oxc_span::GetSpan;
 pub(crate) enum PreparedAssignmentTarget<'a> {
     Identifier(IdentifierReference<'a>),
     Member(MemberReference),
-    // `super.X` / `super[K]` targets: the home object and (for computed)
-    // the key are evaluated during the prepare phase so destructuring
-    // order-of-operations matches §13.15.5; the store runs through the
-    // receiver via `SetSuperProperty` / `SetSuperElement`.
-    SuperProperty {
-        home_reg: u16,
-        base_reg: u16,
-        name_idx: u32,
-    },
-    SuperElement {
-        home_reg: u16,
-        base_reg: u16,
-        idx_reg: u16,
-    },
 }
 
 /// Whether the value of an assignment expression is read.
@@ -168,7 +154,8 @@ pub(crate) fn compile_assignment_with(
         crate::expr::compile_expr_to(cx, &a.right, inferred, None, span)?
     };
     if let SimpleAssignmentTarget::StaticMemberExpression(member) = left
-        && matches!(target, PreparedAssignmentTarget::Member(_))
+        && let PreparedAssignmentTarget::Member(reference) = &target
+        && reference.is_named_property()
     {
         crate::type_hints::mark_class_receiver(cx, &member.object);
     }
@@ -247,35 +234,6 @@ pub(crate) fn prepare_simple_target<'a>(
                 span,
             })
         }
-        SimpleAssignmentTarget::StaticMemberExpression(m)
-            if matches!(m.object, Expression::Super(_)) =>
-        {
-            let this_guard = cx.alloc_scratch();
-            cx.emit_load_this(this_guard, span);
-            let (home_reg, base_reg) = crate::class::emit_super_base(cx, span)?;
-            let name_idx = cx.intern_string_constant(m.property.name.as_str());
-            Ok(PreparedAssignmentTarget::SuperProperty {
-                home_reg,
-                base_reg,
-                name_idx,
-            })
-        }
-        SimpleAssignmentTarget::ComputedMemberExpression(m)
-            if matches!(m.object, Expression::Super(_)) =>
-        {
-            let this_guard = cx.alloc_scratch();
-            cx.emit_load_this(this_guard, span);
-            let idx_reg = match until {
-                Some(end) => compile_operand(cx, &m.expression, Some(end), span)?,
-                None => compile_expr(cx, &m.expression, span)?,
-            };
-            let (home_reg, base_reg) = crate::class::emit_super_base(cx, span)?;
-            Ok(PreparedAssignmentTarget::SuperElement {
-                home_reg,
-                base_reg,
-                idx_reg,
-            })
-        }
         member if member.is_member_expression() => {
             MemberReference::prepare(cx, member.to_member_expression(), until, None, span)
                 .map(PreparedAssignmentTarget::Member)
@@ -287,80 +245,31 @@ pub(crate) fn prepare_simple_target<'a>(
     }
 }
 
-/// GetValue uses the receiver and key retained for PutValue. Super reads
-/// take the home object and stores use its captured prototype.
+/// Assignment and update use the same reference for GetValue and PutValue.
 pub(crate) fn load_prepared_target(
     cx: &mut Compiler,
     target: &PreparedAssignmentTarget<'_>,
     span: (u32, u32),
 ) -> u16 {
-    use PreparedAssignmentTarget::*;
     let dst = cx.alloc_scratch();
-    let (op, base, key) = match target {
-        Identifier(id) => {
-            id.load(cx, dst, false, span);
-            return dst;
-        }
-        Member(reference) => {
+    match target {
+        PreparedAssignmentTarget::Identifier(id) => id.load(cx, dst, false, span),
+        PreparedAssignmentTarget::Member(reference) => {
             reference.load(cx, dst, span);
-            return dst;
         }
-        SuperProperty {
-            home_reg, name_idx, ..
-        } => (
-            Op::LoadSuperProperty,
-            *home_reg,
-            Operand::ConstIndex(*name_idx),
-        ),
-        SuperElement {
-            home_reg, idx_reg, ..
-        } => (Op::LoadSuperElement, *home_reg, Operand::Register(*idx_reg)),
-    };
-    cx.emit(
-        op,
-        [Operand::Register(dst), Operand::Register(base), key],
-        span,
-    );
+    }
     dst
 }
 
 pub(crate) fn assign_prepared_target(
     cx: &mut Compiler,
     target: PreparedAssignmentTarget<'_>,
-    value_reg: u16,
+    value: u16,
     span: (u32, u32),
 ) {
     match target {
-        PreparedAssignmentTarget::Identifier(target) => {
-            target.store(cx, value_reg, span);
-        }
-        PreparedAssignmentTarget::Member(reference) => reference.store(cx, value_reg, span),
-        PreparedAssignmentTarget::SuperProperty {
-            base_reg, name_idx, ..
-        } => {
-            cx.emit(
-                Op::SetSuperProperty,
-                [
-                    Operand::Register(base_reg),
-                    Operand::ConstIndex(name_idx),
-                    Operand::Register(value_reg),
-                ],
-                span,
-            );
-        }
-        PreparedAssignmentTarget::SuperElement {
-            base_reg, idx_reg, ..
-        } => {
-            cx.emit(
-                Op::SetSuperElement,
-                [
-                    Operand::Register(base_reg),
-                    Operand::Register(idx_reg),
-                    Operand::Register(value_reg),
-                ],
-                span,
-            );
-        }
+        PreparedAssignmentTarget::Identifier(id) => id.store(cx, value, span),
+        PreparedAssignmentTarget::Member(reference) => reference.store(cx, value, span),
     }
 }
 
@@ -419,7 +328,7 @@ fn assign_object_pattern(
     value_reg: u16,
     span: (u32, u32),
 ) -> Result<(), CompileError> {
-    use crate::destructuring::{PatternKey, RestKeys};
+    use crate::destructuring::RestKeys;
     use oxc_ast::ast::AssignmentTargetProperty;
     emit_require_object_coercible(cx, value_reg, span);
 
@@ -432,7 +341,7 @@ fn assign_object_pattern(
                 let target =
                     IdentifierReference::prepare(cx, name, IdentifierUse::Assignment, pspan)?;
                 let val = cx.alloc_scratch();
-                let key = PatternKey::Named(cx.intern_string_constant(name));
+                let key = MemberKey::Named(cx.intern_string_constant(name));
                 rest_keys.read(cx, key, value_reg, val, pspan);
                 // §13.15.5.5 — `{ x = anonymousFn }` applies
                 // NamedEvaluation so the default function/class is named
@@ -449,7 +358,7 @@ fn assign_object_pattern(
                 // FIRST, then §13.15.5.6 step 1 evaluates the target
                 // Reference (member bases, a derived-constructor `this`),
                 // and only then does GetV read the source property.
-                let key = PatternKey::prepare(cx, &p.name, p.computed, pspan)?;
+                let key = MemberKey::prepare(cx, &p.name, p.computed, pspan)?;
                 assign_element(cx, &p.binding, pspan, |cx| {
                     let value = cx.alloc_scratch();
                     rest_keys.read(cx, key, value_reg, value, pspan);

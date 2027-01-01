@@ -1167,7 +1167,7 @@ pub fn decode_operand_word(kind: OperandKind, word: u32) -> Option<Operand> {
 const W: OperandSpec = OperandSpec::register(RegisterAccess::Write);
 const R: OperandSpec = OperandSpec::register(RegisterAccess::Read);
 /// A synchronous iterator record: the iterator, then its cursor.
-const ITER_R: OperandSpec = OperandSpec::register(RegisterAccess::ReadPair);
+const PAIR_R: OperandSpec = OperandSpec::register(RegisterAccess::ReadPair);
 const ITER_W: OperandSpec = OperandSpec::register(RegisterAccess::WritePair);
 const ITER_RW: OperandSpec = OperandSpec::register(RegisterAccess::ReadWritePair);
 const IMM: OperandSpec = OperandSpec::value(OperandKind::Imm32);

@@ -243,12 +243,12 @@ impl FunctionContext {
         self.captured_names.contains(name) || self.mapped_argument_names.contains(name)
     }
 
-    /// The first of two consecutive registers holding a synchronous iterator
-    /// record: the iterator, then its cursor (see `Op::GetIterator`).
-    pub(crate) fn alloc_iterator_record(&mut self) -> u16 {
-        let iterator = self.alloc_scratch();
+    /// Reserve the consecutive operands of a schema register pair. Iterator
+    /// records hold an object and cursor, super references a base and receiver.
+    pub(crate) fn alloc_scratch_pair(&mut self) -> u16 {
+        let first = self.alloc_scratch();
         self.alloc_scratch();
-        iterator
+        first
     }
 
     pub(crate) fn alloc_scratch(&mut self) -> u16 {

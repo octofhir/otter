@@ -156,18 +156,12 @@ pub(crate) fn compile_object_literal(
     // own [[Prototype]] chain. Install the `%home` binding in a fresh
     // `ObjectHome` scope slot so inner method bodies resolve it by name —
     // same mechanism the class lowering uses
-    // (see `crate::class::SUPER_HOME_NAME`).
+    // (see `crate::class::declare_home`).
     // <https://tc39.es/ecma262/#sec-object-initializer-runtime-semantics-propertydefinitionevaluation>
     // <https://tc39.es/ecma262/#sec-makemethod>
     let mut home = if needs_home {
         cx.enter_scope(otter_bytecode::ScopeKind::ObjectHome);
-        let storage = cx.declare_forced_slot(
-            crate::class::SUPER_HOME_NAME,
-            otter_bytecode::SlotKind::SuperHome,
-            span,
-        )?;
-        cx.emit_store_storage(dst, storage, span);
-        cx.mark_initialized(crate::class::SUPER_HOME_NAME);
+        crate::class::declare_home(cx, dst, span)?;
         cx.scopes.pop()
     } else {
         None
@@ -183,7 +177,7 @@ pub(crate) fn compile_object_literal(
                 let name = if p.computed {
                     None
                 } else {
-                    crate::synthetic::literal_property_name(&p.key)
+                    crate::property_key::literal_property_name(&p.key)
                 };
                 // §B.3.1 __proto__ Property Names in Object Initializers —
                 // a non-shorthand `__proto__: value` sets the
@@ -227,7 +221,7 @@ pub(crate) fn compile_object_literal(
                     continue;
                 }
                 let key =
-                    crate::synthetic::emit_property_key(cx, &p.key, name.as_deref(), key_span)?;
+                    crate::property_key::emit_property_key(cx, &p.key, name.as_deref(), key_span)?;
                 // The context is created once per object. Only the closure
                 // being defined can see it, including its parameter list.
                 let method = p.method || p.kind != PropertyKind::Init;
@@ -242,7 +236,7 @@ pub(crate) fn compile_object_literal(
                 let value = value?;
                 if p.kind == PropertyKind::Init {
                     if name.is_none() && expression_is_anonymous_function(&p.value) {
-                        crate::synthetic::emit_function_name(cx, value, key, "", key_span);
+                        crate::property_key::emit_function_name(cx, value, key, "", key_span);
                     }
                     // A computed __proto__ defines an own data property too.
                     cx.emit(
@@ -260,7 +254,7 @@ pub(crate) fn compile_object_literal(
                         PropertyKind::Set => (otter_bytecode::MemberKind::Setter, "set"),
                         PropertyKind::Init => unreachable!(),
                     };
-                    crate::synthetic::emit_function_name(cx, value, key, prefix, key_span);
+                    crate::property_key::emit_function_name(cx, value, key, prefix, key_span);
                     emit_define_member(
                         cx,
                         dst,

@@ -116,10 +116,14 @@ pub(crate) fn emit_with_binding_probe(
         span,
     );
     let unscopables = cx.alloc_scratch();
-    MemberReference::Computed(object_reg, unscopables_sym).load(cx, unscopables, span);
+    MemberReference::Public(object_reg, MemberKey::Computed(unscopables_sym)).load(
+        cx,
+        unscopables,
+        span,
+    );
     let bind = crate::expr::branch_if_non_object(cx, unscopables, false, span);
     let blocked = cx.alloc_scratch();
-    MemberReference::Named(unscopables, key_idx).load(cx, blocked, span);
+    MemberReference::Public(unscopables, MemberKey::Named(key_idx)).load(cx, blocked, span);
     let next_env_for_blocked = cx.emit_branch_placeholder(Op::JumpIfTrue, Some(blocked), span);
     for exit in bind {
         cx.patch_branch_to_here(exit);
@@ -147,7 +151,7 @@ pub(crate) fn emit_with_get_binding_value(
 ) {
     let present = emit_has_property(cx, object_reg, key_idx, span);
     let missing = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(present), span);
-    MemberReference::Named(object_reg, key_idx).load(cx, dst, span);
+    MemberReference::Public(object_reg, MemberKey::Named(key_idx)).load(cx, dst, span);
     let done = cx.emit_branch_placeholder(Op::Jump, None, span);
     cx.patch_branch_to_here(missing);
     if cx.is_strict {
@@ -184,7 +188,7 @@ pub(crate) fn emit_with_set_mutable_binding(
         );
         cx.patch_branch_to_here(ok);
     }
-    MemberReference::Named(object_reg, key_idx).store(cx, value_reg, span);
+    MemberReference::Public(object_reg, MemberKey::Named(key_idx)).store(cx, value_reg, span);
 }
 
 /// HasBinding, GetBindingValue and SetMutableBinding each perform their

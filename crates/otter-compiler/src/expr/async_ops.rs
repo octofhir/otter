@@ -74,7 +74,7 @@ pub(crate) fn compile_yield(
         // the delegation loop. The raw iterator still takes an iterator
         // record's register pair, with `undefined` as its cursor, since the
         // missing-`throw` path closes it through `Op::IteratorClose`.
-        let iter_reg = cx.alloc_iterator_record();
+        let iter_reg = cx.alloc_scratch_pair();
         if is_async {
             cx.emit(
                 Op::GetAsyncIterator,
@@ -92,7 +92,11 @@ pub(crate) fn compile_yield(
                 span,
             );
             let iter_method = cx.alloc_scratch();
-            MemberReference::Computed(arg_reg, iter_sym).load(cx, iter_method, span);
+            MemberReference::Public(arg_reg, MemberKey::Computed(iter_sym)).load(
+                cx,
+                iter_method,
+                span,
+            );
             let no_iter = cx.emit_branch_placeholder(Op::JumpIfNullish, Some(iter_method), span);
             let have_iter = cx.emit_branch_placeholder(Op::Jump, None, span);
             cx.patch_branch_to_here(no_iter);

@@ -32,7 +32,7 @@ pub(crate) fn compile_string_literal_into(
     lit: &StringLiteral<'_>,
     destination: u16,
 ) -> Result<u16, CompileError> {
-    let const_idx = intern_js_string(cx, lit.value);
+    let const_idx = cx.intern_string_literal(lit.value);
     cx.emit(
         Op::LoadString,
         [

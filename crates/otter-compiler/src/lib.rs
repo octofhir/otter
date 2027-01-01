@@ -73,11 +73,11 @@ mod module_state;
 mod params;
 mod preparse;
 mod property_emit;
+mod property_key;
 mod scope;
 mod statements;
 pub(crate) mod strict_validation;
 mod switch_bindings;
-mod synthetic;
 mod template;
 mod try_catch;
 mod ts_erasure;
@@ -127,10 +127,9 @@ pub(crate) use module_state::{
 };
 pub(crate) use otter_bytecode::ImportBinding;
 pub(crate) use params::*;
-pub(crate) use property_emit::MemberReference;
+pub(crate) use property_emit::{MemberKey, MemberReference};
 pub(crate) use scope::{BindingInfo, BindingStorage, LoopFrame, Scope};
 pub(crate) use statements::*;
-pub(crate) use synthetic::*;
 pub(crate) use template::*;
 pub(crate) use try_catch::*;
 pub(crate) use ts_erasure::{

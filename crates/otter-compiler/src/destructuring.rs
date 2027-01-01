@@ -218,7 +218,7 @@ impl<'r, 'a> Pattern<'r, 'a> {
                 IdentifierReference::prepare(cx, name, IdentifierUse::Assignment, span)?,
             ),
             Target::Assignment(target) if target.is_simple_assignment_target() => {
-                prepare_simple_target(
+                PreparedAssignmentTarget::prepare(
                     cx,
                     target.to_simple_assignment_target(),
                     IdentifierUse::Assignment,
@@ -251,7 +251,7 @@ impl<'r, 'a> Pattern<'r, 'a> {
             PreparedAssignmentTarget::Member(_) => (None, None),
         };
         let value = read(cx, name, destination)?;
-        assign_prepared_target(cx, reference, value, span);
+        reference.store(cx, value, span);
         cx.reset_scratch(mark);
         Ok(())
     }

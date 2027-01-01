@@ -13,7 +13,7 @@
 //! - [`InstructionFeedbackRecorder`] — a vector-bound recording view that
 //!   advances the owning vector epoch on material transitions.
 //! - Frozen property sites select slots in the contiguous banks. A method
-//!   slot holds its load IC and call feedback together. The property
+//!   slot uses one index for its load IC and optional call feedback. The property
 //!   slot also carries its immutable linked site id. Larger property
 //!   caches are admitted lazily on the owning source account.
 //!
@@ -1133,18 +1133,9 @@ impl ExecutableCode {
         index: usize,
         kind: PropertyIcKind,
     ) -> Option<PropertyFeedbackSlot<'_>> {
-        self.property_word(index, self.body.get(index)?)
+        self.get(index)?
+            .property_slot()
             .filter(|site| site.slot.kind() == kind)
-    }
-
-    /// The PC and ordinal come from one fetch of this vector's frozen word.
-    #[inline]
-    pub(crate) fn property_word(
-        &self,
-        index: usize,
-        word: &otter_bytecode::wordcode::Instruction,
-    ) -> Option<PropertyFeedbackSlot<'_>> {
-        Some(self.property_view(self.property(index, word)?))
     }
 
     fn property_view<'a>(&'a self, slot: &'a PropertyIcSlot) -> PropertyFeedbackSlot<'a> {
@@ -1165,41 +1156,10 @@ impl ExecutableCode {
             .is_some_and(|i| i.op == Op::CallMethodValue)
     }
 
-    /// Ordinary-call payload for one call instruction.
+    /// Checked call payload, including the call half of a method.
     #[must_use]
     pub(crate) fn call_slot(&self, index: usize) -> Option<CallFeedbackSlot<'_>> {
-        self.call_at_word(index, self.body.get(index)?)
-    }
-
-    pub(crate) fn call_at_word(
-        &self,
-        index: usize,
-        word: &otter_bytecode::wordcode::Instruction,
-    ) -> Option<CallFeedbackSlot<'_>> {
-        self.call_word(index, word)
-            .map(|feedback| CallFeedbackSlot {
-                vector: self,
-                feedback,
-            })
-    }
-
-    /// Both halves of a method use one frozen ordinal. The property cache
-    /// is always available, the call bank exists only for tiered execution.
-    pub(crate) fn method_at_word(
-        &self,
-        pc: usize,
-        word: &otter_bytecode::wordcode::Instruction,
-    ) -> Option<(PropertyFeedbackSlot<'_>, Option<CallFeedbackSlot<'_>>)> {
-        let site = self.body.site(pc, word)?;
-        let (otter_bytecode::wordcode::SiteKind::Method, index) = site else {
-            return None;
-        };
-        let slot = self.property_view(self.methods.get(index)?);
-        let call = self.call_by_site(site).map(|feedback| CallFeedbackSlot {
-            vector: self,
-            feedback,
-        });
-        Some((slot, call))
+        self.get(index)?.call_slot()
     }
 
     /// Record bounded ordinary-call state through one intent-level operation.

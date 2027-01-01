@@ -1097,15 +1097,7 @@ fn verify_immediate_right_operands(
     instruction: &crate::WordInstruction,
 ) -> Result<(), BytecodeVerifyError> {
     let op = instruction.op;
-    if !matches!(
-        op,
-        Op::AddImm
-            | Op::SubImm
-            | Op::BitwiseAndImm
-            | Op::LessThanImm
-            | Op::EqualImm
-            | Op::NotEqualImm
-    ) {
+    if crate::scalar_semantics::register_variant(op).is_none() {
         return Ok(());
     }
     let (dst, left) = instruction.register_pair();

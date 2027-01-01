@@ -184,23 +184,10 @@ impl Interpreter {
         context: &ExecutionContext,
         recv_reg: u16,
         recv_value: Value,
-        property_slot: Option<crate::feedback::PropertyFeedbackSlot<'_>>,
+        slot: crate::feedback::PropertyFeedbackSlot<'_>,
         key: AtomizedPropertyKey<'_>,
     ) -> Result<crate::LoadHit, CommittedValueError> {
         use crate::property_cache::{NamedMiss, ProjectedSource};
-        let Some(slot) = property_slot else {
-            return self.with_handle_scope(|vm, scope| {
-                let owner = vm.scoped_value(scope, recv_value);
-                vm.resolve_get(
-                    stack,
-                    Some(context),
-                    recv_value,
-                    0,
-                    owner,
-                    &VmPropertyKey::atom(key),
-                )
-            });
-        };
         let hit = if let Some(obj) = recv_value.as_object() {
             slot.native()
                 .probe_load_hit(obj, &self.gc_heap)

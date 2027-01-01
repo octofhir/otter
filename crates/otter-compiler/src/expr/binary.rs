@@ -4,41 +4,29 @@
 //! - [`compile_binary`] — lowers ordinary binary expressions.
 //! - [`compile_logical`] — lowers logical short-circuit expressions.
 //! - [`compile_private_in`] — lowers private-name membership probes.
-//! - Both forms accept an optional caller-owned result register.
+//! - [finish_binary] selects the RHS form and result for expressions,
+//!   compound assignments and switch selectors.
 //!
 //! # Invariants
 //! - Left-to-right evaluation and observable coercion order are preserved.
 //! - An explicit destination changes only the final result location; operand
 //!   values remain independent snapshots.
+//! - An immediate RHS cannot share its destination with the left operand.
+//! - Numeric hints propagate with emitted operands, never through a separate AST walk.
 //! - Logical branches converge on one reserved result register.
 //!
 //! # See also
 //! - [`super`] — expression dispatch and shared helpers.
 
-use super::{borrowed_operand, compile_operand, literal::i32_from_f64};
+use super::{ExprValue, ResultUse, compile_operand, literal::i32_from_f64, lower_expression};
 use crate::*;
+use otter_bytecode::scalar_semantics::{BinaryOperator as Scalar, immediate_variant};
 use oxc_ast::ast::{BinaryExpression, Expression, LogicalExpression, PrivateInExpression};
-
-/// The immediate-right opcode for a binary operator whose right operand is an
-/// integer literal, or `None` when no immediate form exists.
-const fn immediate_variant(op: Op) -> Option<Op> {
-    Some(match op {
-        Op::Add => Op::AddImm,
-        Op::Sub => Op::SubImm,
-        Op::BitwiseAnd => Op::BitwiseAndImm,
-        Op::LessThan => Op::LessThanImm,
-        Op::Equal => Op::EqualImm,
-        Op::NotEqual => Op::NotEqualImm,
-        _ => return None,
-    })
-}
 
 /// The signed 32-bit value of an integer-valued numeric literal operand,
 /// including a negated one (`x - 1`, `x + -14`), or `None` when the operand is
-/// not a compile-time integer in `i32` range. `-0` is rejected: as a right
-/// operand of `+`/`-` it is indistinguishable from `0`, but excluding it keeps
-/// the fold from having to reason about signed zero.
-pub(crate) fn integer_immediate(expr: &Expression<'_>) -> Option<i32> {
+/// outside the signed range. Negative zero requires the full Number encoding.
+fn integer_immediate(expr: &Expression<'_>) -> Option<i32> {
     match expr {
         Expression::ParenthesizedExpression(p) => integer_immediate(&p.expression),
         Expression::NumericLiteral(lit) => i32_from_f64(lit.value),
@@ -52,64 +40,6 @@ pub(crate) fn integer_immediate(expr: &Expression<'_>) -> Option<i32> {
         }
         _ => None,
     }
-}
-
-/// `true` for the operators whose interpreter arms read *both* operand
-/// registers before performing any coercion, so an operand may name a live
-/// binding slot rather than a private copy of it. `instanceof` and `in` are
-/// excluded: they take the object-protocol path rather than the shared
-/// operand-pair read.
-const fn op_reads_operands_up_front(op: Op) -> bool {
-    matches!(
-        op,
-        Op::Add
-            | Op::Sub
-            | Op::Mul
-            | Op::Div
-            | Op::Rem
-            | Op::Pow
-            | Op::BitwiseAnd
-            | Op::BitwiseOr
-            | Op::BitwiseXor
-            | Op::Shl
-            | Op::Shr
-            | Op::Ushr
-            | Op::Equal
-            | Op::NotEqual
-            | Op::LooseEqual
-            | Op::LooseNotEqual
-            | Op::LessThan
-            | Op::LessEq
-            | Op::GreaterThan
-            | Op::GreaterEq
-    )
-}
-
-/// `true` for opcodes whose optimizing-tier lowering is selected from the
-/// arithmetic feedback cell, and which therefore already emit a
-/// representation guard with a deoptimization exit. Only these may consume an
-/// annotation-derived seed.
-const fn op_takes_number_hint(op: Op) -> bool {
-    matches!(
-        op,
-        Op::Add
-            | Op::Sub
-            | Op::Mul
-            | Op::Div
-            | Op::Rem
-            | Op::Pow
-            | Op::BitwiseAnd
-            | Op::BitwiseOr
-            | Op::BitwiseXor
-            | Op::Shl
-            | Op::Shr
-            | Op::LessThan
-            | Op::LessEq
-            | Op::GreaterThan
-            | Op::GreaterEq
-            | Op::Equal
-            | Op::NotEqual
-    )
 }
 
 /// A private scratch result can hold the left value during the RHS.
@@ -152,13 +82,9 @@ pub(super) fn branch_operand_into(
     destination: u16,
     span: (u32, u32),
 ) -> Result<(), CompileError> {
-    if let Some(reg) = borrowed_operand(cx, expr) {
-        cx.emit_move(destination, reg, span);
-    } else {
-        let mark = cx.scratch;
-        super::compile_expr_to(cx, expr, None, Some(destination), span)?;
-        cx.reset_scratch(mark);
-    }
+    let mark = cx.scratch;
+    super::compile_expr_to(cx, expr, None, Some(destination), span)?;
+    cx.reset_scratch(mark);
     Ok(())
 }
 
@@ -184,20 +110,10 @@ pub(crate) fn compile_private_in(
     Ok(dst)
 }
 
-pub(crate) fn compile_binary(
-    cx: &mut Compiler,
-    b: &BinaryExpression<'_>,
-    destination: Option<u16>,
-) -> Result<u16, CompileError> {
-    let span = (b.span.start, b.span.end);
-    // Read the annotation-derived hint before lowering the operands: the
-    // bindings it consults are the ones in scope at the source position.
-    let number_typed_operands = expr_number_typed(cx, &b.left) && expr_number_typed(cx, &b.right);
-    // Operand temps (and their coercion temps) are dead once the
-    // result opcode below has read them, so recycle the whole range
-    // into the destination register. See `FunctionContext::reset_scratch`.
-    let mark = cx.scratch;
-    let op = match b.operator {
+/// Oxc maps a compound assignment to its underlying binary operator.
+/// Both syntax forms therefore select the same word before RHS lowering.
+pub(crate) fn binary_opcode(operator: BinaryOperator) -> Op {
+    match operator {
         BinaryOperator::Addition => Op::Add,
         BinaryOperator::Subtraction => Op::Sub,
         BinaryOperator::Multiplication => Op::Mul,
@@ -222,7 +138,17 @@ pub(crate) fn compile_binary(
         // §13.10.1 `RelationalExpression in ShiftExpression`.
         // <https://tc39.es/ecma262/#sec-relational-operators-runtime-semantics-evaluation>
         BinaryOperator::In => Op::HasProperty,
-    };
+    }
+}
+
+pub(super) fn compile_binary(
+    cx: &mut Compiler,
+    b: &BinaryExpression<'_>,
+    destination: Option<u16>,
+) -> Result<ExprValue, CompileError> {
+    let span = (b.span.start, b.span.end);
+    let mark = cx.scratch;
+    let op = binary_opcode(b.operator);
     // `"name" in object` with a literal, non-index name is a presence test
     // on a constant key: a named site whose load inline cache answers
     // presence by the receiver's shape. The literal has no effect and its
@@ -236,7 +162,7 @@ pub(crate) fn compile_binary(
         cx.reset_scratch(mark);
         let dst = match destination {
             Some(dst) => dst,
-            None => crate::expr::unary::distinct_result_register(cx, object),
+            None => cx.alloc_distinct(&[object]),
         };
         let name = cx.intern_string_constant(name);
         cx.emit(
@@ -248,7 +174,7 @@ pub(crate) fn compile_binary(
             ],
             span,
         );
-        return Ok(dst);
+        return Ok(ExprValue::unknown(dst));
     }
     // `typeof x === "kind"` (and `!==`, `==`, `!=`, either side) against one
     // of the eight `typeof` spellings is a type test, not a string compare:
@@ -267,7 +193,7 @@ pub(crate) fn compile_binary(
         cx.reset_scratch(mark);
         let dst = match destination {
             Some(dst) => dst,
-            None => crate::expr::unary::distinct_result_register(cx, value),
+            None => cx.alloc_distinct(&[value]),
         };
         cx.emit(
             Op::TestTypeOf,
@@ -278,96 +204,89 @@ pub(crate) fn compile_binary(
             ],
             span,
         );
-        return Ok(dst);
+        return Ok(ExprValue::unknown(dst));
     }
-    // Fold an integer-literal right operand into an immediate-right opcode,
-    // dropping the separate `LoadInt32` the register form would emit. The left
-    // operand keeps full operator semantics; the literal right operand has no
-    // side effect, so the left may still be read from its binding slot in
-    // place, and evaluation order is preserved (the literal cannot reassign it).
-    if let Some(imm_op) = immediate_variant(op)
-        && let Some(imm) = integer_immediate(&b.right)
-    {
-        let lhs = compile_operand(cx, &b.left, None, span)?;
-        cx.reset_scratch(mark);
-        if number_typed_operands && op_takes_number_hint(op) {
-            cx.mark_number_hint_site();
-        }
-        // §the immediate-right forms materialize their constant into the
-        // destination register, so a destination that aliases the left operand
-        // would destroy it before the operator reads it. The verifier rejects
-        // that shape; allocate a distinct register when a caller-supplied
-        // destination would collide.
-        let dst = match destination {
-            Some(reg) if reg != lhs => reg,
-            _ => {
-                let mut candidate = cx.alloc_scratch();
-                while candidate == lhs && !cx.register_overflow {
-                    candidate = cx.alloc_scratch();
-                }
-                candidate
-            }
-        };
-        cx.emit(
-            imm_op,
-            [
-                Operand::Register(dst),
-                Operand::Register(lhs),
-                Operand::Imm32(imm),
-            ],
-            span,
-        );
-        return Ok(dst);
-    }
-    let (lhs, rhs) = if op_reads_operands_up_front(op) {
-        (
-            compile_operand(cx, &b.left, Some(b.span.end), span)?,
-            compile_operand(cx, &b.right, None, span)?,
-        )
+    let left = if matches!(op, Op::HasProperty | Op::Instanceof) {
+        ExprValue::unknown(compile_expr(cx, &b.left, span)?)
     } else {
+        lower_expression(cx, &b.left, None, ResultUse::Read(Some(b.span.end)), span)?
+    };
+    finish_binary(cx, op, left, &b.right, mark, destination, span)
+}
+
+/// The destination or reference was reserved before evaluating the RHS.
+/// Keep its lifetime outside the range of reusable operand temporaries.
+pub(crate) fn compile_binary_rhs(
+    cx: &mut Compiler,
+    op: Op,
+    left: u16,
+    right: &Expression<'_>,
+    destination: Option<u16>,
+    span: (u32, u32),
+) -> Result<u16, CompileError> {
+    Ok(finish_binary(
+        cx,
+        op,
+        ExprValue::unknown(left),
+        right,
+        cx.scratch,
+        destination,
+        span,
+    )?
+    .reg)
+}
+
+fn finish_binary(
+    cx: &mut Compiler,
+    op: Op,
+    left: ExprValue,
+    right: &Expression<'_>,
+    mark: u16,
+    destination: Option<u16>,
+    span: (u32, u32),
+) -> Result<ExprValue, CompileError> {
+    let lhs = left.reg;
+    // An in-place update must preserve its input until completion. The
+    // register form permits that alias. An immediate form reserves dst.
+    let (encoded, rhs, number) = if destination != Some(lhs)
+        && let Some(imm) = immediate_variant(op)
+        && let Some(literal) = integer_immediate(right)
+    {
+        (imm, Operand::Imm32(literal), left.number)
+    } else {
+        let value = if matches!(op, Op::HasProperty | Op::Instanceof) {
+            ExprValue::unknown(compile_expr(cx, right, span)?)
+        } else {
+            lower_expression(cx, right, None, ResultUse::Read(None), span)?
+        };
         (
-            compile_expr(cx, &b.left, span)?,
-            compile_expr(cx, &b.right, span)?,
+            op,
+            Operand::Register(value.reg),
+            left.number && value.number,
         )
     };
-    // Coercion is the operator's own job. `Op::Add`, the relational
-    // comparisons, and the non-additive numeric / bitwise / shift opcodes each
-    // run their operands through the ToPrimitive / ToNumeric ladder in the
-    // order §13.15.3, §7.2.13, and §7.2.14 prescribe, so the lowering emits the
-    // operator alone. Emitting the conversions as separate opcodes cost four
-    // extra dispatched instructions per non-additive arithmetic operation and
-    // two per addition or comparison, all of which reduce to identity the
-    // moment the operand is already a Number.
-    let (lhs_in, rhs_in) = (lhs, rhs);
     cx.reset_scratch(mark);
-    // Recycling the operand temporaries would otherwise hand the result the
-    // register an operand still occupies. The opcode reads both operands before
-    // it writes, so an aliased destination is semantically fine, but the
-    // optimizing tier side-exits on it, which pins the whole function to the
-    // template tier. Take the first recycled register the operands do not hold.
-    let dst = destination.unwrap_or_else(|| {
-        let mut candidate = cx.alloc_scratch();
-        while (candidate == lhs_in || candidate == rhs_in) && !cx.register_overflow {
-            candidate = cx.alloc_scratch();
-        }
-        candidate
+    let reg = destination.unwrap_or_else(|| match rhs {
+        Operand::Register(other) => cx.alloc_distinct(&[lhs, other]),
+        _ => cx.alloc_distinct(&[lhs]),
     });
-    // Seeds the optimizing tier's representation choice for a site that has
-    // not warmed up yet. Restricted to opcodes that carry a numeric guard and
-    // a deopt exit, so a wrong annotation costs one deoptimization.
-    if number_typed_operands && op_takes_number_hint(op) {
+    // Only guarded numeric sites accept an annotation seed. Comparisons
+    // consume one but return Boolean. Unsigned shift has the opposite rule.
+    let scalar = Scalar::from_opcode(op);
+    if number
+        && (scalar.is_some_and(|s| s != Scalar::Ushr) || matches!(op, Op::Equal | Op::NotEqual))
+    {
         cx.mark_number_hint_site();
     }
     cx.emit(
-        op,
-        [
-            Operand::Register(dst),
-            Operand::Register(lhs_in),
-            Operand::Register(rhs_in),
-        ],
+        encoded,
+        [Operand::Register(reg), Operand::Register(lhs), rhs],
         span,
     );
-    Ok(dst)
+    Ok(ExprValue {
+        reg,
+        number: number && scalar.is_some_and(|s| !s.is_comparison()),
+    })
 }
 
 /// `typeof <operand>` compared with a string literal that spells one of the

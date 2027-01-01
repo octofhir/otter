@@ -37,9 +37,7 @@ pub(crate) mod semantic_source;
 mod value_ops;
 
 pub use class_ops::ClassRuntimeOp;
-pub use committed_values::{
-    BinaryOperator, CommittedValueError, ObjectProtocolValueOp, ScalarValueOp,
-};
+pub use committed_values::{CommittedValueError, ObjectProtocolValueOp, ScalarValueOp};
 pub use control::BackedgePollOutcome;
 
 use entry::Entry;

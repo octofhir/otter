@@ -3,6 +3,7 @@
 //! # Contents
 //! - [IdentifierReference] lowers reads, calls, updates, assignments and delete.
 //! - [select_environment] interleaves eval probes with observable with traps.
+//! - Static read operands and numeric hints reuse the resolved binding.
 //! - [Target] owns the static fallback and any pre-RHS global existence proof.
 //!
 //! # Invariants
@@ -150,6 +151,21 @@ impl<'a> IdentifierReference<'a> {
 
     pub(crate) fn receiver(&self) -> Option<u16> {
         self.dynamic.as_ref()?.object
+    }
+
+    /// A read can borrow an immutable register too. Dynamic environment
+    /// probes and outer slots must still run their ordinary load.
+    pub(crate) fn local_binding(&self) -> Option<BindingInfo> {
+        match &self.target {
+            Target::Lexical(binding)
+                if self.dynamic.is_none()
+                    && binding.lookup.is_none()
+                    && binding.access == crate::compiler::Access::Own =>
+            {
+                Some(binding.info)
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn register(&self, cx: &Compiler) -> Option<u16> {

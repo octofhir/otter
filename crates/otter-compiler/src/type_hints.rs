@@ -3,8 +3,7 @@
 //! # Contents
 //! - [`TypeHint`] — the hint lattice attached to a lexical binding.
 //! - [`annotation_hint`] — read a hint out of a `TSTypeAnnotation`.
-//! - [`expr_number_typed`] — decide whether an expression is statically
-//!   `number` under the current binding table.
+//! - Numeric hints travel with expression results during lowering.
 //! - [`mark_class_receiver`] — mark a property site whose receiver is a
 //!   class-annotated binding.
 //! - [`ClassHints`] — turn interned annotation names into the
@@ -12,7 +11,7 @@
 //!
 //! # Invariants
 //! - Hints are **advisory and unsound**: TypeScript annotations are not
-//!   checked at runtime, and unannotated code carries no hint at all. Nothing
+//!   checked at runtime. Literals and conversions can supply hints too. Nothing
 //!   here may be used as a proof — only as a seed for a site that already
 //!   carries a representation guard and a deoptimization exit.
 //! - The lattice is deliberately narrow. Only the exact `number` keyword
@@ -168,83 +167,6 @@ impl ClassHints {
     }
 }
 
-/// `true` when `expr` is statically a Number under the annotations in scope.
-///
-/// Conservative in both directions: an unannotated identifier is unknown, and
-/// so is anything whose result could be a BigInt or a String. `number`
-/// annotations on the leaves propagate through arithmetic because every
-/// modelled operator is closed over Number when both operands are Numbers.
-pub(crate) fn expr_number_typed(cx: &Compiler, expr: &Expression<'_>) -> bool {
-    match expr {
-        Expression::ParenthesizedExpression(inner) => expr_number_typed(cx, &inner.expression),
-        // `x as number` is an assertion, not a check — same unsound-hint
-        // status as an annotation, and guarded the same way.
-        Expression::TSAsExpression(inner) => {
-            matches!(&inner.type_annotation, TSType::TSNumberKeyword(_))
-                || expr_number_typed(cx, &inner.expression)
-        }
-        Expression::TSSatisfiesExpression(inner) => expr_number_typed(cx, &inner.expression),
-        Expression::TSNonNullExpression(inner) => expr_number_typed(cx, &inner.expression),
-        Expression::NumericLiteral(_) => true,
-        Expression::Identifier(id) => cx
-            .lookup_binding(id.name.as_str())
-            .is_some_and(|binding| binding.type_hint == TypeHint::Number),
-        // `++x` / `x--` yield a Number whenever the operand is one; over a
-        // BigInt they yield a BigInt, hence the operand check.
-        Expression::UpdateExpression(update) => match &update.argument {
-            oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => cx
-                .lookup_binding(id.name.as_str())
-                .is_some_and(|binding| binding.type_hint == TypeHint::Number),
-            _ => false,
-        },
-        Expression::UnaryExpression(unary) => match unary.operator {
-            // `+x` is ToNumber, which throws on a BigInt rather than
-            // producing one, so its result is always a Number.
-            UnaryOperator::UnaryPlus => true,
-            UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot => {
-                expr_number_typed(cx, &unary.argument)
-            }
-            _ => false,
-        },
-        // Memoized: an operand tree is re-inspected by every enclosing
-        // operator, which would be quadratic over a long chain.
-        Expression::BinaryExpression(binary) => {
-            let key = std::ptr::from_ref(binary.as_ref()) as usize;
-            if let Some(&cached) = cx.number_typed_cache.borrow().get(&key) {
-                return cached;
-            }
-            let typed = binary_is_number_closed(binary.operator)
-                && expr_number_typed(cx, &binary.left)
-                && expr_number_typed(cx, &binary.right);
-            cx.number_typed_cache.borrow_mut().insert(key, typed);
-            typed
-        }
-        _ => false,
-    }
-}
-
-/// `true` for operators whose result is a Number whenever both operands are.
-///
-/// `>>>` is included because ToUint32 rejects BigInt outright; the comparison
-/// and equality operators are excluded because they yield Booleans.
-const fn binary_is_number_closed(operator: BinaryOperator) -> bool {
-    matches!(
-        operator,
-        BinaryOperator::Addition
-            | BinaryOperator::Subtraction
-            | BinaryOperator::Multiplication
-            | BinaryOperator::Division
-            | BinaryOperator::Remainder
-            | BinaryOperator::Exponential
-            | BinaryOperator::BitwiseAnd
-            | BinaryOperator::BitwiseOR
-            | BinaryOperator::BitwiseXOR
-            | BinaryOperator::ShiftLeft
-            | BinaryOperator::ShiftRight
-            | BinaryOperator::ShiftRightZeroFill
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use crate::{SyntaxSourceKind, compile_script_source};
@@ -354,6 +276,25 @@ mod tests {
             )
             .len(),
             3
+        );
+        // A comparison consumes the hint but its Boolean result cannot
+        // seed the multiplication. An unsigned shift propagates the hint
+        // to its parent without consuming one at its own site.
+        assert_eq!(
+            hint_sites("function f(x: number) { return (x < 1) * 2; }", "f").len(),
+            1
+        );
+        assert_eq!(
+            hint_sites("function f(x: number) { return (x >>> 1) * 2; }", "f").len(),
+            1
+        );
+        assert_eq!(
+            hint_sites(
+                "function f(x: number, y: unknown) { return ++x * (y as number); }",
+                "f"
+            )
+            .len(),
+            1
         );
         // Comparisons consume the same feedback cell as arithmetic.
         assert_eq!(

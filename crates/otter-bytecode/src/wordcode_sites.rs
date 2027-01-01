@@ -6,6 +6,7 @@
 //! - [BodyFacts] counts sites and argument uses, and locates control-flow tables.
 //! - [PropertySite] orders property and method slots without linked identities.
 //! - [prepare] derives these facts from the final words.
+//! - Each dispatched family resolves its own ordinal without classifying again.
 //!
 //! # Invariants
 //! A page contains at most 256 instructions, so the zero-based ordinal
@@ -48,8 +49,8 @@ impl SiteKind {
         Self::classify(op).0
     }
 
-    // Freeze needs both the bank and the slot initializer. Subsequent
-    // lookups use only the bank, under exactly the same opcode mapping.
+    // Freeze needs both the bank and the slot initializer. A caller with
+    // an arbitrary PC uses the same classification before addressing a bank.
     const fn classify(op: Op) -> (Self, Option<PropertySite>) {
         match op {
             Op::LoadProperty | Op::HasNamedProperty => (Self::Load, Some(PropertySite::Load)),
@@ -172,22 +173,44 @@ impl FunctionCode {
         }
     }
 
-    /// Resolve a fetched word to its family and zero-based index in that
-    /// family. Methods own a single index for both lookup and call state.
-    /// Instructions without a site need no page prefix.
+    /// Bank index for a non-method property access. The caller supplies
+    /// the corresponding word fetched at this PC in the same body.
     #[inline]
     #[must_use]
-    pub fn site(&self, pc: usize, inst: &Instruction) -> Option<(SiteKind, usize)> {
+    pub fn property_index(&self, pc: usize, inst: &Instruction) -> usize {
         debug_assert!(self.get(pc).is_some_and(|word| std::ptr::eq(word, inst)));
-        let kind = SiteKind::of(inst.op);
-        let base = match kind {
-            SiteKind::None => return None,
-            SiteKind::Load | SiteKind::Store => self.prefix(pc).properties,
-            SiteKind::Method => self.prefix(pc).methods,
-            SiteKind::Call => self.prefix(pc).calls,
-            SiteKind::Allocation => self.prefix(pc).allocations,
-        };
-        Some((kind, base as usize + inst.site_ordinal()))
+        debug_assert!(matches!(
+            SiteKind::of(inst.op),
+            SiteKind::Load | SiteKind::Store
+        ));
+        self.prefix(pc).properties as usize + inst.site_ordinal()
+    }
+    /// Bank index for the property and call halves of a method. The caller supplies
+    /// the corresponding word fetched at this PC in the same body.
+    #[inline]
+    #[must_use]
+    pub fn method_index(&self, pc: usize, inst: &Instruction) -> usize {
+        debug_assert!(self.get(pc).is_some_and(|word| std::ptr::eq(word, inst)));
+        debug_assert!(matches!(SiteKind::of(inst.op), SiteKind::Method));
+        self.prefix(pc).methods as usize + inst.site_ordinal()
+    }
+    /// Bank index for a non-method call. The caller supplies
+    /// the corresponding word fetched at this PC in the same body.
+    #[inline]
+    #[must_use]
+    pub fn call_index(&self, pc: usize, inst: &Instruction) -> usize {
+        debug_assert!(self.get(pc).is_some_and(|word| std::ptr::eq(word, inst)));
+        debug_assert!(matches!(SiteKind::of(inst.op), SiteKind::Call));
+        self.prefix(pc).calls as usize + inst.site_ordinal()
+    }
+    /// Bank index for a literal or string concatenation. The caller supplies
+    /// the corresponding word fetched at this PC in the same body.
+    #[inline]
+    #[must_use]
+    pub fn allocation_index(&self, pc: usize, inst: &Instruction) -> usize {
+        debug_assert!(self.get(pc).is_some_and(|word| std::ptr::eq(word, inst)));
+        debug_assert!(matches!(SiteKind::of(inst.op), SiteKind::Allocation));
+        self.prefix(pc).allocations as usize + inst.site_ordinal()
     }
 }
 

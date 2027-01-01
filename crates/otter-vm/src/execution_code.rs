@@ -2,11 +2,12 @@
 //!
 //! # Contents
 //! - [`ExecutableCode`] fetches the exact frozen body bound to its feedback banks.
-//! - [`CodeBlockInstruction`] resolves property feedback from the borrowed word and its owner.
+//! - [`CodeBlockInstruction`] binds a word to the PC and owner used by feedback storage.
 //!
 //! # Invariants
 //! - The physical wordcode owner also owns its lease; snapshots share both.
 //! - The enclosing CodeBlock owns function identity. Its index supplies the PC.
+//! - Dispatched handlers address their known bank. Arbitrary PCs require classification.
 //! - Frozen instructions supply page-local ordinals. Linked site ids and
 //!   observations remain in the isolate-local banks.
 //! - Fetching/iterating allocates nothing and exposes no managed GC handles.
@@ -70,52 +71,9 @@ impl std::ops::Deref for CodeBlockInstruction<'_> {
 }
 
 impl<'a> CodeBlockInstruction<'a> {
-    /// A call retains this same counter through argument staging and lookup.
-    pub(crate) fn call_slot(self) -> Option<crate::feedback::CallFeedbackSlot<'a>> {
+    /// Bank lookups borrow the same owner as the word, even across reentry.
+    pub(crate) fn owner(self) -> &'a ExecutableCode {
         self.code
-            .call_at_word(self.instruction_pc as usize, self.source)
-    }
-
-    pub(crate) fn begin_call(self) -> Option<crate::feedback::CallFeedbackSlot<'a>> {
-        let call = self.call_slot();
-        self.note_call_attempt(call);
-        call
-    }
-
-    /// A method lookup and a call are attempted before the getter can throw.
-    pub(crate) fn begin_method(
-        self,
-    ) -> Option<(
-        crate::feedback::PropertyFeedbackSlot<'a>,
-        Option<crate::feedback::CallFeedbackSlot<'a>>,
-    )> {
-        let (slot, call) = self
-            .code
-            .method_at_word(self.instruction_pc as usize, self.source)?;
-        self.note_call_attempt(call);
-        slot.record_attempt();
-        Some((slot, call))
-    }
-
-    fn note_call_attempt(self, call: Option<crate::feedback::CallFeedbackSlot<'a>>) {
-        if let Some(slot) = call {
-            slot.note_execution();
-        }
-        if let Some(cell) = self.code.recorder(self.instruction_pc as usize) {
-            cell.record_call_attempted();
-        }
-    }
-
-    pub(crate) fn allocation_site(self) -> Option<&'a std::sync::atomic::AtomicU16> {
-        self.code
-            .allocation_word(self.instruction_pc as usize, self.source)
-    }
-
-    /// Resolve the page and ordinal without fetching this instruction again.
-    #[inline]
-    pub(crate) fn property_slot(self) -> Option<crate::feedback::PropertyFeedbackSlot<'a>> {
-        self.code
-            .property_word(self.instruction_pc as usize, self.source)
     }
 
     #[must_use]

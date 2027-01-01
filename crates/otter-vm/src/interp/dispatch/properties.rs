@@ -33,7 +33,7 @@ impl Interpreter {
     ) -> Result<OpStep, CommittedValueError> {
         let (dst, base, name) = view.triple();
         let receiver = run.activation.frame().registers.cells()[base as usize].get();
-        let slot = view.property_slot().ok_or(Fatal(VmError::InvalidOperand))?;
+        let slot = view.data_property();
         let key = || {
             run.context
                 .property_atom(name)
@@ -99,11 +99,11 @@ impl Interpreter {
             Ok(value) => return run.write_result(dst, value),
             Err(miss) => miss,
         };
-        let slot = view.property_slot();
+        let slot = view.data_property();
         let miss = if let LoadMiss::Object(_) = miss {
             let object = receiver.as_object().ok_or(Fatal(VmError::InvalidOperand))?;
-            let bound = slot.and_then(|s| s.bound_atom(self, object, key));
-            if let (Some(slot), Some(_)) = (slot, bound)
+            let bound = slot.bound_atom(self, object, key);
+            if bound.is_some()
                 && let Some(hit) = slot.native().probe_load_hit(object, &self.gc_heap)
             {
                 slot.record_hit();
@@ -123,7 +123,7 @@ impl Interpreter {
                 owner,
                 key,
                 miss,
-                slot,
+                Some(slot),
             )
         })?;
         run.finish_get(dst, base, view.instruction_pc, outcome)
@@ -169,7 +169,7 @@ impl Interpreter {
         view: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
         let &[base, name, src, scratch] = view.wide::<4>().ok_or(Fatal(VmError::InvalidOperand))?;
-        let slot = view.property_slot().ok_or(Fatal(VmError::InvalidOperand))?;
+        let slot = view.data_property();
         let registers = run.activation.frame().registers.cells();
         let receiver = registers[base as usize].get();
         let value = registers[src as usize].get();
@@ -231,8 +231,8 @@ impl Interpreter {
         let registers = run.activation.frame().registers.cells();
         let input = registers[left as usize].get();
         let value = if view.op == Op::HasNamedProperty {
-            let slot = view.property_slot();
-            let found = match slot.and_then(|s| s.probe_named_presence(input, &self.gc_heap)) {
+            let slot = view.data_property();
+            let found = match slot.probe_named_presence(input, &self.gc_heap) {
                 Some(present) => present,
                 None => {
                     let key = run
@@ -245,7 +245,7 @@ impl Interpreter {
                         run.activation.stack(),
                         input,
                         key,
-                        slot,
+                        Some(slot),
                     )?
                 }
             };

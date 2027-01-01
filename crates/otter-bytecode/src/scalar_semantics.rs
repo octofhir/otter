@@ -1,6 +1,9 @@
 //! Typed, target-neutral scalar semantics attached to bytecode operations.
 //!
 //! # Contents
+//! - [BinaryOperator] names the semantic operation for both physical forms.
+//! - [immediate_variant] selects an inline RHS. [register_variant] recovers
+//!   the register operation for verification and semantic dispatch.
 //! - [`NumericBinaryOp`] — the closed string-or-numeric binary family.
 //! - [`NumericBinarySemantics`] — result properties that every execution tier
 //!   must preserve when selecting an Int32 or Float64 representation.
@@ -22,6 +25,119 @@
 use serde::Serialize;
 
 use crate::Op;
+
+// Keep both directions exhaustive over the same pairs. Verification
+// checks the physical form of every instruction, including non-binaries.
+macro_rules! immediate_forms {
+    ($($reg:ident => $imm:ident),+ $(,)?) => {
+        /// Signed literal form. Its destination must differ from its left register.
+        #[must_use]
+        pub const fn immediate_variant(op: Op) -> Option<Op> {
+            match op {
+                $(Op::$reg => Some(Op::$imm),)+
+                _ => None,
+            }
+        }
+
+        /// Register operation for an immediate-right instruction, if any.
+        #[must_use]
+        pub const fn register_variant(op: Op) -> Option<Op> {
+            match op {
+                $(Op::$imm => Some(Op::$reg),)+
+                _ => None,
+            }
+        }
+    }
+}
+
+immediate_forms! {
+    Add => AddImm,
+    Sub => SubImm,
+    BitwiseAnd => BitwiseAndImm,
+    LessThan => LessThanImm,
+    Equal => EqualImm,
+    NotEqual => NotEqualImm,
+}
+
+/// A numeric, string or relational operation over evaluated operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOperator {
+    /// `+` — string concatenation or numeric addition.
+    Add,
+    /// `-`
+    Sub,
+    /// `*`
+    Mul,
+    /// `/`
+    Div,
+    /// `%`
+    Rem,
+    /// `**`
+    Pow,
+    /// `<`
+    LessThan,
+    /// `<=`
+    LessEq,
+    /// `>`
+    GreaterThan,
+    /// `>=`
+    GreaterEq,
+    /// `&`
+    BitwiseAnd,
+    /// `|`
+    BitwiseOr,
+    /// `^`
+    BitwiseXor,
+    /// `<<`
+    Shl,
+    /// `>>`
+    Shr,
+    /// `>>>`
+    Ushr,
+}
+
+impl BinaryOperator {
+    /// The semantic operation is independent of where its RHS resides.
+    #[must_use]
+    pub const fn from_opcode(op: Op) -> Option<Self> {
+        let op = match register_variant(op) {
+            Some(reg) => reg,
+            None => op,
+        };
+        if let Some(descriptor) = numeric_binary_semantics(op) {
+            return Some(match descriptor.operation {
+                NumericBinaryOp::Add => Self::Add,
+                NumericBinaryOp::Sub => Self::Sub,
+                NumericBinaryOp::Mul => Self::Mul,
+                NumericBinaryOp::Div => Self::Div,
+                NumericBinaryOp::Rem => Self::Rem,
+                NumericBinaryOp::Pow => Self::Pow,
+            });
+        }
+        Some(match op {
+            Op::LessThan => Self::LessThan,
+            Op::LessEq => Self::LessEq,
+            Op::GreaterThan => Self::GreaterThan,
+            Op::GreaterEq => Self::GreaterEq,
+            Op::BitwiseAnd => Self::BitwiseAnd,
+            Op::BitwiseOr => Self::BitwiseOr,
+            Op::BitwiseXor => Self::BitwiseXor,
+            Op::Shl => Self::Shl,
+            Op::Shr => Self::Shr,
+            Op::Ushr => Self::Ushr,
+            _ => return None,
+        })
+    }
+
+    /// Comparisons always produce a Boolean, including unordered results.
+    #[must_use]
+    pub const fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::LessThan | Self::GreaterThan | Self::LessEq | Self::GreaterEq
+        )
+    }
+}
 
 /// A binary operation governed by ApplyStringOrNumericBinaryOperator.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]

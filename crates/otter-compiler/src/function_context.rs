@@ -268,6 +268,17 @@ impl FunctionContext {
         self.scratch = mark.max(self.scopes.last().map_or(0, |s| s.register_floor));
     }
 
+    /// Recycled scratch for an operation that prefers a separate output.
+    /// The high-water mark still includes the live inputs.
+    pub(crate) fn alloc_distinct(&mut self, inputs: &[u16]) -> u16 {
+        loop {
+            let reg = self.alloc_scratch();
+            if self.register_overflow || !inputs.contains(&reg) {
+                return reg;
+            }
+        }
+    }
+
     /// Final register-window size: the high-water mark survives
     /// scratch recycling.
     pub(crate) fn scratch_window(&self) -> u16 {

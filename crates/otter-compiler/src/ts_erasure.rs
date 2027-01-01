@@ -1,7 +1,7 @@
 //! TypeScript erasure helpers used while lowering OXC AST nodes.
 //!
 //! # Contents
-//! - expression wrapper unwrapping
+//! - expression wrapper unwrapping and advisory number assertions
 //! - erased and rejected statement classification
 //! - span and node-kind helpers
 //!
@@ -21,17 +21,33 @@ use crate::*;
 /// `TSInstantiationExpression`. Also unwraps
 /// `ParenthesizedExpression` so `(undefined as any)` and
 /// `(((x as A) satisfies B)!)` collapse to their leaf expressions.
-/// Recursive.
 #[must_use]
 pub fn unwrap_ts_expr<'a, 'b>(expr: &'a Expression<'b>) -> &'a Expression<'b> {
-    match expr {
-        Expression::TSAsExpression(inner) => unwrap_ts_expr(&inner.expression),
-        Expression::TSSatisfiesExpression(inner) => unwrap_ts_expr(&inner.expression),
-        Expression::TSNonNullExpression(inner) => unwrap_ts_expr(&inner.expression),
-        Expression::TSTypeAssertion(inner) => unwrap_ts_expr(&inner.expression),
-        Expression::TSInstantiationExpression(inner) => unwrap_ts_expr(&inner.expression),
-        Expression::ParenthesizedExpression(inner) => unwrap_ts_expr(&inner.expression),
-        other => other,
+    runtime_expression(expr).0
+}
+
+/// Collect an explicit number assertion while removing the wrappers. These
+/// assertions can only seed guarded sites, never suppress a conversion.
+pub(crate) fn runtime_expression<'a, 'b>(
+    mut expr: &'a Expression<'b>,
+) -> (&'a Expression<'b>, bool) {
+    let mut number = false;
+    loop {
+        expr = match expr {
+            Expression::TSAsExpression(inner) => {
+                number |= matches!(
+                    inner.type_annotation,
+                    oxc_ast::ast::TSType::TSNumberKeyword(_)
+                );
+                &inner.expression
+            }
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            Expression::TSInstantiationExpression(inner) => &inner.expression,
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            other => return (other, number),
+        };
     }
 }
 

@@ -2,12 +2,13 @@
 //!
 //! # Contents
 //! - [`compile_operand`] — read stable frame slots directly through their last use.
-//! - [`compile_expr`] — main expression dispatch.
+//! - [lower_expression] emits each result with its advisory numeric hint.
+//! - [`compile_expr`] — produce a stable expression value.
 //! - [`compile_effect`] — lowering of an expression whose value is unused.
 //! - [`emit_short_circuit`] — shared logical expression and assignment branches.
 //! - [`branch_if_non_object`] — object checks for environments, literals and iterators.
 //! - [`compile_condition`] — lowering of an expression only branched on.
-//! - [`compile_expr_to`] — one dispatcher for temporaries, named evaluation and binding writes.
+//! - [`compile_expr_to`] — named evaluation and binding writes.
 //! - [`identifier`] — identifier expression lowering.
 //! - [`literal`] — literal expression lowering.
 //! - [`unary`] — unary and update expression lowering.
@@ -32,7 +33,7 @@
 
 mod async_ops;
 mod binary;
-pub(crate) use binary::integer_immediate;
+pub(crate) use binary::{binary_opcode, compile_binary_rhs};
 pub(crate) mod construct;
 pub(crate) mod identifier;
 mod import_meta;
@@ -91,27 +92,6 @@ pub(crate) fn branch_if_non_object(
     [reject_nullish, primitive]
 }
 
-pub(crate) fn borrowed_operand(cx: &Compiler, expr: &Expression<'_>) -> Option<u16> {
-    borrowed_operand_before(cx, expr, None)
-}
-
-fn borrowed_operand_before(
-    cx: &Compiler,
-    expr: &Expression<'_>,
-    until: Option<u32>,
-) -> Option<u16> {
-    match expr {
-        Expression::ParenthesizedExpression(p) => borrowed_operand_before(cx, &p.expression, until),
-        Expression::Identifier(id) => {
-            let reg = identifier::borrowed_local_register(cx, id.name.as_str())?;
-            until
-                .is_none_or(|end| !cx.capture.may_write(&id.name, id.span.end, end))
-                .then_some(reg)
-        }
-        _ => None,
-    }
-}
-
 /// Read-only input consumed immediately (`None`) or after later operands
 /// ending at `until`. A result that can change before use needs a snapshot.
 pub(crate) fn compile_operand(
@@ -120,17 +100,48 @@ pub(crate) fn compile_operand(
     until: Option<u32>,
     span: (u32, u32),
 ) -> Result<u16, CompileError> {
-    if let Some(reg) = borrowed_operand_before(cx, expr, until) {
-        return Ok(reg);
+    Ok(lower_expression(cx, expr, None, ResultUse::Read(until), span)?.reg)
+}
+
+/// The hint is never a type proof. Its lifetime ends with the consuming
+/// expression, even when a later result reuses the same register.
+#[derive(Clone, Copy)]
+struct ExprValue {
+    reg: u16,
+    number: bool,
+}
+
+impl ExprValue {
+    fn unknown(reg: u16) -> Self {
+        Self { reg, number: false }
     }
-    if let Expression::UpdateExpression(u) = expr
-        && u.prefix
-        && let oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &u.argument
-        && until.is_none_or(|end| !cx.capture.may_write(&id.name, u.span.end, end))
-    {
-        return unary::compile_update(cx, u, span, unary::UpdateUse::InPlace);
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ResultUse {
+    /// Only effects survive the expression.
+    Discard,
+    /// Produce a stable value. Only its last write may target a binding.
+    Value(Option<u16>),
+    /// Consume the result directly, after evaluating up to this offset.
+    Read(Option<u32>),
+}
+
+impl ResultUse {
+    pub(crate) fn can_borrow(self, cx: &Compiler, name: &str, end: u32) -> bool {
+        match self {
+            Self::Read(Some(limit)) => !cx.capture.may_write(name, end, limit),
+            Self::Read(None) | Self::Discard => true,
+            Self::Value(_) => false,
+        }
     }
-    compile_expr(cx, expr, span)
+
+    pub(crate) fn destination(self) -> Option<u16> {
+        match self {
+            Self::Value(reg) => reg,
+            Self::Read(_) | Self::Discard => None,
+        }
+    }
 }
 
 /// Branch to the RHS when the left operand does not determine the result.
@@ -243,14 +254,10 @@ pub(crate) fn compile_effect(
 ) -> Result<(), CompileError> {
     match unwrap_ts_expr(expr) {
         Expression::UpdateExpression(u) => {
-            unary::compile_update(cx, u, enclosing_span, unary::UpdateUse::InPlace)?;
+            unary::compile_update(cx, u, ResultUse::Discard)?;
         }
         Expression::AssignmentExpression(a) => {
-            crate::assignment::compile_assignment_with(
-                cx,
-                a,
-                crate::assignment::AssignUse::Discarded,
-            )?;
+            compile_assignment(cx, a, ResultUse::Discard)?;
         }
         Expression::SequenceExpression(s) => {
             let span = (s.span.start, s.span.end);
@@ -293,7 +300,25 @@ pub(crate) fn compile_expr_to(
     destination: Option<u16>,
     enclosing_span: (u32, u32),
 ) -> Result<u16, CompileError> {
-    let expr = unwrap_ts_expr(expr);
+    Ok(lower_expression(
+        cx,
+        expr,
+        inferred_name,
+        ResultUse::Value(destination),
+        enclosing_span,
+    )?
+    .reg)
+}
+
+fn lower_expression(
+    cx: &mut Compiler,
+    expr: &Expression<'_>,
+    inferred_name: Option<&str>,
+    usage: ResultUse,
+    enclosing_span: (u32, u32),
+) -> Result<ExprValue, CompileError> {
+    let destination = usage.destination();
+    let (expr, mut number) = crate::ts_erasure::runtime_expression(expr);
     let result = match expr {
         Expression::NullLiteral(lit) => {
             let dst = destination.unwrap_or_else(|| cx.alloc_scratch());
@@ -325,7 +350,17 @@ pub(crate) fn compile_expr_to(
         }
 
         Expression::Identifier(id) => {
-            identifier::compile_identifier(cx, id.name.as_str(), (id.span.start, id.span.end))
+            let (value, _) = identifier::lower_identifier(
+                cx,
+                &id.name,
+                usage,
+                false,
+                (id.span.start, id.span.end),
+            )?;
+            return Ok(ExprValue {
+                reg: value.reg,
+                number: number || value.number,
+            });
         }
 
         Expression::LogicalExpression(l) => binary::compile_logical(cx, l, destination),
@@ -335,7 +370,7 @@ pub(crate) fn compile_expr_to(
             compile_conditional_into(cx, c, destination)
         }
 
-        Expression::AssignmentExpression(a) => compile_assignment(cx, a),
+        Expression::AssignmentExpression(a) => compile_assignment(cx, a, usage),
 
         Expression::StringLiteral(lit) => {
             let dst = destination.unwrap_or_else(|| cx.alloc_scratch());
@@ -350,6 +385,7 @@ pub(crate) fn compile_expr_to(
             literal::compile_regexp_literal(cx, lit, dst)
         }
         Expression::NumericLiteral(lit) => {
+            number = true;
             let dst = destination.unwrap_or_else(|| cx.alloc_scratch());
             Ok(literal::emit_number_constant(
                 cx,
@@ -364,7 +400,11 @@ pub(crate) fn compile_expr_to(
             Ok(dst)
         }
 
-        Expression::UnaryExpression(u) => unary::compile_unary(cx, u),
+        Expression::UnaryExpression(u) => {
+            let value = unary::compile_unary(cx, u)?;
+            number |= value.number;
+            Ok(value.reg)
+        }
 
         // §13.16 — `(a, b, c)`. Evaluate each in order, return the
         // last value.
@@ -374,12 +414,12 @@ pub(crate) fn compile_expr_to(
             let Some((last, leading)) = s.expressions.split_last() else {
                 let dst = destination.unwrap_or_else(|| cx.alloc_scratch());
                 cx.emit(Op::LoadUndefined, [Operand::Register(dst)], span);
-                return Ok(dst);
+                return Ok(ExprValue { reg: dst, number });
             };
             for expr in leading {
                 compile_effect(cx, expr, span)?;
             }
-            return compile_expr_to(cx, last, None, destination, span);
+            compile_expr_to(cx, last, None, destination, span)
         }
 
         Expression::TemplateLiteral(t) => compile_template_literal(cx, t),
@@ -401,7 +441,11 @@ pub(crate) fn compile_expr_to(
         // <https://tc39.es/ecma262/#sec-relational-operators-runtime-semantics-evaluation>
         Expression::PrivateInExpression(p) => binary::compile_private_in(cx, p, enclosing_span),
 
-        Expression::BinaryExpression(b) => binary::compile_binary(cx, b, destination),
+        Expression::BinaryExpression(b) => {
+            let value = binary::compile_binary(cx, b, destination)?;
+            number |= value.number;
+            Ok(value.reg)
+        }
 
         Expression::CallExpression(call) => compile_call(cx, call, false, None),
         Expression::NewExpression(new_expr) => construct::compile_new(
@@ -486,7 +530,9 @@ pub(crate) fn compile_expr_to(
         Expression::YieldExpression(y) => async_ops::compile_yield(cx, y, enclosing_span),
 
         Expression::UpdateExpression(u) => {
-            unary::compile_update(cx, u, enclosing_span, unary::UpdateUse::Value)
+            let value = unary::compile_update(cx, u, usage)?;
+            number |= value.number;
+            Ok(value.reg)
         }
 
         other => Err(CompileError::Unsupported {
@@ -496,10 +542,11 @@ pub(crate) fn compile_expr_to(
     }?;
     if let Some(dst) = destination {
         place_expression_result(cx, result, dst, enclosing_span);
-        Ok(dst)
-    } else {
-        Ok(result)
     }
+    Ok(ExprValue {
+        reg: destination.unwrap_or(result),
+        number,
+    })
 }
 
 fn compile_conditional_into(

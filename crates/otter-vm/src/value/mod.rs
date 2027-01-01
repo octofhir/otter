@@ -1158,13 +1158,6 @@ impl Value {
         }
     }
 
-    /// Every Int32 tag bit must be present in both words. Payload bits
-    /// never affect this test and are decoded only after it succeeds.
-    #[inline(always)]
-    pub(crate) fn int32_pair(self, other: Self) -> Option<(i32, i32)> {
-        is_int32_bits(self.0 & other.0).then(|| (unbox_int32(self.0), unbox_int32(other.0)))
-    }
-
     /// Bytecode function id.
     #[inline]
     #[must_use]

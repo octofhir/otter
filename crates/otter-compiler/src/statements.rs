@@ -482,23 +482,14 @@ pub(crate) fn compile_switch_statement(
             Some(test) => {
                 let mark = cx.scratch;
                 let cmp_reg = cx.alloc_scratch();
-                let (op, selector) = if let Some(integer) = crate::expr::integer_immediate(test) {
-                    (Op::EqualImm, Operand::Imm32(integer))
-                } else {
-                    (
-                        Op::Equal,
-                        Operand::Register(compile_expr(cx, test, case_span)?),
-                    )
-                };
-                cx.emit(
-                    op,
-                    [
-                        Operand::Register(cmp_reg),
-                        Operand::Register(disc_reg),
-                        selector,
-                    ],
+                crate::expr::compile_binary_rhs(
+                    cx,
+                    Op::Equal,
+                    disc_reg,
+                    test,
+                    Some(cmp_reg),
                     case_span,
-                );
+                )?;
                 let placeholder =
                     cx.emit_branch_placeholder(Op::JumpIfTrue, Some(cmp_reg), case_span);
                 entries.push(placeholder);

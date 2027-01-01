@@ -51,10 +51,9 @@ pub use source_work::*;
 // Reentrant runtime-call surface re-exported beside the stub descriptors, so
 // generated-code entry points import one ABI namespace.
 pub use crate::runtime_activation::{
-    BinaryOperator, ClassRuntimeOp, CommittedValueError, ObjectProtocolValueOp, RuntimeCall,
-    ScalarValueOp,
+    ClassRuntimeOp, CommittedValueError, ObjectProtocolValueOp, RuntimeCall, ScalarValueOp,
 };
-pub use crate::{ActiveFrameMut, ActiveFrameRef};
+pub use crate::{ActiveFrameMut, ActiveFrameRef, BinaryOperator};
 
 /// Dense identifier for one deopt/side-exit frame state.
 pub type FrameStateId = u32;

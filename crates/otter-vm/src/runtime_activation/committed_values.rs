@@ -42,7 +42,7 @@
 
 #![forbid(unsafe_code)]
 
-use otter_bytecode::Op;
+use otter_bytecode::{Op, scalar_semantics::BinaryOperator};
 
 use crate::{Interpreter, Value, VmError};
 
@@ -142,74 +142,6 @@ pub enum ObjectProtocolValueOp {
     /// numeric, including every observable `ToPrimitive` / `ToNumeric`
     /// coercion and `+` string concatenation.
     Binary(BinaryOperator),
-}
-
-/// The generic binary operator a committed site completes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinaryOperator {
-    /// `+` — string concatenation or numeric addition.
-    Add,
-    /// `-`
-    Sub,
-    /// `*`
-    Mul,
-    /// `/`
-    Div,
-    /// `%`
-    Rem,
-    /// `**`
-    Pow,
-    /// `<`
-    LessThan,
-    /// `<=`
-    LessEq,
-    /// `>`
-    GreaterThan,
-    /// `>=`
-    GreaterEq,
-    /// `&`
-    BitwiseAnd,
-    /// `|`
-    BitwiseOr,
-    /// `^`
-    BitwiseXor,
-    /// `<<`
-    Shl,
-    /// `>>`
-    Shr,
-    /// `>>>`
-    Ushr,
-}
-
-impl BinaryOperator {
-    /// The operator a bytecode binary opcode denotes, if it is generic.
-    #[must_use]
-    pub fn from_opcode(op: Op) -> Option<Self> {
-        use otter_bytecode::scalar_semantics::{NumericBinaryOp, numeric_binary_semantics};
-        if let Some(descriptor) = numeric_binary_semantics(op) {
-            return Some(match descriptor.operation {
-                NumericBinaryOp::Add => Self::Add,
-                NumericBinaryOp::Sub => Self::Sub,
-                NumericBinaryOp::Mul => Self::Mul,
-                NumericBinaryOp::Div => Self::Div,
-                NumericBinaryOp::Rem => Self::Rem,
-                NumericBinaryOp::Pow => Self::Pow,
-            });
-        }
-        Some(match op {
-            Op::LessThan => Self::LessThan,
-            Op::LessEq => Self::LessEq,
-            Op::GreaterThan => Self::GreaterThan,
-            Op::GreaterEq => Self::GreaterEq,
-            Op::BitwiseAnd | Op::BitwiseAndImm => Self::BitwiseAnd,
-            Op::BitwiseOr => Self::BitwiseOr,
-            Op::BitwiseXor => Self::BitwiseXor,
-            Op::Shl => Self::Shl,
-            Op::Shr => Self::Shr,
-            Op::Ushr => Self::Ushr,
-            _ => return None,
-        })
-    }
 }
 
 impl ObjectProtocolValueOp {

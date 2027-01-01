@@ -139,14 +139,14 @@ impl Interpreter {
         let function_id = run.function_id;
         let operands = instr.method_operands();
         if run.tier.is_none() {
-            return self.invoke_method(run, operands, instr.property_slot(), None);
+            return self.invoke_method(run, operands, instr.method_property(), None);
         }
-        let (property, call) = instr.begin_method().ok_or(Fatal(VmError::InvalidOperand))?;
-        let slot = Some(property);
+        let (slot, call) = instr.begin_method().ok_or(Fatal(VmError::InvalidOperand))?;
         // Only the immutable proof and leaf id survive the call. The
         // receiver can move both while migrating its shape and on entry.
         let capture = slot
-            .and_then(|s| s.native().named_site())
+            .native()
+            .named_site()
             .filter(|&site| !self.method_site_feedback_saturated(site))
             .and_then(|site| {
                 let reg = operands.receiver;
@@ -155,7 +155,7 @@ impl Interpreter {
                 receiver.as_object()?;
                 let argc = operands.args.len();
                 if self
-                    .recorded_method_call(site, slot, receiver, argc)
+                    .recorded_method_call(site, Some(slot), receiver, argc)
                     .is_some()
                 {
                     return None;
@@ -257,7 +257,7 @@ impl Interpreter {
         &mut self,
         run: &mut OpRun<'_, '_>,
         operands: MethodOperands<'_>,
-        property_slot: Option<crate::feedback::PropertyFeedbackSlot<'_>>,
+        property_slot: crate::feedback::PropertyFeedbackSlot<'_>,
         call: Option<crate::feedback::CallFeedbackSlot<'_>>,
     ) -> Result<OpStep, CommittedValueError> {
         let MethodOperands {
@@ -279,7 +279,8 @@ impl Interpreter {
             .ok_or(Fatal(VmError::InvalidOperand))?;
         let resolved = if recv_value.is_array() || recv_value.is_map() || recv_value.is_set() {
             property_slot
-                .and_then(|slot| slot.native().named_site())
+                .native()
+                .named_site()
                 .and_then(|id| self.builtin_method_target(id, recv_value, key))
         } else {
             None

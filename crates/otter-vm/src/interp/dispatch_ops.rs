@@ -706,7 +706,7 @@ impl Interpreter {
         ) -> Result<Value, VmError>,
     ) -> Result<OpStep, CommittedValueError> {
         let cell = instr.allocation_site();
-        let site = self.literal_site_placement(cell);
+        let site = self.literal_site_placement(Some(cell));
         let value = self
             .in_literal_realm(run.function_id, |vm| allocate(vm, run.activation, site))
             .map_err(JavaScript)?;

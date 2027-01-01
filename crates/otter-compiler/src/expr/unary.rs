@@ -3,7 +3,7 @@
 //! # Contents
 //! - [`compile_unary`] — lowers unary expressions.
 //! - [`compile_update`] — lowers prefix and postfix update expressions;
-//!   [`UpdateUse`] says whether the value is read.
+//!   [ResultUse] determines when the caller needs a snapshot.
 //!
 //! # Invariants
 //! - Unary numeric operators run their own ToPrimitive / ToNumeric ladder, so
@@ -17,27 +17,31 @@
 //! - [`super`] — expression dispatch and shared helpers.
 
 use super::member::{MemberUse, compile_member};
-use crate::identifier_reference::{IdentifierReference, IdentifierUse};
+use super::{ExprValue, ResultUse, lower_expression};
+use crate::identifier_reference::IdentifierUse;
 use crate::*;
 use oxc_ast::ast::{UnaryExpression, UpdateExpression};
 
-pub(crate) fn compile_unary(
+pub(super) fn compile_unary(
     cx: &mut Compiler,
     u: &UnaryExpression<'_>,
-) -> Result<u16, CompileError> {
+) -> Result<ExprValue, CompileError> {
     let span = (u.span.start, u.span.end);
     // `delete obj.prop` is special: the operand isn't a
     // value-producing expression, it's a member reference.
     if matches!(u.operator, UnaryOperator::Delete) {
         let delete_arg = unwrap_ts_expr(&u.argument);
         if let Some(member) = delete_arg.as_member_expression() {
-            return compile_member(cx, member, MemberUse::Delete, None).map(|r| r.0);
+            return compile_member(cx, member, MemberUse::Delete, None)
+                .map(|r| ExprValue::unknown(r.0));
         }
         if let Expression::ChainExpression(chain) = delete_arg {
-            return compile_chain(cx, chain, MemberUse::Delete).map(|r| r.0);
+            return compile_chain(cx, chain, MemberUse::Delete).map(|r| ExprValue::unknown(r.0));
         }
         if let Expression::Identifier(id) = delete_arg {
-            return cx.emit_name_delete(id.name.as_str(), span);
+            return cx
+                .emit_name_delete(id.name.as_str(), span)
+                .map(ExprValue::unknown);
         }
         // §13.5.1.2 — `delete` on a non-Reference returns
         // `true`. The argument is still evaluated for side
@@ -46,7 +50,7 @@ pub(crate) fn compile_unary(
         super::compile_effect(cx, delete_arg, span)?;
         let dst = cx.alloc_scratch();
         cx.emit_boolean(dst, true, span);
-        return Ok(dst);
+        return Ok(ExprValue::unknown(dst));
     }
     // §13.5.2 `void expr` — evaluate, discard, return `undefined`.
     // <https://tc39.es/ecma262/#sec-void-operator>
@@ -54,7 +58,7 @@ pub(crate) fn compile_unary(
         super::compile_effect(cx, &u.argument, span)?;
         let dst = cx.alloc_scratch();
         cx.emit(Op::LoadUndefined, [Operand::Register(dst)], span);
-        return Ok(dst);
+        return Ok(ExprValue::unknown(dst));
     }
     // §13.5.3 `typeof` — the operand is evaluated with `typeof`'s own
     // unresolvable-reference rule (see [`typeof_operand`]).
@@ -62,13 +66,13 @@ pub(crate) fn compile_unary(
         let mark = cx.scratch;
         let value = typeof_operand(cx, u, span)?;
         cx.reset_scratch(mark);
-        let dst = distinct_result_register(cx, value);
+        let dst = cx.alloc_distinct(&[value]);
         cx.emit(
             Op::TypeOf,
             [Operand::Register(dst), Operand::Register(value)],
             span,
         );
-        return Ok(dst);
+        return Ok(ExprValue::unknown(dst));
     }
     // `-<numeric literal>` is notation for the negated number, not a runtime
     // operation: the operand needs no coercion and `Neg` cannot be observed.
@@ -78,24 +82,21 @@ pub(crate) fn compile_unary(
         && let oxc_ast::ast::Expression::NumericLiteral(lit) = &u.argument
     {
         let dst = cx.alloc_scratch();
-        return Ok(crate::expr::literal::emit_number_constant(
+        let reg = crate::expr::literal::emit_number_constant(
             cx,
             -lit.value,
             (lit.span.start, lit.span.end),
             dst,
-        ));
+        );
+        return Ok(ExprValue { reg, number: true });
     }
-    // The operand (and its ToPrimitive temp) is dead once the unary op
-    // has read it, so recycle the range into `dst`. See
-    // `FunctionContext::reset_scratch`.
     let mark = cx.scratch;
-    let inner = super::compile_operand(cx, &u.argument, None, span)?;
+    let inner = lower_expression(cx, &u.argument, None, ResultUse::Read(None), span)?;
     let op = match u.operator {
         UnaryOperator::UnaryNegation => Op::Neg,
         UnaryOperator::UnaryPlus => Op::ToNumber,
         UnaryOperator::LogicalNot => Op::LogicalNot,
         UnaryOperator::BitwiseNot => Op::BitwiseNot,
-        UnaryOperator::Typeof => Op::TypeOf,
         other => {
             return Err(CompileError::Unsupported {
                 node: format!("UnaryExpression ({other:?})"),
@@ -103,19 +104,15 @@ pub(crate) fn compile_unary(
             });
         }
     };
-    // §13.5.4–13.5.7 — unary `+`, `-`, `~` run the full ToNumber /
-    // ToNumeric ladder (ToPrimitive(number) for an object) inside the
-    // operator; LogicalNot and TypeOf take their argument as-is.
-    // <https://tc39.es/ecma262/#sec-unary-operators>
-    let inner_in = inner;
     cx.reset_scratch(mark);
-    let dst = cx.alloc_scratch();
+    let reg = cx.alloc_scratch();
     cx.emit(
         op,
-        [Operand::Register(dst), Operand::Register(inner_in)],
+        [Operand::Register(reg), Operand::Register(inner.reg)],
         span,
     );
-    Ok(dst)
+    let number = op == Op::ToNumber || (matches!(op, Op::Neg | Op::BitwiseNot) && inner.number);
+    Ok(ExprValue { reg, number })
 }
 
 /// Evaluate a `typeof` operand into a register.
@@ -149,32 +146,11 @@ pub(crate) fn typeof_operand(
     compile_expr(cx, &u.argument, span)
 }
 
-/// A result register distinct from `operand`: the opcode reads its operand
-/// before writing, but the optimizing tier side-exits on an aliased result.
-pub(crate) fn distinct_result_register(cx: &mut Compiler, operand: u16) -> u16 {
-    let mut candidate = cx.alloc_scratch();
-    while candidate == operand && !cx.register_overflow {
-        candidate = cx.alloc_scratch();
-    }
-    candidate
-}
-
-/// Whether the value of an update expression is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UpdateUse {
-    /// The expression's value flows on.
-    Value,
-    /// The result is discarded or the prefix value can stay in its binding.
-    InPlace,
-}
-
-pub(crate) fn compile_update(
+pub(super) fn compile_update(
     cx: &mut Compiler,
     u: &UpdateExpression<'_>,
-    span: (u32, u32),
-    use_: UpdateUse,
-) -> Result<u16, CompileError> {
-    let _ = span;
+    result: ResultUse,
+) -> Result<ExprValue, CompileError> {
     let span = (u.span.start, u.span.end);
     let delta = match u.operator {
         UpdateOperator::Increment => 1,
@@ -184,29 +160,27 @@ pub(crate) fn compile_update(
     if let SimpleAssignmentTarget::StaticMemberExpression(member) = &u.argument
         && is_invalid_assignment_target_member(member)
     {
-        return compile_invalid_assignment_target(cx, &member.object, span);
+        return compile_invalid_assignment_target(cx, &member.object, span).map(ExprValue::unknown);
     }
-    let target = prepare_simple_target(
+    let target = PreparedAssignmentTarget::prepare(
         cx,
         &u.argument,
         IdentifierUse::ReadModifyWrite,
         Some(u.span.end),
         span,
     )?;
-    if let PreparedAssignmentTarget::Identifier(id) = &target
-        && let Some(reg) = id.register(cx)
-    {
-        return Ok(update_register_binding(
-            cx, id, reg, u.prefix, delta, use_, span,
-        ));
-    }
-    let old = load_prepared_target(cx, &target, span);
+    let id = target.identifier();
+    let number = id
+        .and_then(|id| id.local_binding())
+        .is_some_and(|binding| binding.type_hint == TypeHint::Number);
+    let direct = id.and_then(|id| id.register(cx));
+    let old = direct.unwrap_or_else(|| target.load(cx, span));
 
     // §13.4.2.1 / §13.4.3.1 — the new value is ToNumeric(old) ± 1 in the
     // operand's own numeric type, and `Increment` runs that ToNumeric
     // itself. Only a postfix update whose value is read keeps
     // ToNumeric(old) as a value of its own.
-    let postfix_value = (!u.prefix && use_ == UpdateUse::Value).then(|| {
+    let postfix_value = (!u.prefix && !matches!(result, ResultUse::Discard)).then(|| {
         let cur = cx.alloc_scratch();
         cx.emit(
             Op::ToNumeric,
@@ -215,7 +189,7 @@ pub(crate) fn compile_update(
         );
         cur
     });
-    let next = cx.alloc_scratch();
+    let next = direct.unwrap_or_else(|| cx.alloc_scratch());
     cx.emit(
         Op::Increment,
         [
@@ -225,57 +199,15 @@ pub(crate) fn compile_update(
         ],
         span,
     );
-    assign_prepared_target(cx, target, next, span);
-    // §13.4.2.1 / 13.4.3.1 — postfix returns the pre-update value
-    // (after ToNumeric); prefix returns the new value.
-    Ok(postfix_value.unwrap_or(next))
-}
-
-/// Update of a mutable own binding held in frame register `reg`, rewritten
-/// in place.
-///
-/// Snapshot a prefix result only when the caller requires a stable value.
-fn update_register_binding(
-    cx: &mut Compiler,
-    target: &IdentifierReference<'_>,
-    reg: u16,
-    prefix: bool,
-    delta: i32,
-    use_: UpdateUse,
-    span: (u32, u32),
-) -> u16 {
-    let increment = |cx: &mut Compiler, src: u16| {
-        cx.emit(
-            Op::Increment,
-            [
-                Operand::Register(reg),
-                Operand::Register(src),
-                Operand::Imm32(delta),
-            ],
-            span,
-        );
-        target.mirror(cx, reg, span);
-    };
-    match (use_, prefix) {
-        (UpdateUse::InPlace, _) => {
-            increment(cx, reg);
-            reg
-        }
-        (UpdateUse::Value, true) => {
-            increment(cx, reg);
-            let value = cx.alloc_scratch();
-            cx.emit_move(value, reg, span);
-            value
-        }
-        (UpdateUse::Value, false) => {
-            let value = cx.alloc_scratch();
-            cx.emit(
-                Op::ToNumeric,
-                [Operand::Register(value), Operand::Register(reg)],
-                span,
-            );
-            increment(cx, value);
-            value
-        }
-    }
+    let updated = target.commit(
+        cx,
+        next,
+        direct,
+        if u.prefix { result } else { ResultUse::Discard },
+        span,
+    );
+    Ok(ExprValue {
+        reg: postfix_value.unwrap_or(updated),
+        number,
+    })
 }

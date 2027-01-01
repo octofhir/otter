@@ -103,7 +103,10 @@ impl NumericRuntimeOp {
             Op::Neg => Self::Unary(UnaryNumeric::Neg),
             Op::BitwiseNot => Self::Unary(UnaryNumeric::BitwiseNot),
             Op::Increment => Self::Unary(UnaryNumeric::Increment(rhs_or_delta as u32 as i32)),
-            Op::Add | Op::BitwiseAndImm => return Err(VmError::InvalidOperand),
+            Op::Add => return Err(VmError::InvalidOperand),
+            _ if otter_bytecode::scalar_semantics::register_variant(op).is_some() => {
+                return Err(VmError::InvalidOperand);
+            }
             _ => Self::Binary {
                 operator: BinaryOperator::from_opcode(op).ok_or(VmError::InvalidOperand)?,
                 rhs: u16::try_from(rhs_or_delta).map_err(|_| VmError::InvalidOperand)?,

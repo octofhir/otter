@@ -95,13 +95,11 @@ fn canonical_constants_load_exact_numeric_values() {
 fn parameter_shadows_read_distinct_formal_registers() {
     let module = compile("function read(NaN,Infinity){return [NaN,Infinity];}");
     let code = &function(&module, "read").code;
-    let sources: Vec<_> = code
-        .iter()
-        .filter(|i| i.op == Op::Move)
-        .map(|i| code.operand(i, 1))
-        .collect();
+    let array = code.iter().find(|word| word.op == Op::NewArray).unwrap();
+    let sources = code.array_registers(array);
     assert_eq!(sources.len(), 2);
-    assert_ne!(sources[0], sources[1]);
+    assert_eq!([sources.register(0), sources.register(1)], [0, 1]);
+    assert!(!code.iter().any(|word| word.op == Op::Move));
     assert!(number_loads(&module, "read").is_empty());
 }
 

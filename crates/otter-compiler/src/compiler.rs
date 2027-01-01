@@ -86,8 +86,6 @@ pub(crate) struct Compiler<'unit> {
     /// §9.1.1.4 global declarative record — names of script
     /// top-level `let` / `const` / `class` declarations.
     pub(crate) script_global_lexicals: crate::HashSet<String>,
-    /// Memoized `expr_number_typed` results, keyed by AST-node address.
-    pub(crate) number_typed_cache: RefCell<HashMap<usize, bool>>,
     /// Module-wide resolution of class annotations.
     pub(crate) class_hints: crate::type_hints::ClassHints,
     /// Capture facts of the unit being compiled.
@@ -219,7 +217,6 @@ impl Compiler<'_> {
             in_eval: false,
             script_global_vars: crate::HashSet::default(),
             script_global_lexicals: crate::HashSet::default(),
-            number_typed_cache: RefCell::new(HashMap::default()),
             class_hints: Default::default(),
             capture: capture.into(),
             skips: None,

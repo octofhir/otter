@@ -26,15 +26,6 @@ use crate::{
 };
 use std::sync::atomic::AtomicU16;
 
-impl B {
-    pub(crate) fn is_comparison(self) -> bool {
-        matches!(
-            self,
-            Self::LessThan | Self::GreaterThan | Self::LessEq | Self::GreaterEq
-        )
-    }
-}
-
 impl Interpreter {
     /// Entry for callers that have not inspected their boxed operands.
     pub(crate) fn binary_operator_value(

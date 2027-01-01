@@ -249,6 +249,7 @@ impl Interpreter {
     }
 
     fn execute_words(&mut self, run: &mut OpRun<'_, '_>) -> Result<Transfer, Failure> {
+        use crate::arithmetic_dispatch::{UnaryNumeric, compare_numbers, fold_numbers};
         use BinaryOperator as B;
         let context = run.context;
         let function_id = run.function_id;
@@ -296,6 +297,37 @@ impl Interpreter {
             // Direct operations borrow the bank only for this word. Every
             // collecting or reentrant operation publishes the source first.
             let registers = run.activation.frame().registers.cells();
+            // Keep the operation constant through the Number kernel. Only a
+            // coercion miss needs a runtime operator. The tier observes inputs
+            // for comparisons and immediates, plus the result for register math.
+            macro_rules! binary {
+                ($op:ident) => {{
+                    const OP: B = B::from_opcode(Op::$op).expect("binary dispatch");
+                    const IMM: bool =
+                        otter_bytecode::scalar_semantics::register_variant(Op::$op).is_some();
+                    const RESULT: bool = !IMM && !OP.is_comparison();
+                    let inputs @ (dst, lhs, rhs) = scalar::operands::<IMM>(&view, registers);
+                    if let (Some(a), Some(b)) = (lhs.as_number(), rhs.as_number()) {
+                        let cell = tier.and_then(|f| f.feedback_recorder_at(index));
+                        let value = if OP.is_comparison() {
+                            if let Some(cell) = cell {
+                                cell.record_numeric(a, b, None);
+                            }
+                            Value::boolean(compare_numbers(OP, a, b))
+                        } else {
+                            let result = fold_numbers(OP, a, b);
+                            if let Some(cell) = cell {
+                                cell.record_numeric(a, b, RESULT.then_some(result));
+                            }
+                            Value::number(result)
+                        };
+                        registers[dst as usize].set(value);
+                        Ok(OpStep::Next)
+                    } else {
+                        self.binary_miss(run, view, OP, inputs, RESULT)
+                    }
+                }};
+            }
             let step = match view.op {
                 Op::Move => run.write_result(
                     view.first_register(),
@@ -315,32 +347,50 @@ impl Interpreter {
                     self.convert_register(run, view)
                 }
                 Op::ToPrimitive => self.primitive_register(run, view),
-                Op::Neg | Op::Increment | Op::BitwiseNot => self.unary_registers(run, view),
-                Op::Add | Op::AddImm => self.binary_registers(run, view, B::Add),
-                Op::Sub | Op::SubImm => self.binary_registers(run, view, B::Sub),
-                Op::Mul => self.binary_registers(run, view, B::Mul),
-                Op::Div => self.binary_registers(run, view, B::Div),
-                Op::Rem => self.binary_registers(run, view, B::Rem),
-                Op::Pow => self.binary_registers(run, view, B::Pow),
-                Op::BitwiseAnd | Op::BitwiseAndImm => {
-                    self.binary_registers(run, view, B::BitwiseAnd)
+                Op::Neg | Op::BitwiseNot => {
+                    let op = if view.op == Op::Neg {
+                        UnaryNumeric::Neg
+                    } else {
+                        UnaryNumeric::BitwiseNot
+                    };
+                    self.unary_registers(
+                        run,
+                        pc,
+                        view.first_register(),
+                        view.direct_word(1) as u16,
+                        op,
+                    )
                 }
-                Op::BitwiseOr => self.binary_registers(run, view, B::BitwiseOr),
-                Op::BitwiseXor => self.binary_registers(run, view, B::BitwiseXor),
-                Op::Shl => self.binary_registers(run, view, B::Shl),
-                Op::Shr => self.binary_registers(run, view, B::Shr),
-                Op::Ushr => self.binary_registers(run, view, B::Ushr),
-                Op::LessThan | Op::LessThanImm => self.binary_registers(run, view, B::LessThan),
-                Op::LessEq => self.binary_registers(run, view, B::LessEq),
-                Op::GreaterThan => self.binary_registers(run, view, B::GreaterThan),
-                Op::GreaterEq => self.binary_registers(run, view, B::GreaterEq),
-
-                Op::Equal
-                | Op::NotEqual
-                | Op::EqualImm
-                | Op::NotEqualImm
-                | Op::LooseEqual
-                | Op::LooseNotEqual => self.equality_registers(run, view),
+                Op::Increment => {
+                    let (dst, src, delta) = view.triple();
+                    self.unary_registers(run, pc, dst, src, UnaryNumeric::Increment(delta as i32))
+                }
+                Op::Add => binary!(Add),
+                Op::AddImm => binary!(AddImm),
+                Op::Sub => binary!(Sub),
+                Op::SubImm => binary!(SubImm),
+                Op::Mul => binary!(Mul),
+                Op::Div => binary!(Div),
+                Op::Rem => binary!(Rem),
+                Op::Pow => binary!(Pow),
+                Op::BitwiseAnd => binary!(BitwiseAnd),
+                Op::BitwiseAndImm => binary!(BitwiseAndImm),
+                Op::BitwiseOr => binary!(BitwiseOr),
+                Op::BitwiseXor => binary!(BitwiseXor),
+                Op::Shl => binary!(Shl),
+                Op::Shr => binary!(Shr),
+                Op::Ushr => binary!(Ushr),
+                Op::LessThan => binary!(LessThan),
+                Op::LessThanImm => binary!(LessThanImm),
+                Op::LessEq => binary!(LessEq),
+                Op::GreaterThan => binary!(GreaterThan),
+                Op::GreaterEq => binary!(GreaterEq),
+                Op::Equal | Op::NotEqual | Op::LooseEqual | Op::LooseNotEqual => {
+                    self.equality_registers(run, view, scalar::operands::<false>(&view, registers))
+                }
+                Op::EqualImm | Op::NotEqualImm => {
+                    self.equality_registers(run, view, scalar::operands::<true>(&view, registers))
+                }
                 Op::Jump | Op::JumpIfTrue | Op::JumpIfFalse | Op::JumpIfNullish => {
                     if !scalar::branch_taken(self, &view, registers, index, tier) {
                         pc += 1;
@@ -584,30 +634,6 @@ impl Interpreter {
 mod tests {
     use super::*;
     use otter_bytecode::Operand;
-
-    #[test]
-    fn joint_integer_tag_matches_two_independent_decodes() {
-        let values = [
-            Value::number_i32(i32::MIN),
-            Value::number_i32(i32::MAX),
-            Value::number_i32(0),
-            Value::number_i32(-1),
-            Value::number_f64(-0.0),
-            Value::number_f64(f64::INFINITY),
-            Value::number_f64(f64::NEG_INFINITY),
-            Value::number_f64(f64::NAN),
-            Value::number_f64(-1.25),
-            Value::boolean(true),
-            Value::undefined(),
-            Value::null(),
-            Value::hole(),
-        ];
-        for a in values {
-            for b in values {
-                assert_eq!(a.int32_pair(b), a.as_i32().zip(b.as_i32()));
-            }
-        }
-    }
 
     #[test]
     fn context_load_can_replace_its_base_before_warm_typeof() {

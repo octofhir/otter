@@ -220,7 +220,7 @@ impl Interpreter {
         }
         // Keep the same slot through publication. Dense stores and typed
         // conversions never consult the ordinary object cache.
-        let slot = instruction.and_then(CodeBlockInstruction::property_slot);
+        let slot = instruction.map(CodeBlockInstruction::data_property);
         let bound = if let Some(slot) = slot
             && let Some(atom) = slot.bound_atom(self, object, key)
         {

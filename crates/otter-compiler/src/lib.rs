@@ -136,7 +136,7 @@ pub(crate) use ts_erasure::{
     expr_kind_name, expr_span, init_to_expression, is_erased_ts_statement, rejected_ts_statement,
     stmt_kind_name, stmt_span,
 };
-pub(crate) use type_hints::{TypeHint, annotation_hint, expr_number_typed};
+pub(crate) use type_hints::{TypeHint, annotation_hint};
 pub(crate) use with_statement::*;
 
 pub(crate) use otter_bytecode::{
@@ -696,7 +696,21 @@ mod tests {
     fn compound_assign_load_modify_store() {
         let module = compile_script_src("let n = 4; n &= 1; n **= 2;");
         let main = module.main();
-        assert!(main.code.iter().any(|i| i.op == Op::BitwiseAnd));
+        let word = main
+            .code
+            .iter()
+            .find(|i| i.op == Op::BitwiseAndImm)
+            .unwrap();
+        assert_eq!(main.code.operand(word, 2), Some(Operand::Imm32(1)));
+        let (dst, lhs) = word.register_pair();
+        assert_ne!(dst, lhs);
+        // A local update commits directly to the left register. The
+        // immediate encoding cannot describe that operation.
+        let local = compile_script_src("function f(n) { n &= 1; return n; }");
+        let f = local.functions.iter().find(|f| f.name == "f").unwrap();
+        let word = f.code.iter().find(|i| i.op == Op::BitwiseAnd).unwrap();
+        let (dst, lhs) = word.register_pair();
+        assert_eq!(dst, lhs);
         assert!(main.code.iter().any(|i| i.op == Op::Pow));
     }
 

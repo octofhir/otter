@@ -120,13 +120,13 @@ pub(crate) fn compile_object_literal(
             && !keys.contains(&key)
         {
             let key_span = (p.span.start, p.span.end);
-            let value = if !p.method
-                && let Some(reg) = super::borrowed_operand_before(cx, &p.value, Some(span.1))
-            {
-                reg
-            } else {
-                compile_property_value(cx, p, Some(key), key_span)?
-            };
+            let value = compile_property_value(
+                cx,
+                p,
+                Some(key),
+                super::ResultUse::Read(Some(span.1)),
+                key_span,
+            )?;
             keys.push(key);
             values.push(value);
             remaining = rest;
@@ -229,7 +229,13 @@ pub(crate) fn compile_object_literal(
                 if attach_home {
                     cx.scopes.push(home.take().expect("object home"));
                 }
-                let value = compile_property_value(cx, p, name.as_deref(), key_span);
+                let value = compile_property_value(
+                    cx,
+                    p,
+                    name.as_deref(),
+                    super::ResultUse::Value(None),
+                    key_span,
+                );
                 if attach_home {
                     home = cx.scopes.pop();
                 }
@@ -328,6 +334,7 @@ fn compile_property_value(
     cx: &mut Compiler,
     p: &oxc_ast::ast::ObjectProperty<'_>,
     name: Option<&str>,
+    usage: super::ResultUse,
     span: (u32, u32),
 ) -> Result<u16, CompileError> {
     use otter_bytecode::LazyMethodKind;
@@ -357,10 +364,6 @@ fn compile_property_value(
         ));
         cx.next_fn_source_text_span = Some(span);
     }
-    match name {
-        Some(name) if p.kind == PropertyKind::Init => {
-            crate::expr::compile_expr_with_inferred_name(cx, &p.value, name, span)
-        }
-        _ => compile_expr(cx, &p.value, span),
-    }
+    let inferred = name.filter(|_| p.kind == PropertyKind::Init);
+    Ok(super::lower_expression(cx, &p.value, inferred, usage, span)?.reg)
 }

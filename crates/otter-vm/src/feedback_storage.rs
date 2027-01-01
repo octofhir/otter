@@ -2,6 +2,8 @@
 //!
 //! # Contents
 //! - [ExecutableCode::new] binds only the property sites selected at freeze.
+//! - [CodeBlockInstruction] binds each PC to its word and bank owner. Dispatched
+//!   operations already know the family. Inspection checks arbitrary PCs.
 //! - [TierFeedback] attaches instruction and call observations on first use.
 //!
 //! # Invariants
@@ -17,14 +19,16 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    AtomicCallFeedback, ExecutableCode, InstructionFeedback, PropertyIcKind, PropertyIcSlot,
+    AtomicCallFeedback, CallFeedbackSlot, ExecutableCode, InstructionFeedback,
+    PropertyFeedbackSlot, PropertyIcKind, PropertyIcSlot,
 };
+use crate::CodeBlockInstruction;
 use crate::executable::allocation::{array_bytes, try_vec};
 #[cfg(test)]
 use otter_bytecode::Op;
 use otter_bytecode::{
     FunctionCode,
-    wordcode::{Instruction, PropertySite, SiteKind},
+    wordcode::{PropertySite, SiteKind},
 };
 use otter_resource::{ResourceError, ResourceLease};
 use std::sync::atomic::{AtomicU16, AtomicU32};
@@ -152,42 +156,9 @@ impl ExecutableCode {
             .saturating_add(array_bytes::<AtomicU16>(n.allocations as usize))
     }
 
-    #[inline]
-    pub(super) fn property(&self, pc: usize, word: &Instruction) -> Option<&PropertyIcSlot> {
-        let (kind, index) = self.body.site(pc, word)?;
-        match kind {
-            SiteKind::Load | SiteKind::Store => self.properties.get(index),
-            SiteKind::Method => self.methods.get(index),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(super) fn call_word(&self, pc: usize, word: &Instruction) -> Option<&AtomicCallFeedback> {
-        self.call_by_site(self.body.site(pc, word)?)
-    }
-
-    pub(super) fn call_by_site(
-        &self,
-        (kind, index): (SiteKind, usize),
-    ) -> Option<&AtomicCallFeedback> {
-        let offset = match kind {
-            SiteKind::Call => index,
-            SiteKind::Method => self.body.facts().sites.calls as usize + index,
-            _ => return None,
-        };
-        self.tier.get()?.calls.get(offset)
-    }
-
     pub(crate) fn allocation_site(&self, pc: usize) -> Option<&AtomicU16> {
-        self.allocation_word(pc, self.body.get(pc)?)
-    }
-
-    pub(crate) fn allocation_word(&self, pc: usize, word: &Instruction) -> Option<&AtomicU16> {
-        let (SiteKind::Allocation, index) = self.body.site(pc, word)? else {
-            return None;
-        };
-        self.allocations.get(index)
+        let inst = self.get(pc)?;
+        (SiteKind::of(inst.op) == SiteKind::Allocation).then(|| inst.allocation_site())
     }
 
     /// Introspection preserves source order across ordinary sites and methods.
@@ -209,6 +180,101 @@ impl ExecutableCode {
 
     pub(super) fn property_ic_slots(&self) -> impl Iterator<Item = &PropertyIcSlot> {
         self.properties.iter().chain(self.methods.iter())
+    }
+}
+
+impl<'a> CodeBlockInstruction<'a> {
+    /// A dispatched load, store or named presence test always has a cache.
+    #[inline]
+    pub(crate) fn data_property(self) -> PropertyFeedbackSlot<'a> {
+        let index = self
+            .owner()
+            .body
+            .property_index(self.instruction_pc as usize, &self);
+        self.owner().property_view(&self.owner().properties[index])
+    }
+
+    fn method_index(self) -> usize {
+        self.owner()
+            .body
+            .method_index(self.instruction_pc as usize, &self)
+    }
+
+    /// Resolve the load half without consulting any tier state.
+    pub(crate) fn method_property(self) -> PropertyFeedbackSlot<'a> {
+        self.owner()
+            .property_view(&self.owner().methods[self.method_index()])
+    }
+
+    /// Inspect a word whose family has not been checked by dispatch.
+    pub(crate) fn property_slot(self) -> Option<PropertyFeedbackSlot<'a>> {
+        match SiteKind::of(self.op) {
+            SiteKind::Load | SiteKind::Store => Some(self.data_property()),
+            SiteKind::Method => Some(self.method_property()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn allocation_site(self) -> &'a AtomicU16 {
+        let index = self
+            .owner()
+            .body
+            .allocation_index(self.instruction_pc as usize, &self);
+        &self.owner().allocations[index]
+    }
+
+    fn call_at(self, index: usize) -> Option<CallFeedbackSlot<'a>> {
+        Some(CallFeedbackSlot {
+            vector: self.owner(),
+            feedback: &self.owner().tier.get()?.calls[index],
+        })
+    }
+
+    fn method_call(self, index: usize) -> Option<CallFeedbackSlot<'a>> {
+        self.call_at(self.owner().body.facts().sites.calls as usize + index)
+    }
+
+    /// Published callers can supply arbitrary PCs, including a method.
+    pub(crate) fn call_slot(self) -> Option<CallFeedbackSlot<'a>> {
+        match SiteKind::of(self.op) {
+            SiteKind::Call => self.call_at(
+                self.owner()
+                    .body
+                    .call_index(self.instruction_pc as usize, &self),
+            ),
+            SiteKind::Method => self.method_call(self.method_index()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn begin_call(self) -> Option<CallFeedbackSlot<'a>> {
+        let call = self.call_slot();
+        self.note_call_attempt(call);
+        call
+    }
+
+    /// Check the published source once. Both attempts precede a throwing getter.
+    pub(crate) fn begin_method(
+        self,
+    ) -> Option<(PropertyFeedbackSlot<'a>, Option<CallFeedbackSlot<'a>>)> {
+        if self.op != otter_bytecode::Op::CallMethodValue {
+            return None;
+        }
+        let index = self.method_index();
+        let slot = self.owner().property_view(&self.owner().methods[index]);
+        let call = self.method_call(index);
+        self.note_call_attempt(call);
+        slot.record_attempt();
+        Some((slot, call))
+    }
+
+    fn note_call_attempt(self, call: Option<CallFeedbackSlot<'a>>) {
+        if let Some(slot) = call {
+            slot.note_execution();
+        }
+        if let Some(cell) = self.owner().recorder(self.instruction_pc as usize) {
+            cell.record_call_attempted();
+        }
     }
 }
 
@@ -255,9 +321,7 @@ mod tests {
                     .position(|&p| p == pc)
                     .map(|rank| base as usize + rank);
                 assert_eq!(
-                    feedback
-                        .property(pc, &body[pc])
-                        .and_then(PropertyIcSlot::named_site),
+                    feedback.get(pc).unwrap().property_ic_site(),
                     expected,
                     "pc {pc}"
                 );
@@ -321,11 +385,15 @@ mod tests {
                 _ => {}
             }
             assert_eq!(
-                banks.property(pc, &body[pc]).map(std::ptr::from_ref),
+                banks
+                    .get(pc)
+                    .unwrap()
+                    .property_slot()
+                    .map(|s| std::ptr::from_ref(s.slot)),
                 expected.0.map(std::ptr::from_ref)
             );
             assert_eq!(
-                banks.call_word(pc, &body[pc]).map(std::ptr::from_ref),
+                banks.call_slot(pc).map(|s| std::ptr::from_ref(s.feedback)),
                 expected.1.map(std::ptr::from_ref)
             );
             assert_eq!(

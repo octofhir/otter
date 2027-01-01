@@ -273,14 +273,15 @@ pub use execution_context::{CallFeedbackStats, ExecutionContext};
 pub use jit_exception_ops::JitExceptionOutcome;
 pub use jit_runtime_ops::UnaryCoercionOp;
 pub use module_ops::{INLINE_MODULE_MARKER, strip_inline_module_marker};
+pub use otter_bytecode::scalar_semantics::BinaryOperator;
 pub use property_ic::PropertyIcStats;
 pub use run_control::{
     DEFAULT_MAX_STACK_DEPTH, DEFAULT_MAX_SYNC_REENTRY_DEPTH, ErrorDetail, InterruptFlag, RunError,
     StackFrameSnapshot, VmError,
 };
 pub use runtime_activation::{
-    BackedgePollOutcome, BinaryOperator, ClassRuntimeOp, CommittedValueError,
-    ObjectProtocolValueOp, RuntimeCall, ScalarValueOp,
+    BackedgePollOutcome, ClassRuntimeOp, CommittedValueError, ObjectProtocolValueOp, RuntimeCall,
+    ScalarValueOp,
 };
 
 #[cfg(test)]

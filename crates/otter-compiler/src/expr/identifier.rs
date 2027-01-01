@@ -1,7 +1,8 @@
 //! Identifier expression lowering.
 //!
 //! # Contents
-//! - [`compile_identifier_reference`] — resolve reads, typeof and call receivers.
+//! - [lower_identifier] resolves reads, typeof and call receivers in one pass.
+//! - Borrowing and numeric hints consume the same resolved local binding.
 //!
 //! # Invariants
 //! - Mutable global references use ordinary binding lookup; names never stand
@@ -10,6 +11,7 @@
 //! # See also
 //! - [`super`] — expression dispatch and shared helpers.
 
+use super::{ExprValue, ResultUse};
 use crate::identifier_reference::{IdentifierReference, IdentifierUse};
 use crate::*;
 
@@ -29,45 +31,41 @@ pub(crate) fn compile_identifier_reference(
     typeof_mode: bool,
     span: (u32, u32),
 ) -> Result<(u16, Option<u16>), CompileError> {
-    let dst = cx.alloc_scratch();
+    let (result, receiver) = lower_identifier(cx, name, ResultUse::Value(None), typeof_mode, span)?;
+    Ok((result.reg, receiver))
+}
+
+/// A local shadows pseudo-globals just like any other binding. The
+/// reference owns the choice between a binding, import and global.
+pub(super) fn lower_identifier(
+    cx: &mut Compiler,
+    name: &str,
+    usage: ResultUse,
+    typeof_mode: bool,
+    span: (u32, u32),
+) -> Result<(ExprValue, Option<u16>), CompileError> {
     let reference = IdentifierReference::prepare(cx, name, IdentifierUse::Read, span)?;
-    reference.load(cx, dst, typeof_mode, span);
-    Ok((dst, reference.receiver()))
+    let local = reference.local_binding();
+    let number = local.is_some_and(|info| info.type_hint == TypeHint::Number);
+    let reg = if let Some(BindingInfo {
+        storage: BindingStorage::Register { reg },
+        initialized: true,
+        ..
+    }) = local
+        && usage.can_borrow(cx, name, span.1)
+    {
+        reg
+    } else {
+        let dst = usage.destination().unwrap_or_else(|| cx.alloc_scratch());
+        reference.load(cx, dst, typeof_mode, span);
+        dst
+    };
+    Ok((ExprValue { reg, number }, reference.receiver()))
 }
 
 #[cfg(test)]
 #[path = "identifier_tests.rs"]
 mod tests;
-
-/// The frame register a plain identifier already lives in, when reading it
-/// needs no emitted instruction at all.
-///
-/// A [`BindingStorage::Register`] binding *is* the frame slot, so
-/// `compile_identifier` would lower a read of it to a single `Move`
-/// copying that slot into a temporary. An operator that reads its operands out
-/// of the register file before it coerces either one can address the slot
-/// directly instead, making the copy dead.
-///
-/// Returns `None` for every shape that needs real lowering: a `with` scope in
-/// effect, the `NaN` / `Infinity` pseudo-globals, a module import, a context
-/// slot, a global, or a binding still in its temporal dead zone. Callers
-/// must ensure the binding cannot be reassigned before consumption.
-pub(crate) fn borrowed_local_register(cx: &Compiler, name: &str) -> Option<u16> {
-    if cx.has_with {
-        return None;
-    }
-    if matches!(name, "NaN" | "Infinity") {
-        return None;
-    }
-    let info = cx.lookup_binding(name)?;
-    if !info.initialized {
-        return None;
-    }
-    match info.storage {
-        BindingStorage::Register { reg } => Some(reg),
-        BindingStorage::Slot { .. } => None,
-    }
-}
 
 /// Read a live module import after excluding shadowing lexical bindings.
 pub(crate) fn emit_import_read(

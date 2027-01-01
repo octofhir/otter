@@ -4,7 +4,8 @@
 //! - plain and compound assignment
 //! - logical assignment with a single evaluation of the target reference
 //! - pattern assignments pass their source to [Pattern] once
-//! - one reference for get and put across updates and assignments
+//! - [PreparedAssignmentTarget] owns the reference through GetValue and PutValue
+//! - [PreparedAssignmentTarget::commit] snapshots a live local only when needed
 //!
 //! # Invariants
 //! - Assignment leaves use checked PutValue; declaration leaves initialize.
@@ -15,7 +16,7 @@
 //! # See also
 //! - `identifier_reference`, `destructuring` and `expr`
 
-use crate::expr::compile_operand;
+use crate::expr::{ResultUse, compile_operand};
 use crate::identifier_reference::{IdentifierReference, IdentifierUse};
 use crate::*;
 use oxc_span::GetSpan;
@@ -25,26 +26,10 @@ pub(crate) enum PreparedAssignmentTarget<'a> {
     Member(MemberReference),
 }
 
-/// Whether the value of an assignment expression is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AssignUse {
-    /// The expression's value flows on.
-    Value,
-    /// Only the store happens.
-    Discarded,
-}
-
 pub(crate) fn compile_assignment(
     cx: &mut Compiler,
     a: &oxc_ast::ast::AssignmentExpression<'_>,
-) -> Result<u16, CompileError> {
-    compile_assignment_with(cx, a, AssignUse::Value)
-}
-
-pub(crate) fn compile_assignment_with(
-    cx: &mut Compiler,
-    a: &oxc_ast::ast::AssignmentExpression<'_>,
-    use_: AssignUse,
+    result: ResultUse,
 ) -> Result<u16, CompileError> {
     let span = (a.span.start, a.span.end);
     let Some(left) = a.left.as_simple_assignment_target() else {
@@ -63,95 +48,49 @@ pub(crate) fn compile_assignment_with(
     } else {
         IdentifierUse::ReadModifyWrite
     };
-    let target = prepare_simple_target(cx, left, usage, Some(a.span.end), span)?;
-    let direct_identifier = matches!(left, SimpleAssignmentTarget::AssignmentTargetIdentifier(id) if id.span.start == a.span.start);
-    let compound_op = compound_assign_op(a.operator);
-    let rhs_span = a.right.span();
-    // A mutable own binding held in a register, which nothing but this
-    // expression can name: no closure captures it and no eval reaches it,
-    // so when the right-hand side does not mention it either, the result is
-    // computed straight into the binding. A compound operator writes it once,
-    // last; a plain right-hand side may write the destination before it
-    // completes (`a || f()`), which only a handler of this frame could
-    // observe.
-    if let PreparedAssignmentTarget::Identifier(target) = &target
-        && !a.operator.is_logical()
-        && (compound_op.is_some() || (direct_identifier && !cx.in_protected_range()))
-        && let Some(reg) = target.register(cx)
-        && if compound_op.is_some() {
-            !cx.capture
-                .may_write(target.name, rhs_span.start, rhs_span.end)
+    let target = PreparedAssignmentTarget::prepare(cx, left, usage, Some(a.span.end), span)?;
+    // Parenthesized identifiers are excluded from NamedEvaluation.
+    let inferred = match left {
+        SimpleAssignmentTarget::AssignmentTargetIdentifier(id) if id.span.start == a.span.start => {
+            Some(id.name.as_str())
+        }
+        _ => None,
+    };
+    let compound = a
+        .operator
+        .to_binary_operator()
+        .map(crate::expr::binary_opcode);
+    let rhs = a.right.span();
+    // A compound operation commits once after evaluating both inputs.
+    // A plain expression can write an intermediate result, visible to an
+    // exception handler or to a later read in its own right operand.
+    let direct = target.identifier().and_then(|id| {
+        let reg = id.register(cx)?;
+        let safe = if compound.is_some() {
+            !cx.capture.may_write(id.name, rhs.start, rhs.end)
         } else {
-            !cx.capture
-                .references_in_range(target.name, (rhs_span.start, rhs_span.end))
-        }
-    {
-        match compound_op {
-            None => {
-                crate::expr::compile_expr_to(cx, &a.right, Some(target.name), Some(reg), span)?;
-            }
-            Some(op) => {
-                // The operator reads both operands before it writes, and
-                // nothing runs between the right-hand side and it: a name
-                // held in its own frame slot is read in place.
-                let rhs = compile_operand(cx, &a.right, None, span)?;
-                cx.emit(
-                    op,
-                    [
-                        Operand::Register(reg),
-                        Operand::Register(reg),
-                        Operand::Register(rhs),
-                    ],
-                    span,
-                );
-            }
-        }
-        target.mirror(cx, reg, span);
-        // A read result is a fresh register: a sibling operand the caller
-        // evaluates later may reassign the binding.
-        return Ok(match use_ {
-            AssignUse::Discarded => reg,
-            AssignUse::Value => {
-                let value = cx.alloc_scratch();
-                cx.emit_move(value, reg, span);
-                value
-            }
-        });
-    }
-    // A parenthesized identifier is not a NamedEvaluation target.
-    let inferred = match &target {
-        PreparedAssignmentTarget::Identifier(id) if direct_identifier => Some(id.name),
-        _ => None,
-    };
-    let logical = match a.operator {
-        AssignmentOperator::LogicalAnd => Some(LogicalOperator::And),
-        AssignmentOperator::LogicalOr => Some(LogicalOperator::Or),
-        AssignmentOperator::LogicalNullish => Some(LogicalOperator::Coalesce),
-        _ => None,
-    };
+            a.operator == AssignmentOperator::Assign
+                && inferred.is_some()
+                && !cx.in_protected_range()
+                && !cx
+                    .capture
+                    .references_in_range(id.name, (rhs.start, rhs.end))
+        };
+        safe.then_some(reg)
+    });
+    let logical = a.operator.to_logical_operator();
     let mut skip = None;
     let value = if let Some(operator) = logical {
-        let current = load_prepared_target(cx, &target, span);
+        let current = target.load(cx, span);
         skip = Some(crate::expr::emit_short_circuit(cx, operator, current, span));
         crate::expr::compile_expr_to(cx, &a.right, inferred, Some(current), span)?
-    } else if let Some(op) = compound_op {
-        let current = load_prepared_target(cx, &target, span);
-        let rhs = compile_operand(cx, &a.right, None, span)?;
-        let result = cx.alloc_scratch();
-        cx.emit(
-            op,
-            [
-                Operand::Register(result),
-                Operand::Register(current),
-                Operand::Register(rhs),
-            ],
-            span,
-        );
-        result
-    } else if use_ == AssignUse::Discarded && inferred.is_none() {
+    } else if let Some(op) = compound {
+        let current = direct.unwrap_or_else(|| target.load(cx, span));
+        crate::expr::compile_binary_rhs(cx, op, current, &a.right, direct, span)?
+    } else if matches!(result, ResultUse::Discard) && inferred.is_none() {
         compile_operand(cx, &a.right, None, span)?
     } else {
-        crate::expr::compile_expr_to(cx, &a.right, inferred, None, span)?
+        crate::expr::compile_expr_to(cx, &a.right, inferred, direct, span)?
     };
     if let SimpleAssignmentTarget::StaticMemberExpression(member) = left
         && let PreparedAssignmentTarget::Member(reference) = &target
@@ -159,72 +98,97 @@ pub(crate) fn compile_assignment_with(
     {
         crate::type_hints::mark_class_receiver(cx, &member.object);
     }
-    assign_prepared_target(cx, target, value, span);
+    let value = target.commit(cx, value, direct, result, span);
     if let Some(skip) = skip {
         cx.patch_branch_to_here(skip);
     }
     Ok(value)
 }
 
-/// Prepare a reference once. A pattern target survives an extraction of
-/// unknown extent, so only an explicit operand range permits borrowing.
-pub(crate) fn prepare_simple_target<'a>(
-    cx: &mut Compiler,
-    target: &'a SimpleAssignmentTarget<'_>,
-    usage: IdentifierUse,
-    until: Option<u32>,
-    span: (u32, u32),
-) -> Result<PreparedAssignmentTarget<'a>, CompileError> {
-    match target {
-        SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
-            let name = id.name.as_str();
-            let target = IdentifierReference::prepare(cx, name, usage, span)?;
-            Ok(PreparedAssignmentTarget::Identifier(target))
+impl<'a> PreparedAssignmentTarget<'a> {
+    pub(crate) fn identifier(&self) -> Option<&IdentifierReference<'a>> {
+        match self {
+            Self::Identifier(id) => Some(id),
+            Self::Member(_) => None,
         }
-        SimpleAssignmentTarget::StaticMemberExpression(m)
-            if is_invalid_assignment_target_member(m) =>
-        {
-            Err(CompileError::Unsupported {
-                node: "SyntaxError: Invalid destructuring assignment target".to_string(),
+    }
+
+    /// Prepare a reference once. A pattern target survives an extraction of
+    /// unknown extent, so only an explicit operand range permits borrowing.
+    pub(crate) fn prepare(
+        cx: &mut Compiler,
+        target: &'a SimpleAssignmentTarget<'_>,
+        usage: IdentifierUse,
+        until: Option<u32>,
+        span: (u32, u32),
+    ) -> Result<Self, CompileError> {
+        match target {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                let name = id.name.as_str();
+                let target = IdentifierReference::prepare(cx, name, usage, span)?;
+                Ok(PreparedAssignmentTarget::Identifier(target))
+            }
+            SimpleAssignmentTarget::StaticMemberExpression(m)
+                if is_invalid_assignment_target_member(m) =>
+            {
+                Err(CompileError::Unsupported {
+                    node: "SyntaxError: Invalid destructuring assignment target".to_string(),
+                    span,
+                })
+            }
+            member if member.is_member_expression() => {
+                MemberReference::prepare(cx, member.to_member_expression(), until, None, span)
+                    .map(PreparedAssignmentTarget::Member)
+            }
+            other => Err(CompileError::Unsupported {
+                node: format!("AssignmentTarget ({other:?})"),
                 span,
-            })
-        }
-        member if member.is_member_expression() => {
-            MemberReference::prepare(cx, member.to_member_expression(), until, None, span)
-                .map(PreparedAssignmentTarget::Member)
-        }
-        other => Err(CompileError::Unsupported {
-            node: format!("AssignmentTarget ({other:?})"),
-            span,
-        }),
-    }
-}
-
-/// Assignment and update use the same reference for GetValue and PutValue.
-pub(crate) fn load_prepared_target(
-    cx: &mut Compiler,
-    target: &PreparedAssignmentTarget<'_>,
-    span: (u32, u32),
-) -> u16 {
-    let dst = cx.alloc_scratch();
-    match target {
-        PreparedAssignmentTarget::Identifier(id) => id.load(cx, dst, false, span),
-        PreparedAssignmentTarget::Member(reference) => {
-            reference.load(cx, dst, span);
+            }),
         }
     }
-    dst
-}
 
-pub(crate) fn assign_prepared_target(
-    cx: &mut Compiler,
-    target: PreparedAssignmentTarget<'_>,
-    value: u16,
-    span: (u32, u32),
-) {
-    match target {
-        PreparedAssignmentTarget::Identifier(id) => id.store(cx, value, span),
-        PreparedAssignmentTarget::Member(reference) => reference.store(cx, value, span),
+    pub(crate) fn load(&self, cx: &mut Compiler, span: (u32, u32)) -> u16 {
+        let dst = cx.alloc_scratch();
+        match self {
+            Self::Identifier(id) => id.load(cx, dst, false, span),
+            Self::Member(reference) => {
+                reference.load(cx, dst, span);
+            }
+        }
+        dst
+    }
+
+    pub(crate) fn store(self, cx: &mut Compiler, value: u16, span: (u32, u32)) {
+        match self {
+            Self::Identifier(id) => id.store(cx, value, span),
+            Self::Member(member) => member.store(cx, value, span),
+        }
+    }
+
+    /// A direct write has already updated its checked mutable register.
+    /// Mirror it once. Preserve the result if a later operand can overwrite
+    /// the binding before its consumer reads the value.
+    pub(crate) fn commit(
+        self,
+        cx: &mut Compiler,
+        value: u16,
+        direct: Option<u16>,
+        result: ResultUse,
+        span: (u32, u32),
+    ) -> u16 {
+        if let Some(reg) = direct {
+            let id = self.identifier().expect("direct register binding");
+            debug_assert_eq!(reg, value);
+            id.mirror(cx, reg, span);
+            if !result.can_borrow(cx, id.name, span.1) {
+                let dst = result.destination().unwrap_or_else(|| cx.alloc_scratch());
+                cx.emit_move(dst, reg, span);
+                return dst;
+            }
+        } else {
+            self.store(cx, value, span);
+        }
+        value
     }
 }
 
@@ -258,30 +222,6 @@ pub(crate) fn is_invalid_assignment_target_member(
     member: &oxc_ast::ast::StaticMemberExpression<'_>,
 ) -> bool {
     member.property.name.as_str() == otter_syntax::INVALID_ASSIGNMENT_TARGET_PROPERTY
-}
-
-/// Map a compound `AssignmentOperator` to the bytecode binop used
-/// by `compile_assignment`. Returns `None` for plain `=` (which
-/// skips the load-modify-store sequence) and short-circuit assignments.
-pub(crate) fn compound_assign_op(op: AssignmentOperator) -> Option<Op> {
-    Some(match op {
-        AssignmentOperator::Assign => return None,
-        AssignmentOperator::Addition => Op::Add,
-        AssignmentOperator::Subtraction => Op::Sub,
-        AssignmentOperator::Multiplication => Op::Mul,
-        AssignmentOperator::Division => Op::Div,
-        AssignmentOperator::Remainder => Op::Rem,
-        AssignmentOperator::Exponential => Op::Pow,
-        AssignmentOperator::ShiftLeft => Op::Shl,
-        AssignmentOperator::ShiftRight => Op::Shr,
-        AssignmentOperator::ShiftRightZeroFill => Op::Ushr,
-        AssignmentOperator::BitwiseOR => Op::BitwiseOr,
-        AssignmentOperator::BitwiseXOR => Op::BitwiseXor,
-        AssignmentOperator::BitwiseAnd => Op::BitwiseAnd,
-        AssignmentOperator::LogicalOr
-        | AssignmentOperator::LogicalAnd
-        | AssignmentOperator::LogicalNullish => return None,
-    })
 }
 
 #[cfg(test)]

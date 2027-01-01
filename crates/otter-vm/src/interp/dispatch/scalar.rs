@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! - Register and immediate inputs are read once, including on a coercion miss.
-//! - Each arithmetic site retains its feedback cell through completion.
+//! - Dispatch selects each arithmetic operation and its operand shape.
+//! - Numeric misses publish the PC before any observable conversion.
 //! - [branch_taken] tests a condition independently of branch transfer.
 //!
 //! # Invariants
@@ -11,7 +12,7 @@
 //! produce a boxed boolean just like equality.
 //!
 //! # See also
-//! [super] owns the PC, metering and the single opcode match.
+//! [super] owns the PC, metering and the opcode match.
 
 #![forbid(unsafe_code)]
 use super::{
@@ -21,65 +22,47 @@ use super::{
 use crate::arithmetic_dispatch::{self, UnaryNumeric};
 use std::cell::Cell;
 
+/// The last word of a scalar instruction is either a register or a signed
+/// constant. The dispatch arm selects the format before reading the bank.
+pub(super) fn operands<const IMM: bool>(
+    inst: &WordInstruction,
+    cells: &[Cell<Value>],
+) -> (u16, Value, Value) {
+    let (dst, left, right) = inst.triple();
+    let lhs = cells[left as usize].get();
+    let rhs = if IMM {
+        Value::number_i32(right as i32)
+    } else {
+        cells[right as usize].get()
+    };
+    (dst, lhs, rhs)
+}
+
 impl Interpreter {
-    /// Do not retain a register borrow across an effect. The feedback vector
-    /// belongs to the admitted code and stays live for the entire operation.
-    pub(super) fn binary_registers(
+    /// All binary operations converge here only after ruling out Number
+    /// pairs. The two inputs can alias the destination. Read neither again.
+    pub(super) fn binary_miss(
         &mut self,
         run: &mut OpRun<'_, '_>,
         inst: CodeBlockInstruction<'_>,
         op: BinaryOperator,
+        (dst, lhs, rhs): (u16, Value, Value),
+        observe_result: bool,
     ) -> Result<OpStep, CommittedValueError> {
-        let (dst, left, right) = inst.triple();
-        let immediate = matches!(
-            inst.op,
-            Op::AddImm | Op::SubImm | Op::BitwiseAndImm | Op::LessThanImm
-        );
-        let cells = run.activation.frame().registers.cells();
-        let lhs = cells[left as usize].get();
-        let rhs = if immediate {
-            Value::number_i32(right as i32)
-        } else {
-            cells[right as usize].get()
-        };
         let pc = inst.instruction_pc;
         let cell = run.tier.and_then(|f| f.feedback_recorder_at(pc as usize));
-        let pair = if let Some((a, b)) = lhs.int32_pair(rhs) {
-            Some((NumberValue::Smi(a), NumberValue::Smi(b)))
-        } else {
-            lhs.as_number().zip(rhs.as_number())
-        };
-        if let Some((a, b)) = pair {
-            let result = if op.is_comparison() {
-                if let Some(cell) = cell {
-                    cell.record_numeric(a, b, None);
-                }
-                Value::boolean(arithmetic_dispatch::compare_numbers(op, a, b))
-            } else {
-                let result = arithmetic_dispatch::fold_numbers(op, a, b);
-                if let Some(cell) = cell {
-                    cell.record_numeric(a, b, (!immediate).then_some(result));
-                }
-                Value::number(result)
-            };
-            cells[dst as usize].set(result);
-            return Ok(OpStep::Next);
-        }
         if let Some(cell) = cell {
             cell.record_arith(lhs, rhs);
         }
         run.publish(pc);
         let site = if op == BinaryOperator::Add {
-            inst.allocation_site()
+            Some(inst.allocation_site())
         } else {
             None
         };
         let value =
             self.binary_after_number_miss(run.activation.stack(), run.context, op, lhs, rhs, site)?;
-        if let Some(cell) = cell
-            && !immediate
-            && !op.is_comparison()
-        {
+        if observe_result && let Some(cell) = cell {
             cell.record_arith(value, value);
         }
         run.write_result(dst, value)
@@ -88,27 +71,12 @@ impl Interpreter {
     pub(super) fn unary_registers(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        inst: CodeBlockInstruction<'_>,
+        pc: u32,
+        dst: u16,
+        src: u16,
+        operation: UnaryNumeric,
     ) -> Result<OpStep, CommittedValueError> {
-        let (dst, src, operation) = match inst.op {
-            Op::Neg => (
-                inst.first_register(),
-                inst.direct_word(1) as u16,
-                UnaryNumeric::Neg,
-            ),
-            Op::BitwiseNot => (
-                inst.first_register(),
-                inst.direct_word(1) as u16,
-                UnaryNumeric::BitwiseNot,
-            ),
-            Op::Increment => {
-                let (dst, src, step) = inst.triple();
-                (dst, src, UnaryNumeric::Increment(step as i32))
-            }
-            _ => unreachable!("unary numeric instruction"),
-        };
-        let pc = inst.instruction_pc;
-        let cell = if inst.op == Op::BitwiseNot {
+        let cell = if operation == UnaryNumeric::BitwiseNot {
             None
         } else {
             run.tier.and_then(|f| f.feedback_recorder_at(pc as usize))
@@ -143,16 +111,10 @@ impl Interpreter {
         &mut self,
         run: &mut OpRun<'_, '_>,
         inst: CodeBlockInstruction<'_>,
+        (dst, lhs, rhs): (u16, Value, Value),
     ) -> Result<OpStep, CommittedValueError> {
-        let (dst, left, right) = inst.triple();
-        let registers = run.activation.frame().registers.cells();
-        let lhs = registers[left as usize].get();
-        let rhs = if matches!(inst.op, Op::EqualImm | Op::NotEqualImm) {
-            Value::number_i32(right as i32)
-        } else {
-            registers[right as usize].get()
-        };
         let pc = inst.instruction_pc;
+        let negate = matches!(inst.op, Op::NotEqual | Op::NotEqualImm | Op::LooseNotEqual);
         let cell = run.tier.and_then(|f| f.feedback_recorder_at(pc as usize));
         let equal = if let Some((a, b)) = lhs.as_number().zip(rhs.as_number()) {
             if let Some(cell) = cell {
@@ -175,7 +137,6 @@ impl Interpreter {
                 crate::abstract_ops::is_strictly_equal(&lhs, &rhs, &self.gc_heap)
             }
         };
-        let negate = matches!(inst.op, Op::NotEqual | Op::NotEqualImm | Op::LooseNotEqual);
         run.write_result(dst, Value::boolean(equal ^ negate))
     }
 }

@@ -5,21 +5,22 @@
 //! into its shared execution body. Binary modules use the same packed words.
 //!
 //! # Contents
-//! - [`Instruction`] packs layout, work and contiguous call arguments beside
+//! - [`Instruction`] packs layout, work and register lists beside
 //!   a page-local site ordinal.
 //! - [`FunctionCode`] — frozen instructions, overflow table and derived body facts.
 //! - [`FunctionCodeBuilder`] — one word packer for typed register lists and decoded operands.
 //!   Edits retain packed instructions and move only displaced overflow words.
-//! - [`OperandView`] — borrowed schema-typed operand decoding.
+//! - [`OperandView`] — logical operand and register access for both mutable and frozen bodies.
 //!
 //! # Invariants
 //! - Operand kinds and counts come from the opcode schema. Packing checks
 //!   each typed operand as it emits the word.
-//! - Zero to two operands occupy independent words. Longer instructions with
+//! - Fixed operations with up to two operands occupy independent words. Longer instructions with
 //!   a register pair pack it into word zero. Word one carries the third operand
 //!   or the offset of the remaining tail. Other long forms spill as a whole.
-//! - A nonempty sequence of ascending consecutive argument registers is
-//!   recognized on freeze. This fact is never serialized or trusted on input.
+//! - Counted calls and literals carry their register count in the header.
+//!   The emitter stores a nonempty consecutive list as its first register.
+//!   Decoders verify the selected form before the body can execute.
 //! - Frozen bodies use one canonical storage form: inline padding is zero and
 //!   overflow ranges are dense, ordered, and wholly in bounds.
 //! - Instruction position is the only logical PC. Freeze builds the sparse byte
@@ -41,9 +42,11 @@ use std::sync::Arc;
 
 #[path = "wordcode_calls.rs"]
 mod calls;
-pub use calls::{
-    ArgumentRegisters, CallArguments, CallKind, CallOperands, MethodOperands, RegisterSpan,
-};
+pub use calls::{CallAction, CallOperands, MethodOperands};
+#[path = "wordcode_lists.rs"]
+mod lists;
+pub(crate) use lists::ListShape;
+pub use lists::{RegisterList, RegisterListBuilder, RegisterSpan};
 #[path = "wordcode_handlers.rs"]
 mod handlers;
 pub use handlers::{CodeBlockControlFlowView, ExceptionTable};
@@ -58,293 +61,9 @@ use storage::Storage;
 
 use crate::{Op, Operand, opcode_schema};
 
-/// Static work charge for one executed opcode.
-///
-/// Prepared into the immutable instruction header by every wordcode producer.
-#[must_use]
-pub const fn work_units(op: Op) -> u8 {
-    match op {
-        Op::Call
-        | Op::TailCall
-        | Op::CallWithThis
-        | Op::CallForwardArguments
-        | Op::CallMethodValue
-        | Op::CallSpread
-        | Op::New
-        | Op::NewSpread
-        | Op::SuperConstructSpread
-        | Op::Await
-        | Op::Yield => 8,
-        Op::LoadProperty
-        | Op::StoreProperty
-        | Op::LoadElement
-        | Op::StoreElement
-        | Op::HasProperty
-        | Op::HasNamedProperty
-        | Op::DeleteProperty
-        | Op::GetIterator
-        | Op::IteratorNext => 4,
-        Op::Eval => 16,
-        _ => 1,
-    }
-}
-
-/// Physical payload width, independent of the logical arity.
-pub const INLINE_OPERAND_WORDS: usize = 2;
-
-/// Derived once, never trusted from serialized input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-enum Layout {
-    Direct,
-    Triple,
-    PairAndTail,
-    Overflow,
-}
-
-impl Layout {
-    const fn of(op: Op, count: u8) -> Self {
-        use opcode_schema::{OperandKind::Register, operand_kind_at};
-        if count <= 2 {
-            Self::Direct
-        } else if matches!(
-            (operand_kind_at(op, 0), operand_kind_at(op, 1)),
-            (Some(Register), Some(Register))
-        ) {
-            if count == 3 {
-                Self::Triple
-            } else {
-                Self::PairAndTail
-            }
-        } else {
-            Self::Overflow
-        }
-    }
-
-    const fn offset_index(self) -> Option<usize> {
-        match self {
-            Self::Direct | Self::Triple => None,
-            Self::Overflow => Some(0),
-            Self::PairAndTail => Some(1),
-        }
-    }
-}
-
-/// One logical instruction. Only the opcode, arity and payload are serialized.
-#[derive(Debug, Clone, Copy, Serialize)]
-pub struct Instruction {
-    /// Opcode identity; operand formats come from its schema row.
-    pub op: Op,
-    operand_count: u8,
-    #[serde(skip)]
-    header: u8,
-    #[serde(skip)]
-    ordinal: u8,
-    words: [u32; INLINE_OPERAND_WORDS],
-}
-
-// Ordinals belong to positions in a frozen body. Comparing instructions
-// in isolation (including builder and wire records) compares their content.
-impl PartialEq for Instruction {
-    fn eq(&self, other: &Self) -> bool {
-        self.op == other.op && self.operand_storage() == other.operand_storage()
-    }
-}
-impl Eq for Instruction {}
-
-impl<'de> Deserialize<'de> for Instruction {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Record {
-            op: Op,
-            operand_count: u8,
-            words: [u32; INLINE_OPERAND_WORDS],
-        }
-        let record = Record::deserialize(deserializer)?;
-        Ok(Self::from_raw_parts(
-            record.op,
-            record.operand_count,
-            record.words,
-        ))
-    }
-}
-
-const _: [(); 12] = [(); std::mem::size_of::<Instruction>()];
-const _: [(); 4] = [(); std::mem::align_of::<Instruction>()];
-
-impl Instruction {
-    const CALL_RANGE: u8 = 1 << 5;
-
-    /// This frozen call's actuals name a single ascending register interval.
-    /// The count and first register still live in the canonical operand tail.
-    #[inline]
-    #[must_use]
-    pub const fn has_argument_range(&self) -> bool {
-        self.header & Self::CALL_RANGE != 0
-    }
-
-    pub(crate) const fn from_raw_parts(
-        op: Op,
-        operand_count: u8,
-        words: [u32; INLINE_OPERAND_WORDS],
-    ) -> Self {
-        Self {
-            op,
-            operand_count,
-            header: {
-                let units = work_units(op);
-                assert!(units < Self::CALL_RANGE);
-                units | ((Layout::of(op, operand_count) as u8) << 6)
-            },
-            ordinal: 0,
-            words,
-        }
-    }
-
-    pub(crate) const fn stored_words(op: Op, count: u8) -> usize {
-        match Layout::of(op, count) {
-            Layout::Direct => count as usize,
-            Layout::Overflow => 1,
-            Layout::Triple | Layout::PairAndTail => 2,
-        }
-    }
-
-    pub(crate) const fn operand_storage(&self) -> (u8, &[u32; INLINE_OPERAND_WORDS]) {
-        (self.operand_count, &self.words)
-    }
-
-    /// Number of logical operands.
-    #[must_use]
-    pub const fn operand_count(self) -> usize {
-        self.operand_count as usize
-    }
-
-    /// Whether the entire instruction is self-contained.
-    #[must_use]
-    pub const fn operands_are_inline(self) -> bool {
-        self.layout().offset_index().is_none()
-    }
-
-    /// Static metering weight, prepared once with the opcode.
-    #[inline]
-    #[must_use]
-    pub const fn work_units(self) -> u8 {
-        self.header & (Self::CALL_RANGE - 1)
-    }
-
-    /// Ordinal in this instruction's family and page in the frozen body.
-    /// Only meaningful for opcodes with a typed [SiteKind].
-    #[inline]
-    #[must_use]
-    pub const fn site_ordinal(&self) -> usize {
-        self.ordinal as usize
-    }
-
-    #[inline]
-    const fn layout(&self) -> Layout {
-        match self.header >> 6 {
-            0 => Layout::Direct,
-            1 => Layout::Triple,
-            2 => Layout::PairAndTail,
-            _ => Layout::Overflow,
-        }
-    }
-
-    /// Fixed register prefix of a verified three-or-more operand instruction.
-    #[inline]
-    #[must_use]
-    pub const fn register_pair(&self) -> (u16, u16) {
-        debug_assert!(matches!(
-            self.layout(),
-            Layout::Triple | Layout::PairAndTail
-        ));
-        (self.words[0] as u16, (self.words[0] >> 16) as u16)
-    }
-
-    /// Two registers and a full-width register, constant or signed immediate.
-    #[inline]
-    #[must_use]
-    pub const fn triple(&self) -> (u16, u16, u32) {
-        debug_assert!(matches!(self.layout(), Layout::Triple));
-        let (a, b) = self.register_pair();
-        (a, b, self.words[1])
-    }
-
-    /// Direct operand of a verified instruction with zero to two operands.
-    #[inline]
-    #[must_use]
-    pub const fn direct_word(&self, index: usize) -> u32 {
-        debug_assert!(matches!(self.layout(), Layout::Direct) && index < self.operand_count());
-        self.words[index]
-    }
-
-    /// First register of a verified instruction with a register prefix.
-    #[inline]
-    #[must_use]
-    pub const fn first_register(&self) -> u16 {
-        debug_assert!(self.operand_count() > 0 && !matches!(self.layout(), Layout::Overflow));
-        self.words[0] as u16
-    }
-
-    pub(crate) const fn spill(&self) -> Option<(u32, usize)> {
-        match self.layout().offset_index() {
-            Some(i) => Some((self.words[i], self.operand_count() - i * 2)),
-            None => None,
-        }
-    }
-
-    /// The contiguous part of the operand list. Only a packed register
-    /// pair can precede this slice. May be used before verification.
-    pub(crate) fn full_words<'a>(&'a self, overflow: &'a [u32]) -> Option<&'a [u32]> {
-        match self.layout() {
-            Layout::Direct => Some(&self.words[..self.operand_count()]),
-            Layout::Triple => Some(&self.words[1..]),
-            Layout::Overflow | Layout::PairAndTail => {
-                let (offset, len) = self.spill()?;
-                overflow.get(offset as usize..)?.get(..len)
-            }
-        }
-    }
-
-    // Packed register halves are never pool indices.
-    fn full_word_mut<'a>(
-        &'a mut self,
-        overflow: &'a mut [u32],
-        index: usize,
-    ) -> Option<&'a mut u32> {
-        if index >= self.operand_count() {
-            return None;
-        }
-        match self.layout() {
-            Layout::Direct => Some(&mut self.words[index]),
-            Layout::Triple | Layout::PairAndTail if index < 2 => None,
-            Layout::Triple => Some(&mut self.words[1]),
-            Layout::PairAndTail => {
-                overflow.get_mut((self.words[1] as usize).checked_add(index - 2)?)
-            }
-            Layout::Overflow => overflow.get_mut((self.words[0] as usize).checked_add(index)?),
-        }
-    }
-
-    fn operand_word(&self, overflow: &[u32], index: usize) -> Option<u32> {
-        if index >= self.operand_count() {
-            return None;
-        }
-        match self.layout() {
-            Layout::Direct => Some(self.words[index]),
-            Layout::Triple | Layout::PairAndTail if index < 2 => {
-                Some((self.words[0] >> (16 * index)) & 0xffff)
-            }
-            Layout::Triple => Some(self.words[1]),
-            Layout::PairAndTail => overflow
-                .get((self.words[1] as usize).checked_add(index - 2)?)
-                .copied(),
-            Layout::Overflow => overflow
-                .get((self.words[0] as usize).checked_add(index)?)
-                .copied(),
-        }
-    }
-}
+#[path = "wordcode_instruction.rs"]
+mod instruction;
+pub use instruction::{INLINE_OPERAND_WORDS, Instruction, work_units};
 
 /// Frozen compiler and execution wordcode with one physical shared owner.
 #[derive(Debug, Clone, Default)]
@@ -527,26 +246,13 @@ impl FunctionCode {
         &'a self,
         instruction: &'a Instruction,
     ) -> Option<&'a [u32; N]> {
-        if instruction.layout() != Layout::Overflow {
+        if instruction.packed_prefix() || instruction.operands_are_inline() {
             return None;
         }
         instruction
             .full_words(&self.storage.overflow_operand_words)?
             .try_into()
             .ok()
-    }
-
-    /// Contiguous words following the first two operands, including any
-    /// variadic header. Callers borrow argument registers directly from here.
-    #[inline]
-    #[must_use]
-    pub fn operand_tail<'a>(&'a self, instruction: &'a Instruction) -> Option<&'a [u32]> {
-        let words = instruction.full_words(&self.storage.overflow_operand_words)?;
-        if words.len() == instruction.operand_count() {
-            words.get(2..)
-        } else {
-            Some(words)
-        }
     }
 
     /// Instruction stream and overflow operands, excluding the entry aliases.
@@ -603,9 +309,9 @@ impl FunctionCode {
 
     /// Borrow schema-typed operands for an instruction owned by this body.
     #[must_use]
-    pub const fn operands<'a>(&'a self, instruction: &'a Instruction) -> OperandView<'a> {
+    pub fn operands<'a>(&'a self, instruction: &'a Instruction) -> OperandView<'a> {
         OperandView {
-            code: self,
+            overflow: &self.storage.overflow_operand_words,
             instruction,
         }
     }
@@ -613,9 +319,7 @@ impl FunctionCode {
     /// Decode one operand.
     #[must_use]
     pub fn operand(&self, instruction: &Instruction, index: usize) -> Option<Operand> {
-        let word = instruction.operand_word(&self.storage.overflow_operand_words, index)?;
-        let kind = opcode_schema::operand_kind_at(instruction.op, index)?;
-        opcode_schema::decode_operand_word(kind, word)
+        self.operands(instruction).get(index)
     }
 
     /// Re-open this body for linker/compiler transformations.
@@ -711,47 +415,13 @@ impl FunctionCodeBuilder {
         pc
     }
 
-    /// Emit a counted register list. Pass only the other fixed operands,
-    /// in schema order. The schema supplies the count position, including
-    /// when another constant follows the count in an object literal.
-    ///
-    /// # Panics
-    /// Panics on a non-register-list opcode, a malformed prefix or a total
-    /// operand count that cannot fit in the instruction header.
-    pub fn push_variadic(&mut self, op: Op, fixed: &[Operand], registers: &[u16]) -> u32 {
-        use crate::opcode_schema::{OperandKind, OperandShape, opcode_schema};
-        let OperandShape::Variadic {
-            prefix,
-            count_operand_index,
-            tail,
-        } = opcode_schema(op).operand_shape
-        else {
-            panic!("{op:?} has no variadic operands");
-        };
-        assert_eq!(tail.kind, OperandKind::Register);
-        assert_eq!(fixed.len() + 1, prefix.len(), "invalid {op:?} prefix");
-        let (before, after) = fixed.split_at(count_operand_index);
-        let count = Operand::ConstIndex(registers.len() as u32);
-        let header = before
-            .iter()
-            .chain([&count])
-            .chain(after)
-            .zip(prefix)
-            .map(|(&operand, &spec)| checked_word(op, operand, spec));
-        let words = header.chain(registers.iter().copied().map(u32::from));
-        let pc = self.next_pc();
-        let instruction = self.pack(op, prefix.len() + registers.len(), words);
-        self.instructions.push(instruction);
-        pc
-    }
-
     /// Packing appends the new spill. Slide it into the old range and adjust
     /// only subsequent offsets. Inline edits never touch the overflow table.
     fn place_spill(&mut self, inst: &mut Instruction, start: usize, old_len: usize, next: usize) {
         let words = &mut self.overflow_operand_words;
         let new_len = inst.spill().map_or(0, |(_, len)| len);
-        if let Some(slot) = inst.layout().offset_index() {
-            inst.words[slot] = u32::try_from(start).expect("wordcode overflow offset");
+        if let Some(offset) = inst.offset_mut() {
+            *offset = u32::try_from(start).expect("wordcode overflow offset");
         }
         // Overwrite the common suffix in place. Only the size difference
         // moves the following instructions' words.
@@ -768,8 +438,8 @@ impl FunctionCodeBuilder {
         }
         if old_len != new_len {
             for later in &mut self.instructions[next..] {
-                if let Some(slot) = later.layout().offset_index() {
-                    later.words[slot] = (later.words[slot] - old_len as u32)
+                if let Some(offset) = later.offset_mut() {
+                    *offset = (*offset - old_len as u32)
                         .checked_add(new_len as u32)
                         .expect("function operand overflow table exceeds u32");
                 }
@@ -778,88 +448,73 @@ impl FunctionCodeBuilder {
     }
 
     fn instruction(&mut self, op: Op, operands: &[Operand]) -> Instruction {
-        let specs = opcode_schema::opcode_schema(op)
-            .operand_shape
-            .checked_specs(operands.len(), |index| match operands[index] {
-                Operand::ConstIndex(count) => count,
-                _ => panic!("invalid {op:?} count operand"),
-            })
-            .unwrap_or_else(|error| panic!("invalid {op:?} wordcode operands: {error}"));
+        if let Some(shape) = ListShape::of(op) {
+            let (prefix, tail) = operands.split_at(shape.prefix);
+            assert_eq!(
+                prefix[shape.count],
+                Operand::ConstIndex(tail.len() as u32),
+                "invalid {op:?} count"
+            );
+            let registers = tail
+                .iter()
+                .map(|operand| match *operand {
+                    Operand::Register(reg) => reg,
+                    _ => panic!("invalid {op:?} list register"),
+                })
+                .collect();
+            return self.pack_list(
+                op,
+                shape,
+                prefix
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter_map(|(i, x)| (i != shape.count).then_some(x)),
+                &registers,
+            );
+        }
+        let specs = opcode_schema::opcode_schema(op).operand_shape.prefix();
+        assert_eq!(operands.len(), specs.len(), "invalid {op:?} fixed arity");
         let words = operands
             .iter()
             .zip(specs)
-            .map(|(&operand, spec)| checked_word(op, operand, spec));
-        self.pack(op, operands.len(), words)
+            .map(|(&operand, &spec)| checked_word(op, operand, spec));
+        Instruction::fixed(op, words, &mut self.overflow_operand_words)
     }
 
-    /// Both inputs provide the exact logical word stream. Only this method
-    /// chooses inline fields and the part that belongs in overflow storage.
-    fn pack(&mut self, op: Op, count: usize, mut words: impl Iterator<Item = u32>) -> Instruction {
-        let count = u8::try_from(count).expect("instruction operand count exceeds u8");
-        let mut inst = Instruction::from_raw_parts(op, count, [0; INLINE_OPERAND_WORDS]);
-        let layout = inst.layout();
-        if matches!(layout, Layout::Triple | Layout::PairAndTail) {
-            let first = words.next().expect("first register");
-            let second = words.next().expect("second register");
-            inst.words[0] = first | (second << 16);
-        }
-        if let Some(i) = layout.offset_index() {
-            inst.words[i] = u32::try_from(self.overflow_operand_words.len())
-                .expect("function operand overflow table exceeds u32");
-            self.overflow_operand_words.extend(words);
-        } else if layout == Layout::Triple {
-            inst.words[1] = words.next().expect("third operand");
-        } else {
-            for (slot, word) in inst.words.iter_mut().zip(words) {
-                *slot = word;
-            }
-        }
-        inst
-    }
-
-    /// Opcode at one logical PC.
+    /// Borrow the same logical operands and register uses as a frozen body.
     #[must_use]
-    pub fn op(&self, pc: u32) -> Option<Op> {
-        self.instructions
-            .get(pc as usize)
-            .map(|instruction| instruction.op)
-    }
-
-    /// Operand count at one logical PC.
-    #[must_use]
-    pub fn operand_count(&self, pc: u32) -> Option<usize> {
-        self.instructions
-            .get(pc as usize)
-            .map(|instruction| instruction.operand_count())
+    pub fn operands(&self, pc: u32) -> Option<OperandView<'_>> {
+        Some(OperandView {
+            instruction: self.instructions.get(pc as usize)?,
+            overflow: &self.overflow_operand_words,
+        })
     }
 
     /// Decode one operand from the mutable body.
     #[must_use]
     pub fn operand(&self, pc: u32, index: usize) -> Option<Operand> {
-        let instruction = self.instructions.get(pc as usize)?;
-        let word = instruction.operand_word(&self.overflow_operand_words, index)?;
-        let kind = opcode_schema::operand_kind_at(instruction.op, index)?;
-        opcode_schema::decode_operand_word(kind, word)
+        self.operands(pc)?.get(index)
     }
 
-    /// Replace one operand while preserving its schema-declared kind.
+    /// Patch a fixed field without changing the physical layout. Count and
+    /// list changes require replacing the instruction as a unit.
     pub fn set_operand(&mut self, pc: u32, index: usize, operand: Operand) -> bool {
         let Some(instruction) = self.instructions.get_mut(pc as usize) else {
             return false;
         };
-        if index >= instruction.operand_count() {
-            return false;
-        }
-        let Some(expected) = opcode_schema::operand_kind_at(instruction.op, index) else {
+        let shape = opcode_schema::opcode_schema(instruction.op).operand_shape;
+        let Some(spec) = shape.prefix().get(index) else {
             return false;
         };
-        if opcode_schema::OperandKind::of(&operand) != expected {
+        if opcode_schema::OperandKind::of(&operand) != spec.kind
+            || shape.variadic().is_some_and(|(count, _)| count == index)
+        {
             return false;
         }
         let word = opcode_schema::encode_operand_word(operand);
-        if index < 2 && matches!(instruction.layout(), Layout::Triple | Layout::PairAndTail) {
-            let shift = index * 16;
-            instruction.words[0] = (instruction.words[0] & !(0xffff << shift)) | (word << shift);
+        if index < 2 && instruction.packed_prefix() {
+            instruction.set_register(index, word);
         } else if let Some(slot) =
             instruction.full_word_mut(&mut self.overflow_operand_words, index)
         {
@@ -921,12 +576,11 @@ impl FunctionCodeBuilder {
                     *delta = relocate(old, *delta as i32) as u32;
                 }
             }
-            if let Some(slot) = inst.layout().offset_index() {
-                let start = inst.words[slot] as usize;
-                let len = inst.operand_count() - 2 * slot;
+            if let Some((start, len)) = inst.spill() {
+                let start = start as usize;
                 if start != used {
                     overflow.copy_within(start..start + len, used);
-                    inst.words[slot] = used as u32;
+                    *inst.offset_mut().expect("spilled operand offset") = used as u32;
                 }
                 used += len;
             }
@@ -979,7 +633,7 @@ impl FunctionCodeBuilder {
 /// Borrowed schema-decoded operands over authoritative wordcode.
 #[derive(Clone, Copy)]
 pub struct OperandView<'a> {
-    code: &'a FunctionCode,
+    overflow: &'a [u32],
     instruction: &'a Instruction,
 }
 
@@ -999,7 +653,63 @@ impl<'a> OperandView<'a> {
     /// Decode one operand.
     #[must_use]
     pub fn get(self, index: usize) -> Option<Operand> {
-        self.code.operand(self.instruction, index)
+        let word = self.instruction.operand_word(self.overflow, index)?;
+        let kind = opcode_schema::operand_kind_at(self.instruction.op, index)?;
+        opcode_schema::decode_operand_word(kind, word)
+    }
+
+    /// Opcode associated with this operand view.
+    #[must_use]
+    pub const fn op(self) -> Op {
+        self.instruction.op
+    }
+
+    /// Visit register operands in declaration order. The index is the first
+    /// logical operand of each use. A pair or a consecutive list contributes
+    /// one range, while explicit lists retain every occurrence in order.
+    pub fn register_uses(
+        self,
+    ) -> impl Iterator<Item = (usize, opcode_schema::RegisterAccess, std::ops::Range<usize>)> + 'a
+    {
+        let inst = self.instruction;
+        let shape = opcode_schema::opcode_schema(inst.op).operand_shape;
+        let prefix = shape.prefix();
+        let words = inst
+            .full_words(self.overflow)
+            .expect("valid operand storage");
+        let pair = inst.packed_prefix().then(|| inst.register_pair());
+        let fixed = prefix.iter().enumerate().filter_map(move |(i, spec)| {
+            let access = spec.register_access;
+            let width = usize::from(access.width());
+            if width == 0 {
+                return None;
+            }
+            let start = match (pair, i) {
+                (Some((first, _)), 0) => usize::from(first),
+                (Some((_, second)), 1) => usize::from(second),
+                (Some(_), _) => words[i - 2] as usize,
+                (None, _) => words[i] as usize,
+            };
+            Some((i, access, start..start + width))
+        });
+        let tail = shape.variadic().into_iter().flat_map(move |(_, spec)| {
+            let list = inst.register_list(words);
+            let count = match list {
+                RegisterList::Consecutive(_) => 1,
+                RegisterList::Words(regs) => regs.len(),
+            };
+            (0..count).map(move |i| {
+                let range = match list {
+                    RegisterList::Consecutive(span) => span.range(),
+                    RegisterList::Words(regs) => {
+                        let start = regs[i] as usize;
+                        start..start + 1
+                    }
+                };
+                (prefix.len() + i, spec.register_access, range)
+            })
+        });
+        fixed.chain(tail)
     }
 
     /// Iterate without materialising a collection.
@@ -1069,7 +779,7 @@ mod tests {
         let code = builder.take_code(Some((Op::LoadClosureContext, Register(3))));
         crate::encoding::verify_wordcode_function(&code).unwrap();
         assert_eq!(code.operand(&code[0], 0), Some(Register(3)));
-        assert_eq!(code.operand_tail(&code[1]), Some(&[1, 2][..]));
+        assert_eq!(code.operand(&code[1], 3), Some(Register(2)));
         assert!(builder.is_empty());
         assert!(builder.overflow_operand_words.is_empty());
     }
@@ -1101,18 +811,15 @@ mod tests {
         assert!(builder.set_operand(2, 2, Imm32(-1)));
         assert!(builder.set_operand(3, 1, ConstIndex(0x8000_0001)));
         assert!(builder.set_operand(4, 1, Register(u16::MAX)));
-        assert!(builder.set_operand(4, 3, Register(0x8000)));
+        assert!(!builder.set_operand(4, 3, Register(0x8000)));
         let code = builder.finish();
         crate::encoding::verify_wordcode_function(&code).unwrap();
         assert_eq!(code[1].triple(), (u16::MAX, 0x8000, u32::MAX));
         assert_eq!(code.operand(&code[2], 2), Some(Imm32(-1)));
         assert_eq!(code.operand(&code[3], 1), Some(ConstIndex(0x8000_0001)));
         assert_eq!(code[4].register_pair(), (0, u16::MAX));
-        assert_eq!(code.operand_tail(&code[4]), Some(&[1, 0x8000][..]));
-        assert_eq!(
-            code.raw_parts().1,
-            &[0, u32::MAX, 2, 3, 4, 0x8000_0001, 5, 1, 0x8000]
-        );
+        assert_eq!(code.operand(&code[4], 3), Some(Register(2)));
+        assert_eq!(code.raw_parts().1, &[0, u32::MAX, 2, 3, 4, 0x8000_0001, 5]);
         let bytes = serde_json::to_vec(&code).unwrap();
         assert_eq!(
             serde_json::from_slice::<FunctionCode>(&bytes).unwrap(),
@@ -1135,7 +842,10 @@ mod tests {
         assert_eq!(linked[0].direct_word(1), 21);
         assert_eq!(linked[1].triple(), (1, 0, 12));
         assert_eq!(linked.wide_operands(&linked[2]), Some(&[2, 10, 11]));
-        assert_eq!(linked.operand_tail(&linked[3]), Some(&[10, 2, 1, 2][..]));
+        assert_eq!(
+            linked.operands(&linked[3]).iter().collect::<Vec<_>>(),
+            [R(3), R(1), K(10), K(2), R(1), R(2)]
+        );
         assert_eq!(linked.facts(), original.facts());
         let owner = linked.storage_identity();
         linked.relocate_pools(&(5..18), &(0..22)).unwrap();
@@ -1144,17 +854,17 @@ mod tests {
     }
 
     #[test]
-    fn maximal_call_keeps_the_register_prefix_out_of_the_spill() {
+    fn maximal_consecutive_call_is_inline() {
         use Operand::{ConstIndex, Register};
         let mut builder = FunctionCodeBuilder::new();
         let mut operands = vec![Register(7), Register(8), ConstIndex(252)];
         let registers: Vec<_> = (0..252).collect();
         operands.extend(registers.iter().copied().map(Register));
-        builder.push_variadic(Op::Call, &operands[..2], &registers);
+        builder.push_variadic(Op::Call, &operands[..2], &registers.into_iter().collect());
         builder.push(Op::ReturnUndefined, &[]);
         let code = builder.finish();
         crate::encoding::verify_wordcode_function(&code).unwrap();
-        assert_eq!(code.overflow_bytes(), 253 * std::mem::size_of::<u32>());
+        assert_eq!(code.overflow_bytes(), 0);
         assert_eq!(code.operands(&code[0]).iter().collect::<Vec<_>>(), operands);
         assert!(code.operand_word(&code[0], 255).is_none());
     }
@@ -1164,9 +874,13 @@ mod tests {
         use Operand::{ConstIndex as K, Imm32 as I, Register as R};
         let mut code = FunctionCodeBuilder::new();
         code.push(Op::Jump, &[I(2)]);
-        code.push_variadic(Op::Call, &[R(0), R(1)], &[2, 3]);
+        code.push_variadic(Op::Call, &[R(0), R(1)], &[2, 3].into_iter().collect());
         code.push(Op::LoadUndefined, &[R(0)]);
-        code.push_variadic(Op::NewObjectLiteral, &[R(3), K(7)], &[1, 2]);
+        code.push_variadic(
+            Op::NewObjectLiteral,
+            &[R(3), K(7)],
+            &[1, 2].into_iter().collect(),
+        );
         code.push(Op::Return, &[R(3)]);
         assert!(code.replace(2, Op::NewArray, &[R(0), K(1), R(2)]));
         assert!(code.replace(2, Op::Call, &[R(0), R(1), K(3), R(2), R(3), R(4)]));
@@ -1196,6 +910,32 @@ mod tests {
     }
 
     #[test]
+    fn reject_invalid_register_lists_before_execution() {
+        use Operand::Register as R;
+        let mut builder = FunctionCodeBuilder::new();
+        builder.push_variadic(Op::Call, &[R(0), R(1)], &[2, 3].into_iter().collect());
+        builder.push(Op::ReturnUndefined, &[]);
+        let mut wire = serde_json::to_value(builder.finish()).unwrap();
+        let invalid = |value: &serde_json::Value| {
+            assert!(serde_json::from_value::<FunctionCode>(value.clone()).is_err());
+        };
+        // Empty span, explicit singleton, oversized logical arity.
+        for tag in [1, 2, 507] {
+            wire["instructions"][0]["list"] = tag.into();
+            invalid(&wire);
+        }
+        // A valid base with an unrepresentable last register.
+        wire["instructions"][0]["list"] = 5.into();
+        wire["instructions"][0]["words"][1] = u16::MAX.into();
+        invalid(&wire);
+        // An explicit sequence that should have been encoded as a span.
+        wire["instructions"][0]["list"] = 4.into();
+        wire["instructions"][0]["words"][1] = 0.into();
+        wire["overflow_operand_words"] = serde_json::json!([2, 3]);
+        invalid(&wire);
+    }
+
+    #[test]
     fn serde_rejects_noncanonical_function_code() {
         let mut builder = FunctionCodeBuilder::new();
         builder.push(Op::LoadUndefined, &[Operand::Register(0)]);
@@ -1208,7 +948,7 @@ mod tests {
         assert_eq!(round_trip, code);
 
         let mut invalid = encoded;
-        invalid["instructions"][0]["operand_count"] = serde_json::json!(0);
+        invalid["instructions"][0]["list"] = serde_json::json!(0);
         assert!(serde_json::from_value::<FunctionCode>(invalid).is_err());
     }
 }

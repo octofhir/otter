@@ -30,6 +30,7 @@
 use crate::heap_read::RootCurrent as _;
 use std::sync::atomic::{AtomicU16, Ordering};
 
+use otter_bytecode::wordcode::RegisterList;
 use otter_gc::SitePlacement;
 use otter_gc::pretenuring::PretenureDecision;
 
@@ -41,11 +42,11 @@ use crate::{Interpreter, Value, VmError};
 #[derive(Clone, Copy)]
 pub(crate) struct LiteralRegisters<'a> {
     registers: &'a [std::cell::Cell<Value>],
-    sources: &'a [u32],
+    sources: RegisterList<'a>,
 }
 
 impl<'a> LiteralRegisters<'a> {
-    pub(crate) fn new(registers: &'a [std::cell::Cell<Value>], sources: &'a [u32]) -> Self {
+    pub(crate) fn new(registers: &'a [std::cell::Cell<Value>], sources: RegisterList<'a>) -> Self {
         Self { registers, sources }
     }
 
@@ -53,12 +54,10 @@ impl<'a> LiteralRegisters<'a> {
         self.sources.len()
     }
     pub(crate) fn value(self, index: usize) -> Value {
-        self.registers[self.sources[index] as usize].get()
+        self.registers[self.sources.register(index)].get()
     }
     pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = Value> {
-        self.sources
-            .iter()
-            .map(move |&i| self.registers[i as usize].get())
+        (0..self.len()).map(move |i| self.value(i))
     }
 }
 
@@ -498,7 +497,7 @@ mod tests {
         ];
         let values = LiteralRegisters {
             registers: &registers,
-            sources: &[1, 0, 0],
+            sources: otter_bytecode::wordcode::RegisterList::Words(&[1, 0, 0]),
         };
         let result = array::from_dense(
             &mut heap,

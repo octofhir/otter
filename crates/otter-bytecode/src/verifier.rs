@@ -1328,13 +1328,17 @@ fn verify_function(
         &function.code,
         Some(&function.handlers),
         wordcode_error,
-        |instruction_pc, op, operand_index, spec, word| {
+        |instruction_pc, op, operand_index, spec, word, length| {
             let access = spec.register_access;
             if access != RegisterAccess::None {
                 let register = i64::from(word);
-                // A register pair's second register must be in the window too.
-                let last = register + i64::from(access.width()) - 1;
+                // Ranges are homogeneous reads. Check the final register once
+                // and report the first bad logical operand on failure.
+                let last = register + length as i64 + i64::from(access.width()) - 2;
                 if last >= i64::from(register_count) {
+                    let offset = (i64::from(register_count) - register).clamp(0, length as i64 - 1);
+                    let register = register + offset;
+                    let operand_index = operand_index + offset as usize;
                     return Err(BytecodeVerifyError::RegisterOperand {
                         function_index,
                         instruction_pc,

@@ -1,7 +1,7 @@
 //! Registers required to resume a portable await or yield.
 //!
 //! # Contents
-//! Backward data flow over verified branches and exception handlers.
+//! Backward data flow over verified branches, handlers and wordcode register ranges.
 //!
 //! # Invariants
 //! Live sets only grow, bounded by the frame width. Changed loop headers
@@ -13,7 +13,6 @@
 
 use super::{MAX_SLOTS, Op, Operand, Site};
 use crate::CodeBlock;
-use otter_bytecode::opcode_schema::operand_spec_at;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Live([u64; MAX_SLOTS / 64]);
@@ -115,14 +114,8 @@ fn before_instruction(code: &CodeBlock, live: &[Live], pc: usize) -> Option<Live
     }
     // Collect reads separately so an aliased output never kills an input.
     let mut reads = Live::default();
-    for index in 0..code.operand_count(ins) {
-        let spec = operand_spec_at(ins.op, index)?;
-        let access = spec.register_access;
-        let Operand::Register(reg) = code.operand(ins, index)? else {
-            continue;
-        };
-        let base = usize::from(reg);
-        for reg in base..base + usize::from(access.width()) {
+    for (_, access, registers) in code.operand_view(ins).register_uses() {
+        for reg in registers {
             if access.writes() {
                 needed.set(reg, false)?;
             }

@@ -6,8 +6,9 @@
 //! - [`wordcode_instruction_bytes`] defines the coordinate widths.
 //!
 //! # Invariants
-//! - Operand storage is bounded before any operand is read. Packed registers
-//!   precede the borrowed word slice, including for counted argument tails.
+//! - The physical payload is bounded before reading operands. Register
+//!   spans are checked as intervals. Explicit lists keep their source order.
+//!   Logical count operands are implicit and never trusted from input.
 //! - Freeze resolves relative edges from the next logical PC. Admission
 //!   checks its first bad edge after checking that instruction's operands.
 //!   A possible edge to the end requires reachability from every entry.
@@ -24,7 +25,7 @@
 
 use crate::{
     ExceptionHandler, FunctionCode, Op,
-    opcode_schema::{OperandKind, OperandShapeError, OperandSpec, SuccessorSpec, opcode_schema},
+    opcode_schema::{OperandKind, OperandShape, OperandSpec, SuccessorSpec, opcode_schema},
     wordcode::Instruction as WordInstruction,
 };
 
@@ -54,7 +55,7 @@ fn check_wordcode(
         code,
         handlers,
         |error| error,
-        |_, _, _, _, _| Ok(()),
+        |_, _, _, _, _, _| Ok(()),
         |_, _| Ok(()),
     )
 }
@@ -66,45 +67,94 @@ pub(crate) fn scan_wordcode<E>(
     code: &FunctionCode,
     handlers: Option<&[ExceptionHandler]>,
     map_error: impl Fn(VerifyError) -> E,
-    mut operand: impl FnMut(usize, Op, usize, OperandSpec, u32) -> Result<(), E>,
+    mut operand: impl FnMut(usize, Op, usize, OperandSpec, u32, usize) -> Result<(), E>,
     mut instruction: impl FnMut(usize, &WordInstruction) -> Result<(), E>,
 ) -> Result<(), E> {
     let invalid_branch = handlers.and(code.facts().invalid_branch);
     let (instructions, overflow_operand_words) = code.raw_parts();
     let mut next_overflow_offset = 0;
     for (instruction_index, instr) in instructions.iter().enumerate() {
-        let words = operand_words(
+        let words = checked_payload(
             instr,
             overflow_operand_words,
             &mut next_overflow_offset,
             instruction_index,
         )
         .map_err(&map_error)?;
-        let schema = opcode_schema(instr.op);
-        let specs = schema
-            .operand_shape
-            .checked_specs(instr.operand_count(), |index| {
-                code.operand_word(instr, index)
-                    .expect("bounded count operand")
+        let invalid = |error| {
+            map_error(VerifyError::InvalidOperandStorage {
+                instruction_index,
+                error,
             })
-            .map_err(|error| {
-                map_error(VerifyError::InvalidOperandShape {
-                    instruction_index,
-                    error,
-                })
-            })?;
-        for (index, (word, spec)) in words.zip(specs).enumerate() {
-            if spec.kind == OperandKind::Register && word > u32::from(u16::MAX) {
-                return Err(map_error(VerifyError::InvalidOperandStorage {
-                    instruction_index,
-                    error: OperandStorageError::InvalidOperandWord {
-                        operand_index: index,
-                        expected: spec.kind,
-                        word,
-                    },
+        };
+        let mut visit = |index, spec: OperandSpec, word: u32, length: usize| {
+            if spec.kind == OperandKind::Register
+                && word > u32::from(u16::MAX) - (length - 1) as u32
+            {
+                return Err(invalid(OperandStorageError::InvalidOperandWord {
+                    operand_index: index,
+                    expected: spec.kind,
+                    word,
                 }));
             }
-            operand(instruction_index, instr.op, index, spec, word)?;
+            operand(instruction_index, instr.op, index, spec, word, length)
+        };
+        match opcode_schema(instr.op).operand_shape {
+            OperandShape::Fixed(specs) => {
+                if instr.operand_count() != specs.len() {
+                    return Err(map_error(VerifyError::InvalidOperandShape {
+                        instruction_index,
+                        expected: specs.len(),
+                        actual: instr.operand_count(),
+                    }));
+                }
+                let pair = (words.len() != specs.len()).then(|| {
+                    let (a, b) = instr.register_pair();
+                    [u32::from(a), u32::from(b)]
+                });
+                let values = pair.into_iter().flatten().chain(words.iter().copied());
+                for (index, (&spec, word)) in specs.iter().zip(values).enumerate() {
+                    visit(index, spec, word, 1)?;
+                }
+            }
+            OperandShape::Variadic { prefix, tail, .. } => {
+                let shape = crate::wordcode::ListShape::of(instr.op).expect("counted shape");
+                let (dst, second) = instr.register_pair();
+                visit(0, prefix[0], u32::from(dst), 1)?;
+                if shape.literal() {
+                    if second != 0 {
+                        return Err(invalid(OperandStorageError::NonZeroInlinePadding {
+                            word_index: 0,
+                            word: u32::from(second) << 16,
+                        }));
+                    }
+                } else {
+                    visit(1, prefix[1], u32::from(second), 1)?;
+                }
+                let registers = if shape.extra() {
+                    visit(2, prefix[2], words[0], 1)?;
+                    &words[1..]
+                } else {
+                    words
+                };
+                if instr.has_register_range() {
+                    visit(
+                        prefix.len(),
+                        tail,
+                        registers[0],
+                        instr.operand_count() - prefix.len(),
+                    )?;
+                } else {
+                    let mut consecutive = !registers.is_empty();
+                    for (i, &word) in registers.iter().enumerate() {
+                        visit(prefix.len() + i, tail, word, 1)?;
+                        consecutive &= word == registers[0] + i as u32;
+                    }
+                    if consecutive {
+                        return Err(invalid(OperandStorageError::UnpackedRange));
+                    }
+                }
+            }
         }
         if let Some((pc, delta)) = invalid_branch
             && pc as usize == instruction_index
@@ -191,17 +241,15 @@ fn verify_exception_handlers(
     Ok(())
 }
 
-/// Verify canonical packing and borrow the full-width operands. The only
-/// split layout stores two register numbers in the first inline word.
-fn operand_words<'a>(
+/// Verify canonical offsets and padding before borrowing the physical payload.
+fn checked_payload<'a>(
     instruction: &'a WordInstruction,
     overflow_operand_words: &'a [u32],
     next_overflow_offset: &mut usize,
     instruction_index: usize,
-) -> Result<impl Iterator<Item = u32> + 'a, VerifyError> {
+) -> Result<&'a [u32], VerifyError> {
     let (raw_operand_count, words) = instruction.operand_storage();
-    let operand_count = usize::from(raw_operand_count);
-    let used = WordInstruction::stored_words(instruction.op, raw_operand_count);
+    let used = instruction.stored_words();
     for (word_index, word) in words.iter().copied().enumerate().skip(used) {
         if word != 0 {
             return Err(VerifyError::InvalidOperandStorage {
@@ -237,11 +285,7 @@ fn operand_words<'a>(
         }
         *next_overflow_offset += len;
     }
-    let pair = (full.len() != operand_count).then(|| {
-        let (a, b) = instruction.register_pair();
-        [u32::from(a), u32::from(b)]
-    });
-    Ok(pair.into_iter().flatten().chain(full.iter().copied()))
+    Ok(full)
 }
 
 fn verify_wordcode_overflow_consumed(
@@ -307,6 +351,8 @@ fn verify_reachable_end(
 /// Malformed or noncanonical operand storage in authoritative wordcode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperandStorageError {
+    /// An explicit list duplicates a canonical range encoding.
+    UnpackedRange,
     /// An overflow range does not fit wholly in the shared table.
     OverflowOutOfBounds {
         /// Raw overflow-table offset.
@@ -344,6 +390,7 @@ pub enum OperandStorageError {
 impl std::fmt::Display for OperandStorageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::UnpackedRange => f.write_str("consecutive registers require a range"),
             Self::OverflowOutOfBounds {
                 overflow_offset,
                 operand_count,
@@ -383,8 +430,10 @@ pub enum VerifyError {
     InvalidOperandShape {
         /// Dense source-order instruction index.
         instruction_index: usize,
-        /// Exact count or kind mismatch.
-        error: OperandShapeError,
+        /// Number of operands declared by the schema.
+        expected: usize,
+        /// Number of operands in the instruction.
+        actual: usize,
     },
     /// One instruction has malformed or noncanonical raw operand storage.
     InvalidOperandStorage {
@@ -445,10 +494,11 @@ impl std::fmt::Display for VerifyError {
             Self::FunctionTooLarge => write!(f, "function byte metadata exceeds u32::MAX"),
             Self::InvalidOperandShape {
                 instruction_index,
-                error,
+                expected,
+                actual,
             } => write!(
                 f,
-                "invalid operand shape at instruction {instruction_index}: {error}"
+                "instruction {instruction_index} expects {expected} operands, got {actual}"
             ),
             Self::InvalidOperandStorage {
                 instruction_index,
@@ -546,7 +596,7 @@ fn wordcode_layout(
         code,
         handlers,
         |error| error,
-        |_, _, _, _, _| Ok(()),
+        |_, _, _, _, _, _| Ok(()),
         |_, inst| {
             instr_to_byte_pc.push(total_bytes);
             total_bytes = total_bytes

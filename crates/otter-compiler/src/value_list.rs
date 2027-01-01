@@ -1,7 +1,7 @@
 //! Source-ordered operands for calls, constructors and array literals.
 //!
 //! # Contents
-//! - [ValueList] holds either positional registers or a materialized array.
+//! - [ValueList] emits register spans or ordered lists until array transport is required.
 //! - [compile_arguments] consumes call arguments in a single traversal.
 //!
 //! # Invariants
@@ -16,20 +16,20 @@
 
 use crate::expr::compile_operand;
 use crate::*;
-use otter_bytecode::opcode_schema::MAX_VARIADIC_REGISTERS;
+use otter_bytecode::{opcode_schema::MAX_VARIADIC_REGISTERS, wordcode::RegisterListBuilder};
 use oxc_ast::ast::{Argument, SpreadElement};
 
 pub(crate) enum ValueList {
-    Dense(Vec<u16>),
+    Dense(RegisterListBuilder),
     Array(u16),
 }
 
 impl ValueList {
     pub(crate) fn new(cx: &mut Compiler, count: usize, span: (u32, u32)) -> Self {
         if count <= MAX_VARIADIC_REGISTERS {
-            Self::Dense(Vec::with_capacity(count))
+            Self::Dense(RegisterListBuilder::default())
         } else {
-            Self::Array(emit_array(cx, &[], span))
+            Self::Array(emit_array(cx, &RegisterListBuilder::default(), span))
         }
     }
 
@@ -89,7 +89,7 @@ impl ValueList {
     }
 }
 
-pub(crate) fn emit_array(cx: &mut Compiler, regs: &[u16], span: (u32, u32)) -> u16 {
+pub(crate) fn emit_array(cx: &mut Compiler, regs: &RegisterListBuilder, span: (u32, u32)) -> u16 {
     let dst = cx.alloc_scratch();
     cx.emit_variadic(Op::NewArray, &[Operand::Register(dst)], regs, span);
     dst

@@ -405,8 +405,7 @@ impl Interpreter {
                 }
                 Op::NewObjectLiteral => {
                     self.op_literal(run.publish(pc), view, |vm, activation, site| {
-                        let (&first, sources) =
-                            view.tail().split_first().ok_or(VmError::InvalidOperand)?;
+                        let (first, sources) = view.object_registers();
                         let shape = vm.literal_shape(
                             context,
                             function_id,
@@ -420,8 +419,10 @@ impl Interpreter {
                     })
                 }
                 Op::NewArray => self.op_literal(run.publish(pc), view, |vm, activation, site| {
-                    let elements =
-                        LiteralRegisters::new(activation.frame().registers.cells(), view.tail());
+                    let elements = LiteralRegisters::new(
+                        activation.frame().registers.cells(),
+                        view.array_registers(),
+                    );
                     vm.alloc_array_at_site(array::DenseInput::Registers(elements), site)
                         .map(Value::array)
                 }),

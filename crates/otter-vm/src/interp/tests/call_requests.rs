@@ -13,7 +13,7 @@
 use super::module_with;
 use crate::interp::dispatch::OpRun;
 use crate::{Interpreter, Value, activation_stack::DispatchFrame, test_support::FrameChainFixture};
-use otter_bytecode::wordcode::{ArgumentRegisters, CallKind};
+use otter_bytecode::wordcode::RegisterList;
 use otter_bytecode::{Instruction, Op, Operand::*};
 
 #[test]
@@ -37,9 +37,9 @@ fn passive_call_charges_only_a_hit_and_reads_aliased_actuals_before_writing() {
     vm.dispatch_register_call(
         &mut run,
         callee,
-        CallKind::Method(Value::UNDEFINED),
+        Value::UNDEFINED,
         0,
-        ArgumentRegisters::Words(&[0, 0]),
+        RegisterList::Words(&[0, 0]),
         None,
     )
     .unwrap();
@@ -54,9 +54,9 @@ fn passive_call_charges_only_a_hit_and_reads_aliased_actuals_before_writing() {
     vm.dispatch_register_call(
         &mut run,
         callee,
-        CallKind::Plain,
+        Value::UNDEFINED,
         0,
-        ArgumentRegisters::Words(&[0]),
+        RegisterList::Words(&[0]),
         None,
     )
     .unwrap();

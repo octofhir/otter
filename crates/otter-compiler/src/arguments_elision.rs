@@ -4,6 +4,7 @@
 //! - `ArgumentsReadPlan` identifies the one allocation and its scalar consumers.
 //! - One forward data-flow analysis checks uses while propagating copies.
 //!   A shared output row feeds every normal successor of an instruction.
+//!   Wordcode supplies register uses, including whole consecutive argument spans.
 //!
 //! # Invariants
 //! - Every possible use of the arguments identity is checked, including aliases.
@@ -29,7 +30,7 @@ use crate::body_layout::BodyLayout;
 use crate::function_context::FunctionContext;
 use std::collections::VecDeque;
 
-use otter_bytecode::opcode_schema::{ControlFlow, SuccessorSpec, opcode_schema, operand_spec_at};
+use otter_bytecode::opcode_schema::{ControlFlow, SuccessorSpec, opcode_schema};
 use otter_bytecode::{
     ArgumentReadSource, Constant, ExceptionHandler, FunctionCodeBuilder, Op, Operand,
 };
@@ -119,16 +120,11 @@ pub(crate) fn analyze(
     queued[0] = true;
     while let Some(pc) = queue.pop_front() {
         queued[pc] = false;
-        let op = code.op(pc as u32)?;
+        let operands = code.operands(pc as u32)?;
+        let op = operands.op();
         let state = &incoming[pc * width..(pc + 1) * width];
         output.copy_from_slice(state);
-        for index in 0..code.operand_count(pc as u32)? {
-            let access = operand_spec_at(op, index)?.register_access;
-            if !access.reads() && !access.writes() {
-                continue;
-            }
-            let start = register(code.operand(pc as u32, index)?)?;
-            let range = start..start + usize::from(access.width());
+        for (index, access, range) in operands.register_uses() {
             if access.writes() {
                 output.get_mut(range.clone())?.fill(ORDINARY);
             }
@@ -145,7 +141,7 @@ pub(crate) fn analyze(
             actions[pc] = match (op, index) {
                 (Op::Move, 1) => Action::Remove,
                 (Op::LoadProperty, 1) => {
-                    let Operand::ConstIndex(name) = code.operand(pc as u32, 2)? else {
+                    let Operand::ConstIndex(name) = operands.get(2)? else {
                         return None;
                     };
                     if !matches!(constants.get(name as usize), Some(Constant::String { utf16 }) if utf16.iter().copied().eq("length".encode_utf16()))
@@ -160,7 +156,7 @@ pub(crate) fn analyze(
         }
         if actions[pc] == Action::Remove {
             // CollectArguments and a proven copy both write the same identity.
-            let dst = register(code.operand(pc as u32, 0)?)?;
+            let dst = register(operands.get(0)?)?;
             *output.get_mut(dst)? = ARGUMENTS;
         }
 

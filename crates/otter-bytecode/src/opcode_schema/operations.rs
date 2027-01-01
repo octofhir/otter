@@ -18,6 +18,18 @@ use super::*;
 use OperandShape::Fixed;
 
 const fn counted(prefix: &'static [OperandSpec], count_operand_index: usize) -> OperandShape {
+    // The list codec packs the destination and optional second register
+    // into a pair. Only field 2 may accompany them outside the count.
+    assert!(matches!(
+        (count_operand_index, prefix.len()),
+        (1, 2 | 3) | (2, 3) | (3, 4)
+    ));
+    assert!(matches!(prefix[0].kind, OperandKind::Register));
+    assert!(count_operand_index == 1 || matches!(prefix[1].kind, OperandKind::Register));
+    assert!(matches!(
+        prefix[count_operand_index].kind,
+        OperandKind::ConstIndex
+    ));
     OperandShape::Variadic {
         prefix,
         count_operand_index,

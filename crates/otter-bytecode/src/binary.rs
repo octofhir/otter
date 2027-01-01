@@ -16,7 +16,7 @@
 //! # Invariants
 //! - Ordered parameter aliases follow the overflow operands of their body.
 //!   Each record carries an argument index and its storage location.
-//! - Opcode and arity select physical payload width. Packed register pairs
+//! - Only counted instructions carry a varint length and range tag. Packed register pairs
 //!   are one varint and only spilled words enter the shared table.
 //! - Encoding validates every wire-length conversion. The bounded entry point
 //!   stops before an append would exceed its caller's byte budget; it never
@@ -36,7 +36,7 @@
 //! # See also
 //! - [`crate::BytecodeModule`], the value this encodes.
 
-use crate::wordcode::{FunctionCode, INLINE_OPERAND_WORDS, Instruction};
+use crate::wordcode::{FunctionCode, Instruction};
 use crate::{
     ArgumentBindingStorage, ArgumentsObjectKind, BoilerplateElement, BytecodeModule, ClassHintSite,
     Constant, ExceptionHandler, Function, ImportBinding, LazyEnvironment, LazyForm, LazyFunction,
@@ -653,10 +653,11 @@ impl Writer {
             if self.has_failed() {
                 break;
             }
-            let (count, words) = instruction.operand_storage();
             self.u8(op_to_byte(instruction.op));
-            self.u8(count);
-            for &word in &words[..Instruction::stored_words(instruction.op, count)] {
+            if let Some(list) = instruction.encoded_list() {
+                self.varint(list);
+            }
+            for &word in instruction.encoded_words() {
                 self.varint(word);
             }
         }
@@ -1173,17 +1174,25 @@ impl<'a> Reader<'a> {
     }
 
     fn function_code(&mut self) -> Option<FunctionCode> {
-        // Even a zero-operand record has an opcode and a count.
-        let count = self.count(2)?;
+        // A zero-operand record is just its opcode.
+        let count = self.count(1)?;
         let mut instructions = self.vec_with_exact_capacity(count)?;
         for _ in 0..count {
             let op = op_from_byte(self.u8()?)?;
-            let count = self.u8()?;
-            let mut words = [0; INLINE_OPERAND_WORDS];
-            for word in &mut words[..Instruction::stored_words(op, count)] {
+            let list = if crate::opcode_schema::opcode_schema(op)
+                .operand_shape
+                .variadic()
+                .is_some()
+            {
+                Some(self.varint()?)
+            } else {
+                None
+            };
+            let mut inst = Instruction::from_encoding(op, list)?;
+            for word in inst.encoded_words_mut() {
                 *word = self.varint()?;
             }
-            instructions.push(Instruction::from_raw_parts(op, count, words));
+            instructions.push(inst);
         }
         let overflow = self.u32_seq()?;
         Some(FunctionCode::from_raw_parts(

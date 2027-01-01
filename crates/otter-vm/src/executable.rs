@@ -969,12 +969,7 @@ impl CodeBlock {
     #[cfg(test)]
     #[must_use]
     pub fn operands(&self, instr: CodeBlockInstruction<'_>) -> smallvec::SmallVec<[Operand; 4]> {
-        (0..self.operand_count(instr))
-            .map(|index| {
-                self.operand(instr, index)
-                    .expect("verified CodeBlock operand must decode")
-            })
-            .collect()
+        self.operand_view(instr).iter().collect()
     }
 
     /// Opcode from the active VM execution record.
@@ -1077,12 +1072,6 @@ impl CodeBlock {
     #[must_use]
     pub(crate) fn loop_latch(&self, header_pc: u32) -> Option<u32> {
         self.code.wordcode().loop_latch(header_pc)
-    }
-
-    /// Number of schema-typed operands on this instruction.
-    #[must_use]
-    pub fn operand_count(&self, instr: CodeBlockInstruction<'_>) -> usize {
-        instr.operand_count()
     }
 
     /// Whether every operand word lives in the instruction record.

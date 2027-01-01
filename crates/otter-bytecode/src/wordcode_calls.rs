@@ -4,116 +4,65 @@
 //! Register spans, explicit receivers, spread lists and method operands.
 //!
 //! # Invariants
-//! Verification establishes arity and operand widths. Only freeze proves
-//! adjacency. These views carry no runtime value or address into a frame.
+//! Verification establishes arity, operand widths and list bounds. These views carry no runtime value or address into a frame.
 //!
 //! # See also
-//! [super::sites] derives the range bit in the existing body pass.
+//! [super::lists] owns the common call and literal payload.
 
 #![forbid(unsafe_code)]
-use super::{FunctionCode, Instruction, Op};
+use super::{FunctionCode, Instruction, Op, RegisterList};
 
-/// Nonempty interval proved on freeze. Only the caller owns its values.
-/// Publication checks the coordinates against the actual attached window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RegisterSpan {
-    first: u16,
-    count: u16,
-}
-
-impl RegisterSpan {
-    /// Coordinates in a register file. The owner checks its live extent.
-    #[must_use]
-    pub fn range(self) -> std::ops::Range<usize> {
-        let start = usize::from(self.first);
-        start..start + usize::from(self.count)
-    }
-}
-
-/// Argument locations independent of a particular borrow of the caller.
-/// A receiver consumed by a forwarding intrinsic is removed here, before
-/// binding the remaining registers to the current frame.
+/// One verified direct-call form. The VM resolves register values and
+/// performs dynamic checks such as whether a caller can be replaced.
 #[derive(Clone, Copy)]
-pub enum ArgumentRegisters<'code> {
-    /// Adjacent actuals in source order.
-    Consecutive(RegisterSpan),
-    /// Individual register numbers, including repeated actuals.
-    Words(&'code [u32]),
+pub enum CallAction<'a> {
+    /// Ordinary call with an optional explicit receiver.
+    Invoke {
+        /// Register holding this, absent for a free call.
+        receiver: Option<u16>,
+        /// Ordered actuals.
+        args: RegisterList<'a>,
+    },
+    /// Potential caller replacement, always a free call.
+    Tail(RegisterList<'a>),
+    /// Call with a materialized argument array.
+    Spread {
+        /// Explicit this register.
+        receiver: u16,
+        /// Array containing evaluated arguments.
+        array: u16,
+    },
+    /// Constructor invocation with register arguments.
+    Construct {
+        /// Inherit new.target and the derived caller's identity.
+        super_call: bool,
+        /// Ordered actuals.
+        args: RegisterList<'a>,
+    },
+    /// Constructor invocation with a materialized argument array.
+    ConstructSpread {
+        /// Inherit new.target and the derived caller's identity.
+        super_call: bool,
+        /// Array containing evaluated arguments.
+        array: u16,
+    },
+    /// Observable apply method with the frame's own arguments binding.
+    Forward {
+        /// Receiver of the apply method.
+        target: u16,
+        /// Requested this value for the forwarded function.
+        receiver: u16,
+    },
 }
 
-impl<'code> ArgumentRegisters<'code> {
-    /// Argument count, excluding any explicit receiver.
-    #[must_use]
-    pub fn len(self) -> usize {
-        match self {
-            Self::Consecutive(span) => usize::from(span.count),
-            Self::Words(words) => words.len(),
-        }
-    }
-
-    /// Whether no arguments were supplied.
-    #[must_use]
-    pub fn is_empty(self) -> bool {
-        self.len() == 0
-    }
-
-    /// Separate the receiver of Function.prototype.call from the forwarded
-    /// arguments. Each supplied register is consumed exactly once.
-    #[must_use]
-    pub fn split_receiver(self) -> (Option<u16>, Self) {
-        match self {
-            Self::Consecutive(span) => {
-                let rest = if span.count == 1 {
-                    Self::Words(&[])
-                } else {
-                    Self::Consecutive(RegisterSpan {
-                        first: span.first + 1,
-                        count: span.count - 1,
-                    })
-                };
-                (Some(span.first), rest)
-            }
-            Self::Words(words) => match words.split_first() {
-                Some((&first, rest)) => (Some(first as u16), Self::Words(rest)),
-                None => (None, self),
-            },
-        }
-    }
-}
-
-/// How to supply this and new.target. Only a method carries a receiver.
-#[derive(Clone, Copy)]
-pub enum CallKind<R> {
-    /// Ordinary call.
-    Plain,
-    /// Explicit receiver.
-    Method(R),
-    /// Base construction.
-    Construct,
-    /// Derived constructor's super call.
-    Super,
-}
-
-/// Source of the actual arguments to a direct call.
-pub enum CallArguments<'a> {
-    /// Explicit operands of a normal call or construction.
-    Registers(ArgumentRegisters<'a>),
-    /// Tail replacement must retain its actuals after dropping the caller.
-    Tail(ArgumentRegisters<'a>),
-    /// Register holding the evaluated spread list.
-    Spread(u16),
-}
-
-/// Direct call or construction with the argument header consumed.
+/// Each direct call writes one destination and reads a callable register.
 pub struct CallOperands<'a> {
     /// Destination register.
     pub dst: u16,
-    /// Callable register.
+    /// Callable or observable apply method.
     pub callee: u16,
-    /// Receiver convention and optional register.
-    pub kind: CallKind<u16>,
-    /// Actual locations.
-    pub args: CallArguments<'a>,
+    /// Complete static convention.
+    pub action: CallAction<'a>,
 }
 
 /// Named call with a single property lookup.
@@ -126,7 +75,7 @@ pub struct MethodOperands<'a> {
     /// Property constant.
     pub name: u32,
     /// Actual registers.
-    pub args: ArgumentRegisters<'a>,
+    pub args: RegisterList<'a>,
 }
 
 /// All readers below take an instruction from this verified function.
@@ -135,27 +84,37 @@ impl FunctionCode {
     #[inline]
     #[must_use]
     pub fn call_operands<'a>(&'a self, inst: &'a Instruction) -> CallOperands<'a> {
-        use CallArguments::{Registers, Spread, Tail};
-        use CallKind::{Construct, Method, Plain, Super};
         let (dst, callee) = inst.register_pair();
-        let words = self.operand_tail(inst).expect("verified call");
-        let args = |start| inst.actuals(&words[start..]);
-        let (kind, args) = match inst.op {
-            Op::Call => (Plain, Registers(args(1))),
-            Op::TailCall => (Plain, Tail(args(1))),
-            Op::New => (Construct, Registers(args(1))),
-            Op::SuperConstruct => (Super, Registers(args(1))),
-            Op::CallWithThis => (Method(words[0] as u16), Registers(args(2))),
-            Op::CallSpread => (Method(words[0] as u16), Spread(words[1] as u16)),
-            Op::NewSpread => (Construct, Spread(words[0] as u16)),
-            Op::SuperConstructSpread => (Super, Spread(words[0] as u16)),
+        let payload = self.payload(inst);
+        let action = match inst.op {
+            Op::Call | Op::CallWithThis => CallAction::Invoke {
+                receiver: (inst.op == Op::CallWithThis).then(|| payload[0] as u16),
+                args: inst.register_list(payload),
+            },
+            Op::TailCall => CallAction::Tail(inst.register_list(payload)),
+            Op::CallSpread => CallAction::Spread {
+                receiver: payload[0] as u16,
+                array: payload[1] as u16,
+            },
+            Op::New | Op::SuperConstruct => CallAction::Construct {
+                super_call: inst.op == Op::SuperConstruct,
+                args: inst.register_list(payload),
+            },
+            Op::NewSpread | Op::SuperConstructSpread => CallAction::ConstructSpread {
+                super_call: inst.op == Op::SuperConstructSpread,
+                array: payload[0] as u16,
+            },
+            // The verifier has bound the context to the function's mapping.
+            Op::CallForwardArguments => CallAction::Forward {
+                target: payload[0] as u16,
+                receiver: payload[1] as u16,
+            },
             _ => unreachable!("expected direct call"),
         };
         CallOperands {
             dst,
             callee,
-            kind,
-            args,
+            action,
         }
     }
 
@@ -165,36 +124,12 @@ impl FunctionCode {
     pub fn method_operands<'a>(&'a self, inst: &'a Instruction) -> MethodOperands<'a> {
         debug_assert_eq!(inst.op, Op::CallMethodValue);
         let (dst, receiver) = inst.register_pair();
-        let words = self.operand_tail(inst).expect("verified method");
+        let words = self.payload(inst);
         MethodOperands {
             dst,
             receiver,
             name: words[0],
-            args: inst.actuals(&words[2..]),
-        }
-    }
-
-    /// Destination, apply method, target and explicit receiver. The verified
-    /// mapped context is already identified by the function's binding map.
-    #[inline]
-    #[must_use]
-    pub fn forward_operands(&self, inst: &Instruction) -> (u16, u16, u16, u16) {
-        debug_assert_eq!(inst.op, Op::CallForwardArguments);
-        let (dst, method) = inst.register_pair();
-        let words = self.operand_tail(inst).expect("verified forward");
-        (dst, method, words[0] as u16, words[1] as u16)
-    }
-}
-
-impl Instruction {
-    fn actuals<'a>(&self, words: &'a [u32]) -> ArgumentRegisters<'a> {
-        if self.has_argument_range() {
-            ArgumentRegisters::Consecutive(RegisterSpan {
-                first: words[0] as u16,
-                count: words.len() as u16,
-            })
-        } else {
-            ArgumentRegisters::Words(words)
+            args: inst.register_list(words),
         }
     }
 }

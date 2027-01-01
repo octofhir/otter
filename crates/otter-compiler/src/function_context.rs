@@ -490,12 +490,12 @@ impl FunctionContext {
         self.record_span(pc, span);
     }
 
-    /// Register tails are already typed. The bytecode schema inserts their count.
+    /// Pass the completed list in its emitted form. The schema owns its logical count.
     pub(crate) fn emit_variadic(
         &mut self,
         op: Op,
         fixed: &[Operand],
-        registers: &[u16],
+        registers: &otter_bytecode::wordcode::RegisterListBuilder,
         span: (u32, u32),
     ) {
         let pc = self.code.push_variadic(op, fixed, registers);
@@ -551,7 +551,7 @@ impl FunctionContext {
     /// The destination is written exactly when the result would have been,
     /// on the instruction's success, as the copy it replaces would.
     pub(crate) fn retarget_last_write(&mut self, result: u16, destination: u16) -> bool {
-        use otter_bytecode::opcode_schema::{RegisterAccess, operand_spec_at};
+        use otter_bytecode::opcode_schema::RegisterAccess;
         let next = self.next_pc();
         let Some(pc) = next.checked_sub(1) else {
             return false;
@@ -559,26 +559,18 @@ impl FunctionContext {
         if self.branch_landing == Some(next) {
             return false;
         }
-        let (Some(op), Some(count)) = (self.code.op(pc), self.code.operand_count(pc)) else {
+        let Some(operands) = self.code.operands(pc) else {
             return false;
         };
         let mut written = None;
-        for index in 0..count {
-            let (Some(operand), Some(spec)) =
-                (self.code.operand(pc, index), operand_spec_at(op, index))
-            else {
-                return false;
-            };
-            let Operand::Register(register) = operand else {
-                continue;
-            };
-            if register == destination {
+        for (index, access, registers) in operands.register_uses() {
+            if registers.contains(&usize::from(destination)) {
                 return false;
             }
-            if spec.register_access.writes() {
+            if access.writes() {
                 if written.is_some()
-                    || spec.register_access != RegisterAccess::Write
-                    || register != result
+                    || access != RegisterAccess::Write
+                    || registers.start != usize::from(result)
                 {
                     return false;
                 }

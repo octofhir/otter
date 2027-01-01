@@ -216,10 +216,8 @@ impl Interpreter {
         )? {
             run.activation
                 .stage_call(
-                    setter,
-                    otter_bytecode::wordcode::CallKind::Method(receiver),
-                    scratch as u16,
-                    otter_bytecode::wordcode::ArgumentRegisters::Words(&[src]),
+                    crate::activation_stack::StagedCall::invoke(setter, receiver, scratch as u16),
+                    otter_bytecode::wordcode::RegisterList::Words(&[src]),
                 )
                 .map_err(Fatal)?;
             return Ok(OpStep::Call);

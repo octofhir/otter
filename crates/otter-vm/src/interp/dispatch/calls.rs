@@ -25,14 +25,12 @@ use super::{
     OpRun, OpStep, Value, VmError,
 };
 use crate::{
-    feedback::OrdinaryCallTarget,
+    activation_stack::StagedCall,
     method_ops::{Builtin, MethodTarget},
     native_function::VmIntrinsicFunction,
     read_register,
 };
-use otter_bytecode::wordcode::{
-    ArgumentRegisters, CallArguments, CallKind, CallOperands, MethodOperands,
-};
+use otter_bytecode::wordcode::{CallAction, CallOperands, MethodOperands, RegisterList};
 use smallvec::SmallVec;
 
 impl Interpreter {
@@ -58,19 +56,74 @@ impl Interpreter {
         {
             self.record_call_attempt_feedback(run.function, instr.instruction_pc);
         }
-        let (step, target) = if op == Op::CallForwardArguments {
-            let callee = self.stage_forward_arguments(run, instr.forward_operands())?;
-            let target = if run.tier.is_some() {
-                self.staged_bytecode_target(callee)
-                    .or_else(|| self.native_call_target(callee))
-            } else {
-                None
-            };
-            (OpStep::Call, target)
-        } else {
-            self.stage_opcode_call(run, instr.call_operands(), op)
-                .map_err(JavaScript)?
+        let CallOperands {
+            dst,
+            callee: reg,
+            action,
+        } = instr.call_operands();
+        let activation = &mut *run.activation;
+        let frame = activation.frame();
+        let read = |reg| read_register(frame, reg).map_err(JavaScript);
+        let mut step = OpStep::Call;
+        let (callee, receiver) = match action {
+            CallAction::Invoke { receiver, args } => {
+                let callee = read(reg)?;
+                let receiver = receiver.map(read).transpose()?.unwrap_or(Value::UNDEFINED);
+                step = self
+                    .dispatch_register_call(run, callee, receiver, dst, args, None)
+                    .map_err(JavaScript)?;
+                (callee, receiver)
+            }
+            CallAction::Spread { receiver, array } => {
+                let callee = read(reg)?;
+                let receiver = read(receiver)?;
+                let arguments = read(array)?;
+                activation
+                    .stage_spread(
+                        StagedCall::invoke(callee, receiver, dst),
+                        arguments,
+                        &self.gc_heap,
+                    )
+                    .map_err(JavaScript)?;
+                (callee, receiver)
+            }
+            CallAction::Tail(args) => {
+                let callee = read(reg)?;
+                if self.can_replace_caller(activation, run.top_idx, callee) {
+                    activation
+                        .stage_call(StagedCall::tail(callee), args)
+                        .map_err(JavaScript)?;
+                    self.finish_frame(activation.frame_mut());
+                } else {
+                    activation
+                        .stage_call(StagedCall::invoke(callee, Value::UNDEFINED, dst), args)
+                        .map_err(JavaScript)?;
+                }
+                (callee, Value::UNDEFINED)
+            }
+            CallAction::Construct { super_call, args } => {
+                let callee = read(reg)?;
+                let call = activation.constructor(callee, dst, super_call);
+                activation.stage_call(call, args).map_err(JavaScript)?;
+                (callee, Value::UNDEFINED)
+            }
+            CallAction::ConstructSpread { super_call, array } => {
+                let callee = read(reg)?;
+                let arguments = read(array)?;
+                let call = activation.constructor(callee, dst, super_call);
+                activation
+                    .stage_spread(call, arguments, &self.gc_heap)
+                    .map_err(JavaScript)?;
+                (callee, Value::UNDEFINED)
+            }
+            CallAction::Forward { target, receiver } => {
+                let callee = self.stage_forward_arguments(run, dst, reg, target, receiver)?;
+                (callee, Value::UNDEFINED)
+            }
         };
+        let target = run
+            .tier
+            .and_then(|_| self.opcode_call_target(op, callee, receiver));
         if let Some(target) = target {
             let _ = self.record_ordinary_call_feedback(run.function, instr.instruction_pc, target);
         }
@@ -144,46 +197,37 @@ impl Interpreter {
         &mut self,
         run: &mut OpRun<'_, '_>,
         callee: Value,
-        kind: CallKind<Value>,
+        receiver: Value,
         dst: u16,
-        args: ArgumentRegisters<'_>,
+        args: RegisterList<'_>,
         builtin: Option<Builtin>,
     ) -> Result<OpStep, VmError> {
-        let native = callee.as_native_function();
+        let call = StagedCall::invoke(callee, receiver, dst);
+        let Some(native) = callee.as_native_function() else {
+            run.activation.stage_call(call, args)?;
+            return Ok(OpStep::Call);
+        };
         if builtin.is_none()
-            && let CallKind::Method(target) = kind
-            && let Some(native) = native
             && native.is_vm_intrinsic(&self.gc_heap, VmIntrinsicFunction::FunctionPrototypeCall)
-            && self.is_callable_runtime(&target)
+            && self.is_callable_runtime(&receiver)
         {
-            // The receiver register is consumed before binding the remainder.
-            // No operation here can enter JS or change the current realm.
             let (first, rest) = args.split_receiver();
-            let receiver = match first {
+            let this = match first {
                 Some(reg) => read_register(run.activation.frame(), reg)?,
                 None => Value::UNDEFINED,
             };
             run.activation
-                .stage_call(target, CallKind::Method(receiver), dst, rest)?;
+                .stage_call(StagedCall::invoke(receiver, this, dst), rest)?;
             return Ok(OpStep::Call);
         }
-        let receiver = match kind {
-            CallKind::Plain => Some(Value::UNDEFINED),
-            CallKind::Method(receiver) => Some(receiver),
-            CallKind::Construct | CallKind::Super => None,
-        };
+        if !run.allows_unobserved_call(self) {
+            run.activation.stage_call(call, args)?;
+            return Ok(OpStep::Call);
+        }
         let depth = run.top_idx + 1;
-        let passive = receiver
-            .zip(native)
-            .filter(|_| run.allows_unobserved_call(self));
-        let result =
-            run.activation
-                .call_registers(callee, kind, dst, args, |args| match passive {
-                    Some((receiver, native)) => {
-                        native::probe(self, native, receiver, args, depth, builtin)
-                    }
-                    None => Ok(None),
-                })?;
+        let result = run.activation.call_registers(call, args, |args| {
+            native::probe(self, native, receiver, args, depth, builtin)
+        })?;
         match result {
             Some(value) => {
                 self.work_budget_stats.record_native_calls(1);
@@ -192,51 +236,6 @@ impl Interpreter {
             }
             None => Ok(OpStep::Call),
         }
-    }
-
-    /// Resolve live values once. Only scalar target evidence can escape
-    /// staging. No code here interprets a variadic operand header.
-    #[inline]
-    fn stage_opcode_call(
-        &mut self,
-        run: &mut OpRun<'_, '_>,
-        call: CallOperands<'_>,
-        op: Op,
-    ) -> Result<(OpStep, Option<OrdinaryCallTarget>), VmError> {
-        let activation = &mut *run.activation;
-        let frame = activation.frame();
-        let callee = read_register(frame, call.callee)?;
-        let kind = match call.kind {
-            CallKind::Plain => CallKind::Plain,
-            CallKind::Method(reg) => CallKind::Method(read_register(frame, reg)?),
-            CallKind::Construct => CallKind::Construct,
-            CallKind::Super => CallKind::Super,
-        };
-        let target = run
-            .tier
-            .and_then(|_| self.opcode_call_target(op, callee, kind));
-        let dst = call.dst;
-        match call.args {
-            CallArguments::Spread(list) => {
-                let args = read_register(frame, list)?;
-                activation.stage_spread(callee, kind, dst, args, &self.gc_heap)?;
-            }
-            CallArguments::Tail(args) => {
-                if self.can_replace_caller(activation, run.top_idx, callee) {
-                    activation.stage_tail_call(callee, args)?;
-                    self.finish_frame(activation.frame_mut());
-                } else {
-                    activation.stage_call(callee, CallKind::Plain, dst, args)?;
-                }
-            }
-            CallArguments::Registers(args) => {
-                return Ok((
-                    self.dispatch_register_call(run, callee, kind, dst, args, None)?,
-                    target,
-                ));
-            }
-        }
-        Ok((OpStep::Call, target))
     }
 
     /// §15.10.3 PrepareForTailCall. Constructors and suspension owners must
@@ -294,14 +293,7 @@ impl Interpreter {
         let hit = match resolved {
             Some(MethodTarget::Builtin(target, method)) => {
                 return self
-                    .dispatch_register_call(
-                        run,
-                        method,
-                        CallKind::Method(recv_value),
-                        dst,
-                        args,
-                        Some(target),
-                    )
+                    .dispatch_register_call(run, method, recv_value, dst, args, Some(target))
                     .map_err(Fatal);
             }
             Some(MethodTarget::Property(hit)) => hit,
@@ -355,7 +347,7 @@ impl Interpreter {
                 receiver,
             );
         }
-        self.dispatch_register_call(run, method, CallKind::Method(receiver), dst, args, None)
+        self.dispatch_register_call(run, method, receiver, dst, args, None)
             .map_err(Fatal)
     }
 
@@ -365,7 +357,10 @@ impl Interpreter {
     fn stage_forward_arguments(
         &mut self,
         run: &mut OpRun<'_, '_>,
-        (dst, method_reg, callee_reg, this_reg): (u16, u16, u16, u16),
+        dst: u16,
+        method_reg: u16,
+        callee_reg: u16,
+        this_reg: u16,
     ) -> Result<Value, CommittedValueError> {
         let activation = &mut *run.activation;
         let frame = activation.frame();

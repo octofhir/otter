@@ -248,7 +248,7 @@ pub(crate) fn pattern_next(cx: &mut Compiler, iterator: u16, done: u16, span: (u
 }
 
 pub(crate) fn collect_array_rest(cx: &mut Compiler, iterator: u16, span: (u32, u32)) -> u16 {
-    let array = emit_array(cx, &[], span);
+    let array = emit_array(cx, &Default::default(), span);
     let done = cx.alloc_scratch();
     let start = cx.next_pc();
     let value = pattern_next(cx, iterator, done, span);
@@ -381,7 +381,13 @@ impl RestKeys {
         };
         match *self {
             Self::Empty => *self = Self::One(register),
-            Self::One(first) => *self = Self::List(emit_array(cx, &[first, register], span)),
+            Self::One(first) => {
+                *self = Self::List(emit_array(
+                    cx,
+                    &[first, register].into_iter().collect(),
+                    span,
+                ))
+            }
             Self::List(list) => cx.emit(
                 Op::ArrayPush,
                 [Operand::Register(list), Operand::Register(register)],

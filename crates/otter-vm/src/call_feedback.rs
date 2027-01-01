@@ -150,17 +150,18 @@ impl Interpreter {
         &self,
         op: otter_bytecode::Op,
         callee: crate::Value,
-        kind: otter_bytecode::wordcode::CallKind<crate::Value>,
+        receiver: crate::Value,
     ) -> Option<OrdinaryCallTarget> {
         use otter_bytecode::Op;
-        use otter_bytecode::wordcode::CallKind;
         if callee.as_native_function().is_none() {
             return self.staged_bytecode_target(callee);
         }
-        match (op, kind) {
-            (Op::New, _) => self.native_construct_target(callee),
-            (_, CallKind::Construct | CallKind::Super) => Some(OrdinaryCallTarget::Native),
-            (Op::CallWithThis, CallKind::Method(receiver)) => self
+        match op {
+            Op::New => self.native_construct_target(callee),
+            Op::NewSpread | Op::SuperConstruct | Op::SuperConstructSpread => {
+                Some(OrdinaryCallTarget::Native)
+            }
+            Op::CallWithThis => self
                 .function_prototype_call_target(callee, receiver)
                 .or_else(|| self.native_call_target(callee)),
             _ => self.native_call_target(callee),

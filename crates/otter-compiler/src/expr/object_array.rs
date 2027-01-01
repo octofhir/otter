@@ -113,7 +113,7 @@ pub(crate) fn compile_object_literal(
     if !needs_home && !remaining.is_empty() {
         let capacity = remaining.len().min(STATIC_OBJECT_LITERAL_MAX_KEYS);
         let mut keys = Vec::with_capacity(capacity);
-        let mut values = Vec::with_capacity(capacity);
+        let mut values = otter_bytecode::wordcode::RegisterListBuilder::default();
         while keys.len() < capacity
             && let Some((ObjectPropertyKind::ObjectProperty(p), rest)) = remaining.split_first()
             && let Some(key) = static_key(p)

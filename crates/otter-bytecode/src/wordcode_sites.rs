@@ -1,11 +1,11 @@
-//! Static site coordinates and call argument shapes in frozen wordcode.
+//! Static site coordinates in frozen wordcode.
 //!
 //! # Contents
 //! - [SiteKind] defines which instructions own each family of payloads.
 //! - [SiteCounts] numbers each family once and supplies shared page prefixes.
 //! - [BodyFacts] counts sites and argument uses, and locates normal-flow tables.
 //! - [PropertySite] orders property and method slots without linked identities.
-//! - [prepare] derives these facts and call ranges from the final words.
+//! - [prepare] derives these facts from the final words.
 //!
 //! # Invariants
 //! A page contains at most 256 instructions, so the zero-based ordinal
@@ -191,39 +191,6 @@ impl FunctionCode {
     }
 }
 
-/// Freezing precedes verification for decoded bodies. Treat missing words,
-/// incorrect counts and out-of-range registers as unproved.
-fn has_argument_range(inst: &Instruction, overflow: &[u32]) -> bool {
-    use crate::opcode_schema::{OperandKind, OperandShape, opcode_schema};
-    let OperandShape::Variadic {
-        prefix,
-        count_operand_index,
-        tail,
-    } = opcode_schema(inst.op).operand_shape
-    else {
-        return false;
-    };
-    if tail.kind != OperandKind::Register || inst.operand_count() <= prefix.len() {
-        return false;
-    }
-    let count = inst.operand_count() - prefix.len();
-    if inst.operand_word(overflow, count_operand_index) != Some(count as u32) {
-        return false;
-    }
-    let Some(full) = inst.full_words(overflow) else {
-        return false;
-    };
-    let Some(start) = full.len().checked_sub(count) else {
-        return false;
-    };
-    let args = &full[start..];
-    args[0] <= u32::from(u16::MAX) - (count - 1) as u32
-        && args
-            .iter()
-            .enumerate()
-            .all(|(i, &word)| word == args[0] + i as u32)
-}
-
 pub(super) fn prepare(body: &mut Storage) {
     let instructions = &mut body.instructions;
     let overflow = &body.overflow_operand_words;
@@ -261,12 +228,6 @@ pub(super) fn prepare(body: &mut Storage) {
                 properties.push(site);
             }
             inst.ordinal = counts.record(kind).unwrap_or(0) as u8;
-            inst.header &= !Instruction::CALL_RANGE;
-            if matches!(kind, SiteKind::Call | SiteKind::Method)
-                && has_argument_range(inst, overflow)
-            {
-                inst.header |= Instruction::CALL_RANGE;
-            }
         }
         if counts != SiteCounts::default() {
             // Empty intermediate pages share the next typed page's base.
@@ -331,19 +292,21 @@ mod tests {
             builder.push(op, &operands);
             builder.push(Op::ReturnUndefined, &[]);
             let original = builder.finish();
-            assert!(original[0].has_argument_range());
+            assert!(original[0].has_register_range());
             assert_eq!(original[0].work_units(), super::super::work_units(op));
             let mut edited = original.to_builder();
-            assert!(edited.set_operand(0, operands.len() - 2, Register(4)));
+            let second = operands.len() - 2;
+            operands[second] = Register(4);
+            assert!(edited.replace(0, op, &operands));
             let repeated = edited.finish();
-            assert!(!repeated[0].has_argument_range());
+            assert!(!repeated[0].has_register_range());
             for body in [&original, &repeated] {
                 let mut wire = serde_json::to_value(body).unwrap();
                 wire["instructions"][0]["header"] = 255.into();
                 let decoded: FunctionCode = serde_json::from_value(wire).unwrap();
                 assert_eq!(
-                    decoded[0].has_argument_range(),
-                    body[0].has_argument_range()
+                    decoded[0].has_register_range(),
+                    body[0].has_register_range()
                 );
                 assert_eq!(decoded[0].work_units(), super::super::work_units(op));
             }

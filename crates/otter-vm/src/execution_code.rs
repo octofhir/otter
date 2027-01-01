@@ -127,16 +127,13 @@ impl<'a> CodeBlockInstruction<'a> {
     }
 
     #[inline]
-    pub(crate) fn forward_operands(self) -> (u16, u16, u16, u16) {
-        self.code.wordcode().forward_operands(self.source)
+    pub(crate) fn array_registers(self) -> otter_bytecode::wordcode::RegisterList<'a> {
+        self.code.wordcode().array_registers(self.source)
     }
 
     #[inline]
-    pub(crate) fn tail(self) -> &'a [u32] {
-        self.code
-            .wordcode()
-            .operand_tail(self.source)
-            .expect("verified operand tail")
+    pub(crate) fn object_registers(self) -> (u32, otter_bytecode::wordcode::RegisterList<'a>) {
+        self.code.wordcode().object_registers(self.source)
     }
 
     #[inline]

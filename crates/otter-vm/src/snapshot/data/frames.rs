@@ -192,8 +192,8 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
             _ => return None,
         }
         write!(layout, " {}", ins.op.mnemonic()).ok()?;
-        for index in 0..code.operand_count(ins) {
-            match code.operand(ins, index)? {
+        for operand in code.operand_view(ins).iter() {
+            match operand {
                 Operand::Register(reg) => write!(layout, ".{reg}").ok()?,
                 Operand::Imm32(n) => write!(layout, ":{n}").ok()?,
                 Operand::ConstIndex(_) => {}

@@ -5,7 +5,7 @@
 //! - [`opcode_schema`] provides an exhaustive `Op` lookup.
 //! - [`encode_operand_word`], [`decode_operand_word`], and
 //!   [`operand_kind_at`] define schema-typed CodeBlock word operands.
-//! - [`OperandShape::checked_specs`] matches fixed and counted operand lists.
+//! - [`OperandShape`] declares fixed fields and counted register reads.
 //! - [`OperandPool`] distinguishes relocatable references from raw counts.
 //! - [`ImmediateDomain`] types the packed immediates of the context and
 //!   lookup families: [`ContextCoord`], [`LookupRefTarget`],
@@ -356,74 +356,7 @@ impl OperandShape {
             Self::Fixed(_) => None,
         }
     }
-
-    /// Match the instruction header to the fixed prefix and counted tail.
-    /// The count reader is called only for a complete variadic prefix. A
-    /// hostile count cannot drive iteration before it matches the header.
-    pub(crate) fn checked_specs(
-        self,
-        actual: usize,
-        read_count: impl FnOnce(usize) -> u32,
-    ) -> Result<impl Iterator<Item = OperandSpec>, OperandShapeError> {
-        let prefix = self.prefix();
-        let tail = match self.variadic() {
-            Some((index, spec)) if actual >= prefix.len() => {
-                let count = read_count(index);
-                let expected = prefix
-                    .len()
-                    .checked_add(count as usize)
-                    .ok_or(OperandShapeError::VariadicCountOverflow { count })?;
-                if actual != expected {
-                    return Err(OperandShapeError::Count { expected, actual });
-                }
-                Some(std::iter::repeat_n(spec, count as usize))
-            }
-            _ if actual != prefix.len() => {
-                return Err(OperandShapeError::Count {
-                    expected: prefix.len(),
-                    actual,
-                });
-            }
-            _ => None,
-        };
-        Ok(prefix.iter().copied().chain(tail.into_iter().flatten()))
-    }
 }
-
-/// Schema validation error for one decoded instruction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OperandShapeError {
-    /// Fixed operand count differs from the declaration.
-    Count {
-        /// Declared operand count.
-        expected: usize,
-        /// Decoded operand count.
-        actual: usize,
-    },
-    /// The counted tail cannot be represented in the host index size.
-    VariadicCountOverflow {
-        /// Decoded unsigned tail count.
-        count: u32,
-    },
-}
-
-impl std::fmt::Display for OperandShapeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Count { expected, actual } => {
-                write!(f, "expected {expected} operands, decoded {actual}")
-            }
-            Self::VariadicCountOverflow { count } => {
-                write!(
-                    f,
-                    "variadic operand count {count} overflows instruction size"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for OperandShapeError {}
 
 /// Current control-flow class. Exact successor PCs remain consumer-decoded.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]

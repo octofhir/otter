@@ -63,7 +63,7 @@ fn skip_host_frames(mut frame: *mut Frame) -> *mut Frame {
     frame
 }
 
-use otter_bytecode::wordcode::{ArgumentRegisters, CallKind, RegisterSpan};
+use otter_bytecode::wordcode::{RegisterList, RegisterSpan};
 
 /// One trampoline-owned activation, borrowed for a dispatch run. A nested
 /// entry can collect or change logical depth, but cannot free this record.
@@ -127,33 +127,24 @@ impl<'a> DispatchFrame<'a> {
         (unsafe { self.record.as_ref() }, &mut self.stack.inputs)
     }
 
-    /// Capture the return destination and constructor provenance before
-    /// binding operands. A super call retains the original frame pointer.
-    fn request(&self, callee: Value, kind: CallKind<Value>, dst: u16) -> StagedCall {
-        let (receiver, construct) = match kind {
-            CallKind::Plain => (Value::UNDEFINED, None),
-            CallKind::Method(this) => (this, None),
-            CallKind::Construct => (Value::UNDEFINED, Some((callee, 0))),
-            CallKind::Super => {
-                let inherited = self.frame().new_target();
-                let target = if inherited.is_undefined() {
+    /// Only a super invocation inherits new.target and an origin. The
+    /// origin describes this still-published frame through child completion.
+    pub(crate) fn constructor(&self, callee: Value, dst: u16, super_call: bool) -> StagedCall {
+        let mut call = StagedCall::invoke(callee, Value::UNDEFINED, dst);
+        call.construct = Some(if super_call {
+            let inherited = self.frame().new_target();
+            (
+                if inherited.is_undefined() {
                     callee
                 } else {
                     inherited
-                };
-                (
-                    Value::UNDEFINED,
-                    Some((target, self.record.as_ptr() as u64)),
-                )
-            }
-        };
-        StagedCall {
-            callee,
-            receiver,
-            construct,
-            return_register: Some(dst),
-            arguments: ArgumentSource::Staged,
-        }
+                },
+                self.record.as_ptr() as u64,
+            )
+        } else {
+            (callee, 0)
+        });
+        call
     }
 
     /// Bind each operand once. A probe can only do noncollecting work.
@@ -162,21 +153,25 @@ impl<'a> DispatchFrame<'a> {
     #[inline]
     pub(crate) fn call_registers(
         &mut self,
-        callee: Value,
-        kind: CallKind<Value>,
-        dst: u16,
-        args: ArgumentRegisters<'_>,
+        mut call: StagedCall,
+        args: RegisterList<'_>,
         probe: impl FnOnce(ValueWindow<'_>) -> Result<Option<Value>, VmError>,
     ) -> Result<Option<Value>, VmError> {
-        let mut call = self.request(callee, kind, dst);
         let (frame, queue) = self.frame_and_inputs();
         queue.update(|inputs| {
-            let values = match inputs.bind_registers(frame, args)? {
-                Some((span, actuals)) => {
-                    call.arguments = ArgumentSource::Caller(span);
-                    actuals
+            inputs.bind(frame, &mut call, args)?;
+            let values = match call.arguments {
+                ArgumentSource::Caller(span) => {
+                    let cells = frame
+                        .registers
+                        .cells()
+                        .get(span.range())
+                        .ok_or(VmError::InvalidOperand)?;
+                    ValueWindow::from_cells(cells)
                 }
-                None => ValueWindow::from_slice(&inputs.staged),
+                ArgumentSource::Staged | ArgumentSource::Tail => {
+                    ValueWindow::from_slice(&inputs.staged)
+                }
             };
             match probe(values) {
                 Ok(None) => {
@@ -191,51 +186,27 @@ impl<'a> DispatchFrame<'a> {
         })
     }
 
-    /// Accessors and forwarded targets are already committed to a call.
+    /// Accessors, constructors and forwarded targets never enter a passive probe.
     pub(crate) fn stage_call(
         &mut self,
-        callee: Value,
-        kind: CallKind<Value>,
-        dst: u16,
-        args: ArgumentRegisters<'_>,
-    ) -> Result<(), VmError> {
-        self.call_registers(callee, kind, dst, args, |_| Ok(None))
-            .map(drop)
-    }
-
-    /// A tail transfer replaces its own machine frame. Capture the actuals
-    /// even when the source registers happen to be adjacent.
-    pub(crate) fn stage_tail_call(
-        &mut self,
-        callee: Value,
-        args: ArgumentRegisters<'_>,
+        mut call: StagedCall,
+        args: RegisterList<'_>,
     ) -> Result<(), VmError> {
         let (frame, queue) = self.frame_and_inputs();
         queue.update(|inputs| {
-            if let Some((_, borrowed)) = inputs.bind_registers(frame, args)? {
-                inputs.staged.extend(borrowed);
-            }
-            inputs.call = Some(StagedCall {
-                callee,
-                receiver: Value::UNDEFINED,
-                construct: None,
-                return_register: None,
-                arguments: ArgumentSource::Tail,
-            });
+            inputs.bind(frame, &mut call, args)?;
+            inputs.call = Some(call);
             Ok(())
         })
     }
 
     pub(crate) fn stage_spread(
         &mut self,
-        callee: Value,
-        kind: CallKind<Value>,
-        dst: u16,
+        call: StagedCall,
         arguments: Value,
         heap: &otter_gc::GcHeap,
     ) -> Result<(), VmError> {
         let array = arguments.as_array().ok_or(VmError::TypeMismatch)?;
-        let call = self.request(callee, kind, dst);
         self.stack.inputs.update(|inputs| {
             let out = inputs.begin_call();
             crate::array::with_elements(array, heap, |elements| out.extend(elements.iter()));
@@ -253,7 +224,7 @@ impl<'a> DispatchFrame<'a> {
         receiver: Value,
         dst: u16,
     ) -> Result<(), crate::runtime_activation::CommittedValueError> {
-        let call = self.request(callee, CallKind::Method(receiver), dst);
+        let call = StagedCall::invoke(callee, receiver, dst);
         let (frame, queue) = self.frame_and_inputs();
         let active = crate::ActiveFrameRef::from_frame(frame);
         queue.update(|inputs| {
@@ -343,13 +314,35 @@ enum ArgumentSource {
 /// Dynamic call inputs. The trampoline chooses the entry and frame shape.
 /// No register pointer or machine return address survives a collection here.
 #[derive(Debug)]
-struct StagedCall {
+pub(crate) struct StagedCall {
     callee: Value,
     receiver: Value,
     /// Construct only, with the live super frame address or zero.
     construct: Option<(Value, u64)>,
     return_register: Option<u16>,
     arguments: ArgumentSource,
+}
+
+impl StagedCall {
+    pub(crate) fn tail(callee: Value) -> Self {
+        Self {
+            callee,
+            receiver: Value::UNDEFINED,
+            construct: None,
+            return_register: None,
+            arguments: ArgumentSource::Tail,
+        }
+    }
+
+    pub(crate) fn invoke(callee: Value, receiver: Value, dst: u16) -> Self {
+        Self {
+            callee,
+            receiver,
+            construct: None,
+            return_register: Some(dst),
+            arguments: ArgumentSource::Staged,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -369,21 +362,26 @@ impl QueuedInputs {
         &mut self.staged
     }
 
-    /// Borrow a verified interval, or gather scattered registers directly
-    /// into their final storage. A bad operand leaves no partial GC roots.
-    fn bind_registers<'a>(
+    /// Retain coordinates for a suspended caller. A replacing call needs
+    /// its own copy before the trampoline retires the source frame.
+    fn bind(
         &mut self,
-        frame: &'a Frame,
-        args: ArgumentRegisters<'_>,
-    ) -> Result<Option<(RegisterSpan, ValueWindow<'a>)>, VmError> {
+        frame: &Frame,
+        call: &mut StagedCall,
+        args: RegisterList<'_>,
+    ) -> Result<(), VmError> {
         let cells = frame.registers.cells();
         let out = self.begin_call();
         match args {
-            ArgumentRegisters::Consecutive(span) => {
+            RegisterList::Consecutive(span) if matches!(call.arguments, ArgumentSource::Tail) => {
                 let actuals = cells.get(span.range()).ok_or(VmError::InvalidOperand)?;
-                Ok(Some((span, ValueWindow::from_cells(actuals))))
+                out.extend(actuals.iter().map(std::cell::Cell::get));
             }
-            ArgumentRegisters::Words(words) => {
+            RegisterList::Consecutive(span) => {
+                // The consumer bounds the span against its published window.
+                call.arguments = ArgumentSource::Caller(span);
+            }
+            RegisterList::Words(words) => {
                 out.reserve(words.len());
                 for &reg in words {
                     let Some(value) = cells.get(reg as usize) else {
@@ -392,9 +390,9 @@ impl QueuedInputs {
                     };
                     out.push(value.get());
                 }
-                Ok(None)
             }
         }
+        Ok(())
     }
 }
 

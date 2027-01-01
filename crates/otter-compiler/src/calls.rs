@@ -302,7 +302,7 @@ pub(crate) fn is_direct_eval(callee: &Expression<'_>, optional: bool) -> bool {
 /// Select the first actual only on the intrinsic branch.
 fn eval_source(cx: &mut Compiler, args: &ValueList, span: (u32, u32)) -> u16 {
     if let ValueList::Dense(args) = args
-        && let Some(&first) = args.first()
+        && let Some(first) = args.first()
     {
         return first;
     }

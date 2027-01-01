@@ -84,10 +84,8 @@ impl OpRun<'_, '_> {
                 let receiver = read_register(self.activation.frame(), base).map_err(Fatal)?;
                 self.activation
                     .stage_call(
-                        getter,
-                        otter_bytecode::wordcode::CallKind::Method(receiver),
-                        dst,
-                        otter_bytecode::wordcode::ArgumentRegisters::Words(&[]),
+                        crate::activation_stack::StagedCall::invoke(getter, receiver, dst),
+                        otter_bytecode::wordcode::RegisterList::Words(&[]),
                     )
                     .map_err(Fatal)?;
                 Ok(OpStep::Call)
@@ -721,8 +719,7 @@ impl Interpreter {
         let value = self
             .in_literal_realm(run.function_id, |vm| allocate(vm, run.activation, site))
             .map_err(JavaScript)?;
-        // Variadic literals can store the destination in overflow words.
-        run.write_result(instr.reg(0), value)
+        run.write_result(instr.first_register(), value)
     }
 
     /// Class and constructor effects complete at the source PC.

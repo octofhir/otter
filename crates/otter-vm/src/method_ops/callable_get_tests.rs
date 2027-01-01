@@ -278,10 +278,8 @@ fn call_method_stages_wide_actuals_only_after_validating_the_last_register() {
         let mut activation = crate::activation_stack::DispatchFrame::current(stack).unwrap();
         let receiver = activation.frame().registers.get(0).unwrap();
         activation.stage_call(
-            Value::function(0),
-            otter_bytecode::wordcode::CallKind::Method(receiver),
-            2,
-            otter_bytecode::wordcode::ArgumentRegisters::Words(words),
+            crate::activation_stack::StagedCall::invoke(Value::function(0), receiver, 2),
+            otter_bytecode::wordcode::RegisterList::Words(words),
         )
     };
     assert!(matches!(

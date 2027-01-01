@@ -16,6 +16,7 @@
 //!   and element reads; for the whole unit, the source position of every
 //!   identifier reference, write and direct eval, answering "does this range mention
 //!   `x`" by binary search.
+//! - Retained eval nodes use the capture walk's existing function indices.
 //! - Block and loop lowering query the same reference and eval positions.
 //! - Object literals needing a home slot for a method's lexical super or eval.
 //! - Top-level suspension, receiver capture, `with` reachability and legacy `.arguments` reads.
@@ -44,6 +45,7 @@
 use crate::HashSet;
 use crate::hoist::for_each_bound_identifier;
 
+use crate::lazy::Target;
 use oxc_ast::ast::{
     ArrowFunctionExpression, BindingPattern, Class, Expression, FormalParameters, Function,
     Statement,
@@ -243,26 +245,29 @@ impl CaptureFacts {
         stmts: &[Statement<'_>],
         skips: Option<&crate::preparse::SkipTable>,
     ) -> Self {
-        Self::analyze(stmts, skips, None).0
+        Self::analyze(stmts, skips, None, None).0
     }
 
     /// Analyze the top-level statements of one compile unit and, in the same
     /// walk, run its early-error passes over every node.
     #[must_use]
-    pub(crate) fn of_checked_unit(
-        stmts: &[Statement<'_>],
+    pub(crate) fn of_checked_unit<'a>(
+        stmts: &[Statement<'a>],
+        targets: Option<&mut Vec<Target<'a, 'a>>>,
         early: crate::strict_validation::EarlyErrors,
     ) -> (Self, crate::strict_validation::EarlyErrors) {
-        let (facts, early) = Self::analyze(stmts, None, Some(early));
+        let (facts, early) = Self::analyze(stmts, None, Some(early), targets);
         (facts, early.expect("the walk returns the passes it ran"))
     }
 
-    fn analyze(
-        stmts: &[Statement<'_>],
+    fn analyze<'a>(
+        stmts: &[Statement<'a>],
         skips: Option<&crate::preparse::SkipTable>,
         early: Option<crate::strict_validation::EarlyErrors>,
+        targets: Option<&mut Vec<Target<'a, 'a>>>,
     ) -> (Self, Option<crate::strict_validation::EarlyErrors>) {
         let mut builder = Builder {
+            targets,
             skips,
             early,
             ..Builder::default()
@@ -313,6 +318,12 @@ impl CaptureFacts {
     pub(crate) fn function_node(&self, start: u32) -> Option<&FunctionNode> {
         let index = *self.function_by_start.get(&start)?;
         Some(&self.functions[index as usize])
+    }
+
+    /// A start offset is a lookup key. Reuse requires the entire node range.
+    pub(crate) fn function_index(&self, range: (u32, u32)) -> Option<usize> {
+        let index = *self.function_by_start.get(&range.0)? as usize;
+        (self.functions[index].span == range).then_some(index)
     }
 
     /// A function node by index.
@@ -554,7 +565,9 @@ impl Frame {
 }
 
 #[derive(Default)]
-struct Builder<'s> {
+struct Builder<'s, 'a> {
+    /// Present only for an unchanged, retained OXC parser arena.
+    targets: Option<&'s mut Vec<Target<'a, 'a>>>,
     facts: CaptureFacts,
     frames: Vec<Frame>,
     /// Reset at the start of a with body and merged into enclosing bodies.
@@ -574,7 +587,7 @@ struct Builder<'s> {
     early: Option<crate::strict_validation::EarlyErrors>,
 }
 
-impl Builder<'_> {
+impl<'arena> Builder<'_, 'arena> {
     fn top(&mut self) -> &mut Frame {
         self.frames.last_mut().expect("scope frame")
     }
@@ -600,20 +613,20 @@ impl Builder<'_> {
         }
     }
 
-    fn enter_function<'b>(
+    fn enter_function(
         &mut self,
         kind: FrameKind,
-        params: &FormalParameters<'b>,
-        body: crate::body::Body<'_, 'b>,
+        params: &FormalParameters<'arena>,
+        body: crate::body::Body<'_, 'arena>,
     ) {
         self.enter_function_with(kind, params, body, None);
     }
 
-    fn enter_function_with<'b>(
+    fn enter_function_with(
         &mut self,
         kind: FrameKind,
-        params: &FormalParameters<'b>,
-        body: crate::body::Body<'_, 'b>,
+        params: &FormalParameters<'arena>,
+        body: crate::body::Body<'_, 'arena>,
         skipped: Option<(u32, crate::preparse::SkippedFacts<'_>)>,
     ) {
         let frame = self.fresh_frame(kind, body.key());
@@ -657,16 +670,31 @@ impl Builder<'_> {
         self.exit((start, span.end));
     }
 
-    /// Open the node of a function or arrow spanning `span`.
+    /// Allocate one index for the capture facts and optional retained AST node.
     fn open_function_node(
         &mut self,
-        span: (u32, u32),
+        node: Target<'_, 'arena>,
         blank: Option<(u32, u32)>,
         recorded: bool,
         key: usize,
     ) {
         self.captures_with = true;
         let index = u32::try_from(self.facts.functions.len()).expect("function count fits u32");
+        let span = match node {
+            Target::Function(f) => f.span,
+            Target::Arrow(a) => a.span,
+        };
+        let span = (span.start, span.end);
+        if let Some(targets) = self.targets.take() {
+            // OXC allocates both node kinds in the parser arena. Only an
+            // unmodified retained parse requests these arena-lifetime borrows.
+            debug_assert_eq!(targets.len(), index as usize);
+            targets.push(match node {
+                Target::Function(f) => Target::Function(self.alloc(f)),
+                Target::Arrow(a) => Target::Arrow(self.alloc(a)),
+            });
+            self.targets = Some(targets);
+        }
         if let Some(&parent) = self.function_stack.last() {
             self.facts.functions[parent as usize].children.push(index);
         }
@@ -813,8 +841,8 @@ macro_rules! early {
     };
 }
 
-impl Builder<'_> {
-    fn visit_field<'a>(
+impl<'a> Builder<'_, 'a> {
+    fn visit_field(
         &mut self,
         decorators: &oxc_allocator::Vec<'a, oxc_ast::ast::Decorator<'a>>,
         key: &oxc_ast::ast::PropertyKey<'a>,
@@ -841,7 +869,7 @@ impl Builder<'_> {
     }
 }
 
-impl<'a> Visit<'a> for Builder<'_> {
+impl<'a> Visit<'a> for Builder<'_, 'a> {
     fn visit_function(&mut self, it: &Function<'a>, _flags: oxc_syntax::scope::ScopeFlags) {
         let method = self
             .method_value
@@ -868,7 +896,7 @@ impl<'a> Visit<'a> for Builder<'_> {
                 crate::preparse::blank_range(body)
             };
             self.open_function_node(
-                (it.span.start, it.span.end),
+                Target::Function(it),
                 blank,
                 skipped.is_some(),
                 crate::body::Body::Block(body).key(),
@@ -889,7 +917,7 @@ impl<'a> Visit<'a> for Builder<'_> {
         early!(self, strict.enter_arrow_function_expression(it));
         early!(self, blocks.enter_arrow_function_expression(it));
         self.open_function_node(
-            (it.span.start, it.span.end),
+            Target::Arrow(it),
             None,
             false,
             crate::body::Body::Arrow(&it.body).key(),

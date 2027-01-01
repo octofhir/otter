@@ -2,7 +2,8 @@
 //!
 //! # Contents
 //! - `compile_prepared` can keep one parse and its capture analysis.
-//! - `lower_cached` resolves a lazy body in its exact owning AST.
+//! - `lower_cached` reads one indexed node by its parser range and form.
+//! - The capture walk records arena references in function-index order.
 //!
 //! # Invariants
 //! - One bounded arena per compiler thread is retained, only for an active
@@ -20,13 +21,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::entry::ProgramParts;
 use otter_bytecode::{LazyCompileRequest, LazyFunction};
 use otter_resource::SharedSource;
-use otter_syntax::{RetainedProgram, SourceGoal};
-use oxc_ast::ast::{ArrowFunctionExpression, Expression, Function, Program, Statement};
-use oxc_ast_visit::{Visit, walk};
-use oxc_span::{GetSpan, Span};
-use oxc_syntax::scope::ScopeFlags;
+use otter_syntax::{ProgramStorage, SourceGoal};
+use self_cell::self_cell;
 
 use crate::capture::CaptureFacts;
 use crate::lazy::Target;
@@ -35,10 +34,19 @@ use crate::{BytecodeModule, CompileError, SyntaxSourceKind};
 const MAX_SOURCE_BYTES: usize = 128 * 1024;
 const MAX_ARENA_BYTES: usize = 4 * 1024 * 1024;
 
-struct CachedEval {
-    parse: RetainedProgram,
-    captures: Rc<CaptureFacts>,
+#[derive(Default)]
+pub(super) struct EvalFunctions<'a> {
+    pub(super) targets: Vec<Target<'a, 'a>>,
+    pub(super) captures: Option<Rc<CaptureFacts>>,
 }
+
+self_cell!(
+    struct CachedEval {
+        owner: ProgramStorage,
+        #[covariant]
+        dependent: EvalFunctions,
+    }
+);
 
 thread_local! {
     static CACHED: RefCell<Option<CachedEval>> = const { RefCell::new(None) };
@@ -48,27 +56,30 @@ pub(super) fn compile_prepared(
     source: &SharedSource,
     release: &mut Option<fn(&SharedSource)>,
     kind: SyntaxSourceKind,
-    compile: impl for<'a> FnOnce(
-        &'a Program<'a>,
-    ) -> Result<(BytecodeModule, Rc<CaptureFacts>), CompileError>,
+    compile: impl FnOnce(ProgramParts<'_, '_>) -> Result<BytecodeModule, CompileError>,
 ) -> Option<Result<BytecodeModule, CompileError>> {
     if source.len() > MAX_SOURCE_BYTES {
         return None;
     }
     CACHED.take();
-    let parse = RetainedProgram::parse(source.clone(), kind, SourceGoal::Script)?;
-    Some(compile(parse.program()).map(|(module, captures)| {
-        if parse.arena_capacity() <= MAX_ARENA_BYTES
-            && module
-                .functions
-                .iter()
-                .any(|function| function.lazy.is_some())
-        {
-            *release = Some(release_source);
-            CACHED.replace(Some(CachedEval { parse, captures }));
-        }
-        module
-    }))
+    let mut result = None;
+    let cached = CachedEval::try_new(ProgramStorage::new(source.clone()), |storage| {
+        let program = storage.parse(kind, SourceGoal::Script).ok_or(())?;
+        let mut functions = EvalFunctions::default();
+        let mut parts = ProgramParts::of(&program);
+        parts.prepared = Some(&mut functions);
+        result = Some(compile(parts));
+        Ok::<_, ()>(functions)
+    });
+    if let Ok(cached) = cached
+        && matches!(result, Some(Ok(_)))
+        && cached.borrow_dependent().captures.is_some()
+        && cached.borrow_owner().arena_capacity() <= MAX_ARENA_BYTES
+    {
+        *release = Some(release_source);
+        CACHED.replace(Some(cached));
+    }
+    result
 }
 
 fn release_source(source: &SharedSource) {
@@ -76,7 +87,7 @@ fn release_source(source: &SharedSource) {
         let mut cached = cached.borrow_mut();
         if cached
             .as_ref()
-            .is_some_and(|entry| entry.parse.owns(source))
+            .is_some_and(|entry| entry.borrow_owner().owns(source))
         {
             cached.take();
         }
@@ -93,85 +104,24 @@ pub(super) fn lower_cached(
     }
     CACHED.with_borrow(|cached| {
         let cached = cached.as_ref()?;
-        if !cached.parse.owns(request.source) {
+        if !cached.borrow_owner().owns(request.source) {
             return None;
         }
-        let mut finder = Finder {
+        let functions = cached.borrow_dependent();
+        let captures = functions.captures.as_ref()?;
+        let index = captures.function_index(lazy.range)?;
+        let target = *functions.targets.get(index)?;
+        if matches!(target, Target::Arrow(_)) != request.function.is_arrow {
+            return None;
+        }
+        Some(crate::lazy::lower_target(
+            target,
             request,
             lazy,
             kind,
-            captures: &cached.captures,
-            result: None,
-        };
-        finder.visit_program(cached.parse.program());
-        finder.result
+            Rc::clone(captures),
+            None,
+            None,
+        ))
     })
-}
-
-struct Finder<'a, 's> {
-    request: &'a LazyCompileRequest<'s>,
-    lazy: LazyFunction,
-    kind: SyntaxSourceKind,
-    captures: &'a Rc<CaptureFacts>,
-    result: Option<Result<BytecodeModule, CompileError>>,
-}
-
-impl Finder<'_, '_> {
-    fn can_contain(&self, span: Span) -> bool {
-        self.result.is_none()
-            && span.start <= self.request.function.span.0
-            && span.end >= self.request.function.span.1
-    }
-
-    fn matches(&self, span: Span, is_arrow: bool) -> bool {
-        self.result.is_none()
-            && (span.start, span.end) == self.request.function.span
-            && is_arrow == self.request.function.is_arrow
-    }
-}
-
-impl<'a> Visit<'a> for Finder<'_, '_> {
-    fn visit_statement(&mut self, statement: &Statement<'a>) {
-        if self.can_contain(statement.span()) {
-            walk::walk_statement(self, statement);
-        }
-    }
-
-    fn visit_expression(&mut self, expression: &Expression<'a>) {
-        if self.can_contain(expression.span()) {
-            walk::walk_expression(self, expression);
-        }
-    }
-
-    fn visit_function(&mut self, node: &Function<'a>, flags: ScopeFlags) {
-        if self.matches(node.span, false) {
-            self.result = Some(crate::lazy::lower_target(
-                Target::Function(node),
-                self.request,
-                self.lazy,
-                self.kind,
-                Rc::clone(self.captures),
-                None,
-                None,
-            ));
-        } else if self.can_contain(node.span) {
-            walk::walk_function(self, node, flags);
-        }
-    }
-
-    fn visit_arrow_function_expression(&mut self, node: &ArrowFunctionExpression<'a>) {
-        if self.matches(node.span, true) {
-            self.result = Some(crate::lazy::lower_target(
-                Target::Arrow(node),
-                self.request,
-                self.lazy,
-                self.kind,
-                Rc::clone(self.captures),
-                None,
-                None,
-            ));
-        } else if self.can_contain(node.span) {
-            walk::walk_arrow_function_expression(self, node);
-        }
-    }
 }

@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 mod parser_arena;
 mod retained_program;
 
-pub use retained_program::RetainedProgram;
+pub use retained_program::ProgramStorage;
 
 use oxc_ast::ast::Program;
 use oxc_parser::{ParseOptions, Parser};

@@ -2604,6 +2604,7 @@ dependencies = [
  "oxc_str",
  "oxc_syntax",
  "rustc-hash",
+ "self_cell",
  "serde",
  "serde_json",
  "thiserror",
@@ -2907,7 +2908,6 @@ dependencies = [
  "oxc_diagnostics",
  "oxc_parser",
  "oxc_span",
- "self_cell",
  "serde",
  "thiserror",
 ]

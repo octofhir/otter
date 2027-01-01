@@ -89,6 +89,7 @@ pub(crate) struct ModuleBuilder<'unit> {
     function_url: &'unit str,
     linked_source: bool,
     needs_snapshot: bool,
+    pub(crate) has_lazy: bool,
     pub(crate) functions: Vec<Function>,
     pub(crate) constants: Vec<Constant>,
     /// Position translation when a lazy body was parsed inside a wrapper.
@@ -183,6 +184,7 @@ impl<'unit> ModuleBuilder<'unit> {
         });
         self.needs_snapshot |= !self.linked_source && function.source_text_range.is_some();
         if function.lazy.is_some() {
+            self.has_lazy = true;
             // The placeholder has no receiver reads. Its only PC uses the
             // same translated location as the function record.
             function.ignores_this = true;

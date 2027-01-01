@@ -10,6 +10,7 @@ description = "AST → bytecode lowering for the Otter foundation engine."
 workspace = true
 
 [dependencies]
+self_cell = "1.2.2"
 otter-bytecode = { workspace = true }
 otter-syntax = { workspace = true }
 otter-resource = { workspace = true }

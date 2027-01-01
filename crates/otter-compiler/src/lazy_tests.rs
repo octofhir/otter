@@ -8,6 +8,52 @@ use otter_bytecode::{EvalCallerChain, EvalCallerScope, LazyCompileRequest};
 
 const LAZY: CompileOptions = CompileOptions::Lazy;
 
+#[test]
+fn retained_eval_uses_the_exact_function_node_until_scope_exit() {
+    use otter_resource::{SharedSource, SourceCompileScope};
+    let source = SharedSource::from_static(
+        "const x = n => n; class C { m(n) { return n } } const o = { get y() { return 4 } };",
+    );
+    let mut scope = SourceCompileScope::new(source.clone());
+    let kind = SyntaxSourceKind::JavaScript;
+    let module = compile_eval_source(
+        scope.input(),
+        kind,
+        "eval",
+        otter_bytecode::EvalGoal::Indirect,
+        LAZY,
+    )
+    .unwrap();
+    let records: Vec<_> = module
+        .functions
+        .iter()
+        .filter_map(|f| f.lazy.map(|lazy| (f, lazy)))
+        .collect();
+    assert_eq!(records.len(), 3);
+    let lookup = |text: &str| {
+        records
+            .iter()
+            .filter(|(function, lazy)| {
+                let request = LazyCompileRequest {
+                    source: text,
+                    module_url: "eval",
+                    function,
+                    chain: &EvalCallerChain::default(),
+                    environment: module.lazy_environments.first(),
+                    resolutions: &[],
+                };
+                crate::prepared_eval::lower_cached(&request, *lazy, kind)
+                    .is_some_and(|body| body.is_ok())
+            })
+            .count()
+    };
+    assert_eq!(lookup(&source), records.len());
+    let other_allocation = source.to_string();
+    assert_eq!(lookup(&other_allocation), 0);
+    drop(scope);
+    assert_eq!(lookup(&source), 0);
+}
+
 /// One function's code in a form independent of pool and table layout.
 fn render(module: &BytecodeModule, function: &Function) -> String {
     let mut out = format!(

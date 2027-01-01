@@ -122,16 +122,15 @@ pub fn compile_eval_source(
     let flags = goal.flags();
     let source = input.text();
     let source_is_linked = matches!(input, CompileSource::Scoped { .. });
-    let compile = |program: &Program<'_>| {
+    let lower = |mut parts: ProgramParts<'_, '_>| {
         // A parse the compatibility retry patched indexes the patched
         // text, which a later body compile cannot reparse.
-        let lazy = if program.source_text.len() == source.len() {
+        let lazy = if parts.source_text.len() == source.len() {
             lazy_unit(options, kind, false)
         } else {
             None
         };
-        let mut parts = ProgramParts::of(program);
-        parts.linked_source = source_is_linked && std::ptr::eq(program.source_text, source);
+        parts.linked_source = source_is_linked && std::ptr::eq(parts.source_text, source);
         compile_program_parts(parts, kind, module_specifier, ProgramMode::Eval(goal), lazy)
     };
     if options != CompileOptions::Eager
@@ -140,17 +139,17 @@ pub fn compile_eval_source(
         && let CompileSource::Scoped {
             source, release, ..
         } = input
-        && let Some(result) = crate::prepared_eval::compile_prepared(source, release, kind, compile)
+        && let Some(result) = crate::prepared_eval::compile_prepared(source, release, kind, lower)
     {
         return result;
     }
+    let compile = |program: &Program<'_>| lower(ProgramParts::of(program));
     if let EvalGoal::Function {
         parameters_end: end,
     } = goal
     {
         return otter_syntax::with_dynamic_function_program(source, kind, end, compile)
-            .map_err(CompileError::from)?
-            .map(|(bytecode, _)| bytecode);
+            .map_err(CompileError::from)?;
     }
     let direct = match otter_syntax::with_program_goal(
         source,
@@ -158,7 +157,7 @@ pub fn compile_eval_source(
         otter_syntax::SourceGoal::Script,
         compile,
     ) {
-        Ok(inner) => inner.map(|(bytecode, _)| bytecode),
+        Ok(inner) => inner,
         Err(parse_err) => Err(CompileError::from(parse_err)),
     };
     match direct {
@@ -212,6 +211,7 @@ pub fn compile_eval_source(
                             strict_directive: body.has_use_strict_directive(),
                             source_text: program.source_text,
                             linked_source: false,
+                            prepared: None,
                         },
                         kind,
                         module_specifier,
@@ -221,7 +221,6 @@ pub fn compile_eval_source(
                 },
             )
             .map_err(CompileError::from)?
-            .map(|(bytecode, _)| bytecode)
         }
         other => other,
     }
@@ -417,7 +416,6 @@ pub(crate) fn compile_program(
         ProgramMode::Script { force_strict },
         lazy,
     )
-    .map(|(bytecode, _)| bytecode)
 }
 
 /// Borrowed program surface: real `Program`s and eval bodies
@@ -434,6 +432,7 @@ pub(crate) struct ProgramParts<'a, 'b> {
     pub(crate) source_text: &'a str,
     /// The caller supplies these exact source coordinates when linking.
     linked_source: bool,
+    pub(super) prepared: Option<&'b mut crate::prepared_eval::EvalFunctions<'a>>,
 }
 
 impl<'a, 'b> ProgramParts<'a, 'b> {
@@ -445,6 +444,7 @@ impl<'a, 'b> ProgramParts<'a, 'b> {
             strict_directive: program.has_use_strict_directive(),
             source_text: program.source_text,
             linked_source: false,
+            prepared: None,
         }
     }
 }
@@ -604,12 +604,12 @@ pub(crate) fn inherit_caller_scopes<'unit>(
 /// Lower a script or eval body into a stand-alone module whose function 0
 /// is `<main>`.
 fn compile_program_parts(
-    program: ProgramParts<'_, '_>,
+    mut program: ProgramParts<'_, '_>,
     source_kind: SyntaxSourceKind,
     module_specifier: &str,
     mode: ProgramMode<'_>,
     lazy: Option<crate::compiler::LazyUnit>,
-) -> Result<(BytecodeModule, Rc<capture::CaptureFacts>), CompileError> {
+) -> Result<BytecodeModule, CompileError> {
     let eval_mode = matches!(mode, ProgramMode::Eval(_));
     let function_constructor = matches!(mode, ProgramMode::Eval(EvalGoal::Function { .. }));
     let (force_strict, caller_chain, flags) = match mode {
@@ -637,6 +637,10 @@ fn compile_program_parts(
     // lexical early errors that oxc_parser does not flag on its own.
     let (unit_capture, mut early) = capture::CaptureFacts::of_checked_unit(
         program.body,
+        program
+            .prepared
+            .as_deref_mut()
+            .map(|index| &mut index.targets),
         strict_validation::EarlyErrors::new(
             program.directives,
             program.body,
@@ -852,12 +856,16 @@ fn compile_program_parts(
     } else {
         Vec::new()
     };
-    let captures = Rc::clone(&cx.capture);
+    if let Some(index) = program.prepared
+        && cx.module.has_lazy
+    {
+        index.captures = Some(Rc::clone(&cx.capture));
+    }
     let mut bytecode = cx
         .finish_entry("program")?
         .finish(module_specifier.to_owned(), source_kind);
     bytecode.lazy_environments = lazy_environments;
-    Ok((bytecode, captures))
+    Ok(bytecode)
 }
 
 /// Lower a parsed module using the same analysis that supplied the host's
@@ -879,6 +887,7 @@ pub fn compile_module_program(
     // lexical ones, with no Annex B exemption in strict code.
     let (unit_capture, mut early) = capture::CaptureFacts::of_checked_unit(
         &program.body,
+        None,
         strict_validation::EarlyErrors::new(
             &program.directives,
             &program.body,

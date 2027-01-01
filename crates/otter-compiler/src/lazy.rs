@@ -204,7 +204,8 @@ fn wrapper(function: &Function, lazy: &LazyFunction) -> (String, &'static str) {
     (prefix, suffix)
 }
 
-/// The function node the wrapper parsed back.
+/// A function in a retained arena or a reparsed wrapper.
+#[derive(Clone, Copy)]
 pub(crate) enum Target<'b, 'a> {
     Function(&'b oxc_ast::ast::Function<'a>),
     Arrow(&'b oxc_ast::ast::ArrowFunctionExpression<'a>),

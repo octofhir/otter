@@ -20,7 +20,6 @@
 //! - `statements` for dispatch
 //! - `control` for abrupt-completion routing
 
-use crate::control::ControlScope;
 use crate::*;
 
 /// Lower `try { A } catch (e) { B } finally { C }` (§14.15.3).
@@ -34,20 +33,22 @@ use crate::*;
 pub(crate) fn compile_try_statement(
     cx: &mut Compiler,
     s: &oxc_ast::ast::TryStatement<'_>,
-) -> Result<Option<u16>, CompileError> {
+) -> Result<(), CompileError> {
     let span = (s.span.start, s.span.end);
     cx.emit_completion_reset(span);
     let body_span = (s.block.span.start, s.block.span.end);
-    let finally_start = s.finalizer.is_some().then(|| cx.enter_finally());
+    if s.finalizer.is_some() {
+        cx.enter_finally();
+    }
 
     match &s.handler {
         Some(handler) => {
             // The unwinder writes the thrown value here before the landing.
             let exc_reg = cx.alloc_scratch();
             let start = cx.next_pc();
-            cx.control.push(ControlScope::Catch);
+            let outer = std::mem::replace(&mut cx.control.catching, true);
             let block = compile_try_block(cx, &s.block);
-            cx.control.pop();
+            cx.control.catching = outer;
             block?;
             // A try block that emits nothing cannot throw: its catch clause
             // is still compiled (its early errors stand) but never entered.
@@ -58,16 +59,18 @@ pub(crate) fn compile_try_statement(
             }
             compile_catch_clause(cx, handler, exc_reg, body_span)?;
             cx.patch_branch_to_here(skip_catch);
+            cx.reset_scratch(exc_reg);
         }
         None => compile_try_block(cx, &s.block)?,
     }
 
-    if let (Some(start), Some(finalizer)) = (finally_start, &s.finalizer) {
-        let scope = cx.leave_finally_range(start, span);
+    if let Some(finalizer) = &s.finalizer {
+        let (mut scope, handler) = cx.leave_cleanup();
+        scope.join(cx, handler, span);
         compile_finalizer(cx, finalizer)?;
-        cx.emit_finally_exits(scope, span);
+        scope.resume(cx, span);
     }
-    Ok(None)
+    Ok(())
 }
 
 /// Lower the `try` block as a Block (§14.2.3).
@@ -76,16 +79,10 @@ fn compile_try_block(
     block: &oxc_ast::ast::BlockStatement<'_>,
 ) -> Result<(), CompileError> {
     let span = (block.span.start, block.span.end);
-    let mark = cx.scratch;
-    compile_block_body(cx, &block.body, otter_bytecode::ScopeKind::Block, span)?;
-    let floor = mark.max(cx.context_register_floor());
-    if floor < cx.scratch {
-        cx.reset_scratch(floor);
-    }
-    Ok(())
+    compile_block_body(cx, &block.body, otter_bytecode::ScopeKind::Block, span)
 }
 
-pub(crate) fn compile_catch_clause(
+fn compile_catch_clause(
     cx: &mut Compiler,
     handler: &oxc_ast::ast::CatchClause<'_>,
     exc_reg: u16,
@@ -125,14 +122,13 @@ pub(crate) fn compile_catch_clause(
         // §14.2.3 BlockDeclarationInstantiation of the catch Block — its
         // lexical names and functions bind in the same scope as the
         // parameter.
-        compile_block_statements(cx, &handler.body.body, span)?;
-        Ok(())
+        compile_block_statements(cx, &handler.body.body, span)
     })();
     cx.exit_scope();
     result
 }
 
-pub(crate) fn compile_finalizer(
+fn compile_finalizer(
     cx: &mut Compiler,
     finalizer: &oxc_ast::ast::BlockStatement<'_>,
 ) -> Result<(), CompileError> {
@@ -143,28 +139,15 @@ pub(crate) fn compile_finalizer(
     // register at entry, and restore it only on the normal fallthrough
     // — abrupt exits skip the restore, keeping the finalizer's value.
     let fin_span = (finalizer.span.start, finalizer.span.end);
-    let completion_restore = match cx.completion_reg {
-        Some(creg) if !cx.completion_suppressed => {
-            let snapshot = cx.top_mut().alloc_scratch();
-            cx.emit_move(snapshot, creg, fin_span);
-            // UpdateEmpty(F, undefined) — an abrupt finalizer exit
-            // with no own statement value must surface `undefined`,
-            // never the try block's value.
-            cx.emit(Op::LoadUndefined, [Operand::Register(creg)], fin_span);
-            Some((creg, snapshot))
-        }
-        _ => None,
-    };
-    let saved = cx.completion_suppressed;
-    // §14.2.3 — the finally Block instantiates its declarations like any
-    // other block.
-    let fspan = (finalizer.span.start, finalizer.span.end);
-    cx.enter_scope(otter_bytecode::ScopeKind::Block);
-    let result = compile_block_statements(cx, &finalizer.body, fspan).map(drop);
-    cx.exit_scope();
-    cx.top_mut().completion_suppressed = saved;
-    if let Some((creg, snapshot)) = completion_restore {
-        cx.emit_move(creg, snapshot, fin_span);
+    let saved = cx.completion_reg.map(|reg| {
+        let snapshot = cx.alloc_scratch();
+        cx.emit_move(snapshot, reg, fin_span);
+        cx.emit_completion_reset(fin_span);
+        (reg, snapshot)
+    });
+    compile_try_block(cx, finalizer)?;
+    if let Some((reg, snapshot)) = saved {
+        cx.emit_move(reg, snapshot, fin_span);
     }
-    result
+    Ok(())
 }

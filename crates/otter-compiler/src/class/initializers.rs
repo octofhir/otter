@@ -164,7 +164,7 @@ fn emit_body(
             pre_declare_lexical_bindings(cx, &declarations.lexicals, span)?;
             declarations.functions.instantiate(cx)?;
             for stmt in statements {
-                compile_discarded_statement(cx, stmt)?;
+                compile_statement(cx, stmt)?;
             }
         }
         ClassBody::Field(expr, name) => {

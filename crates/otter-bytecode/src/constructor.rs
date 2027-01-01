@@ -276,7 +276,7 @@ mod tests {
                 preparse: None,
                 code: code.into(),
                 spans: crate::SpanTable::default(),
-                handlers: Vec::new(),
+
                 number_hint_sites: Vec::new(),
                 class_hint_sites: Vec::new(),
             }],

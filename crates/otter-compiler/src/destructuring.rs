@@ -17,8 +17,8 @@
 //! - [crate::assignment] for reference preparation and PutValue.
 //! - [crate::control] for abrupt completion and iterator cleanup.
 
-use crate::control::IteratorExit;
 use crate::identifier_reference::{IdentifierReference, IdentifierUse};
+use crate::iteration::IteratorExit;
 use crate::value_list::{ValueList, emit_array};
 use crate::*;
 use oxc_ast::ast::{
@@ -358,8 +358,7 @@ fn array<'r, 'a: 'r>(
         return Ok(());
     }
     let done = cx.alloc_scratch();
-    cx.enter_iterator_scope(iterator, false);
-    let start = cx.next_pc();
+    cx.enter_iterator_scope();
     for item in elements {
         if let Some(item) = item {
             item.emit(cx, Input::Step(iterator, done), span)?;
@@ -373,7 +372,7 @@ fn array<'r, 'a: 'r>(
         rest.emit(cx, Input::Drain(iterator, done), span)?;
     }
     cx.finish_iterator_scope(
-        start,
+        iterator,
         IteratorExit::Pattern {
             done: (!drained).then_some(done),
         },

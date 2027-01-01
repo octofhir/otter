@@ -1,7 +1,7 @@
 //! Verified execution over the compiler's shared immutable wordcode.
 //!
 //! `otter-bytecode` owns the sole opcode/operand storage. CodeBlock adds
-//! isolate-local feedback and IC numbering and binds function-specific handlers.
+//! isolate-local feedback and IC numbering over frozen control flow.
 //! Instruction fetches borrow canonical words without translating or copying them.
 //!
 //! # Contents
@@ -14,7 +14,7 @@
 //!
 //! # Invariants
 //! - `frame.pc` is the dense instruction index into `CodeBlock::code`.
-//! - Frozen wordcode provides byte checkpoints, normal flow and property site order.
+//! - Frozen wordcode provides byte checkpoints, normal and exceptional edges, and property sites.
 //!   Building a block never walks the instruction stream.
 //! - Diagnostics and native metadata translate byte PCs through the executable
 //!   layout. Source spans are read directly in logical instruction coordinates.
@@ -69,7 +69,6 @@ use otter_resource::{ResourceAccount, ResourceClass, ResourceError, ResourceLeas
 use std::sync::{Arc, OnceLock};
 
 use crate::feedback::FeedbackVector;
-use otter_bytecode::wordcode::ExceptionTable;
 
 /// VM-owned executable view of a bytecode module: one [`CodeBlock`] per
 /// function, verified and built the first time the function is asked for.
@@ -375,7 +374,6 @@ impl CodeBlock {
             ))
             .saturating_add(self.constructor.retained_bytes())
             .saturating_add(self.code.retained_bytes())
-            .saturating_add(self.control_flow.retained_bytes())
             .saturating_add(size_of_val(&*self.fixture_pcs) as u64)
     }
 
@@ -719,6 +717,7 @@ impl CodeBlock {
             );
             wordcode_builder.push(instr.op, &instr.operands);
         }
+        wordcode_builder.handlers.extend_from_slice(handlers);
         let wordcode = wordcode_builder.finish();
         verify_wordcode_storage(&wordcode).expect("test bytecode fits the schema");
         let byte_pcs: Vec<_> = instructions.iter().map(|instr| instr.byte_pc).collect();
@@ -728,7 +727,6 @@ impl CodeBlock {
             .admit_storage(&account)
             .expect("admit fixture wordcode");
         let requested = FeedbackVector::storage_bytes(&wordcode)
-            .saturating_add(ExceptionTable::storage_bytes(&wordcode, handlers))
             .saturating_add(allocation::array_bytes::<u32>(byte_pcs.len()))
             .saturating_add(size_of::<Self>() as u64);
         let mut lease = account
@@ -737,8 +735,6 @@ impl CodeBlock {
         let code = ExecutableCode::new(
             FeedbackVector::new(&wordcode, 0, &mut lease).expect("admit feedback"),
         );
-        let control_flow =
-            ExceptionTable::new(&wordcode, handlers, &mut lease).expect("admit handlers");
         let mut body = Self {
             _lease: lease,
             id,
@@ -764,7 +760,6 @@ impl CodeBlock {
             contains_direct_eval: false,
             primordial_iteration: false,
             code,
-            control_flow,
             source_work: Arc::new(
                 crate::native_abi::SourceWork::new(&account).expect("admit fixture work cell"),
             ),
@@ -1027,8 +1022,8 @@ impl CodeBlock {
 
     /// Borrow the immutable logical control-flow tables for this function.
     #[must_use]
-    pub fn control_flow(&self) -> crate::CodeBlockControlFlowView<'_> {
-        self.control_flow.view(self.code.wordcode())
+    pub fn control_flow(&self) -> &otter_bytecode::FunctionCode {
+        self.code.wordcode()
     }
 
     /// Sorted logical PCs targeted by backwards normal-flow edges.
@@ -1207,8 +1202,6 @@ pub struct CodeBlock {
     pub(crate) primordial_iteration: bool,
     /// Isolate-local execution metadata over the shared canonical wordcode.
     pub code: ExecutableCode,
-    /// Function-specific handlers and any extra exceptional block starts.
-    control_flow: ExceptionTable,
     /// Address-stable entered-opcode attempts; policy and native code retain
     /// this same allocation, never a copied execution ledger.
     source_work: Arc<crate::native_abi::SourceWork>,
@@ -1295,10 +1288,6 @@ impl CodeBlock {
         };
         let requested = (std::mem::size_of::<Self>() as u64)
             .saturating_add(FeedbackVector::storage_bytes(&function.code))
-            .saturating_add(ExceptionTable::storage_bytes(
-                &function.code,
-                &function.handlers,
-            ))
             .saturating_add(proof.constructor().retained_bytes())
             .saturating_add(allocation::scopes_bytes(
                 function.scopes.iter(),
@@ -1311,7 +1300,6 @@ impl CodeBlock {
             property_ic_site_base,
             &mut lease,
         )?);
-        let control_flow = ExceptionTable::new(&function.code, &function.handlers, &mut lease)?;
         let module_url = allocation::try_text(module_url, &mut lease)?;
         let scopes = allocation::try_scopes(function.scopes.iter(), &mut lease)?;
         let observes_this = !function.ignores_this;
@@ -1340,7 +1328,6 @@ impl CodeBlock {
             contains_direct_eval: function.contains_direct_eval,
             primordial_iteration: function.primordial_iteration,
             code,
-            control_flow,
             source_work: Arc::new(crate::native_abi::SourceWork::new(account)?),
             fixture_pcs: Box::default(),
         };

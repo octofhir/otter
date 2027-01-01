@@ -3,7 +3,7 @@
 //! # Contents
 //! - [SiteKind] defines which instructions own each family of payloads.
 //! - [SiteCounts] numbers each family once and supplies shared page prefixes.
-//! - [BodyFacts] counts sites and argument uses, and locates normal-flow tables.
+//! - [BodyFacts] counts sites and argument uses, and locates control-flow tables.
 //! - [PropertySite] orders property and method slots without linked identities.
 //! - [prepare] derives these facts from the final words.
 //!
@@ -240,7 +240,7 @@ pub(super) fn prepare(body: &mut Storage) {
         }
     }
     facts.constructor_candidate = loads_this && stores_named;
-    body.coordinates = coordinates.finish(&mut facts);
+    body.coordinates = coordinates.finish(&mut facts, &body.handlers);
     body.facts = facts;
     body.prefixes = prefixes.into_boxed_slice();
     body.properties = properties.into_boxed_slice();

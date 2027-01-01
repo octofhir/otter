@@ -1326,7 +1326,7 @@ fn verify_function(
     let derived_this_slot = has_derived_this_slot(function);
     scan_wordcode(
         &function.code,
-        Some(&function.handlers),
+        true,
         wordcode_error,
         |instruction_pc, op, operand_index, spec, word, length| {
             let access = spec.register_access;
@@ -1464,7 +1464,7 @@ fn verify_function(
             Ok(())
         },
     )?;
-    for (handler_index, handler) in function.handlers.iter().enumerate() {
+    for (handler_index, handler) in function.code.handlers().enumerate() {
         if u32::from(handler.exception) >= register_count {
             return Err(BytecodeVerifyError::HandlerRegister {
                 function_index,

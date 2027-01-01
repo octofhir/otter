@@ -870,28 +870,25 @@ fn compile_program_parts(
         );
     }
 
-    // §8.4 — the program completion register (spec `V`).
+    // Only scripts and eval expose a statement completion. The last
+    // directive supplies its initial value, all earlier ones are pure.
     let completion_reg = cx.alloc_scratch();
-    cx.emit(
-        Op::LoadUndefined,
-        [Operand::Register(completion_reg)],
-        program_span,
-    );
     cx.completion_reg = Some(completion_reg);
-    // A directive prologue contributes its string values to the script /
-    // `eval` completion value (so `eval('"x"')` evaluates to `"x"`).
-    for directive in program.directives {
-        let dst = cx.alloc_scratch();
-        let const_idx = cx.intern_string_literal(directive.expression.value);
+    if let Some(directive) = program.directives.last() {
+        let index = cx.intern_string_literal(directive.expression.value);
         cx.emit(
             Op::LoadString,
-            [Operand::Register(dst), Operand::ConstIndex(const_idx)],
+            [
+                Operand::Register(completion_reg),
+                Operand::ConstIndex(index),
+            ],
             (directive.span.start, directive.span.end),
         );
-        cx.emit_completion_value(dst, (directive.span.start, directive.span.end));
+    } else {
+        cx.emit_completion_reset(program_span);
     }
     for stmt in program.body {
-        compile_discarded_statement(&mut cx, stmt)?;
+        compile_statement(&mut cx, stmt)?;
     }
     cx.exit_scope();
 
@@ -1115,7 +1112,7 @@ pub fn compile_module_program(
     cx.patch_branch_to_here(eval_phase_jump);
 
     for stmt in &program.body {
-        compile_discarded_statement(&mut cx, stmt)?;
+        compile_statement(&mut cx, stmt)?;
     }
     cx.exit_scope();
 

@@ -100,6 +100,20 @@ fn seed_handlers() -> BytecodeModule {
     set_offset(&mut code, skip_inner, 0, after_inner);
     set_offset(&mut code, skip_outer, 0, end);
 
+    code.handlers = vec![
+        ExceptionHandler {
+            start: 0,
+            end: inner_handler,
+            target: inner_handler,
+            exception: 1,
+        },
+        ExceptionHandler {
+            start: 0,
+            end: outer_handler,
+            target: outer_handler,
+            exception: 0,
+        },
+    ];
     BytecodeModule {
         module: "file:///handlers.js".to_string(),
         template_sites: Vec::new(),
@@ -109,20 +123,6 @@ fn seed_handlers() -> BytecodeModule {
             name: "<main>".into(),
             locals: 2,
             code: code.finish(),
-            handlers: vec![
-                ExceptionHandler {
-                    start: 0,
-                    end: inner_handler,
-                    target: inner_handler,
-                    exception: 1,
-                },
-                ExceptionHandler {
-                    start: 0,
-                    end: outer_handler,
-                    target: outer_handler,
-                    exception: 0,
-                },
-            ],
             module_url: "file:///handlers.js".into(),
             ..Default::default()
         }],
@@ -1375,17 +1375,23 @@ fn structural_mutations_are_typed_rejections() {
 
     let handler_target_out_of_range = {
         let mut module = seed_handlers();
-        module.functions[0].handlers[0].target = 4_000;
+        let mut code = module.functions[0].code.to_builder();
+        code.handlers[0].target = 4_000;
+        module.functions[0].code = code.finish();
         module
     };
     let handler_register_outside_window = {
         let mut module = seed_handlers();
-        module.functions[0].handlers[1].exception = 300;
+        let mut code = module.functions[0].code.to_builder();
+        code.handlers[1].exception = 300;
+        module.functions[0].code = code.finish();
         module
     };
     let outer_handler_listed_first = {
         let mut module = seed_handlers();
-        module.functions[0].handlers.swap(0, 1);
+        let mut code = module.functions[0].code.to_builder();
+        code.handlers.swap(0, 1);
+        module.functions[0].code = code.finish();
         module
     };
 
@@ -1477,14 +1483,14 @@ fn verification_cost_stays_linear_in_handler_nesting() {
         // the body, and each handler sits after the ranges it encloses.
         let mut code = FunctionCodeBuilder::new();
         code.push(Op::LoadUndefined, &[Operand::Register(0)]);
-        let mut handlers = Vec::with_capacity(depth);
+        code.handlers.reserve(depth);
         for _ in 0..depth {
             let skip = code.push(Op::Jump, &[Operand::Imm32(0)]);
             let landing = code.next_pc();
             code.push(Op::LoadUndefined, &[Operand::Register(0)]);
             let after = code.next_pc();
             set_offset(&mut code, skip, 0, after);
-            handlers.push(ExceptionHandler {
+            code.handlers.push(ExceptionHandler {
                 start: 0,
                 end: landing,
                 target: landing,
@@ -1501,7 +1507,6 @@ fn verification_cost_stays_linear_in_handler_nesting() {
                 name: "<main>".into(),
                 locals: 1,
                 code: code.finish(),
-                handlers,
                 module_url: "file:///nested.js".into(),
                 ..Default::default()
             }],

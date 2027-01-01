@@ -13,9 +13,9 @@
 //! - [crate::FunctionCode::admit_storage]
 
 use crate::{
-    BoilerplateElement, BytecodeModule, ClassHintSite, Constant, ExceptionHandler, Function,
-    ImportBinding, LazyEnvironment, ModuleInit, ModuleRequests, ModuleResolution, ScopeDescriptor,
-    SlotDescriptor, TemplateSite, text_heap_bytes,
+    BoilerplateElement, BytecodeModule, ClassHintSite, Constant, Function, ImportBinding,
+    LazyEnvironment, ModuleInit, ModuleRequests, ModuleResolution, ScopeDescriptor, SlotDescriptor,
+    TemplateSite, text_heap_bytes,
 };
 use rustc_hash::FxHashSet;
 
@@ -194,10 +194,6 @@ impl Function {
             total = total.saturating_add(scope.retained_bytes());
         }
         total
-            .saturating_add(
-                (self.handlers.capacity() as u64)
-                    .saturating_mul(std::mem::size_of::<ExceptionHandler>() as u64),
-            )
             .saturating_add(self.spans.retained_bytes())
             .saturating_add(
                 (self.number_hint_sites.capacity() as u64)

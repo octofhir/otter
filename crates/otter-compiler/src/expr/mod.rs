@@ -177,7 +177,8 @@ pub(crate) fn compile_condition(
     jump_if: bool,
     enclosing_span: (u32, u32),
 ) -> Result<Vec<u32>, CompileError> {
-    match unwrap_ts_expr(expr) {
+    let mark = cx.scratch;
+    let exits = match unwrap_ts_expr(expr) {
         Expression::ParenthesizedExpression(p) => {
             compile_condition(cx, &p.expression, jump_if, (p.span.start, p.span.end))
         }
@@ -191,6 +192,7 @@ pub(crate) fn compile_condition(
             };
             for expr in effects {
                 compile_effect(cx, expr, span)?;
+                cx.reset_scratch(mark);
             }
             compile_condition(cx, last, jump_if, span)
         }
@@ -228,7 +230,9 @@ pub(crate) fn compile_condition(
                 enclosing_span,
             )])
         }
-    }
+    }?;
+    cx.reset_scratch(mark);
+    Ok(exits)
 }
 
 /// Evaluate `expr` for its effects alone: nothing reads its value.

@@ -399,16 +399,18 @@ pub(crate) fn pre_declare_block_lexical_bindings(
 
 /// §14.2.3 — lower a statement list as a Block: enter a scope of `kind`,
 /// instantiate its lexical and function declarations, then compile the
-/// statements. Returns the last statement completion register.
+/// statements.
 pub(crate) fn compile_block_body(
     cx: &mut Compiler,
     stmts: &[Statement<'_>],
     kind: otter_bytecode::ScopeKind,
     span: (u32, u32),
-) -> Result<Option<u16>, CompileError> {
+) -> Result<(), CompileError> {
+    let mark = cx.scratch;
     cx.enter_scope(kind);
     let result = compile_block_statements(cx, stmts, span);
     cx.exit_scope();
+    cx.reset_scratch(mark);
     result
 }
 
@@ -418,7 +420,7 @@ pub(crate) fn compile_block_statements(
     cx: &mut Compiler,
     stmts: &[Statement<'_>],
     span: (u32, u32),
-) -> Result<Option<u16>, CompileError> {
+) -> Result<(), CompileError> {
     let mut declarations = Declarations::default();
     declarations.block(stmts);
     let block_lex = declarations.lexicals;
@@ -428,13 +430,10 @@ pub(crate) fn compile_block_statements(
     }
     pre_declare_block_lexical_bindings(cx, &block_lex, &block_captured, &HashSet::default(), span)?;
     declarations.functions.instantiate(cx)?;
-    let mut last = None;
-    for inner in stmts {
-        if let Some(r) = compile_statement(cx, inner)? {
-            last = Some(r);
-        }
+    for stmt in stmts {
+        compile_statement(cx, stmt)?;
     }
-    Ok(last)
+    Ok(())
 }
 
 impl HoistedFunctions<'_, '_> {

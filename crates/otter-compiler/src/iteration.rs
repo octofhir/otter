@@ -12,9 +12,13 @@
 //! # See also
 //! - [crate::control] routes commands through pending iterator scopes.
 
-use crate::control::{Command, ControlScope, IteratorExit, IteratorScope};
 use crate::*;
 use otter_bytecode::IteratorCloseMode;
+
+pub(crate) enum IteratorExit {
+    Loop { is_async: bool },
+    Pattern { done: Option<u16> },
+}
 
 impl FunctionContext {
     pub(crate) fn open_iterator(&mut self, source: u16, is_async: bool, span: (u32, u32)) -> u16 {
@@ -83,34 +87,20 @@ impl FunctionContext {
         );
     }
 
-    /// Open an iterator scope for `iterator`; abrupt completions crossing it
-    /// close the iterator first.
-    pub(crate) fn enter_iterator_scope(&mut self, iterator: u16, is_async: bool) {
-        let value = self.alloc_scratch();
-        self.control.push(ControlScope::Iterator(IteratorScope {
-            iterator,
-            is_async,
-            value,
-            exits: Vec::new(),
-        }));
-    }
-
     pub(crate) fn finish_iterator_scope(
         &mut self,
-        start: u32,
+        iterator: u16,
         exit: IteratorExit,
         span: (u32, u32),
     ) {
-        let Some(ControlScope::Iterator(scope)) = self.control.pop() else {
-            unreachable!("missing iterator scope")
-        };
-        let landing = self.protect(start, scope.value);
+        let (mut scope, landing) = self.leave_cleanup();
+        let is_async = matches!(exit, IteratorExit::Loop { is_async: true });
         let after = match exit {
-            IteratorExit::Loop => None,
+            IteratorExit::Loop { .. } => None,
             IteratorExit::Pattern { done } => {
                 if let Some(done) = done {
                     let skip = self.emit_branch_placeholder(Op::JumpIfTrue, Some(done), span);
-                    self.emit_iterator_close(scope.iterator, IteratorCloseMode::Normal, span);
+                    self.emit_iterator_close(iterator, IteratorCloseMode::Normal, span);
                     self.patch_branch_to_here(skip);
                 }
                 Some(self.emit_branch_placeholder(Op::Jump, None, span))
@@ -118,31 +108,25 @@ impl FunctionContext {
         };
         if let Some(landing) = landing {
             self.patch_handler_to_here(landing);
-            if scope.is_async {
+            if is_async {
                 let ignored = self.alloc_scratch();
                 let start = self.next_pc();
-                emit_async_iterator_close(self, scope.iterator, false, span);
+                emit_async_iterator_close(self, iterator, false, span);
                 // Both the successful and rejected return resume the original throw.
                 self.protect(start, ignored);
             } else {
-                self.emit_iterator_close(scope.iterator, IteratorCloseMode::Throw, span);
+                self.emit_iterator_close(iterator, IteratorCloseMode::Throw, span);
             }
             self.emit(Op::Throw, [Operand::Register(scope.value)], span);
         }
-        for (command, jumps) in scope.exits {
-            for jump in jumps {
-                self.patch_branch_to_here(jump);
-            }
-            if scope.is_async {
-                emit_async_iterator_close(self, scope.iterator, true, span);
+        if scope.has_exits() {
+            scope.join(self, None, span);
+            if is_async {
+                emit_async_iterator_close(self, iterator, true, span);
             } else {
-                self.emit_iterator_close(scope.iterator, IteratorCloseMode::Normal, span);
+                self.emit_iterator_close(iterator, IteratorCloseMode::Normal, span);
             }
-            self.emit_abrupt(
-                command,
-                (command == Command::Return).then_some(scope.value),
-                span,
-            );
+            scope.resume(self, span);
         }
         if let Some(after) = after {
             self.patch_branch_to_here(after);

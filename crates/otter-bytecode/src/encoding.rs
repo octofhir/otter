@@ -35,7 +35,7 @@ use crate::{
 /// Returns [`VerifyError`] for malformed/noncanonical operand storage,
 /// operand-shape or branch-target violations, or a reachable function end.
 pub fn verify_wordcode_function(code: &FunctionCode) -> Result<(), VerifyError> {
-    check_wordcode(code, Some(&[]))
+    check_wordcode(code, true)
 }
 
 /// Validate physical storage and operand shapes without checking branch targets.
@@ -44,16 +44,13 @@ pub fn verify_wordcode_function(code: &FunctionCode) -> Result<(), VerifyError> 
 /// # Errors
 /// Returns a storage, shape or byte range error. This does not admit a module.
 pub fn verify_wordcode_storage(code: &FunctionCode) -> Result<(), VerifyError> {
-    check_wordcode(code, None)
+    check_wordcode(code, false)
 }
 
-fn check_wordcode(
-    code: &FunctionCode,
-    handlers: Option<&[ExceptionHandler]>,
-) -> Result<(), VerifyError> {
+fn check_wordcode(code: &FunctionCode, check_flow: bool) -> Result<(), VerifyError> {
     scan_wordcode(
         code,
-        handlers,
+        check_flow,
         |error| error,
         |_, _, _, _, _, _| Ok(()),
         |_, _| Ok(()),
@@ -61,16 +58,15 @@ fn check_wordcode(
 }
 
 /// Validate every word and its schema, check control flow when requested, and
-/// admit the frozen byte-PC range. A handler table (even an empty one) requests
-/// control-flow validation. None checks only physical storage and shape.
+/// admit the frozen byte-PC range. Only partial fixtures skip flow checks.
 pub(crate) fn scan_wordcode<E>(
     code: &FunctionCode,
-    handlers: Option<&[ExceptionHandler]>,
+    check_flow: bool,
     map_error: impl Fn(VerifyError) -> E,
     mut operand: impl FnMut(usize, Op, usize, OperandSpec, u32, usize) -> Result<(), E>,
     mut instruction: impl FnMut(usize, &WordInstruction) -> Result<(), E>,
 ) -> Result<(), E> {
-    let invalid_branch = handlers.and(code.facts().invalid_branch);
+    let invalid_branch = code.facts().invalid_branch.filter(|_| check_flow);
     let (instructions, overflow_operand_words) = code.raw_parts();
     let mut next_overflow_offset = 0;
     for (instruction_index, instr) in instructions.iter().enumerate() {
@@ -168,7 +164,8 @@ pub(crate) fn scan_wordcode<E>(
     }
     verify_wordcode_overflow_consumed(next_overflow_offset, overflow_operand_words.len())
         .map_err(&map_error)?;
-    if let Some(handlers) = handlers {
+    if check_flow {
+        let handlers = code.handlers().as_slice();
         if !handlers.is_empty() {
             verify_exception_handlers(code, handlers).map_err(&map_error)?;
         }
@@ -567,7 +564,7 @@ pub struct FunctionLayout {
 /// # Errors
 /// Returns [`VerifyError`] for invalid wordcode or u32 metadata overflow.
 pub fn layout_wordcode_function(code: &FunctionCode) -> Result<FunctionLayout, VerifyError> {
-    wordcode_layout(code, Some(&[]))
+    wordcode_layout(code, true)
 }
 
 /// Calculate a wordcode function's byte-PC layout without
@@ -583,18 +580,15 @@ pub fn layout_wordcode_function(code: &FunctionCode) -> Result<FunctionLayout, V
 /// operand-shape violations, or u32 metadata overflow. Control-flow targets
 /// are intentionally not checked here.
 pub fn measure_wordcode_function(code: &FunctionCode) -> Result<FunctionLayout, VerifyError> {
-    wordcode_layout(code, None)
+    wordcode_layout(code, false)
 }
 
-fn wordcode_layout(
-    code: &FunctionCode,
-    handlers: Option<&[ExceptionHandler]>,
-) -> Result<FunctionLayout, VerifyError> {
+fn wordcode_layout(code: &FunctionCode, check_flow: bool) -> Result<FunctionLayout, VerifyError> {
     let mut instr_to_byte_pc = Vec::with_capacity(code.len());
     let mut total_bytes = 0u32;
     scan_wordcode(
         code,
-        handlers,
+        check_flow,
         |error| error,
         |_, _, _, _, _, _| Ok(()),
         |_, inst| {
@@ -684,7 +678,12 @@ mod tests {
         instruction: WordInstruction,
         overflow_operand_words: Vec<u32>,
     ) -> FunctionCode {
-        FunctionCode::from_raw_parts(vec![instruction], overflow_operand_words, Vec::new())
+        FunctionCode::from_raw_parts(
+            vec![instruction],
+            overflow_operand_words,
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     fn build_wordcode(instructions: Vec<(Op, Vec<Operand>)>) -> FunctionCode {
@@ -932,8 +931,10 @@ mod tests {
             target: 1,
             exception: 0,
         };
+        let mut code = code.to_builder();
+        code.handlers.push(handler);
         assert!(matches!(
-            check_wordcode(&code, Some(&[handler])),
+            verify_wordcode_function(&code.finish()),
             Err(VerifyError::ReachableFunctionEnd {
                 predecessor: Some(1)
             })

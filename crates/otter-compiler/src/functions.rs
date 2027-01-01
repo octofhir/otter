@@ -461,7 +461,6 @@ pub(crate) fn compile_function_impl(
             &module.borrow().constants,
             child.scratch_window(),
             &child.closure_ctx_patches,
-            &child.handlers,
         )
     {
         crate::arguments_elision::lower(&mut child, plan, source);
@@ -730,7 +729,7 @@ fn compile_function_scopes(
             parent.emit(Op::GeneratorStart, [], span);
         }
         for stmt in &body.statements {
-            compile_discarded_statement(parent, stmt)?;
+            compile_statement(parent, stmt)?;
         }
         ends_with_return = matches!(body.statements.last(), Some(Statement::ReturnStatement(_)));
     }

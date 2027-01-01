@@ -97,7 +97,7 @@ impl BodyLayout {
         function
             .closure_ctx_patches
             .retain_mut(|(pc, _)| self.relocate_site(pc));
-        function.handlers.retain_mut(|handler| {
+        function.code.handlers.retain_mut(|handler| {
             handler.start = self.pc(handler.start);
             handler.end = self.pc(handler.end);
             if handler.start == handler.end {

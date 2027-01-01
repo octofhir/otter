@@ -10,6 +10,7 @@
 //! silently refunds memory its Vec/String still owns.
 
 use super::*;
+use crate::{ExceptionHandler, Op};
 
 #[test]
 fn retained_module_counts_spare_rows_nested_strings_and_exception_capacity() {
@@ -39,7 +40,22 @@ fn retained_module_counts_spare_rows_nested_strings_and_exception_capacity() {
     };
     assert_eq!(function.retained_bytes(), function.code.retained_bytes());
     function.name.try_reserve(67).unwrap();
-    function.handlers.try_reserve_exact(7).unwrap();
+    let mut code = crate::FunctionCodeBuilder::new();
+    code.push(Op::ReturnUndefined, &[]);
+    code.push(Op::ReturnUndefined, &[]);
+    let before = code.finish();
+    let mut code = before.to_builder();
+    code.handlers.push(ExceptionHandler {
+        start: 0,
+        end: 1,
+        target: 1,
+        exception: 0,
+    });
+    function.code = code.finish();
+    assert_eq!(
+        function.code.retained_bytes() - before.retained_bytes(),
+        size_of::<ExceptionHandler>() as u64
+    );
     function.scopes.try_reserve_exact(2).unwrap();
     let mut scope = ScopeDescriptor {
         kind: ScopeKind::Body,
@@ -61,23 +77,12 @@ fn retained_module_counts_spare_rows_nested_strings_and_exception_capacity() {
     assert_eq!(scope.retained_bytes(), scope_bytes);
     let expected = function.code.retained_bytes()
         + function.name.capacity() as u64
-        + (function.handlers.capacity() * std::mem::size_of::<ExceptionHandler>()) as u64
         + (function.scopes.capacity() * std::mem::size_of::<ScopeDescriptor>()) as u64
         + scope_bytes;
     function.scopes.push(scope);
     assert_eq!(function.retained_bytes(), expected);
-    let handler_bytes =
-        (function.handlers.capacity() * std::mem::size_of::<ExceptionHandler>()) as u64;
-    function.handlers.clear();
-    assert_eq!(
-        function.retained_bytes(),
-        expected,
-        "clearing an empty table does not release its physical buffer"
-    );
     module.functions.push(function);
     assert_eq!(module.retained_bytes(), base + expected);
-    module.functions[0].handlers.shrink_to_fit();
-    assert_eq!(module.retained_bytes(), base + expected - handler_bytes);
 }
 
 #[test]

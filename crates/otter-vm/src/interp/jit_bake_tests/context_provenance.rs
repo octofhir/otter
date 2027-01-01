@@ -239,12 +239,14 @@ fn implicit_parameter_and_handler_definitions_are_not_fresh() {
     let mut handler = fresh_context();
     handler.push((Op::StoreContextSlot, vec![reg(0), reg(1), coord(7, 0)]));
     let mut handler = captured_read(handler);
-    handler.handlers = vec![otter_bytecode::ExceptionHandler {
+    let mut code = handler.code.to_builder();
+    code.handlers = vec![otter_bytecode::ExceptionHandler {
         start: 1,
         end: 2,
         target: 2,
         exception: 1,
     }];
+    handler.code = code.finish();
     assert_baked(
         handler,
         false,

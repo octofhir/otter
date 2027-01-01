@@ -87,12 +87,14 @@ fn context(catch_parent: Option<u32>) -> ExecutionContext {
                 ..Function::default()
             };
             if catch_parent == Some(id) {
-                function.handlers.push(otter_bytecode::ExceptionHandler {
+                let mut code = function.code.to_builder();
+                code.handlers.push(otter_bytecode::ExceptionHandler {
                     start: 0,
                     end: 1,
                     target: 2,
                     exception: 1,
                 });
+                function.code = code.finish();
             }
             function
         })

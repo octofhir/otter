@@ -146,39 +146,23 @@ mod tests {
     /// `catch (e) { return e }` around `throw r0`, after a call site at pc 0
     /// a waiting caller stands on.
     fn catch_function(id: u32) -> Function {
+        let mut code = otter_bytecode::FunctionCodeBuilder::new();
+        let reg = Operand::Register;
+        code.push(Op::Move, &[reg(0), reg(0)]);
+        code.push(Op::Throw, &[reg(0)]);
+        code.push(Op::ReturnUndefined, &[]);
+        code.push(Op::Return, &[reg(1)]);
+        code.handlers.push(otter_bytecode::ExceptionHandler {
+            start: 1,
+            end: 2,
+            target: 3,
+            exception: 1,
+        });
         Function {
             id,
             name: format!("deopt_catch_{id}").into(),
             scratch: 2,
-            code: vec![
-                Instruction {
-                    pc: 0,
-                    op: Op::Move,
-                    operands: vec![Operand::Register(0), Operand::Register(0)],
-                },
-                Instruction {
-                    pc: 1,
-                    op: Op::Throw,
-                    operands: vec![Operand::Register(0)],
-                },
-                Instruction {
-                    pc: 2,
-                    op: Op::ReturnUndefined,
-                    operands: Vec::new(),
-                },
-                Instruction {
-                    pc: 3,
-                    op: Op::Return,
-                    operands: vec![Operand::Register(1)],
-                },
-            ]
-            .into(),
-            handlers: vec![otter_bytecode::ExceptionHandler {
-                start: 1,
-                end: 2,
-                target: 3,
-                exception: 1,
-            }],
+            code: code.finish(),
             ..Function::default()
         }
     }

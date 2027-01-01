@@ -9,14 +9,10 @@
 //! # Invariants
 //! - Statement lowering keeps transient results in scratch registers and may
 //!   lower a declaration initializer directly into its register-backed binding.
-//! - A statement releases its temporaries when it completes: only bindings it
-//!   declared into the enclosing scope, the contexts of scopes still active,
-//!   and an observable completion result the enclosing form still reads, keep
-//!   their registers. A statement list therefore needs the window of its
-//!   widest statement, not the sum.
-//! - A `for (let …;;)` head's context is copied (§14.7.4.4
-//!   CreatePerIterationEnvironment) after the initializer and before each
-//!   increment, so each iteration's closures keep their own bindings.
+//! - One script or eval register carries the last non-empty statement
+//!   result. Branches need no values copied back after their bodies.
+//! - Per-statement temporaries end at the statement. Active scopes retain
+//!   the registers needed for declarations and contexts.
 //! - Switch lexical references across clauses use checked context storage;
 //!   an unrelated clause entry cannot bypass their TDZ.
 //! - Switch selectors share temporary register space. Their result dies at
@@ -25,6 +21,7 @@
 //! # See also
 //! - `for_loops` and `try_catch`
 
+use crate::control::TargetKind;
 use crate::*;
 
 /// Emit a direct return on each selected path. Only strict functions that
@@ -97,7 +94,7 @@ pub(crate) fn compile_direct_return(
 fn compile_if_branch_statement(
     cx: &mut Compiler,
     stmt: &Statement<'_>,
-) -> Result<Option<u16>, CompileError> {
+) -> Result<(), CompileError> {
     if let Statement::FunctionDeclaration(f) = stmt
         && !f.declare
         && !cx.is_strict
@@ -112,77 +109,42 @@ fn compile_if_branch_statement(
     compile_statement(cx, stmt)
 }
 
-/// Compile one statement whose completion value the caller may consume.
-///
-/// Every temporary the statement allocated is released when it finishes, so a
-/// statement list costs the register window of its largest statement rather
-/// than the sum of all of them. Two kinds of register outlive the statement and
-/// stay reserved: a binding the statement declared into the enclosing scope,
-/// and — while a completion value is observable — the returned result register,
-/// which the enclosing form reads right after this call.
+/// A chain of labels denotes one target, including for a labelled continue.
+/// A label on a non-loop does not intercept a bare break.
 pub(crate) fn compile_statement(
     cx: &mut Compiler,
-    stmt: &Statement<'_>,
-) -> Result<Option<u16>, CompileError> {
-    compile_statement_releasing(cx, stmt, true)
-}
-
-/// Compile one statement of a list whose completion value the caller discards.
-///
-/// The statement's result register is released with its other temporaries;
-/// an observable completion value already reached the completion register
-/// through [`FunctionContext::emit_completion_value`].
-pub(crate) fn compile_discarded_statement(
-    cx: &mut Compiler,
-    stmt: &Statement<'_>,
+    mut stmt: &Statement<'_>,
 ) -> Result<(), CompileError> {
-    compile_statement_releasing(cx, stmt, false).map(drop)
-}
-
-fn compile_statement_releasing(
-    cx: &mut Compiler,
-    stmt: &Statement<'_>,
-    keep_result: bool,
-) -> Result<Option<u16>, CompileError> {
     let mark = cx.scratch;
-    let scope_depth = cx.scopes.len();
-    let scope_bindings = cx.scopes.last().map_or(0, |scope| scope.bindings.len());
-    let result = compile_statement_body(cx, stmt)?;
-    // Contexts of the scopes still active stay live.
-    let mut floor = mark.max(cx.context_register_floor());
-    // A fallback declaration (one no pre-pass reserved) lands in the
-    // enclosing scope and must keep its register for the rest of that scope.
-    if cx.scopes.len() == scope_depth
-        && let Some(scope) = cx.scopes.last()
-        && scope.bindings.len() != scope_bindings
-    {
-        for info in scope.bindings.values() {
-            if let BindingStorage::Register { reg } = info.storage
-                && reg >= floor
-            {
-                floor = reg.saturating_add(1);
-            }
-        }
+    let mut labels = Vec::new();
+    while let Statement::LabeledStatement(l) = stmt {
+        labels.push(l.label.name.to_string());
+        stmt = &l.body;
     }
-    if keep_result
-        && cx.completion_tracking()
-        && let Some(reg) = result
-        && reg >= floor
-    {
-        floor = reg.saturating_add(1);
+    let kind = match stmt {
+        Statement::ForOfStatement(_) => Some(TargetKind::ForOf),
+        Statement::ForInStatement(_)
+        | Statement::ForStatement(_)
+        | Statement::WhileStatement(_)
+        | Statement::DoWhileStatement(_) => Some(TargetKind::Loop),
+        Statement::SwitchStatement(_) => Some(TargetKind::Switch),
+        _ if !labels.is_empty() => Some(TargetKind::Label),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        cx.enter_target(kind, labels);
     }
-    if floor < cx.scratch {
-        cx.reset_scratch(floor);
+    let result = compile_statement_body(cx, stmt);
+    if matches!(kind, Some(TargetKind::Label | TargetKind::Switch)) {
+        cx.leave_target(None);
     }
-    Ok(result)
+    cx.reset_scratch(mark);
+    result
 }
 
-fn compile_statement_body(
-    cx: &mut Compiler,
-    stmt: &Statement<'_>,
-) -> Result<Option<u16>, CompileError> {
+fn compile_statement_body(cx: &mut Compiler, stmt: &Statement<'_>) -> Result<(), CompileError> {
     if is_erased_ts_statement(stmt) {
-        return Ok(None);
+        return Ok(());
     }
     if let Some((node, span)) = rejected_ts_statement(stmt) {
         return Err(CompileError::TypeScriptUnsupported {
@@ -191,20 +153,16 @@ fn compile_statement_body(
         });
     }
     match stmt {
-        Statement::EmptyStatement(_) => Ok(None),
+        Statement::EmptyStatement(_) => Ok(()),
 
         Statement::ExpressionStatement(es) => {
             let span = (es.span.start, es.span.end);
-            if !cx.completion_tracking() {
-                compile_effect(cx, &es.expression, span)?;
-                return Ok(None);
+            if let Some(dst) = cx.completion_reg {
+                crate::expr::compile_expr_to(cx, &es.expression, None, Some(dst), span)?;
+                Ok(())
+            } else {
+                compile_effect(cx, &es.expression, span)
             }
-            let reg = compile_expr(cx, &es.expression, span)?;
-            // §8.4 — thread the statement value into the program
-            // completion register immediately, so abrupt exits
-            // (break / continue / throw) downstream still observe it.
-            cx.emit_completion_value(reg, span);
-            Ok(Some(reg))
         }
 
         Statement::BlockStatement(b) => {
@@ -217,222 +175,63 @@ fn compile_statement_body(
 
         Statement::VariableDeclaration(decl) => {
             compile_variable_declaration(cx, decl)?;
-            Ok(None)
+            Ok(())
         }
 
         Statement::IfStatement(s) => {
             let span = (s.span.start, s.span.end);
             cx.emit_completion_reset(span);
-            // §14.6.2 — the completion value is the taken branch's
-            // value, or `undefined` when no branch runs (false test
-            // with no `else`).
-            let completion_reg = cx.alloc_completion_reg(span);
-            // A false test jumps past the consequent.
-            let to_alternate = crate::expr::compile_condition(cx, &s.test, false, span)?;
-            if let Some(cons_reg) = compile_if_branch_statement(cx, &s.consequent)? {
-                cx.store_completion(completion_reg, cons_reg, span);
-            }
-            if let Some(alt) = &s.alternate {
-                // After consequent, unconditional JUMP past the
-                // alternate.
-                let jmp_end = cx.emit_branch_placeholder(Op::Jump, None, span);
-                for branch in to_alternate {
-                    cx.patch_branch_to_here(branch);
-                }
-                if let Some(alt_reg) = compile_if_branch_statement(cx, alt)? {
-                    cx.store_completion(completion_reg, alt_reg, span);
-                }
-                cx.patch_branch_to_here(jmp_end);
+            let alternate = crate::expr::compile_condition(cx, &s.test, false, span)?;
+            compile_if_branch_statement(cx, &s.consequent)?;
+            if let Some(other) = &s.alternate {
+                let end = cx.emit_branch_placeholder(Op::Jump, None, span);
+                cx.bind_here(alternate);
+                compile_if_branch_statement(cx, other)?;
+                cx.patch_branch_to_here(end);
             } else {
-                for branch in to_alternate {
-                    cx.patch_branch_to_here(branch);
-                }
+                cx.bind_here(alternate);
             }
-            Ok(completion_reg)
+            Ok(())
         }
-
         Statement::WhileStatement(s) => {
             let span = (s.span.start, s.span.end);
             cx.emit_completion_reset(span);
-            // §14.7.3 — the loop's completion value is the last
-            // non-empty body completion (undefined if it never runs).
-            let completion_reg = cx.alloc_completion_reg(span);
-            let loop_top = cx.next_pc();
-            cx.push_loop_frame(LoopFrame::iteration());
-            let exits = crate::expr::compile_condition(cx, &s.test, false, span)?;
-            if let Some(body_reg) = compile_statement(cx, &s.body)? {
-                cx.store_completion(completion_reg, body_reg, span);
-            }
-            // Back-edge jump to loop top.
-            let back_jmp = cx.emit_branch_placeholder(Op::Jump, None, span);
-            cx.patch_branch(back_jmp, loop_top);
-            for exit in exits {
-                cx.patch_branch_to_here(exit);
-            }
-            let frame = cx.loops.pop().expect("loop frame disappeared");
-            for pc in frame.continue_patches {
-                cx.patch_branch(pc, loop_top);
-            }
-            for pc in frame.break_patches {
-                cx.patch_branch_to_here(pc);
-            }
-            Ok(completion_reg)
+            compile_test_loop(cx, Some(&s.test), &s.body, None, None, span)
         }
-
         Statement::DoWhileStatement(s) => {
             let span = (s.span.start, s.span.end);
             cx.emit_completion_reset(span);
-            let completion_reg = cx.alloc_completion_reg(span);
-            let body_top = cx.next_pc();
-            cx.push_loop_frame(LoopFrame::iteration());
-            if let Some(body_reg) = compile_statement(cx, &s.body)? {
-                cx.store_completion(completion_reg, body_reg, span);
+            let top = cx.next_pc();
+            compile_statement(cx, &s.body)?;
+            let test = cx.next_pc();
+            for edge in crate::expr::compile_condition(cx, &s.test, true, span)? {
+                cx.patch_branch(edge, top);
             }
-            let continue_target = cx.next_pc();
-            for back_jmp in crate::expr::compile_condition(cx, &s.test, true, span)? {
-                cx.patch_branch(back_jmp, body_top);
-            }
-            let frame = cx.loops.pop().expect("loop frame disappeared");
-            for pc in frame.continue_patches {
-                cx.patch_branch(pc, continue_target);
-            }
-            for pc in frame.break_patches {
-                cx.patch_branch_to_here(pc);
-            }
-            Ok(completion_reg)
+            cx.leave_target(Some(test));
+            Ok(())
         }
-
-        Statement::ForStatement(s) => {
-            let span = (s.span.start, s.span.end);
-            cx.emit_completion_reset(span);
-            cx.enter_scope(otter_bytecode::ScopeKind::ForHead);
-            // Initializer.
-            if let Some(init) = &s.init {
-                match init {
-                    oxc_ast::ast::ForStatementInit::VariableDeclaration(decl) => {
-                        // The entire lexical head is in the TDZ before any initializer.
-                        if !decl.kind.is_var() {
-                            let mut names = Vec::new();
-                            collect_lexical_var_names(decl, &mut names);
-                            pre_declare_lexical_bindings(
-                                cx,
-                                &names,
-                                (decl.span.start, decl.span.end),
-                            )?;
-                        }
-                        compile_variable_declaration(cx, decl)?;
-                    }
-                    other => {
-                        if let Some(expr) = init_to_expression(other) {
-                            compile_expr(cx, expr, span)?;
-                        }
-                    }
-                }
-            }
-            // §14.7.4.2 ForBodyEvaluation — a `let` head whose bindings
-            // live in the head's context gets CreatePerIterationEnvironment
-            // semantics: a copy of the context per iteration, so body
-            // closures capture distinct bindings. `const` heads (no
-            // perIterationBindings) and register-only heads need no copy.
-            let per_iteration_ctx = match &s.init {
-                Some(oxc_ast::ast::ForStatementInit::VariableDeclaration(decl))
-                    if matches!(decl.kind, oxc_ast::ast::VariableDeclarationKind::Let) =>
-                {
-                    match cx.scopes.last().and_then(|scope| scope.context) {
-                        Some(crate::scope::ScopeContext {
-                            reg: crate::scope::CtxReg::Reg(reg),
-                            ..
-                        }) => Some(reg),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            // Step 2 — the first iteration's environment copies the
-            // loop-initialiser values before the first test runs.
-            emit_per_iteration_copy(cx, per_iteration_ctx, span);
-            // §14.7.4 — completion value is the last non-empty body
-            // completion (undefined when the body never runs).
-            let completion_reg = cx.alloc_completion_reg(span);
-            cx.push_loop_frame(LoopFrame::iteration());
-            let test_top = cx.next_pc();
-            // Test.
-            let exit_patches = match &s.test {
-                Some(test) => crate::expr::compile_condition(cx, test, false, span)?,
-                None => Vec::new(),
-            };
-            // Body.
-            if let Some(body_reg) = compile_statement(cx, &s.body)? {
-                cx.store_completion(completion_reg, body_reg, span);
-            }
-            // Continue lands on the copy, then the update.
-            let update_pc = cx.next_pc();
-            // §14.7.4.2 step 3.e — CreatePerIterationEnvironment runs
-            // before the increment, so the increment mutates the *next*
-            // iteration's bindings while this iteration's closures keep
-            // their values.
-            emit_per_iteration_copy(cx, per_iteration_ctx, span);
-            if let Some(update) = &s.update {
-                compile_effect(cx, update, span)?;
-            }
-            let back_jmp = cx.emit_branch_placeholder(Op::Jump, None, span);
-            cx.patch_branch(back_jmp, test_top);
-            for exit in exit_patches {
-                cx.patch_branch_to_here(exit);
-            }
-            let frame = cx.loops.pop().expect("loop frame disappeared");
-            for pc in frame.continue_patches {
-                cx.patch_branch(pc, update_pc);
-            }
-            for pc in frame.break_patches {
-                cx.patch_branch_to_here(pc);
-            }
-            cx.exit_scope();
-            Ok(completion_reg)
-        }
-
+        Statement::ForStatement(s) => compile_for_statement(cx, s),
         Statement::ForOfStatement(s) => compile_for_of_statement(cx, s),
-
-        Statement::BreakStatement(s) => {
-            let span = (s.span.start, s.span.end);
-            // §14.13 / §13.15: `break label;` targets the matching
-            // labelled enclosing statement (loop or switch). Bare
-            // `break;` targets the innermost loop or switch frame.
-            // <https://tc39.es/ecma262/#sec-break-statement>
-            let label = s.label.as_ref().map(|id| id.name.as_str().to_string());
-            let target_idx = match &label {
-                None => cx
-                    .loops
-                    .len()
-                    .checked_sub(1)
-                    .ok_or(CompileError::Unsupported {
-                        node: "BreakStatement outside any loop or switch".to_string(),
-                        span,
-                    })?,
-                Some(name) => cx
-                    .loops
-                    .iter()
-                    .rposition(|f| f.label.as_deref() == Some(name.as_str()))
-                    .ok_or_else(|| CompileError::Unsupported {
-                        node: format!("BreakStatement: unknown label `{name}`"),
-                        span,
-                    })?,
-            };
-            // §14.15.3 / §7.4.9 — the break leaves through every finally
-            // block and open iterator up to and including the target.
-            cx.emit_abrupt(crate::control::Command::Break(target_idx), None, span);
-            Ok(None)
-        }
+        Statement::BreakStatement(s) => cx.emit_loop_jump(
+            s.label.as_ref().map(|id| id.name.as_str()),
+            false,
+            (s.span.start, s.span.end),
+        ),
+        Statement::ContinueStatement(s) => cx.emit_loop_jump(
+            s.label.as_ref().map(|id| id.name.as_str()),
+            true,
+            (s.span.start, s.span.end),
+        ),
 
         Statement::FunctionDeclaration(f) => {
             sync_annex_b_function(cx, f);
-            Ok(None)
+            Ok(())
         }
 
         Statement::ReturnStatement(r) => {
             let span = (r.span.start, r.span.end);
             match &r.argument {
-                Some(arg) if cx.return_leaves_directly() && !cx.is_async_generator => {
+                Some(arg) if !cx.in_protected_range() && !cx.is_async_generator => {
                     compile_direct_return(cx, arg, span)?;
                 }
                 Some(arg) => {
@@ -458,19 +257,19 @@ fn compile_statement_body(
                 }
                 None => cx.emit_abrupt(crate::control::Command::Return, None, span),
             }
-            Ok(None)
+            Ok(())
         }
 
         Statement::ClassDeclaration(class) => {
             compile_class_declaration(cx, class)?;
-            Ok(None)
+            Ok(())
         }
 
         Statement::ThrowStatement(s) => {
             let span = (s.span.start, s.span.end);
             let reg = compile_expr(cx, &s.argument, span)?;
             cx.emit(Op::Throw, [Operand::Register(reg)], span);
-            Ok(None)
+            Ok(())
         }
 
         Statement::TryStatement(s) => compile_try_statement(cx, s),
@@ -486,7 +285,7 @@ fn compile_statement_body(
                     span,
                 });
             }
-            Ok(None)
+            Ok(())
         }
 
         Statement::ExportDeclaration(decl) => {
@@ -515,7 +314,7 @@ fn compile_statement_body(
                     });
                 }
             }
-            Ok(None)
+            Ok(())
         }
 
         // Named exports have no evaluation effect. A local declaration
@@ -541,7 +340,7 @@ fn compile_statement_body(
                     }
                 }
             }
-            Ok(None)
+            Ok(())
         }
         Statement::ExportFromDeclaration(decl) => {
             if cx.module_state.is_none() {
@@ -550,7 +349,7 @@ fn compile_statement_body(
                     span: (decl.span.start, decl.span.end),
                 });
             }
-            Ok(None)
+            Ok(())
         }
 
         Statement::ExportDefaultDeclaration(decl) => {
@@ -568,13 +367,13 @@ fn compile_statement_body(
             let value_reg = match &decl.declaration {
                 // The module link phase installs named and anonymous functions.
                 oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(_) => {
-                    return Ok(None);
+                    return Ok(());
                 }
                 oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c)
                     if c.id.is_some() =>
                 {
                     compile_class_declaration(cx, c)?;
-                    return Ok(None);
+                    return Ok(());
                 }
                 oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) => {
                     compile_class(cx, c, Some("default"))?
@@ -589,7 +388,7 @@ fn compile_statement_body(
             };
             let env_reg = module_env_register(cx, span)?;
             cx.emit_store_property(env_reg, "default", value_reg, span);
-            Ok(None)
+            Ok(())
         }
 
         Statement::ExportAllDeclaration(decl) => {
@@ -629,45 +428,7 @@ fn compile_statement_body(
                     span,
                 );
             }
-            Ok(None)
-        }
-
-        Statement::ContinueStatement(s) => {
-            let span = (s.span.start, s.span.end);
-            // §14.8: `continue` targets the innermost real iteration
-            // statement (switch frames are skipped per §13.10.1).
-            // `continue label;` targets the matching labelled loop.
-            // <https://tc39.es/ecma262/#sec-continue-statement>
-            let label = s.label.as_ref().map(|id| id.name.as_str().to_string());
-            let target_idx = match &label {
-                None => cx.loops.iter().rposition(|f| f.is_real_loop).ok_or(
-                    CompileError::Unsupported {
-                        node: "ContinueStatement outside any loop".to_string(),
-                        span,
-                    },
-                )?,
-                Some(name) => {
-                    let idx = cx
-                        .loops
-                        .iter()
-                        .rposition(|f| f.label.as_deref() == Some(name.as_str()))
-                        .ok_or_else(|| CompileError::Unsupported {
-                            node: format!("ContinueStatement: unknown label `{name}`"),
-                            span,
-                        })?;
-                    if !cx.loops[idx].is_real_loop {
-                        return Err(CompileError::Unsupported {
-                            node: format!("ContinueStatement: label `{name}` does not name a loop"),
-                            span,
-                        });
-                    }
-                    idx
-                }
-            };
-            // §7.4.9 — `continue` leaves the constructs inside the target;
-            // the target loop itself re-iterates and keeps its iterator.
-            cx.emit_abrupt(crate::control::Command::Continue(target_idx), None, span);
-            Ok(None)
+            Ok(())
         }
 
         Statement::WithStatement(w) => compile_with_statement(cx, w),
@@ -676,27 +437,12 @@ fn compile_statement_body(
 
         Statement::ForInStatement(s) => compile_for_in_statement(cx, s),
 
-        Statement::LabeledStatement(s) => compile_labeled_statement(cx, s),
-
-        Statement::DebuggerStatement(_) => Ok(None),
+        Statement::DebuggerStatement(_) => Ok(()),
 
         other => Err(CompileError::Unsupported {
             node: stmt_kind_name(other).to_string(),
             span: stmt_span(other),
         }),
-    }
-}
-
-/// §14.7.4.4 CreatePerIterationEnvironment — replace the head context with
-/// a copy: closures made before this point keep the old bindings; the
-/// loop's test / body / increment continue through the fresh ones.
-fn emit_per_iteration_copy(cx: &mut Compiler, ctx: Option<u16>, span: (u32, u32)) {
-    if let Some(reg) = ctx {
-        cx.emit(
-            Op::CopyContext,
-            [Operand::Register(reg), Operand::Register(reg)],
-            span,
-        );
     }
 }
 
@@ -711,42 +457,15 @@ pub(crate) fn module_env_register(
     })
 }
 
-/// Lower `switch (disc) { case ...; default: ...; }` per ECMA-262
-/// §14.12 SwitchStatement.
-///
-/// # Algorithm
-/// 1. Evaluate the discriminant once into a scratch register.
-/// 2. Walk every `case label:` and emit a strict-equality compare
-///    (`disc === label`) followed by `JUMP_IF_TRUE → case_body_pc`.
-///    Patch the jump targets after we know each case body's pc.
-/// 3. After all case probes, emit one unconditional `JUMP` to the
-///    `default:` body when present, or to the switch end otherwise.
-///    This implements the spec's two-pass `CaseSelector` evaluation:
-///    cases run in source order, then `default` if no case matched.
-/// 4. Compile every case body in source order, falling through into
-///    the next on missing `break`. Each body's start pc is captured
-///    so step 2's placeholders can be patched.
-/// 5. Push a [`LoopFrame::switch_frame`] so `break` targets the
-///    end of the switch and `continue` skips the frame entirely
-///    (per §13.10.1).
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-switch-statement>
-/// - <https://tc39.es/ecma262/#sec-runtime-semantics-caseclauseisselected>
+/// Dispatch to the first matching case. Selectors preserve source order,
+/// including those after default. Each branch binds as its body begins.
 pub(crate) fn compile_switch_statement(
     cx: &mut Compiler,
     s: &oxc_ast::ast::SwitchStatement<'_>,
-) -> Result<Option<u16>, CompileError> {
+) -> Result<(), CompileError> {
     let span = (s.span.start, s.span.end);
     cx.emit_completion_reset(span);
     let disc_reg = compile_expr(cx, &s.discriminant, span)?;
-
-    // §14.12.4 CaseBlockEvaluation completion: `V` starts empty
-    // (observable as `undefined` for `eval`) and each executed clause's
-    // non-empty statement-list value replaces it (`UpdateEmpty`). An
-    // empty clause leaves it unchanged. Initialised before the selector
-    // jumps so every entry path sees it.
-    let completion_reg = cx.alloc_completion_reg(span);
 
     // Fresh lexical scope so per-case `let` bindings don't leak.
     cx.enter_scope(otter_bytecode::ScopeKind::Switch);
@@ -764,13 +483,8 @@ pub(crate) fn compile_switch_statement(
     }
     pre_declare_block_lexical_bindings(cx, &case_lex, &case_captured, &case_checked, span)?;
     declarations.functions.instantiate(cx)?;
-    cx.push_loop_frame(LoopFrame::switch_body());
-
-    // Pass 1: emit selector comparisons for every non-default case.
-    // The placeholders carry the target PC inside the JUMP_IF_TRUE
-    // operand; we patch them once each body's pc is known.
-    let mut case_jump_pcs: Vec<(usize, u32)> = Vec::with_capacity(s.cases.len());
-    let mut default_idx: Option<usize> = None;
+    let mut entries = Vec::with_capacity(s.cases.len());
+    let mut default = None;
     for (idx, case) in s.cases.iter().enumerate() {
         let case_span = (case.span.start, case.span.end);
         match &case.test {
@@ -796,140 +510,35 @@ pub(crate) fn compile_switch_statement(
                 );
                 let placeholder =
                     cx.emit_branch_placeholder(Op::JumpIfTrue, Some(cmp_reg), case_span);
-                case_jump_pcs.push((idx, placeholder));
+                entries.push(placeholder);
                 cx.reset_scratch(mark);
             }
             None => {
-                if default_idx.is_some() {
+                if default.replace(idx).is_some() {
                     return Err(CompileError::Unsupported {
                         node: "SwitchStatement: multiple default clauses".to_string(),
                         span: case_span,
                     });
                 }
-                default_idx = Some(idx);
+                entries.push(0);
             }
         }
     }
-    // Fall-through after all case probes — jump to default body if
-    // present, else to the end of the switch.
-    let default_jump = cx.emit_branch_placeholder(Op::Jump, None, span);
-
-    // Pass 2: compile each case body in source order.
-    let mut case_body_pcs: Vec<u32> = Vec::with_capacity(s.cases.len());
-    for case in s.cases.iter() {
-        let body_pc = cx.next_pc();
-        case_body_pcs.push(body_pc);
-        for inner in case.consequent.iter() {
-            // UpdateEmpty — only a non-empty statement completion
-            // overwrites `V`; declarations / empty statements (which
-            // return `None`) leave the previous clause value in place.
-            if let Some(sub) = compile_statement(cx, inner)? {
-                cx.store_completion(completion_reg, sub, span);
-            }
+    let fallback = cx.emit_branch_placeholder(Op::Jump, None, span);
+    if let Some(index) = default {
+        entries[index] = fallback;
+    }
+    for (case, entry) in s.cases.iter().zip(entries) {
+        cx.patch_branch_to_here(entry);
+        for stmt in &case.consequent {
+            compile_statement(cx, stmt)?;
         }
     }
-    let switch_end_pc = cx.next_pc();
-
-    // Patch case selector jumps to their body pc.
-    for (idx, placeholder) in case_jump_pcs {
-        cx.patch_branch(placeholder, case_body_pcs[idx]);
+    if default.is_none() {
+        cx.patch_branch_to_here(fallback);
     }
-    // Patch the post-probe fall-through jump.
-    match default_idx {
-        Some(idx) => cx.patch_branch(default_jump, case_body_pcs[idx]),
-        None => cx.patch_branch(default_jump, switch_end_pc),
-    }
-
-    // Patch every `break` inside the switch to land at the end.
-    let frame = cx.loops.pop().expect("switch frame disappeared");
-    for pc in frame.break_patches {
-        cx.patch_branch_to_here(pc);
-    }
-    debug_assert!(
-        frame.continue_patches.is_empty(),
-        "switch frames must not collect continue patches"
-    );
     cx.exit_scope();
-    Ok(completion_reg)
-}
-
-/// Lower `label: stmt` per ECMA-262 §14.13.
-///
-/// Foundation supports labels on iteration statements and `switch`
-/// only — every other shape (block-statement label, function
-/// declaration, etc.) is theoretically valid spec-wise but the
-/// foundation keeps the surface tight. Adding the missing shapes is
-/// purely a matter of stamping the label onto a fresh
-/// [`LoopFrame::switch_frame`]-style entry and patching break
-/// targets at scope close.
-///
-/// The label is attached to the enclosed statement by injecting it
-/// into the loop / switch frame the inner statement pushes. We
-/// detect the label site, stash the name in the next-pushed
-/// frame, and recurse into the body — the inner compile_*
-/// helpers consult `cx.loops.last()` already, so the label is
-/// visible to nested `break label;` / `continue label;`.
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-labelled-statements>
-pub(crate) fn compile_labeled_statement(
-    cx: &mut Compiler,
-    s: &oxc_ast::ast::LabeledStatement<'_>,
-) -> Result<Option<u16>, CompileError> {
-    let span = (s.span.start, s.span.end);
-    cx.emit_completion_reset(span);
-    let label = s.label.name.as_str().to_string();
-    // Reject duplicate labels in the enclosing chain — §14.13.1
-    // early error.
-    if cx
-        .loops
-        .iter()
-        .any(|f| f.label.as_deref() == Some(label.as_str()))
-    {
-        return Err(CompileError::Unsupported {
-            node: format!("LabeledStatement: duplicate label `{label}` in enclosing chain"),
-            span,
-        });
-    }
-    // §14.13.4 — labels may wrap any Statement. Three cases:
-    //
-    // 1. The body is a loop / switch: stash the label as
-    //    `pending_label`; the loop's frame consumes it on push.
-    // 2. The body is a Block / If / Try / etc.: push a synthetic
-    //    "labeled-block" frame so `break label;` from the body
-    //    can branch past the block. `continue label;` is a
-    //    SyntaxError for non-iteration labels per §13.8.1
-    //    (foundation surfaces it at runtime via the loop walk).
-    // 3. The body is a plain statement (`a: 1`): nothing to do
-    //    after compiling the body.
-    use oxc_ast::ast::Statement;
-    let body_takes_loop_label = matches!(
-        &s.body,
-        Statement::ForStatement(_)
-            | Statement::ForInStatement(_)
-            | Statement::ForOfStatement(_)
-            | Statement::WhileStatement(_)
-            | Statement::DoWhileStatement(_)
-            | Statement::SwitchStatement(_)
-    );
-    if body_takes_loop_label {
-        let prev_pending = cx.pending_label.replace(label);
-        let result = compile_statement(cx, &s.body);
-        cx.pending_label = prev_pending;
-        return result;
-    }
-    // Synthetic labeled block — push a non-loop frame so
-    // `break label;` from inside the body has somewhere to land.
-    let mut frame = LoopFrame::switch_body();
-    frame.label = Some(label);
-    cx.push_loop_frame(frame);
-    let result = compile_statement(cx, &s.body);
-    let frame = cx.loops.pop().expect("labeled-block frame");
-    for pc in frame.break_patches {
-        cx.patch_branch_to_here(pc);
-    }
-    let _ = span;
-    result
+    Ok(())
 }
 
 /// Plain classes and named class exports initialize the same lexical binding.

@@ -13,7 +13,7 @@
 //! - Frame views never survive allocation or JavaScript reentry.
 //!
 //! # See also
-//! - [`crate::CodeBlockControlFlowView::handler_at`]
+//! - [`otter_bytecode::FunctionCode::handler_at`]
 
 #![forbid(unsafe_code)]
 

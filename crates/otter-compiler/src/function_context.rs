@@ -33,7 +33,7 @@
 //! - `scope` for scope and binding records.
 //! - `compiler` for cross-frame resolution.
 
-use crate::scope::{CtxReg, ScopeContext};
+use crate::scope::CtxReg;
 use crate::*;
 use otter_bytecode::{ContextCoord, ScopeDescriptor};
 
@@ -122,17 +122,8 @@ pub(crate) struct FunctionContext {
     /// activation: the body is neither a generator nor an async body.
     /// Strictness is checked separately.
     pub(crate) proper_tail_calls: bool,
-    /// Stack of enclosing loops; the innermost is on top.
-    pub(crate) loops: Vec<LoopFrame>,
-    /// Constructs an abrupt completion from the current point passes,
-    /// innermost last.
-    pub(crate) control: Vec<crate::control::ControlScope>,
-    /// Exception handler table, innermost first.
-    pub(crate) handlers: Vec<otter_bytecode::ExceptionHandler>,
-    /// Label deposited by the immediately-enclosing
-    /// `LabeledStatement` waiting to be consumed by the next pushed
-    /// loop / switch frame.
-    pub(crate) pending_label: Option<String>,
+    /// Branch targets and active cleanup paths for this body.
+    pub(crate) control: crate::control::ControlFlow,
     /// §B.3.3 — block-level function names receiving the sloppy-mode
     /// var-scope extension, mapped to the variable-scope target the
     /// declaration's source position syncs into. The `bool` marks
@@ -164,8 +155,6 @@ pub(crate) struct FunctionContext {
     pub(crate) strict_class_parts: bool,
     /// §8.4 / §14 — the script / eval `<main>` completion-value register.
     pub(crate) completion_reg: Option<u16>,
-    /// `true` while lowering a `finally` block body.
-    pub(crate) completion_suppressed: bool,
     /// Instruction PCs whose operands are statically `number`.
     pub(crate) number_hint_sites: Vec<u32>,
     /// Property sites whose receiver is a class-annotated binding.
@@ -201,10 +190,7 @@ impl FunctionContext {
             is_async: false,
             is_generator: false,
             proper_tail_calls: false,
-            loops: Vec::new(),
-            control: Vec::new(),
-            handlers: Vec::new(),
-            pending_label: None,
+            control: Default::default(),
             annex_b_var_targets: crate::HashMap::default(),
             annex_b_eligible_spans: crate::HashSet::default(),
             captured_names: HashSet::default(),
@@ -216,7 +202,6 @@ impl FunctionContext {
             contains_direct_eval: false,
             strict_class_parts: false,
             completion_reg: None,
-            completion_suppressed: false,
             number_hint_sites: Vec::new(),
             class_hint_sites: Vec::new(),
         }
@@ -289,43 +274,14 @@ impl FunctionContext {
             "reset_scratch above current watermark"
         );
         self.scratch_peak = self.scratch_peak.max(self.scratch);
-        // A context created since `mark` belongs to a scope that is still
-        // active; its register stays reserved.
-        self.scratch = mark.max(self.context_register_floor()).min(self.scratch);
+        // A declaration or context created after the mark can outlive it.
+        self.scratch = mark.max(self.scopes.last().map_or(0, |s| s.register_floor));
     }
 
     /// Final register-window size: the high-water mark survives
     /// scratch recycling.
     pub(crate) fn scratch_window(&self) -> u16 {
         self.scratch.max(self.scratch_peak)
-    }
-
-    /// Lowest register a statement may release down to without dropping
-    /// a live scope context: one above the highest context register of
-    /// every active scope.
-    pub(crate) fn context_register_floor(&self) -> u16 {
-        self.scopes
-            .iter()
-            .filter_map(|scope| match scope.context {
-                Some(ScopeContext {
-                    reg: CtxReg::Reg(reg),
-                    ..
-                }) => Some(reg.saturating_add(1)),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// Push `frame` onto the loop stack, consuming any pending
-    /// `LabeledStatement` label.
-    pub(crate) fn push_loop_frame(&mut self, mut frame: LoopFrame) {
-        if frame.label.is_none() {
-            frame.label = self.pending_label.take();
-        }
-        frame.break_depth = self.control.len();
-        frame.continue_depth = self.control.len();
-        self.loops.push(frame);
     }
 
     /// Attach a static type hint to the innermost binding of `name`.
@@ -580,28 +536,9 @@ impl FunctionContext {
     /// UpdateEmpty(…, undefined) — a composite statement resets the
     /// program completion register on entry.
     pub(crate) fn emit_completion_reset(&mut self, span: (u32, u32)) {
-        if self.completion_suppressed {
-            return;
-        }
         if let Some(reg) = self.completion_reg {
             self.emit(Op::LoadUndefined, [Operand::Register(reg)], span);
         }
-    }
-
-    /// Whether a statement's completion value can still be observed.
-    pub(crate) fn completion_tracking(&self) -> bool {
-        self.completion_reg.is_some() && !self.completion_suppressed
-    }
-
-    /// Reserve the running completion register (`V`) a statement form threads
-    /// its body completions through, initialized to `undefined`.
-    pub(crate) fn alloc_completion_reg(&mut self, span: (u32, u32)) -> Option<u16> {
-        if !self.completion_tracking() {
-            return None;
-        }
-        let reg = self.alloc_scratch();
-        self.emit(Op::LoadUndefined, [Operand::Register(reg)], span);
-        Some(reg)
     }
 
     /// Copy between frame slots. Locals and temporaries share one register window.
@@ -612,25 +549,6 @@ impl FunctionContext {
                 [Operand::Register(dst), Operand::Register(src)],
                 span,
             );
-        }
-    }
-
-    /// Record one non-empty body completion into a form's running `V`.
-    pub(crate) fn store_completion(
-        &mut self,
-        completion: Option<u16>,
-        value_reg: u16,
-        span: (u32, u32),
-    ) {
-        if let Some(reg) = completion {
-            self.emit_move(reg, value_reg, span);
-        }
-    }
-
-    /// Statement-list `V` threading.
-    pub(crate) fn emit_completion_value(&mut self, value_reg: u16, span: (u32, u32)) {
-        if !self.completion_suppressed {
-            self.store_completion(self.completion_reg, value_reg, span);
         }
     }
 
@@ -723,11 +641,6 @@ impl Compiler<'_> {
             for pc in &mut frame.number_hint_sites {
                 *pc += offset;
             }
-            for handler in &mut frame.handlers {
-                handler.start += offset;
-                handler.end += offset;
-                handler.target += offset;
-            }
         }
         self.class_hints
             .record(function_id, offset, frame.class_hint_sites);
@@ -738,7 +651,6 @@ impl Compiler<'_> {
         slot.contains_direct_eval = frame.contains_direct_eval;
         slot.ignores_this = !frame.reads_receiver && !frame.contains_direct_eval;
         slot.number_hint_sites = frame.number_hint_sites;
-        slot.handlers = frame.handlers;
         slot.code = frame.code.take_code(prologue);
         slot.spans = closure
             .then_some(SpanEntry { pc: 0, span })

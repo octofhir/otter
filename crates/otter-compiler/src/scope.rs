@@ -1,4 +1,4 @@
-//! Compile-time lexical scopes, binding records, and control-flow frames.
+//! Compile-time lexical scopes and binding records.
 //!
 //! A binding lives either in a frame register or in a slot of its scope's
 //! context. A scope owns a context only once it holds a slot or anchors a
@@ -9,7 +9,6 @@
 //! - [`Scope`] — one lexical scope: bindings, kind, flags, and its context.
 //! - [`ScopeContext`] / [`CtxReg`] — where a scope's context lives.
 //! - [`BindingInfo`] / [`BindingStorage`] — per-binding facts and storage.
-//! - [`LoopFrame`] — break / continue patch lists.
 //! - scope entry / exit, context creation, binding declaration, and own
 //!   binding load / store on [`FunctionContext`].
 //!
@@ -18,6 +17,8 @@
 //!   its function, so every context created later inside it chains to it.
 //! - [`BindingStorage::Slot`] names the owning scope's context register; the
 //!   slot index is the binding's position in that scope's descriptor.
+//! - Each scope inherits its parent’s live registers. A declaration raises
+//!   the floor until scope exit, even across scratch recycling.
 //! - Scope indices exclude the eval extension flag of the context header.
 //! - Scope kinds and slot kinds mirror the bytecode descriptor alphabet
 //!   ([`otter_bytecode::ScopeKind`], [`otter_bytecode::SlotKind`]).
@@ -62,15 +63,20 @@ pub(crate) struct Scope {
     pub(crate) flags: ScopeFlags,
     /// The scope's context, once created.
     pub(crate) context: Option<ScopeContext>,
+    /// One past the last live binding or context, including outer scopes.
+    pub(crate) register_floor: u16,
+    parent: CtxReg,
 }
 
 impl Scope {
-    pub(crate) fn new(kind: ScopeKind, flags: ScopeFlags) -> Self {
+    fn new(kind: ScopeKind, flags: ScopeFlags, parent: CtxReg, register_floor: u16) -> Self {
         Self {
             bindings: HashMap::default(),
             kind,
             flags,
             context: None,
+            parent,
+            register_floor,
         }
     }
 }
@@ -147,68 +153,6 @@ impl BindingStorage {
     }
 }
 
-/// One pending control-flow target so `break` / `continue` can patch
-/// their offsets at scope close.
-///
-/// Tracks both real loops (`for` / `while` / `do-while` / `for-of` /
-/// `for-in`) and pseudo-loops (`switch` body — only `break` is
-/// legal, `continue` skips switch frames per spec §13.10.1).
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-iteration-statements>
-/// - <https://tc39.es/ecma262/#sec-switch-statement>
-/// - <https://tc39.es/ecma262/#sec-labelled-statements>
-#[derive(Debug, Default)]
-pub(crate) struct LoopFrame {
-    /// Instruction PCs where `continue` emitted a placeholder
-    /// JUMP. Patched to point at the loop's continue target (the
-    /// update / test).
-    pub(crate) continue_patches: Vec<u32>,
-    /// Instruction PCs where `break` emitted a placeholder JUMP.
-    /// Patched to point at the instruction after the loop body.
-    pub(crate) break_patches: Vec<u32>,
-    /// Optional label attached to this frame by an enclosing
-    /// `LabeledStatement`. `break label;` matches against this
-    /// field walking outward; `continue label;` only matches
-    /// when [`LoopFrame::is_real_loop`] is true.
-    pub(crate) label: Option<String>,
-    /// `true` when the frame represents an iteration statement.
-    /// `false` for a `switch` body, where `continue` must skip the
-    /// frame and target the enclosing loop instead.
-    pub(crate) is_real_loop: bool,
-    /// [`crate::function_context::FunctionContext::control`] depth a
-    /// `break` to this frame leaves through: every scope above it is
-    /// crossed, including the frame's own iterator.
-    pub(crate) break_depth: usize,
-    /// Control depth a `continue` to this frame leaves through: the frame's
-    /// own iterator stays open.
-    pub(crate) continue_depth: usize,
-}
-
-impl LoopFrame {
-    pub(crate) fn iteration() -> Self {
-        Self {
-            continue_patches: Vec::new(),
-            break_patches: Vec::new(),
-            label: None,
-            is_real_loop: true,
-            break_depth: 0,
-            continue_depth: 0,
-        }
-    }
-
-    pub(crate) fn switch_body() -> Self {
-        Self {
-            continue_patches: Vec::new(),
-            break_patches: Vec::new(),
-            label: None,
-            is_real_loop: false,
-            break_depth: 0,
-            continue_depth: 0,
-        }
-    }
-}
-
 impl FunctionContext {
     /// Enter a scope of `kind` with the current strictness.
     pub(crate) fn enter_scope(&mut self, kind: ScopeKind) {
@@ -217,12 +161,14 @@ impl FunctionContext {
             var_scope: false,
             has_extension: false,
         };
-        self.scopes.push(Scope::new(kind, flags));
+        self.enter_scope_with_flags(kind, flags);
     }
 
     /// Enter a scope with explicit descriptor flags.
     pub(crate) fn enter_scope_with_flags(&mut self, kind: ScopeKind, flags: ScopeFlags) {
-        self.scopes.push(Scope::new(kind, flags));
+        let floor = self.scopes.last().map_or(0, |s| s.register_floor);
+        self.scopes
+            .push(Scope::new(kind, flags, self.innermost_ctx(), floor));
     }
 
     pub(crate) fn exit_scope(&mut self) {
@@ -232,11 +178,9 @@ impl FunctionContext {
     /// Context register of the innermost scope that owns a context, or
     /// the closure context when none does.
     pub(crate) fn innermost_ctx(&self) -> CtxReg {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.context.map(|ctx| ctx.reg))
-            .unwrap_or(CtxReg::Closure)
+        self.scopes.last().map_or(CtxReg::Closure, |s| {
+            s.context.map_or(s.parent, |ctx| ctx.reg)
+        })
     }
 
     /// Give the innermost scope a context now, emitting `CreateContext`.
@@ -269,11 +213,7 @@ impl FunctionContext {
             flags: scope.flags,
             slots: Vec::new(),
         });
-        let parent = self.scopes[..index]
-            .iter()
-            .rev()
-            .find_map(|scope| scope.context.map(|ctx| ctx.reg))
-            .unwrap_or(CtxReg::Closure);
+        let parent = scope.parent;
         let reg = self.alloc_scratch();
         self.emit_ctx(
             Op::CreateContext,
@@ -291,6 +231,7 @@ impl FunctionContext {
             descriptor,
         };
         self.scopes[index].context = Some(ctx);
+        self.scopes[index].register_floor = self.scratch;
         Ok(ctx)
     }
 
@@ -379,6 +320,9 @@ impl FunctionContext {
             .scopes
             .last_mut()
             .expect("binding declaration called outside any scope");
+        if let BindingStorage::Register { reg } = info.storage {
+            scope.register_floor = scope.register_floor.max(reg.saturating_add(1));
+        }
         scope.bindings.insert(name.to_string(), info);
     }
 

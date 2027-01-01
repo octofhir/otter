@@ -31,9 +31,7 @@ use crate::function_context::FunctionContext;
 use std::collections::VecDeque;
 
 use otter_bytecode::opcode_schema::{ControlFlow, SuccessorSpec, opcode_schema};
-use otter_bytecode::{
-    ArgumentReadSource, Constant, ExceptionHandler, FunctionCodeBuilder, Op, Operand,
-};
+use otter_bytecode::{ArgumentReadSource, Constant, FunctionCodeBuilder, Op, Operand};
 
 const ORDINARY: u8 = 1;
 const ARGUMENTS: u8 = 2;
@@ -64,8 +62,8 @@ pub(crate) fn analyze(
     constants: &[Constant],
     registers: u16,
     closure_context_operands: &[(u32, usize)],
-    handlers: &[ExceptionHandler],
 ) -> Option<ArgumentsReadPlan> {
+    let handlers = &code.handlers;
     let width = usize::from(registers);
     let count = code.len();
     // Bound cold compiler memory for pathological generated functions.
@@ -160,8 +158,8 @@ pub(crate) fn analyze(
             *output.get_mut(dst)? = ARGUMENTS;
         }
 
-        let mut catches = handlers.iter().filter(|h| h.covers(pc as u32)).peekable();
-        if catches.peek().is_some() {
+        let catch = handlers.iter().find(|h| h.covers(pc as u32));
+        if catch.is_some() {
             // Snapshot before a self-edge can change the incoming row.
             thrown.clear();
             thrown.extend(
@@ -189,11 +187,10 @@ pub(crate) fn analyze(
         for next in successors[pc].into_iter().flatten() {
             propagate(next, &output);
         }
-        for handler in catches {
+        if let Some(handler) = catch {
             let reg = usize::from(handler.exception);
-            let saved = std::mem::replace(&mut thrown[reg], ORDINARY);
+            thrown[reg] = ORDINARY;
             propagate(handler.target as usize, &thrown);
-            thrown[reg] = saved;
         }
     }
     Some(ArgumentsReadPlan(actions))
@@ -272,7 +269,6 @@ mod tests {
                     utf16: "length".encode_utf16().collect()
                 }],
                 6,
-                &[],
                 &[]
             ),
             Some(ArgumentsReadPlan(vec![
@@ -300,7 +296,6 @@ mod tests {
                     utf16: "length".encode_utf16().collect()
                 }],
                 3,
-                &[],
                 &[]
             )
             .is_none()
@@ -316,7 +311,7 @@ mod tests {
             (Op::Return, vec![R(0)]),
         ] {
             let code = body(&[(Op::CollectArguments, &[R(0), R(0)]), (op, &operands)]);
-            assert!(analyze(&code, &[], 3, &[], &[]).is_none(), "{op:?}");
+            assert!(analyze(&code, &[], 3, &[]).is_none(), "{op:?}");
         }
     }
 
@@ -336,7 +331,6 @@ mod tests {
             }],
             3,
             &[],
-            &[],
         )
         .unwrap();
         assert_eq!(plan.0, [Remove, Keep, Remove, Length, Keep]);
@@ -355,8 +349,8 @@ mod tests {
         let constants = [Constant::String {
             utf16: "length".encode_utf16().collect(),
         }];
-        assert!(analyze(&code, &constants, 3, &[], &[]).is_none());
-        let plan = analyze(&code, &constants, 3, &[(1, 1)], &[]).unwrap();
+        assert!(analyze(&code, &constants, 3, &[]).is_none());
+        let plan = analyze(&code, &constants, 3, &[(1, 1)]).unwrap();
         assert_eq!(plan.0, [Remove, Keep, Length, Keep]);
     }
 
@@ -371,13 +365,15 @@ mod tests {
             (Op::Return, &[R(1)]),
             (Op::Return, &[R(0)]),
         ]);
-        let handler = ExceptionHandler {
+        let handler = otter_bytecode::ExceptionHandler {
             start: 1,
             end: 2,
             target: 3,
             exception: 2,
         };
-        assert!(analyze(&code, &[], 3, &[], &[]).is_some());
-        assert!(analyze(&code, &[], 3, &[], &[handler]).is_none());
+        assert!(analyze(&code, &[], 3, &[]).is_some());
+        let mut code = code;
+        code.handlers.push(handler);
+        assert!(analyze(&code, &[], 3, &[]).is_none());
     }
 }

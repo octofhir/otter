@@ -1,4 +1,4 @@
-//! Canonical byte offsets and normal control flow of one frozen body.
+//! Canonical byte offsets and control flow of one frozen body.
 //!
 //! # Contents
 //! - [Coordinates] collects offsets and edges in the existing freeze pass.
@@ -7,7 +7,7 @@
 //! # Invariants
 //! The single index holds checkpoints, block starts, loop headers and their
 //! last latches, in that order. Entry and byte offset zero are implicit on
-//! straight-line bodies. Exceptional edges belong to the enclosing function.
+//! straight-line bodies. Handler landings start blocks without creating loops.
 //! Freeze remembers the first invalid displacement and whether any edge
 //! reaches the end. Missing operands always fail structural verification.
 //! Only constant indices can change in place after freeze.
@@ -89,8 +89,13 @@ impl Coordinates {
         }
     }
 
-    pub(super) fn finish(mut self, facts: &mut BodyFacts) -> Box<[u32]> {
+    pub(super) fn finish(
+        mut self,
+        facts: &mut BodyFacts,
+        handlers: &[crate::ExceptionHandler],
+    ) -> Box<[u32]> {
         facts.byte_len = self.bytes;
+        self.starts.extend(handlers.iter().map(|h| h.target));
         if !self.starts.is_empty() {
             self.starts.push(0);
             self.starts.sort_unstable();
@@ -160,7 +165,7 @@ impl FunctionCode {
         (pc == target).then_some(index)
     }
 
-    /// Normal-flow block starts in ascending order, including entry.
+    /// Block starts in ascending order, including entry.
     #[must_use]
     pub fn block_starts(&self) -> &[u32] {
         let blocks = self.facts().blocks as usize;
@@ -194,7 +199,7 @@ impl FunctionCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FunctionCodeBuilder, Op, Operand};
+    use crate::{ExceptionHandler, FunctionCodeBuilder, Op, Operand};
     #[test]
     fn distinct_headers_retain_their_own_latches() {
         let mut builder = FunctionCodeBuilder::new();
@@ -272,5 +277,57 @@ mod tests {
             assert_eq!(code.instruction_at_byte_pc(offset), None);
             assert_eq!(code.instruction_at_byte_pc(u32::MAX), None);
         }
+    }
+    #[test]
+    fn protected_loop_keeps_backedges_and_handler_register_disjoint() {
+        let mut builder = FunctionCodeBuilder::new();
+        builder.push(Op::LoadUndefined, &[Operand::Register(0)]);
+        builder.push(Op::JumpIfFalse, &[Operand::Imm32(-2), Operand::Register(0)]);
+        builder.push(Op::ReturnUndefined, &[]);
+        let handler = ExceptionHandler {
+            start: 0,
+            end: 2,
+            target: 2,
+            exception: u16::MAX,
+        };
+        builder.handlers.push(handler);
+        let view = builder.finish();
+        assert!(view.has_handlers());
+        assert_eq!(view.handlers().as_slice(), &[handler]);
+        assert_eq!(view.block_starts(), &[0, 2]);
+        assert_eq!(view.loop_headers(), &[0]);
+        assert_eq!(view.loop_latch(0), Some(1));
+        assert_eq!(view.handler_at(1), Some(handler));
+        assert_eq!(view.handler_at(2), None);
+    }
+
+    #[test]
+    fn innermost_covering_handler_wins_and_targets_start_blocks() {
+        let mut builder = FunctionCodeBuilder::new();
+        builder.push(Op::LoadUndefined, &[Operand::Register(0)]);
+        builder.push(Op::LoadUndefined, &[Operand::Register(0)]);
+        builder.push(Op::ReturnUndefined, &[]);
+        builder.push(Op::ReturnUndefined, &[]);
+        builder.push(Op::ReturnUndefined, &[]);
+        let inner = ExceptionHandler {
+            start: 1,
+            end: 2,
+            target: 3,
+            exception: 0,
+        };
+        let outer = ExceptionHandler {
+            start: 0,
+            end: 3,
+            target: 4,
+            exception: 1,
+        };
+        builder.handlers.extend([inner, outer]);
+        let cfg = builder.finish();
+        assert_eq!(cfg.handlers().as_slice(), &[inner, outer]);
+        assert_eq!(cfg.handler_at(0), Some(outer));
+        assert_eq!(cfg.handler_at(1), Some(inner));
+        assert_eq!(cfg.handler_at(2), Some(outer));
+        assert_eq!(cfg.handler_at(3), None);
+        assert_eq!(cfg.block_starts(), &[0, 3, 4]);
     }
 }

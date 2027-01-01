@@ -34,7 +34,7 @@ pub(crate) const WITH_OBJECT_BINDING: &str = "%with";
 pub(crate) fn compile_with_statement(
     cx: &mut Compiler,
     w: &oxc_ast::ast::WithStatement<'_>,
-) -> Result<Option<u16>, CompileError> {
+) -> Result<(), CompileError> {
     let span = (w.span.start, w.span.end);
     cx.emit_completion_reset(span);
     if cx.is_strict {

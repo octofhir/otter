@@ -347,10 +347,6 @@ pub struct Function {
     pub preparse: Option<Box<Preparse>>,
     /// Authoritative execution wordcode.
     pub code: FunctionCode,
-    /// Exception handlers, innermost first: a throw at instruction `pc`
-    /// lands in the first entry whose range covers `pc`.
-    #[serde(default)]
-    pub handlers: Vec<ExceptionHandler>,
     /// `pc -> source span` table, delta-encoded.
     pub spans: SpanTable,
     /// Strictly increasing PCs of arithmetic / comparison sites whose operands are

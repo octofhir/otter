@@ -60,13 +60,13 @@ fn iterator_and_promise_calls_never_rebuild_completed_materialization_oom() {
         }
         code.push(Op::Return, &[Operand::Register(1)]);
         code.push(Op::Return, &[Operand::Register(3)]);
-        function.code = code.finish();
-        function.handlers = vec![ExceptionHandler {
+        code.handlers = vec![ExceptionHandler {
             start: 0,
             end: 1,
             target: 2,
             exception: 3,
         }];
+        function.code = code.finish();
         let context = vm
             .link_module(module, crate::source_registry::SourceRegistry::default())
             .expect("verified current semantic opcode and handler");

@@ -666,6 +666,7 @@ impl Writer {
             code.mapped_argument_bindings(),
             Self::mapped_argument_binding,
         );
+        self.seq(code.handlers().as_slice(), Self::exception_handler);
     }
 
     fn function(&mut self, function: &Function, module_url: &str) {
@@ -735,7 +736,6 @@ impl Writer {
             None => self.bool(false),
         }
         self.function_code(&function.code);
-        self.seq(&function.handlers, Self::exception_handler);
         self.spans(&function.spans);
         self.u32_seq(&function.number_hint_sites);
         self.seq(&function.class_hint_sites, Self::class_hint_site);
@@ -1195,10 +1195,12 @@ impl<'a> Reader<'a> {
             instructions.push(inst);
         }
         let overflow = self.u32_seq()?;
+        let aliases = self.seq(Self::mapped_argument_binding)?;
         Some(FunctionCode::from_raw_parts(
             instructions,
             overflow,
-            self.seq(Self::mapped_argument_binding)?,
+            self.seq(Self::exception_handler)?,
+            aliases,
         ))
     }
 
@@ -1259,7 +1261,6 @@ impl<'a> Reader<'a> {
             None
         };
         let code = self.function_code()?;
-        let handlers = self.seq(Self::exception_handler)?;
         let spans = self.spans()?;
         let number_hint_sites = self.u32_seq()?;
         let class_hint_sites = self.seq(Self::class_hint_site)?;
@@ -1293,7 +1294,6 @@ impl<'a> Reader<'a> {
             lazy,
             preparse,
             code,
-            handlers,
             spans,
             number_hint_sites,
             class_hint_sites,
@@ -1534,6 +1534,12 @@ mod tests {
             argument_index: 0,
             storage: ArgumentBindingStorage::Context { reg: 1, slot: 0 },
         });
+        code.handlers = vec![ExceptionHandler {
+            start: 0,
+            end: 1,
+            target: 1,
+            exception: 0,
+        }];
         BytecodeModule {
             module: "file:///entry.ts".to_string(),
             template_sites: vec![TemplateSite {
@@ -1571,12 +1577,6 @@ mod tests {
                 lazy: None,
                 preparse: None,
                 code: code.finish(),
-                handlers: vec![ExceptionHandler {
-                    start: 0,
-                    end: 1,
-                    target: 1,
-                    exception: 0,
-                }],
                 spans: SpanTable::new(&[crate::SpanEntry {
                     pc: 0,
                     span: (0, 4),

@@ -83,7 +83,7 @@ fn test_function(
         preparse: None,
         code: code.into(),
         spans: otter_bytecode::SpanTable::new(&spans),
-        handlers: Vec::new(),
+
         number_hint_sites: Vec::new(),
         class_hint_sites: Vec::new(),
     }
@@ -5022,14 +5022,14 @@ fn throw_reaches_its_handler_or_the_host_with_the_original_value() {
             2,
         );
         if caught {
-            module.functions[0]
-                .handlers
-                .push(otter_bytecode::ExceptionHandler {
-                    start: 1,
-                    end: 2,
-                    target: 2,
-                    exception: 1,
-                });
+            let mut code = module.functions[0].code.to_builder();
+            code.handlers.push(otter_bytecode::ExceptionHandler {
+                start: 1,
+                end: 2,
+                target: 2,
+                exception: 1,
+            });
+            module.functions[0].code = code.finish();
         }
         let mut vm = Interpreter::new().unwrap();
         let context = vm.link_module(module, Default::default()).unwrap();
@@ -5673,7 +5673,7 @@ fn arrow_closure_overrides_call_site_this() {
             pc: 0,
             span: (0, 0),
         }]),
-        handlers: Vec::new(),
+
         number_hint_sites: Vec::new(),
         class_hint_sites: Vec::new(),
     };
@@ -5723,7 +5723,7 @@ fn arrow_closure_overrides_call_site_this() {
             pc: 0,
             span: (0, 0),
         }]),
-        handlers: Vec::new(),
+
         number_hint_sites: Vec::new(),
         class_hint_sites: Vec::new(),
     };

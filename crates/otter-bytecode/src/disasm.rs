@@ -71,9 +71,9 @@ fn write_function(out: &mut String, f: &Function) {
         }
         let _ = writeln!(out, "{line}");
     }
-    if !f.handlers.is_empty() {
+    if f.code.has_handlers() {
         let _ = writeln!(out, "  handlers:");
-        for handler in &f.handlers {
+        for handler in f.code.handlers() {
             let _ = writeln!(
                 out,
                 "    {:06}..{:06} -> {:06} r{}",

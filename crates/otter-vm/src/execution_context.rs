@@ -806,7 +806,7 @@ mod tests {
                 preparse: None,
                 code: code.into(),
                 spans: otter_bytecode::SpanTable::default(),
-                handlers: Vec::new(),
+
                 number_hint_sites: Vec::new(),
                 class_hint_sites: Vec::new(),
             }],

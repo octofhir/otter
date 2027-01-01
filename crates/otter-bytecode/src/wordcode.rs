@@ -7,7 +7,7 @@
 //! # Contents
 //! - [`Instruction`] packs layout, work and register lists beside
 //!   a page-local site ordinal.
-//! - [`FunctionCode`] — frozen instructions, overflow table and derived body facts.
+//! - [`FunctionCode`] — frozen instructions, operand storage, handlers and derived body facts.
 //! - [`FunctionCodeBuilder`] — one word packer for typed register lists and decoded operands.
 //!   Edits retain packed instructions and move only displaced overflow words.
 //! - [`OperandView`] — logical operand and register access for both mutable and frozen bodies.
@@ -47,9 +47,6 @@ pub use calls::{CallAction, CallOperands, MethodOperands};
 mod lists;
 pub(crate) use lists::ListShape;
 pub use lists::{RegisterList, RegisterListBuilder, RegisterSpan};
-#[path = "wordcode_handlers.rs"]
-mod handlers;
-pub use handlers::{CodeBlockControlFlowView, ExceptionTable};
 #[path = "wordcode_coordinates.rs"]
 mod coordinates;
 #[path = "wordcode_sites.rs"]
@@ -59,7 +56,7 @@ mod storage;
 pub use sites::{BodyFacts, PropertySite, SiteCounts, SiteKind};
 use storage::Storage;
 
-use crate::{Op, Operand, opcode_schema};
+use crate::{ExceptionHandler, Op, Operand, opcode_schema};
 
 #[path = "wordcode_instruction.rs"]
 mod instruction;
@@ -74,6 +71,7 @@ pub struct FunctionCode {
 impl PartialEq for FunctionCode {
     fn eq(&self, other: &Self) -> bool {
         self.raw_parts() == other.raw_parts()
+            && self.storage.handlers == other.storage.handlers
             && self.mapped_argument_bindings() == other.mapped_argument_bindings()
     }
 }
@@ -82,7 +80,8 @@ impl Eq for FunctionCode {}
 impl Serialize for FunctionCode {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("FunctionCode", 3)?;
+        let mut state = serializer.serialize_struct("FunctionCode", 4)?;
+        state.serialize_field("handlers", &self.storage.handlers)?;
         state.serialize_field("mapped_argument_bindings", self.mapped_argument_bindings())?;
         state.serialize_field("instructions", &self.storage.instructions)?;
         state.serialize_field(
@@ -100,6 +99,7 @@ impl<'de> Deserialize<'de> for FunctionCode {
     {
         #[derive(Deserialize)]
         struct SerializedFunctionCode {
+            handlers: Box<[ExceptionHandler]>,
             mapped_argument_bindings: Box<[MappedArgumentBinding]>,
             instructions: Box<[Instruction]>,
             overflow_operand_words: Box<[u32]>,
@@ -109,6 +109,7 @@ impl<'de> Deserialize<'de> for FunctionCode {
         let code = Self::from_frozen_parts(
             serialized.instructions,
             serialized.overflow_operand_words,
+            serialized.handlers,
             serialized.mapped_argument_bindings,
         );
         crate::encoding::verify_wordcode_function(&code).map_err(serde::de::Error::custom)?;
@@ -121,11 +122,13 @@ impl FunctionCode {
     pub(crate) fn from_raw_parts(
         instructions: Vec<Instruction>,
         overflow_operand_words: Vec<u32>,
+        handlers: Vec<ExceptionHandler>,
         mapped_argument_bindings: Vec<MappedArgumentBinding>,
     ) -> Self {
         Self::from_frozen_parts(
             instructions.into_boxed_slice(),
             overflow_operand_words.into_boxed_slice(),
+            handlers.into_boxed_slice(),
             mapped_argument_bindings.into_boxed_slice(),
         )
     }
@@ -133,15 +136,34 @@ impl FunctionCode {
     fn from_frozen_parts(
         instructions: Box<[Instruction]>,
         overflow_operand_words: Box<[u32]>,
+        handlers: Box<[ExceptionHandler]>,
         mapped_argument_bindings: Box<[MappedArgumentBinding]>,
     ) -> Self {
         Self {
             storage: Arc::new(Storage::new(
                 instructions,
                 overflow_operand_words,
+                handlers,
                 mapped_argument_bindings,
             )),
         }
+    }
+
+    /// Protected ranges in lookup order, innermost first.
+    pub fn handlers(&self) -> std::slice::Iter<'_, ExceptionHandler> {
+        self.storage.handlers.iter()
+    }
+
+    /// Whether this body contains local exception destinations.
+    #[must_use]
+    pub fn has_handlers(&self) -> bool {
+        !self.storage.handlers.is_empty()
+    }
+
+    /// Destination of a throw at the given logical instruction.
+    #[must_use]
+    pub fn handler_at(&self, pc: u32) -> Option<ExceptionHandler> {
+        self.handlers().find(|h| h.covers(pc)).copied()
     }
 
     /// Sloppy parameter aliases in ascending argument order. Duplicate names
@@ -328,6 +350,7 @@ impl FunctionCode {
         FunctionCodeBuilder {
             instructions: self.storage.instructions.to_vec(),
             overflow_operand_words: self.storage.overflow_operand_words.to_vec(),
+            handlers: self.storage.handlers.to_vec(),
             mapped_argument_bindings: self.mapped_argument_bindings().to_vec(),
         }
     }
@@ -363,6 +386,8 @@ impl<'a> IntoIterator for &'a FunctionCode {
 /// Mutable single-owner construction surface for [`FunctionCode`].
 #[derive(Debug, Default)]
 pub struct FunctionCodeBuilder {
+    /// Protected ranges in priority order, moved with their instructions.
+    pub handlers: Vec<ExceptionHandler>,
     /// Ordered incoming argument aliases, moved into the frozen body.
     pub mapped_argument_bindings: Vec<MappedArgumentBinding>,
     instructions: Vec<Instruction>,
@@ -385,6 +410,7 @@ impl FunctionCodeBuilder {
         Self {
             instructions: Vec::new(),
             overflow_operand_words: Vec::new(),
+            handlers: Vec::new(),
             mapped_argument_bindings: Vec::new(),
         }
     }
@@ -600,6 +626,7 @@ impl FunctionCodeBuilder {
         FunctionCode::from_raw_parts(
             self.instructions,
             self.overflow_operand_words,
+            self.handlers,
             self.mapped_argument_bindings,
         )
     }
@@ -612,6 +639,11 @@ impl FunctionCodeBuilder {
     /// overflow offset and relative branch displacement stays valid.
     pub fn take_code(&mut self, prologue: Option<(Op, Operand)>) -> FunctionCode {
         let instructions = if let Some((op, operand)) = prologue {
+            for h in &mut self.handlers {
+                h.start += 1;
+                h.end += 1;
+                h.target += 1;
+            }
             let mut body = Vec::with_capacity(self.instructions.len() + 1);
             body.push(self.instruction(op, &[operand]));
             body.extend_from_slice(&self.instructions);
@@ -622,6 +654,7 @@ impl FunctionCodeBuilder {
         let code = FunctionCode::from_frozen_parts(
             instructions,
             self.overflow_operand_words.as_slice().into(),
+            std::mem::take(&mut self.handlers).into_boxed_slice(),
             std::mem::take(&mut self.mapped_argument_bindings).into_boxed_slice(),
         );
         self.instructions.clear();

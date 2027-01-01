@@ -84,7 +84,7 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
         || f.is_arrow
         || f.needs_arguments
         || f.has_rest
-        || f.handlers.len() > 512
+        || f.code.handlers().len() > 512
         || f.contains_direct_eval
         || f.lazy.is_some()
         || !f.scopes.is_empty()
@@ -98,7 +98,7 @@ fn site(vm: &Interpreter, callee: Value, selector: Selector, suspension: Op) -> 
         return None;
     }
     let mut layout = format!("{} {}", f.param_count, f.is_strict);
-    for handler in &f.handlers {
+    for handler in f.code.handlers() {
         if handler.target < handler.end {
             return None;
         }

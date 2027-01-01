@@ -1127,7 +1127,7 @@ fn argument_compaction_preserves_handlers_closure_patches_and_source_positions()
         .iter()
         .position(|op| *op == Op::LoadMappedArgument)
         .unwrap() as u32;
-    assert!(f.handlers.iter().any(|handler| handler.covers(read)));
+    assert!(f.code.handler_at(read).is_some());
     let (start, end) = f.spans.span_at(read).unwrap();
     assert!(
         source[start as usize..end as usize].contains("ys["),

@@ -1,7 +1,7 @@
 //! Physical ownership of immutable compiler and executable wordcode arrays.
 //!
 //! # Contents
-//! - One shared allocation owns wordcode, parameter aliases, coordinates, property sites and their lease.
+//! - One shared allocation owns wordcode, handlers, parameter aliases, coordinates, property sites and their lease.
 //! - Admission preserves all instruction/operand bytes and existing verifier proofs.
 //!
 //! # Invariants
@@ -16,12 +16,13 @@
 //! - `otter_resource::ResourceLease` owns exact physical admission.
 
 use super::{BodyFacts, Instruction, PropertySite, SiteCounts, sites};
-use crate::MappedArgumentBinding;
+use crate::{ExceptionHandler, MappedArgumentBinding};
 use otter_resource::{ResourceAccount, ResourceClass, ResourceError, ResourceLease};
 use std::sync::Arc;
 
 #[derive(Debug, Default)]
 pub(super) struct Storage {
+    pub(super) handlers: Box<[ExceptionHandler]>,
     pub(super) instructions: Box<[Instruction]>,
     pub(super) overflow_operand_words: Box<[u32]>,
     pub(super) mapped_argument_bindings: Box<[MappedArgumentBinding]>,
@@ -36,11 +37,13 @@ impl Storage {
     pub(super) fn new(
         instructions: Box<[Instruction]>,
         overflow_operand_words: Box<[u32]>,
+        handlers: Box<[ExceptionHandler]>,
         mapped_argument_bindings: Box<[MappedArgumentBinding]>,
     ) -> Self {
         let mut body = Self {
             instructions,
             overflow_operand_words,
+            handlers,
             mapped_argument_bindings,
             ..Self::default()
         };
@@ -54,6 +57,7 @@ impl Storage {
             .saturating_add(std::mem::size_of_val(&*self.prefixes) as u64)
             .saturating_add(std::mem::size_of_val(&*self.coordinates) as u64)
             .saturating_add(std::mem::size_of_val(&*self.properties) as u64)
+            .saturating_add(size_of_val(&*self.handlers) as u64)
             .saturating_add(size_of_val(&*self.mapped_argument_bindings) as u64)
             .saturating_add(std::mem::size_of_val(&*self.instructions) as u64)
             .saturating_add(std::mem::size_of_val(&*self.overflow_operand_words) as u64)
@@ -81,6 +85,7 @@ impl Storage {
     ) -> Result<&'a mut Self, ResourceError> {
         if owner.lease.is_some() || Arc::get_mut(owner).is_none() {
             let detached = Arc::new(Self {
+                handlers: copy_words(&owner.handlers, lease.as_deref_mut())?,
                 instructions: copy_words(&owner.instructions, lease.as_deref_mut())?,
                 overflow_operand_words: copy_words(
                     &owner.overflow_operand_words,

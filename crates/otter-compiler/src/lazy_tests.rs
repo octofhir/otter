@@ -51,7 +51,7 @@ fn render(module: &BytecodeModule, function: &Function) -> String {
         }
         out.push('\n');
     }
-    for handler in &function.handlers {
+    for handler in function.code.handlers() {
         out.push_str(&format!("  handler {handler:?}\n"));
     }
     for entry in function.spans.iter() {

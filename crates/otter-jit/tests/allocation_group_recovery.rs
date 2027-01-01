@@ -117,6 +117,12 @@ fn source() -> (BytecodeModule, Box<[u32]>) {
     code.push(Op::Return, &[Operand::Register(3)]);
     let bad = code.push(Op::ReturnUndefined, &[]);
     assert_eq!(bad, bad_alias + 2);
+    code.handlers = vec![ExceptionHandler {
+        start: first,
+        end: second + 1,
+        target: handler,
+        exception: 29,
+    }];
     let code = code.finish();
     let positions = measure_wordcode_function(&code)
         .expect("source encoding")
@@ -139,12 +145,6 @@ fn source() -> (BytecodeModule, Box<[u32]>) {
                     param_count: 3,
                     scratch: 32,
                     is_strict: true,
-                    handlers: vec![ExceptionHandler {
-                        start: first,
-                        end: second + 1,
-                        target: handler,
-                        exception: 29,
-                    }],
                     code,
                     ..Default::default()
                 },

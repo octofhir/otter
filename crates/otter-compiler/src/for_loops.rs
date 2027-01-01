@@ -1,12 +1,14 @@
-//! `for-in` and `for-of` loop lowering helpers.
+//! Loop headers, per-iteration environments and backedges.
 //!
 //! # Contents
+//! - Shared while and classic for tests, updates and context copies
 //! - for-of iterator lowering
 //! - for-in snapshot and live deletion checks on a single boxed receiver
 //! - loop-head declaration setup and ordinary assignment targets
 //!
 //! # Invariants
-//! - Loop frames own their break and continue patch sites.
+//! - The continue target precedes the next test or update. Only a branch
+//!   leaving a for-of loop crosses its iterator cleanup.
 //! - A `let` / `const` head binds in a fresh `ForHead` scope per iteration
 //!   (§14.7.5.6): the scope's context, when one is needed, is created after
 //!   fetching the next value and before the head binds, with the enclosing context as
@@ -19,28 +21,93 @@
 
 use crate::*;
 
-/// Lower `for (x of expr) body` (§14.7.5.6 ForIn/OfBodyEvaluation):
-///
-/// ```text
-///   iter = GetIterator(expr)            ; GetAsyncIterator for `for await`
-///   top:
-///   IteratorNext value, done, iter      ; `next()` + Await for `for await`
-///   JumpIfTrue done -> exit
-///   <bind value> <body>                 ; protected: lands at `landing`
-///   Jump -> top
-///   landing: close iter for a throw, rethrow
-///   <one exit per break / continue / return leaving the body:
-///    close iter, continue the command outside the loop>
-///   exit:
-/// ```
-///
-/// The head is outside the protected range: §7.4.8 leaves an iterator whose
-/// `next` or result getters threw alone. `continue` to this loop re-iterates
-/// without closing.
+pub(crate) fn compile_for_statement(
+    cx: &mut Compiler,
+    s: &oxc_ast::ast::ForStatement<'_>,
+) -> Result<(), CompileError> {
+    use oxc_ast::ast::{ForStatementInit, VariableDeclarationKind};
+    let span = (s.span.start, s.span.end);
+    cx.emit_completion_reset(span);
+    cx.enter_scope(otter_bytecode::ScopeKind::ForHead);
+    let mut copy = None;
+    if let Some(init) = &s.init {
+        let mark = cx.scratch;
+        if let ForStatementInit::VariableDeclaration(decl) = init {
+            if !decl.kind.is_var() {
+                let mut names = Vec::new();
+                collect_lexical_var_names(decl, &mut names);
+                pre_declare_lexical_bindings(cx, &names, (decl.span.start, decl.span.end))?;
+            }
+            compile_variable_declaration(cx, decl)?;
+            if decl.kind == VariableDeclarationKind::Let
+                && let Some(crate::scope::CtxReg::Reg(reg)) =
+                    cx.scopes.last().and_then(|s| s.context).map(|ctx| ctx.reg)
+            {
+                copy = Some(reg);
+            }
+        } else if let Some(expr) = init_to_expression(init) {
+            compile_effect(cx, expr, span)?;
+        }
+        cx.reset_scratch(mark);
+    }
+    compile_test_loop(cx, s.test.as_ref(), &s.body, s.update.as_ref(), copy, span)?;
+    cx.exit_scope();
+    Ok(())
+}
+
+/// Copy captured let bindings before the first test and before every
+/// update. Without an update or copy, continue goes straight to the test.
+pub(crate) fn compile_test_loop(
+    cx: &mut Compiler,
+    test: Option<&Expression<'_>>,
+    body: &Statement<'_>,
+    update: Option<&Expression<'_>>,
+    copy: Option<u16>,
+    span: (u32, u32),
+) -> Result<(), CompileError> {
+    let copy_head = |cx: &mut Compiler| {
+        if let Some(reg) = copy {
+            cx.emit(
+                Op::CopyContext,
+                [Operand::Register(reg), Operand::Register(reg)],
+                span,
+            );
+        }
+    };
+    copy_head(cx);
+    let top = cx.next_pc();
+    let exits = if let Some(test) = test {
+        crate::expr::compile_condition(cx, test, false, span)?
+    } else {
+        Vec::new()
+    };
+    compile_statement(cx, body)?;
+    let repeat = if copy.is_some() || update.is_some() {
+        cx.next_pc()
+    } else {
+        top
+    };
+    copy_head(cx);
+    if let Some(update) = update {
+        compile_effect(cx, update, span)?;
+    }
+    emit_backedge(cx, top, span);
+    cx.bind_here(exits);
+    cx.leave_target(Some(repeat));
+    Ok(())
+}
+
+fn emit_backedge(cx: &mut Compiler, top: u32, span: (u32, u32)) {
+    let edge = cx.emit_branch_placeholder(Op::Jump, None, span);
+    cx.patch_branch(edge, top);
+}
+
+/// Fetch and inspect the result outside the protected range. Only the
+/// binding and body close the iterator if they fail.
 pub(crate) fn compile_for_of_statement(
     cx: &mut Compiler,
     s: &oxc_ast::ast::ForOfStatement<'_>,
-) -> Result<Option<u16>, CompileError> {
+) -> Result<(), CompileError> {
     let span = (s.span.start, s.span.end);
     cx.emit_completion_reset(span);
     let is_for_await = s.r#await;
@@ -58,18 +125,6 @@ pub(crate) fn compile_for_of_statement(
     let value_reg = cx.alloc_scratch();
     let done_reg = cx.alloc_scratch();
 
-    // §14.7.5.6 ForIn/OfBodyEvaluation maintains a running completion
-    // value `V`, updated to each non-empty body completion and
-    // returned as the statement's value. Initialise to `undefined`
-    // (the result when the body runs zero times or produces no value).
-    let completion_reg = cx.alloc_completion_reg(span);
-
-    cx.push_loop_frame(LoopFrame::iteration());
-    cx.enter_iterator_scope(iter_reg, is_for_await);
-    let depth = cx.control.len();
-    if let Some(frame) = cx.loops.last_mut() {
-        frame.continue_depth = depth;
-    }
     let loop_top = cx.next_pc();
     let exit_jmp = if let Some(next) = async_next {
         let mark = cx.scratch;
@@ -93,38 +148,19 @@ pub(crate) fn compile_for_of_statement(
         cx.emit_branch_placeholder(Op::JumpIfTrue, Some(done_reg), span)
     };
 
-    // §14.7.5.6 ForIn/OfBodyEvaluation: `let`/`const` re-bind per
-    // iteration in a fresh lexical scope; `var` writes back into
-    // the function-scope binding pre-hoisted at function entry.
-    // AssignmentTarget heads reassign without a fresh scope per
-    // step (no per-iteration binding to materialize).
-    let body_start = cx.next_pc();
-    enter_iteration_scope(cx, &head_names, span)?;
-    bind_for_in_of_head(cx, &s.left, value_reg, span)?;
-    if let Some(body_reg) = compile_statement(cx, &s.body)? {
-        // Record this iteration's non-empty completion as `V`. A
-        // `break` / `continue` jumps out of the body before reaching
-        // here, so `V` keeps the prior iteration's value per spec.
-        cx.store_completion(completion_reg, body_reg, span);
-    }
-    cx.exit_scope();
-    let back_jmp = cx.emit_branch_placeholder(Op::Jump, None, span);
-    cx.patch_branch(back_jmp, loop_top);
-    cx.finish_iterator_scope(body_start, crate::control::IteratorExit::Loop, span);
-
-    let frame = cx.loops.pop().expect("for-of loop frame");
-    // `continue` re-iterates without closing the iterator (§14.7.5.6 —
-    // a continue completion is not abrupt with respect to the loop).
-    for pc in frame.continue_patches {
-        cx.patch_branch(pc, loop_top);
-    }
-    // A break reaches here after its exit closed the iterator; the
-    // exhausted-iterator exit must not close it.
-    for pc in frame.break_patches {
-        cx.patch_branch_to_here(pc);
-    }
+    cx.enter_iterator_scope();
+    compile_iteration(cx, &head_names, &s.left, value_reg, &s.body, span)?;
+    emit_backedge(cx, loop_top, span);
+    cx.finish_iterator_scope(
+        iter_reg,
+        crate::iteration::IteratorExit::Loop {
+            is_async: is_for_await,
+        },
+        span,
+    );
     cx.patch_branch_to_here(exit_jmp);
-    Ok(completion_reg)
+    cx.leave_target(Some(loop_top));
+    Ok(())
 }
 
 /// The `(name, is_const)` leaves of a `for (let … of …)` /
@@ -142,27 +178,11 @@ fn per_iteration_head_names(head: &oxc_ast::ast::ForStatementLeft<'_>) -> Vec<(S
     names
 }
 
-/// Lower `for (k in obj) { … }` per ECMA-262 §14.7.5.6
-/// `ForIn/OfHeadEvaluation` + §14.7.5.10 EnumerateObjectProperties.
-///
-/// # Algorithm
-/// 1. Evaluate the right-hand side. If it is `null` / `undefined`
-///    the loop is silently skipped (§14.7.5.6 step 7.b).
-/// 2. Snapshot the receiver's enumerable own + inherited string
-///    keys at loop entry. Foundation keeps the snapshot static —
-///    spec §14.7.5.10's "iterate keys created during enumeration"
-///    is filed against a follow-up.
-/// 3. Walk the snapshot via an integer counter; on each iteration
-///    re-bind the loop variable in a fresh per-iteration scope so
-///    `let k in o` matches §14.7.5.6 step 7.f.
-///
-/// # See also
-/// - <https://tc39.es/ecma262/#sec-for-in-and-for-of-statements>
-/// - <https://tc39.es/ecma262/#sec-enumerate-object-properties>
+/// Snapshot enumerable names once and skip deleted keys at iteration time.
 pub(crate) fn compile_for_in_statement(
     cx: &mut Compiler,
     s: &oxc_ast::ast::ForInStatement<'_>,
-) -> Result<Option<u16>, CompileError> {
+) -> Result<(), CompileError> {
     let span = (s.span.start, s.span.end);
     cx.emit_completion_reset(span);
 
@@ -208,7 +228,6 @@ pub(crate) fn compile_for_in_statement(
     let value_reg = cx.alloc_scratch();
     let has_next_reg = cx.alloc_scratch();
 
-    cx.push_loop_frame(LoopFrame::iteration());
     let loop_top = cx.next_pc();
     cx.emit(
         Op::LessThan,
@@ -246,27 +265,12 @@ pub(crate) fn compile_for_in_statement(
     let skip_jmp = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(present_reg), span);
     cx.patch_branch(skip_jmp, loop_top);
 
-    // §14.7.5.6 — `let`/`const` rebinds per iteration; `var`
-    // re-uses the function-scope binding. Assignment-target heads
-    // reassign in place.
-    enter_iteration_scope(cx, &head_names, span)?;
-    bind_for_in_of_head(cx, &s.left, value_reg, span)?;
-    compile_discarded_statement(cx, &s.body)?;
-    cx.exit_scope();
-
-    let back_jmp = cx.emit_branch_placeholder(Op::Jump, None, span);
-    cx.patch_branch(back_jmp, loop_top);
+    compile_iteration(cx, &head_names, &s.left, value_reg, &s.body, span)?;
+    emit_backedge(cx, loop_top, span);
     cx.patch_branch_to_here(exit_jmp);
     cx.patch_branch_to_here(nullish);
-
-    let frame = cx.loops.pop().expect("for-in loop frame");
-    for pc in frame.continue_patches {
-        cx.patch_branch(pc, loop_top);
-    }
-    for pc in frame.break_patches {
-        cx.patch_branch_to_here(pc);
-    }
-    Ok(None)
+    cx.leave_target(Some(loop_top));
+    Ok(())
 }
 
 /// Evaluate a `for-in` / `for-of` right-hand side. With `let` / `const`
@@ -298,16 +302,25 @@ fn compile_head_rhs(
     result
 }
 
-/// Enter one iteration's head scope and declare its `let` / `const`
-/// names uninitialized, so the head binding and closures in destructuring
-/// defaults resolve them (§14.7.5.6 steps h–j).
-fn enter_iteration_scope(
+/// Each entry creates fresh lexical bindings. Release head temporaries
+/// before compiling the body, retaining the declared slots and contexts.
+fn compile_iteration(
     cx: &mut Compiler,
     names: &[(String, bool)],
+    head: &oxc_ast::ast::ForStatementLeft<'_>,
+    src: u16,
+    body: &Statement<'_>,
     span: (u32, u32),
 ) -> Result<(), CompileError> {
+    let mark = cx.scratch;
     cx.enter_scope(otter_bytecode::ScopeKind::ForHead);
-    pre_declare_lexical_bindings(cx, names, span)
+    pre_declare_lexical_bindings(cx, names, span)?;
+    bind_for_in_of_head(cx, head, src, span)?;
+    cx.reset_scratch(mark);
+    compile_statement(cx, body)?;
+    cx.exit_scope();
+    cx.reset_scratch(mark);
+    Ok(())
 }
 
 /// Declarations initialize the iteration scope or assign a hoisted var.

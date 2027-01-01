@@ -129,7 +129,7 @@ pub(crate) use module_state::{
 pub(crate) use otter_bytecode::ImportBinding;
 pub(crate) use params::*;
 pub(crate) use property_emit::{MemberKey, MemberReference};
-pub(crate) use scope::{BindingInfo, BindingStorage, LoopFrame, Scope};
+pub(crate) use scope::{BindingInfo, BindingStorage, Scope};
 pub(crate) use statements::*;
 pub(crate) use template::*;
 pub(crate) use try_catch::*;
@@ -828,8 +828,8 @@ mod tests {
     fn try_catch_records_one_handler_over_the_try_block() {
         let module = compile_script_src("try { throw new Error(\"x\"); } catch (e) { e; }");
         let main = module.main();
-        assert_eq!(main.handlers.len(), 1, "{:?}", main.handlers);
-        let handler = main.handlers[0];
+        assert_eq!(main.code.handlers().len(), 1, "{:?}", main.code.handlers());
+        let handler = main.code.handlers().as_slice()[0];
         assert!(
             main.code
                 .iter()
@@ -844,7 +844,7 @@ mod tests {
     fn try_finally_enters_the_block_with_a_token() {
         let module = compile_script_src("try { 1; } finally { 2; }");
         let main = module.main();
-        assert_eq!(main.handlers.len(), 1, "{:?}", main.handlers);
+        assert_eq!(main.code.handlers().len(), 1, "{:?}", main.code.handlers());
         // The code after the block rethrows a throw it was entered with.
         assert!(main.code.iter().any(|i| i.op == Op::Throw));
     }
@@ -854,8 +854,11 @@ mod tests {
         let module =
             compile_script_src("try { throw new Error(\"x\"); } catch (e) { e; } finally { 1; }");
         let main = module.main();
-        assert_eq!(main.handlers.len(), 2, "{:?}", main.handlers);
-        let (catch, finally) = (main.handlers[0], main.handlers[1]);
+        assert_eq!(main.code.handlers().len(), 2, "{:?}", main.code.handlers());
+        let (catch, finally) = (
+            main.code.handlers().as_slice()[0],
+            main.code.handlers().as_slice()[1],
+        );
         assert!(finally.start <= catch.start && catch.end < finally.end);
     }
 
@@ -998,66 +1001,32 @@ mod tests {
     }
 
     #[test]
-    fn undefined_literal_compiles() {
-        let module = compile_script_src("undefined;");
-        let main = module.main();
-        // completion init + statement value + completion store + return.
-        assert_eq!(main.code.len(), 4);
-        assert_eq!(main.code[0].op, Op::LoadUndefined);
-        assert_eq!(main.code[1].op, Op::LoadUndefined);
-        assert_eq!(main.code[2].op, Op::Move);
-        assert_eq!(main.code[3].op, Op::Return);
+    fn erased_types_leave_the_same_direct_script_result() {
+        let expected = compile_script_src("undefined;");
+        let code = &expected.main().code;
+        assert_eq!(
+            code.iter().map(|i| i.op).collect::<Vec<_>>(),
+            [Op::LoadUndefined, Op::LoadUndefined, Op::Return]
+        );
+        assert_eq!(code.operand(&code[1], 0), code.operand(&code[2], 0));
+        for source in [
+            "type Foo = number; undefined;",
+            "interface I { x: number; } undefined;",
+            "declare function foo(): void; undefined;",
+            "import type { Foo } from \"./foo\"; undefined;",
+            "declare namespace N { function f(): void; } undefined;",
+            "(undefined as any);",
+            "(undefined satisfies unknown);",
+            "undefined!;",
+        ] {
+            assert_eq!(&compile_script_src(source).main().code, code, "{source}");
+        }
     }
 
     #[test]
     fn unsupported_statement_rejects() {
         let err = compile_script_src_err("continue;");
         assert!(matches!(err, CompileError::Unsupported { .. }));
-    }
-
-    #[test]
-    fn type_alias_is_erased() {
-        let module = compile_script_src("type Foo = number; undefined;");
-        // LoadUndefined for the body + Return.
-        let main = module.main();
-        assert_eq!(main.code.len(), 4);
-    }
-
-    #[test]
-    fn interface_is_erased() {
-        let module = compile_script_src("interface I { x: number; } undefined;");
-        assert_eq!(module.main().code.len(), 4);
-    }
-
-    #[test]
-    fn declare_function_is_erased() {
-        let module = compile_script_src("declare function foo(): void; undefined;");
-        assert_eq!(module.main().code.len(), 4);
-    }
-
-    #[test]
-    fn import_type_is_erased() {
-        let module = compile_script_src("import type { Foo } from \"./foo\"; undefined;");
-        assert_eq!(module.main().code.len(), 4);
-    }
-
-    #[test]
-    fn as_expression_unwraps_to_undefined() {
-        let module = compile_script_src("(undefined as any);");
-        // `(undefined as any)` is statement-level; LoadUndefined + Return.
-        assert_eq!(module.main().code.len(), 4);
-    }
-
-    #[test]
-    fn satisfies_expression_unwraps_to_undefined() {
-        let module = compile_script_src("(undefined satisfies unknown);");
-        assert_eq!(module.main().code.len(), 4);
-    }
-
-    #[test]
-    fn non_null_unwraps_to_undefined() {
-        let module = compile_script_src("undefined!;");
-        assert_eq!(module.main().code.len(), 4);
     }
 
     #[test]
@@ -1078,23 +1047,15 @@ mod tests {
     }
 
     #[test]
-    fn declared_namespace_is_erased() {
-        let module = compile_script_src("declare namespace N { function f(): void; } undefined;");
-        assert_eq!(module.main().code.len(), 4);
-    }
-
-    #[test]
     fn string_literal_compiles_to_load_string() {
         // Parenthesize to keep OXC from treating the bare literal
         // as a directive prologue.
         let module = compile_script_src("(\"abc\");");
         let main = module.main();
-        // completion init + statement value + completion store + return.
-        assert_eq!(main.code.len(), 4);
+        assert_eq!(main.code.len(), 3);
         assert_eq!(main.code[0].op, Op::LoadUndefined);
         assert_eq!(main.code[1].op, Op::LoadString);
-        assert_eq!(main.code[2].op, Op::Move);
-        assert_eq!(main.code[3].op, Op::Return);
+        assert_eq!(main.code[2].op, Op::Return);
         assert_eq!(module.constants.len(), 1);
         let Constant::StringLiteral { utf16 } = &module.constants[0] else {
             panic!("expected String constant");

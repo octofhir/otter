@@ -290,7 +290,6 @@ use smallvec::SmallVec;
 
 pub(crate) use error_ops::{native_to_vm_error, native_to_vm_error_with_stack};
 pub use executable::{CodeBlock, CodeBlockInstruction, OperandView};
-pub use otter_bytecode::wordcode::CodeBlockControlFlowView;
 
 pub use activation_stack::ActivationStack;
 pub use array::JsArray;

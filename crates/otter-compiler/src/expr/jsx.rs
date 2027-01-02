@@ -66,7 +66,7 @@ fn compile_jsx_call(
     for child in children {
         let value = match child {
             JSXChild::Text(text) => normalize_jsx_text(text.value.as_str())
-                .map(|value| load_string(cx, &value, (text.span.start, text.span.end))),
+                .map(|value| cx.emit_string(&value, (text.span.start, text.span.end))),
             JSXChild::Element(element) => Some(compile_jsx_element(cx, element)?),
             JSXChild::Fragment(fragment) => Some(compile_jsx_fragment(cx, fragment)?),
             JSXChild::ExpressionContainer(container) => {
@@ -134,7 +134,7 @@ fn compile_jsx_identifier_tag(
     span: (u32, u32),
 ) -> Result<u16, CompileError> {
     if is_intrinsic_jsx_tag(name) {
-        Ok(load_string(cx, name, span))
+        Ok(cx.emit_string(name, span))
     } else {
         crate::expr::identifier::compile_identifier(cx, name, span)
     }
@@ -276,17 +276,6 @@ fn normalize_jsx_text(raw: &str) -> Option<String> {
     if text.is_empty() { None } else { Some(text) }
 }
 
-fn load_string(cx: &mut Compiler, value: &str, span: (u32, u32)) -> u16 {
-    let dst = cx.alloc_scratch();
-    let idx = cx.module.intern_name(value);
-    cx.emit(
-        Op::LoadString,
-        [Operand::Register(dst), Operand::ConstIndex(idx)],
-        span,
-    );
-    dst
-}
-
 fn load_null(cx: &mut Compiler, span: (u32, u32)) -> u16 {
     let dst = cx.alloc_scratch();
     cx.emit(
@@ -304,7 +293,7 @@ fn emit_define_data_property(
     value: u16,
     span: (u32, u32),
 ) {
-    let key_reg = load_string(cx, key, span);
+    let key_reg = cx.emit_string(key, span);
     cx.emit(
         Op::DefineDataProperty,
         [

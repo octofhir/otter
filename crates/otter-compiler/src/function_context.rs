@@ -510,6 +510,17 @@ impl FunctionContext {
 }
 
 impl Compiler<'_> {
+    pub(crate) fn emit_string(&mut self, value: &str, span: (u32, u32)) -> u16 {
+        let dst = self.alloc_scratch();
+        let idx = self.module.intern_name(value);
+        self.emit(
+            Op::LoadString,
+            [Operand::Register(dst), Operand::ConstIndex(idx)],
+            span,
+        );
+        dst
+    }
+
     /// Emit a runtime exception. The thrown register also serves as the
     /// unreachable result of an expression that cannot complete normally.
     pub(crate) fn emit_throw_error(
@@ -518,14 +529,19 @@ impl Compiler<'_> {
         message: &str,
         span: (u32, u32),
     ) -> u16 {
+        let error = self.emit_new_error(kind, message, span);
+        self.emit(Op::Throw, [Operand::Register(error)], span);
+        error
+    }
+
+    pub(crate) fn emit_new_error(
+        &mut self,
+        kind: otter_bytecode::ErrorKind,
+        message: &str,
+        span: (u32, u32),
+    ) -> u16 {
         // NewError consumes its message before committing the created object.
-        let error = self.alloc_scratch();
-        let message = self.module.intern_name(message);
-        self.emit(
-            Op::LoadString,
-            [Operand::Register(error), Operand::ConstIndex(message)],
-            span,
-        );
+        let error = self.emit_string(message, span);
         self.emit(
             Op::NewError,
             [
@@ -535,7 +551,6 @@ impl Compiler<'_> {
             ],
             span,
         );
-        self.emit(Op::Throw, [Operand::Register(error)], span);
         error
     }
 

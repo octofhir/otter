@@ -2878,7 +2878,6 @@ dependencies = [
  "otter-vm",
  "otter-xml",
  "oxc_ast",
- "oxc_ast_visit",
  "oxc_resolver",
  "rustix",
  "serde",

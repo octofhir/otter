@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - [CompiledModule::hosted] supplies the initializer for host exports.
+//! - [CompiledModule::failed_import] defers a loader diagnostic to evaluation.
 //! - [link_modules] assigns final fragment order and emits the entry driver.
 //!
 //! # Invariants
@@ -23,7 +24,56 @@ use crate::{
 };
 use otter_bytecode::BytecodeRebaseError;
 
+impl<'a> crate::Compiler<'a> {
+    /// A source-free module has no declarations or context slots. The link
+    /// invocation returns before any loader effects or errors can occur.
+    pub(crate) fn module_initializer(url: &'a str) -> Self {
+        let mut module = crate::ModuleBuilder::new("", url, true, None);
+        module.push_function(Function {
+            name: "<module-init>".into(),
+            is_module: true,
+            is_strict: true,
+            param_count: 3,
+            ..Default::default()
+        });
+        let top = crate::FunctionContext::new(&mut module).with_strict(true);
+        let mut cx = Self::new(module, top, crate::capture::CaptureFacts::default());
+        cx.scratch = 3;
+        let evaluate = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(2), (0, 0));
+        cx.emit(Op::ReturnUndefined, [], (0, 0));
+        cx.patch_branch_to_here(evaluate);
+        cx
+    }
+}
+
 impl CompiledModule {
+    /// A failed speculative import rejects only if its initializer is reached.
+    /// The intrinsic error class cannot be replaced by writes to globalThis.
+    ///
+    /// # Errors
+    /// Returns a compile error if the initializer cannot be represented.
+    pub fn failed_import(
+        url: &str,
+        kind: otter_bytecode::ErrorKind,
+        message: &str,
+        code: Option<&str>,
+    ) -> Result<Self, crate::CompileError> {
+        use Operand::Register as R;
+        let mut cx = crate::Compiler::module_initializer(url);
+        let span = (0, 0);
+        let error = cx.emit_new_error(kind, message, span);
+        if let Some(code) = code {
+            let key = cx.emit_string("code", span);
+            let value = cx.emit_string(code, span);
+            cx.emit(Op::DefineDataProperty, [R(error), R(key), R(value)], span);
+        }
+        cx.emit(Op::Throw, [R(error)], span);
+        let module = cx
+            .finish_entry("failed import")?
+            .finish(url.to_owned(), crate::SyntaxSourceKind::JavaScript);
+        Self::from_bytecode(module)
+    }
+
     /// Emit the empty initializer for a module whose exports the host installs.
     #[must_use]
     pub fn hosted(url: &str) -> Self {

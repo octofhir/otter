@@ -21,11 +21,13 @@
 //!   loader supplies canonical targets before exports and bytecode link.
 //!   The cache holds unresolved fragments only. No host URL decision
 //!   participates in lowering, including availability of literal preloads.
-//! - Literal dynamic-import target failures are deferred into a synthetic
+//! - Literal dynamic-import target failures use a compiler-emitted throwing
 //!   module init so the eventual `import()` rejects instead of failing the
 //!   entry graph; one whose specifier does not resolve is left to the call,
 //!   which resolves it when it runs and rejects then, with Node's error when
 //!   Node has one ([`LoaderError::node_error`]).
+//! - The cache holds one fragment per source and grammar policy. CommonJS
+//!   export discovery and initializer emission belong to the compiler.
 //! - Linking is deterministic — modules visit in the order their
 //!   imports first appear so the merged function table reflects
 //!   source-graph topology.
@@ -47,9 +49,9 @@ use std::time::{Duration, Instant};
 
 pub use exports::LinkedExports;
 use indexmap::IndexMap;
-use otter_bytecode::{BytecodeModule, BytecodeRebaseError};
+use otter_bytecode::BytecodeRebaseError;
 use otter_compiler::{CompileError, CompiledModule, CompiledModuleMetadata, analyze_module};
-use otter_syntax::{SourceKind, SyntaxError, with_program};
+use otter_syntax::{SourceKind, SyntaxError};
 use oxc_ast::ast::Program;
 
 use crate::module_loader::{LoaderError, ModuleLoadCancellation, ModuleLoader, ResolvedSource};
@@ -333,7 +335,7 @@ impl ModuleGraphBuilder {
                         GraphError::Interrupted | GraphError::Loader(LoaderError::Resource { .. })
                     )
                 {
-                    self.insert_dynamic_failure_node(loader, url_for_error, &err)?;
+                    self.insert_dynamic_failure_node(url_for_error, &err)?;
                     continue;
                 }
                 return Err(err);
@@ -379,90 +381,7 @@ impl ModuleGraphBuilder {
             self.nodes.insert(url, module);
             return Ok(());
         }
-        // Only untyped file dependencies need syntax detection. A module
-        // can have no exports, and import() is also valid in CommonJS.
-        let explicit_module = (self.entry_is_program && url == self.entry_url)
-            || loader.web_modules().is_some()
-            || crate::module_loader::is_http_url(&url)
-            || crate::module_loader::is_data_url(&url)
-            || url.ends_with(".mjs")
-            || url.ends_with(".mts")
-            || crate::url_to_path(&url).is_some_and(|path| {
-                loader.package_type_for_path(&path)
-                    == Some(crate::module_loader::LoaderPackageType::Module)
-            });
-        if explicit_module {
-            self.compile_fragment(loader, &url, kind, &text, optional_dynamic, None)?;
-            self.module_sources.insert(url, text);
-            return Ok(());
-        }
-
-        let key = self
-            .cache
-            .as_ref()
-            .map(|_| crate::compile_cache::cache_key(&text, kind, "<commonjs-exports>"));
-        let cached = self
-            .cache
-            .as_ref()
-            .zip(key.as_ref())
-            .and_then(|(cache, key)| {
-                let bytes = cache.load_bytes(key)?;
-                serde_json::from_slice::<Option<Vec<String>>>(&bytes).ok()
-            });
-        let names = match cached {
-            Some(names) => {
-                if names.is_none() {
-                    self.compile_fragment(loader, &url, kind, &text, optional_dynamic, None)?;
-                }
-                names
-            }
-            None => {
-                let (names, elapsed) = parse_module(
-                    loader,
-                    &url,
-                    kind,
-                    &text,
-                    self.timings.is_some(),
-                    |program, is_module| {
-                        if is_module {
-                            self.compile_fragment(
-                                loader,
-                                &url,
-                                kind,
-                                &text,
-                                optional_dynamic,
-                                Some(program),
-                            )?;
-                            Ok(None)
-                        } else {
-                            Ok(Some(commonjs_export_names(program)))
-                        }
-                    },
-                )?;
-                self.add_parse_time(elapsed);
-                if let Some((cache, key)) = self.cache.as_ref().zip(key.as_ref())
-                    && let Ok(bytes) = serde_json::to_vec(&names)
-                {
-                    cache.store_bytes(key, &bytes);
-                }
-                names
-            }
-        };
-
-        let text = if let Some(names) = names {
-            // Only the shim has new syntax to parse. Release the file before
-            // charging its replacement to the same account.
-            drop(text);
-            let shim = crate::module_loader::admit_source(
-                loader.resource_account(),
-                &url,
-                commonjs_module_shim(&url, &names),
-            )?;
-            self.compile_fragment(loader, &url, kind, &shim, optional_dynamic, None)?;
-            shim
-        } else {
-            text
-        };
+        self.compile_fragment(loader, &url, kind, &text, optional_dynamic, None)?;
         self.module_sources.insert(url, text);
         Ok(())
     }
@@ -476,14 +395,27 @@ impl ModuleGraphBuilder {
         optional_dynamic: bool,
         program: Option<&Program<'_>>,
     ) -> Result<(), GraphError> {
+        // Only untyped file dependencies need syntax detection. A module
+        // can have no exports, and import() is also valid in CommonJS.
+        let explicit_module = program.is_some()
+            || (self.entry_is_program && url == self.entry_url)
+            || loader.web_modules().is_some()
+            || crate::module_loader::is_http_url(url)
+            || crate::module_loader::is_data_url(url)
+            || url.ends_with(".mjs")
+            || url.ends_with(".mts")
+            || crate::url_to_path(url).is_some_and(|path| {
+                loader.package_type_for_path(&path)
+                    == Some(crate::module_loader::LoaderPackageType::Module)
+            });
         let (imports, prepared) = loader
             .web_modules()
             .and_then(|web| web.take_scan(url, text))
             .map_or((None, None), |scan| (Some(scan.imports), scan.compiled));
-        let key = self
-            .cache
-            .as_ref()
-            .map(|_| crate::compile_cache::cache_key(text, kind, &format!("<module>{url}")));
+        let key = self.cache.as_ref().map(|_| {
+            let goal = if explicit_module { "module" } else { "import" };
+            crate::compile_cache::cache_key(text, kind, &format!("<{goal}>{url}"))
+        });
         let cached = self
             .cache
             .as_ref()
@@ -498,13 +430,18 @@ impl ModuleGraphBuilder {
             hit
         } else {
             let timed = self.timings.is_some();
-            let mut lower = |program: &Program<'_>| {
+            let mut lower = |program: &Program<'_>, is_module: bool| {
                 let start = timed.then(Instant::now);
-                let analysis = analyze_module(program).map_err(|error| GraphError::Parse {
-                    url: url.to_owned(),
-                    error,
-                })?;
-                let result = analysis.compile(kind, url, crate::LAZY_FUNCTIONS);
+                let result = if explicit_module || is_module {
+                    let analysis = analyze_module(program).map_err(|error| GraphError::Parse {
+                        url: url.to_owned(),
+                        error,
+                    })?;
+                    analysis.compile(kind, url, crate::LAZY_FUNCTIONS)
+                } else {
+                    let path = url.strip_prefix("file://").unwrap_or(url);
+                    otter_compiler::commonjs::compile_import(program, kind, url, path)
+                };
                 if let Some(start) = start {
                     self.add_compile_time(start.elapsed());
                 }
@@ -514,10 +451,9 @@ impl ModuleGraphBuilder {
                 })
             };
             let compiled = if let Some(program) = program {
-                lower(program)?
+                lower(program, true)?
             } else {
-                let (compiled, elapsed) =
-                    parse_module(loader, url, kind, text, timed, |program, _| lower(program))?;
+                let (compiled, elapsed) = parse_module(loader, url, kind, text, timed, lower)?;
                 self.add_parse_time(elapsed);
                 compiled
             };
@@ -550,24 +486,37 @@ impl ModuleGraphBuilder {
 
     fn insert_dynamic_failure_node(
         &mut self,
-        loader: &ModuleLoader,
         url: String,
         err: &GraphError,
     ) -> Result<(), GraphError> {
         if self.nodes.contains_key(&url) {
             return Ok(());
         }
-        let fragment = dynamic_failure_fragment(loader.resource_account(), &url, err)?;
-        self.nodes.insert(
-            url,
-            CompiledModule::new(fragment, CompiledModuleMetadata::default()),
-        );
+        let node_error = match err {
+            GraphError::Loader(error) => error.node_error(),
+            _ => None,
+        };
+        let (kind, message, code) = match node_error {
+            Some((code, message)) => (otter_vm::ErrorKind::Error, message, Some(code)),
+            None => (
+                err.exception_kind(),
+                format!("dynamic import: load failed for {url:?}: {err:?}"),
+                None,
+            ),
+        };
+        let fragment =
+            CompiledModule::failed_import(&url, kind, &message, code).map_err(|error| {
+                GraphError::Compile {
+                    url: url.clone(),
+                    error,
+                }
+            })?;
+        self.nodes.insert(url, fragment);
         Ok(())
     }
 }
 
-/// The callback may lower the parsed program immediately. Only a generated
-/// CommonJS shim needs another parse, under its own input lease.
+/// Lower the borrowed program under the same input lease as its parse.
 fn parse_module<R>(
     loader: &ModuleLoader,
     url: &str,
@@ -597,55 +546,6 @@ fn reserve_compilation(
     account
         .reserve_compilation(text)
         .map_err(|error| GraphError::Loader(LoaderError::Resource { error }))
-}
-
-fn dynamic_failure_fragment(
-    account: &otter_resource::ResourceAccount,
-    url: &str,
-    err: &GraphError,
-) -> Result<BytecodeModule, GraphError> {
-    let literal = |text: &str| {
-        serde_json::to_string(text).unwrap_or_else(|_| "\"dynamic import failed\"".to_string())
-    };
-    let node_error = match err {
-        GraphError::Loader(error) => error.node_error(),
-        _ => None,
-    };
-    let source = match node_error {
-        // What Node throws for it, code and all.
-        Some((code, message)) => format!(
-            "const error = new Error({}); error.code = {}; throw error;",
-            literal(&message),
-            literal(code),
-        ),
-        None => {
-            let ctor = err.exception_kind().class_name();
-            let message = format!("dynamic import: load failed for \"{url}\": {err:?}");
-            format!("throw new {ctor}({});", literal(&message))
-        }
-    };
-    let _input = reserve_compilation(account, &source)?;
-    with_program(&source, SourceKind::JavaScript, |program| {
-        analyze_module(program)
-            .map_err(|error| GraphError::Parse {
-                url: url.to_owned(),
-                error,
-            })?
-            .compile(
-                SourceKind::JavaScript,
-                url,
-                otter_compiler::CompileOptions::default(),
-            )
-            .map_err(|error| GraphError::Compile {
-                url: url.to_string(),
-                error,
-            })
-    })
-    .map_err(|error| GraphError::Parse {
-        url: url.to_string(),
-        error,
-    })?
-    .map(|compiled| compiled.bytecode)
 }
 
 impl GraphError {
@@ -708,196 +608,6 @@ pub(crate) fn decode_web_module_cache(
     let kept =
         crate::lazy_body_cache::KeptScript::decode(&bytes[..bytes.len() - rest.len()], rest)?;
     Some((compiled, kept))
-}
-
-/// Names a CommonJS file assigns onto its exports, in first-seen order.
-///
-/// This is the same job `cjs-module-lexer` does for Node: an `import` of a
-/// CommonJS file needs the names up front, because ES module linking resolves
-/// bindings before anything runs. Recognized shapes are the ones that carry a
-/// statically visible name — `exports.x = …`, `module.exports.x = …`,
-/// `module.exports = { x }`, and `Object.defineProperty(exports, "x", …)`.
-fn commonjs_export_names(program: &Program<'_>) -> Vec<String> {
-    use oxc_ast::ast::{Expression, MemberExpression, ObjectPropertyKind};
-    use oxc_ast_visit::Visit;
-
-    #[derive(Default)]
-    struct ExportNameFinder {
-        names: Vec<String>,
-    }
-
-    impl ExportNameFinder {
-        fn push(&mut self, name: &str) {
-            if !is_identifier_name(name) || self.names.iter().any(|seen| seen == name) {
-                return;
-            }
-            self.names.push(name.to_string());
-        }
-
-        /// `exports` or `module.exports` — the two objects a name can land on.
-        fn is_exports_target(expression: &Expression<'_>) -> bool {
-            match expression {
-                Expression::Identifier(identifier) => identifier.name == "exports",
-                Expression::StaticMemberExpression(member) => {
-                    member.property.name == "exports"
-                        && matches!(
-                            &member.object,
-                            Expression::Identifier(object) if object.name == "module"
-                        )
-                }
-                _ => false,
-            }
-        }
-    }
-
-    impl<'a> Visit<'a> for ExportNameFinder {
-        fn visit_assignment_expression(&mut self, node: &oxc_ast::ast::AssignmentExpression<'a>) {
-            if let Some(MemberExpression::StaticMemberExpression(member)) =
-                node.left.as_member_expression()
-                && Self::is_exports_target(&member.object)
-            {
-                self.push(member.property.name.as_str());
-            }
-            // `module.exports = { a, b }` publishes each key.
-            if node
-                .left
-                .as_simple_assignment_target()
-                .and_then(|target| target.as_member_expression())
-                .is_some_and(|member| match member {
-                    MemberExpression::StaticMemberExpression(member) => {
-                        member.property.name == "exports"
-                            && matches!(
-                                &member.object,
-                                Expression::Identifier(object) if object.name == "module"
-                            )
-                    }
-                    _ => false,
-                })
-                && let Expression::ObjectExpression(object) = &node.right
-            {
-                for property in &object.properties {
-                    if let ObjectPropertyKind::ObjectProperty(property) = property
-                        && let Some(name) = property.key.static_name()
-                        && let Some(name) = name.as_str()
-                    {
-                        self.push(name);
-                    }
-                }
-            }
-            oxc_ast_visit::walk::walk_assignment_expression(self, node);
-        }
-
-        fn visit_call_expression(&mut self, node: &oxc_ast::ast::CallExpression<'a>) {
-            if let Expression::StaticMemberExpression(callee) = &node.callee
-                && callee.property.name == "defineProperty"
-                && matches!(&callee.object, Expression::Identifier(object) if object.name == "Object")
-                && node.arguments.len() >= 2
-                && node
-                    .arguments
-                    .first()
-                    .and_then(|argument| argument.as_expression())
-                    .is_some_and(Self::is_exports_target)
-                && let Some(Expression::StringLiteral(name)) = node
-                    .arguments
-                    .get(1)
-                    .and_then(|argument| argument.as_expression())
-                && let Some(name) = name.value.as_str()
-            {
-                self.push(name);
-            }
-            oxc_ast_visit::walk::walk_call_expression(self, node);
-        }
-    }
-
-    let mut finder = ExportNameFinder::default();
-    finder.visit_program(program);
-    finder.names
-}
-
-/// Whether `name` can be written as an export binding. Reserved words and
-/// anything that is not an identifier are skipped: they are still reachable
-/// through the default export.
-fn is_identifier_name(name: &str) -> bool {
-    const RESERVED: &[&str] = &[
-        "await",
-        "break",
-        "case",
-        "catch",
-        "class",
-        "const",
-        "continue",
-        "debugger",
-        "default",
-        "delete",
-        "do",
-        "else",
-        "enum",
-        "export",
-        "extends",
-        "false",
-        "finally",
-        "for",
-        "function",
-        "if",
-        "implements",
-        "import",
-        "in",
-        "instanceof",
-        "interface",
-        "let",
-        "new",
-        "null",
-        "package",
-        "private",
-        "protected",
-        "public",
-        "return",
-        "static",
-        "super",
-        "switch",
-        "this",
-        "throw",
-        "true",
-        "try",
-        "typeof",
-        "var",
-        "void",
-        "while",
-        "with",
-        "yield",
-    ];
-    let mut characters = name.chars();
-    let valid = characters
-        .next()
-        .is_some_and(|first| first.is_alphabetic() || first == '_' || first == '$')
-        && characters
-            .all(|character| character.is_alphanumeric() || character == '_' || character == '$');
-    valid && !RESERVED.contains(&name)
-}
-
-/// Wrap a CommonJS file as an ES module: `default` is its `module.exports` and
-/// each statically visible name becomes a named export.
-///
-/// Node presents a CommonJS file to an `import` exactly this way, and the
-/// corpus depends on it heavily — `import { gcUntil } from '../common/gc.js'`
-/// is a CommonJS file imported from an ES module.
-fn commonjs_module_shim(url: &str, names: &[String]) -> String {
-    // `require` takes a path, not a URL.
-    let path = url.strip_prefix("file://").unwrap_or(url);
-    let url_literal = serde_json::to_string(path).unwrap_or_else(|_| "\"\"".to_string());
-    let mut source = String::new();
-    source.push_str("import __otterModule from \"node:module\";\n");
-    source.push_str(&format!(
-        "const __otterCommonJs = __otterModule.createRequire({url_literal})({url_literal});\n"
-    ));
-    source.push_str("export default __otterCommonJs;\n");
-    for name in names {
-        source.push_str(&format!(
-            "export const {name} = __otterCommonJs[{}];\n",
-            serde_json::to_string(name).unwrap_or_else(|_| "\"\"".to_string())
-        ));
-    }
-    source
 }
 
 /// Admitted module graph, source owners and entry URL.

@@ -257,7 +257,7 @@ impl ModuleGraphBuilder {
                                     GraphError::Loader(LoaderError::Resource { .. })
                                 ) =>
                         {
-                            self.insert_dynamic_failure_node(loader, target, &error)?;
+                            self.insert_dynamic_failure_node(target, &error)?;
                         }
                         Err(error) => return Err(error),
                     }

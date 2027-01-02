@@ -60,15 +60,22 @@ fn module_program_imports_json_with_type_attribute() {
 fn module_program_propagates_live_binding_writes() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
-            dir.path().join("counter.ts"),
-            "export let count = 0;\nexport function inc() { count = count + 1; }\nexport function get() { return count; }\n",
-        )
-        .unwrap();
+        dir.path().join("counter.ts"),
+        "export let count = 0; export {count as alias};
+         export function inc() { count++; }
+         export function set() { eval('count = 42'); }",
+    )
+    .unwrap();
     std::fs::write(
-            dir.path().join("entry.ts"),
-            "import { inc, get } from \"./counter.ts\";\nfunction fail() { return undefined.x; }\ninc(); inc();\nif (get() !== 2) fail();\n",
-        )
-        .unwrap();
+        dir.path().join("entry.ts"),
+        "import {count, inc, set} from './counter.ts';
+         import * as counter from './counter.ts';
+         inc();
+         if (count !== 1 || counter.alias !== 1) throw Error('increment');
+         set();
+         if (count !== 42 || counter.alias !== 42) throw Error('direct eval');",
+    )
+    .unwrap();
     let otter = Otter::new();
     otter
         .blocking_run_file(dir.path().join("entry.ts"))
@@ -77,7 +84,7 @@ fn module_program_propagates_live_binding_writes() {
 
 /// ECMA-262 §16.2.1 Cyclic Module Records — the loader must
 /// short-circuit cyclic edges and rely on live-binding
-/// indirection through `module_env`. Both modules must
+/// reads through the defining context. Both modules must
 /// compile and evaluate; spec correctness checks live in
 /// `tests/module_cycle_and_lifecycle.rs`.
 #[test]

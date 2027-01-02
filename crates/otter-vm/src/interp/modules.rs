@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 #![allow(unused_imports)]
+use crate::module_records::{ModuleBody, ModuleEnvironment};
 use crate::*;
 
 impl Interpreter {
@@ -53,13 +54,18 @@ impl Interpreter {
         Ok(true)
     }
 
-    /// Borrow a module's `module_env` JsObject by URL. Returns
-    /// `None` when the URL is unknown — the runtime surfaces
-    /// that as a catchable diagnostic upstream rather than
-    /// silently filling with `undefined`.
+    /// Whether this realm already owns the module at a canonical URL.
     #[must_use]
-    pub fn module_env(&self, url: &str) -> Option<JsObject> {
-        Some(self.module_record(url)?.environment.get())
+    pub fn has_module_record(&self, url: &str) -> bool {
+        self.module_record(url).is_some()
+    }
+
+    /// Only installed host modules expose an object as their environment.
+    pub(crate) fn host_module_env(&self, url: &str) -> Option<JsObject> {
+        match &self.module_record(url)?.environment {
+            ModuleEnvironment::Host(env) => Some(env.get()),
+            ModuleEnvironment::Source(_) => None,
+        }
     }
 
     /// Eager Module Namespace Exotic Object (§10.4.6) wrapping the
@@ -94,8 +100,7 @@ impl Interpreter {
         if let Some(ns) = cached {
             return Ok(Some(ns.get()));
         }
-        let ns =
-            self.alloc_module_namespace_object(record.environment.get(), url.clone(), deferred)?;
+        let ns = self.alloc_module_namespace_object(url.clone(), deferred)?;
         let record = self
             .module_record_mut(target_url)
             .expect("allocation cannot remove a module");
@@ -138,24 +143,37 @@ impl Interpreter {
         let Some(record) = self.module_record(module_url) else {
             return Ok(None);
         };
-        let Some(source) = &record.source else {
-            return Ok(crate::object::get(
-                record.environment.get(),
-                &self.gc_heap,
-                name,
-            ));
+        let source = match &record.environment {
+            ModuleEnvironment::Host(env) => {
+                return Ok(crate::object::get(env.get(), &self.gc_heap, name));
+            }
+            ModuleEnvironment::Source(source) => source,
         };
         match source.exports.bindings.get(name) {
             None => Ok(None),
-            Some(crate::ResolvedBinding::Slot { module, name }) => {
-                let env = if module.as_ref() == module_url {
-                    record.environment.get()
+            Some(crate::ResolvedBinding::Slot { module, slot }) => {
+                let target = if module.as_ref() == module_url {
+                    source
                 } else {
-                    self.module_env(module).ok_or(VmError::InvalidOperand)?
+                    self.module_record(module)
+                        .and_then(|r| r.source())
+                        .ok_or(VmError::InvalidOperand)?
                 };
-                Ok(Some(
-                    crate::object::get(env, &self.gc_heap, name).unwrap_or_else(Value::hole),
-                ))
+                let ModuleBody::Ready { closure, .. } = &target.body else {
+                    return Err(VmError::InvalidOperand);
+                };
+                let context = crate::active_frame::closure_context_of(closure.get(), &self.gc_heap)
+                    .as_context()
+                    .ok_or(VmError::InvalidOperand)?;
+                crate::context::read_slot(&self.gc_heap, context, *slot)
+                    .map(Some)
+                    .ok_or(VmError::InvalidOperand)
+            }
+            Some(crate::ResolvedBinding::Host { module, name }) => {
+                let env = self
+                    .host_module_env(module)
+                    .ok_or(VmError::InvalidOperand)?;
+                Ok(crate::object::get(env, &self.gc_heap, name))
             }
             Some(crate::ResolvedBinding::Namespace { module, deferred }) => {
                 let target = module.clone();
@@ -172,9 +190,11 @@ impl Interpreter {
         let Some(record) = self.module_record(url) else {
             return false;
         };
-        match &record.source {
-            Some(source) => source.exports.bindings.contains_key(name),
-            None => crate::object::get(record.environment.get(), &self.gc_heap, name).is_some(),
+        match &record.environment {
+            ModuleEnvironment::Source(source) => source.exports.bindings.contains_key(name),
+            ModuleEnvironment::Host(env) => {
+                crate::object::get(env.get(), &self.gc_heap, name).is_some()
+            }
         }
     }
 
@@ -183,10 +203,10 @@ impl Interpreter {
         let Some(record) = self.module_record(url) else {
             return Vec::new();
         };
-        let mut names: Vec<_> = match &record.source {
-            Some(source) => source.exports.bindings.keys().cloned().collect(),
-            None => {
-                crate::object::module_namespace_string_keys(record.environment.get(), &self.gc_heap)
+        let mut names: Vec<_> = match &record.environment {
+            ModuleEnvironment::Source(source) => source.exports.bindings.keys().cloned().collect(),
+            ModuleEnvironment::Host(env) => {
+                crate::object::module_namespace_string_keys(env.get(), &self.gc_heap)
             }
         };
         // Export names are ordered by UTF-16 code units, including supplementary characters.

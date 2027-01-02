@@ -801,7 +801,7 @@ fn try_block_functions_are_hoisted() {
 }
 
 #[test]
-fn module_exports_mirror_only_the_module_binding() {
+fn module_exports_share_the_outer_binding() {
     let module = with_program(
         "export let x = 1; export function f() { let x = 2; x = 3; return x; } \
          export function g() { x = 5; }",
@@ -826,9 +826,14 @@ fn module_exports_mirror_only_the_module_binding() {
         "{:?}",
         init.scopes[0]
     );
-    let stores_property = |name: &str| ops(function(&module, name)).contains(&Op::StoreProperty);
-    assert!(!stores_property("f"), "a shadowing local never mirrors");
-    assert!(stores_property("g"));
+    assert!(!ops(function(&module, "f")).contains(&Op::StoreContextSlot));
+    let writer = ops(function(&module, "g"));
+    assert!(
+        writer
+            .iter()
+            .any(|op| matches!(op, Op::StoreContextSlot | Op::StoreContextSlotChecked))
+    );
+    assert!(!writer.contains(&Op::StoreProperty));
 }
 
 fn eval_chain(scopes: Vec<(ScopeKind, bool, Vec<(&str, SlotKind)>)>) -> EvalCallerChain {

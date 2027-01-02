@@ -304,7 +304,6 @@ mod tests {
     fn independent_cache_cells_move_without_interpreter_publication() {
         let mut heap = otter_gc::GcHeap::new().unwrap();
         heap.set_gc_stress(0, false);
-        let env = crate::test_support::alloc_old_object(&mut heap).unwrap();
         let subject = crate::JsString::from_str("cached module value", &mut heap).unwrap();
         let value = Value::string(subject);
         let before = value.as_raw_gc().unwrap();
@@ -315,8 +314,13 @@ mod tests {
         caches
             .function_prototype_slots
             .insert(4, (RootCell::new(value), false));
-        let mut record = crate::module_records::ModuleRecordState::fixture("source", env);
-        record.source.as_mut().unwrap().init_closure = Some(RootCell::new(value));
+        let mut record = crate::module_records::ModuleRecordState::fixture(
+            "source",
+            crate::module_records::ModuleBody::Ready {
+                id: 0,
+                closure: RootCell::new(value),
+            },
+        );
         record.evaluation_error = Some(RootCell::new(value));
         caches
             .realm
@@ -326,18 +330,16 @@ mod tests {
         let table = caches.typeof_strings.as_ptr();
         let mut count = 0;
         caches.mark(&mut |_| count += 1);
-        assert_eq!(count, 7);
+        assert_eq!(count, 5);
         assert!(!heap.has_extra_roots());
         heap.collect_minor_with_roots(&mut |_| {}).unwrap();
         let caches = &HeapRoots::of(&heap).cached;
-        let moved = caches.realm.module_records["source"]
-            .source
-            .as_ref()
-            .unwrap()
-            .init_closure
-            .as_ref()
-            .unwrap()
-            .get();
+        let crate::module_records::ModuleBody::Ready { closure, .. } =
+            &caches.realm.module_records["source"].source().unwrap().body
+        else {
+            unreachable!()
+        };
+        let moved = closure.get();
         assert_ne!(before, moved.as_raw_gc().unwrap());
         assert_eq!(caches.function_prototype_overrides[&4].get(), moved);
         assert_eq!(caches.function_prototype_slots[&4].0.get(), moved);

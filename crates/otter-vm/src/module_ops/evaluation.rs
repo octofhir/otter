@@ -12,9 +12,8 @@
 //!   retains members until their root closes, even after their cursor ends.
 //! - Both stacks contain only URLs and traversal state. JS may collect
 //!   or grow the realm registry between two edges.
-//! - Initializers re-enter above the current activation floor. Reload the
-//!   environment and pending metadata after any collecting closure allocation.
-//!   Only the prologue receives metadata. Its context owns the object afterwards.
+//! - Initializers re-enter above the current activation floor. The prologue
+//!   publishes its rooted closure only on success. Its context owns import.meta.
 //! - One settled dependency releases one count. A ready parent can still
 //!   reject its ancestors until its own body succeeds.
 //! - Reaction closures capture URLs. All moving values stay in records or
@@ -26,7 +25,7 @@
 #![forbid(unsafe_code)]
 
 use crate::activation_stack::ActivationStack;
-use crate::module_records::{ModuleRecordState, ModuleStatus};
+use crate::module_records::{ModuleBody, ModuleRecordState, ModuleStatus};
 use crate::native_abi::CommittedValueError;
 use crate::{ExecutionContext, Interpreter, Value, VmError};
 use smallvec::SmallVec;
@@ -348,7 +347,10 @@ impl Interpreter {
         let mut stack = vec![(root, record)];
         let mut seen = std::collections::HashSet::from([root.as_ref()]);
         while let Some((key, record)) = stack.pop() {
-            if record.source.as_ref().is_some_and(|source| !source.hoisted) {
+            if record
+                .source()
+                .is_some_and(|source| matches!(source.body, ModuleBody::Pending { .. }))
+            {
                 work.push(key.clone());
             }
             for (target, _) in record.static_requests() {
@@ -372,72 +374,59 @@ impl Interpreter {
         url: &Arc<str>,
     ) -> Result<(), VmError> {
         let record = self.module_record(url).ok_or(VmError::InvalidOperand)?;
-        let hoist_phase = match record.status {
-            ModuleStatus::New => true,
-            ModuleStatus::Evaluating { .. } | ModuleStatus::EvaluatingAsync => false,
-            // An earlier body in the sorted batch may have rejected this parent.
-            ModuleStatus::Evaluated => return Ok(()),
-        };
+        // An earlier body in the sorted batch may have rejected this parent.
+        if record.status == ModuleStatus::Evaluated {
+            return Ok(());
+        }
         debug_assert_eq!(record.pending_async_dependencies, 0);
         let gated = record.async_order.is_some();
-        let source = record.source.as_ref().ok_or(VmError::InvalidOperand)?;
+        let source = record.source().ok_or(VmError::InvalidOperand)?;
+        let (id, callee, meta) = match &source.body {
+            ModuleBody::LinksOnly => {
+                // Re-exports wait for dependencies and propagate their failures.
+                if gated {
+                    self.settle_module(url, Ok(()));
+                }
+                return Ok(());
+            }
+            ModuleBody::Pending { id, meta } => {
+                (*id, None, meta.as_ref().map(|m| Value::object(m.get())))
+            }
+            ModuleBody::Ready { id, closure } => (*id, Some(closure.get()), None),
+        };
+        debug_assert_eq!(record.status == ModuleStatus::New, callee.is_none());
         let context = source.context.clone();
-        let function = context
-            .exec_function(source.function_id)
-            .ok_or(VmError::InvalidOperand)?;
-        let initialized = source.init_closure.as_ref().map(|closure| {
-            (
-                closure.get(),
-                record.environment.get(),
-                source
-                    .pending_meta
-                    .as_ref()
-                    .map(crate::gc_trace::RootCell::get),
-            )
-        });
+        let function = context.exec_function(id).ok_or(VmError::InvalidOperand)?;
         self.enter_sync_reentry()?;
-        let result: Result<_, VmError> = (|| {
-            let (self_value, env, meta) = if let Some(values) = initialized {
-                values
-            } else {
-                let closure = self.alloc_module_init_closure(&context, function)?;
-                // Closure allocation may have moved both objects.
-                let record = self.module_record_mut(url)?;
-                let source = record.source.as_mut().ok_or(VmError::InvalidOperand)?;
-                source.init_closure = Some(crate::gc_trace::RootCell::new(closure));
-                (
-                    closure,
-                    record.environment.get(),
-                    source
-                        .pending_meta
-                        .as_ref()
-                        .map(crate::gc_trace::RootCell::get),
-                )
+        let result: Result<_, VmError> = self.with_handle_scope(|vm, scope| {
+            let meta = meta.map(|object| vm.scoped_value(scope, object));
+            let self_value = match callee {
+                Some(value) => value,
+                None => vm.alloc_module_init_closure(&context, function)?,
             };
+            let pending = callee.is_none().then(|| vm.scoped_value(scope, self_value));
             let mut frame =
                 crate::PreparedCall::for_code_block(function, None, self_value, Value::undefined());
             let mut args: SmallVec<[Value; 8]> =
-                smallvec::smallvec![Value::object(env), Value::boolean(hoist_phase)];
+                smallvec::smallvec![Value::boolean(pending.is_some())];
             if let Some(meta) = meta {
-                args.push(Value::object(meta));
+                args.push(vm.escape_scoped(meta));
             }
-            self.bind_bytecode_call_arguments(function, &mut frame, args)?;
-            let value = self.run_nested_entry(&context, stack, frame)?;
-            if hoist_phase {
-                let source = self
-                    .module_record_mut(url)?
-                    .source
-                    .as_mut()
-                    .ok_or(VmError::InvalidOperand)?;
-                source.hoisted = true;
-                source.pending_meta = None;
+            vm.bind_bytecode_call_arguments(function, &mut frame, args)?;
+            let value = vm.run_nested_entry(&context, stack, frame)?;
+            if let Some(pending) = pending {
+                let closure = crate::gc_trace::RootCell::new(vm.escape_scoped(pending));
+                vm.module_record_mut(url)?
+                    .source_mut()
+                    .ok_or(VmError::InvalidOperand)?
+                    .body = ModuleBody::Ready { id, closure };
             }
             if function.is_async {
                 Ok(Some(value.as_promise().ok_or(VmError::InvalidOperand)?))
             } else {
                 Ok(None)
             }
-        })();
+        });
         self.leave_sync_reentry();
         if !gated {
             return result.map(|_| ());

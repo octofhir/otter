@@ -1203,7 +1203,18 @@ pub(crate) fn admit_module(
     expected_base: u32,
     fragment: bool,
 ) -> Result<u32, BytecodeVerifyError> {
-    let function_end = checked_function_end(module, expected_base)?;
+    // Code-free fragments can be cached and linked but never admitted
+    // as a stand-alone executable. The final graph always has a driver.
+    let function_end = if fragment
+        && module.functions.is_empty()
+        && module.constants.is_empty()
+        && module.template_sites.is_empty()
+        && module.module_inits.is_empty()
+    {
+        expected_base
+    } else {
+        checked_function_end(module, expected_base)?
+    };
     // The linker materializes one URL per interned request constant. A
     // decoded fragment must not multiply a large URL across duplicate slots.
     let mut relocations = std::collections::HashSet::new();
@@ -1243,10 +1254,13 @@ pub(crate) fn admit_module(
         return Err(BytecodeVerifyError::InvalidScriptLexicals);
     }
     for (init_index, init) in module.module_inits.iter().enumerate() {
-        verify_function_id(init.function_id, expected_base, function_end).map_err(|()| {
+        let Some(function_id) = init.function_id else {
+            continue;
+        };
+        verify_function_id(function_id, expected_base, function_end).map_err(|()| {
             BytecodeVerifyError::ModuleInitFunction {
                 init_index,
-                function_id: init.function_id,
+                function_id,
                 function_base: expected_base,
                 function_end,
             }
@@ -1852,7 +1866,7 @@ mod tests {
         module.constants.push(Constant::FunctionId { index: 1 });
         module.module_inits.push(ModuleInit {
             url: "test:child".to_string(),
-            function_id: 1,
+            function_id: Some(1),
         });
 
         let verified = VerifiedBytecodeModule::new(module).expect("valid carrier");
@@ -1876,7 +1890,7 @@ mod tests {
             rebased.module().constants[0],
             Constant::FunctionId { index: 8 }
         ));
-        assert_eq!(rebased.module().module_inits[0].function_id, 8);
+        assert_eq!(rebased.module().module_inits[0].function_id, Some(8));
     }
 
     #[test]
@@ -2035,7 +2049,7 @@ mod tests {
         module.functions[0].number_hint_sites.clear();
         module.module_inits.push(ModuleInit {
             url: "test:module".to_string(),
-            function_id: 1,
+            function_id: Some(1),
         });
         assert!(matches!(
             verify_module(&module),

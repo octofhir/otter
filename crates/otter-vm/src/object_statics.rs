@@ -405,7 +405,7 @@ fn integrity(
     // Namespace integrity goes through ownKeys and live export descriptors.
     if let Some(obj) = target.as_object()
         && !(crate::object::state(obj, vm.gc_heap()).is_opaque()
-            && crate::object::module_namespace_env(obj, vm.gc_heap()).is_some())
+            && crate::object::is_module_namespace(obj, vm.gc_heap()))
     {
         if test {
             return Ok(Value::boolean(if frozen {

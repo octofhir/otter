@@ -57,7 +57,7 @@ impl LinkedProgram {
                 .saturating_add(crate::module_graph::duration_ns(start.elapsed()));
         }
         let main = matches!(origin, Origin::Main).then_some(self.entry_url.as_str());
-        allocate_for_module_inits(
+        install_module_records(
             interp,
             &context,
             commonjs,
@@ -139,7 +139,7 @@ fn resolve_meta(
 }
 
 /// Instantiate only new canonical URLs in the requesting realm.
-fn allocate_for_module_inits(
+fn install_module_records(
     interp: &mut Interpreter,
     context: &ExecutionContext,
     commonjs: &std::sync::Arc<crate::commonjs::CjsConfig>,
@@ -156,7 +156,7 @@ fn allocate_for_module_inits(
         |ctx| {
             ctx.scope(|mut scope| {
                 for url in hosts {
-                    if scope.has_module_env(&url) {
+                    if scope.has_module_record(&url) {
                         continue;
                     }
                     let hosted = commonjs
@@ -174,20 +174,18 @@ fn allocate_for_module_inits(
                 }
                 let mut host_names = std::collections::BTreeMap::new();
                 for init in context.module_inits() {
-                    let installed = scope.has_module_env(&init.url);
                     // Validate even a new import of an already installed URL.
-                    let table = exports
+                    let Some(table) = exports
                         .remove(&init.url)
                         .ok_or(NativeError::InvalidOperand)?
-                        .instantiate(&mut scope, &init.url, installed, &mut host_names)?;
-                    if installed {
+                        .instantiate(&mut scope, &init.url, &mut host_names)?
+                    else {
                         continue;
-                    }
-                    let env = scope.bare_object()?;
+                    };
                     let main = commonjs
                         .node_enabled
                         .then_some(entry == Some(init.url.as_str()));
-                    scope.register_module_env(init, env, table, |scope| {
+                    scope.register_source_module(init, table, |scope| {
                         import_meta(scope, &init.url, main)
                     })?;
                 }

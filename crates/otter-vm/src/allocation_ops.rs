@@ -55,17 +55,15 @@ impl Interpreter {
     /// Only the tag is stored on the object. Exports stay live through the record.
     pub(crate) fn alloc_module_namespace_object(
         &mut self,
-        env: crate::object::JsObject,
         module_url: std::sync::Arc<str>,
         deferred: bool,
     ) -> Result<crate::object::JsObject, otter_gc::OutOfMemory> {
         self.with_handle_scope(|interp, scope| {
-            // The pending host payload traces the environment until installation.
             let shape_root = interp.null_prototype_root();
-            let obj = crate::object::alloc_traced_host_object_with_shape_roots(
+            let obj = crate::object::alloc_host_object_with_shape_roots(
                 &mut interp.gc_heap,
                 shape_root,
-                crate::object::ModuleNamespaceData::new(env, module_url, deferred),
+                crate::object::ModuleNamespaceData::new(module_url, deferred),
                 &mut |_| {},
             )?;
             let obj = interp.scoped_value(scope, Value::object(obj));

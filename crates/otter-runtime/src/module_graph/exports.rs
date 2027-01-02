@@ -55,11 +55,27 @@ impl LinkedExports {
         self,
         scope: &mut otter_vm::NativeScope<'_, '_>,
         url: &str,
-        installed: bool,
         host_names: &mut BTreeMap<Arc<str>, Vec<String>>,
-    ) -> Result<ModuleExports, NativeError> {
+    ) -> Result<Option<ModuleExports>, NativeError> {
         let mut table = self.resolved;
-        if !installed && !self.host_stars.is_empty() {
+        let installed = scope.source_module_exports(url);
+        let is_new = installed.is_none();
+        if let Some(existing) = installed {
+            // The first graph owns the closure. Never index that context
+            // using a different revision's layout, even via a re-export.
+            for (name, binding) in &table.bindings {
+                if matches!(binding, ResolvedBinding::Slot { module, .. } if module.as_ref() == url)
+                    && existing.bindings.get(name) != Some(binding)
+                {
+                    return Err(NativeError::SyntaxError {
+                        name: "import",
+                        reason: format!(
+                            "export `{name}` conflicts with the installed module `{url}`"
+                        ),
+                    });
+                }
+            }
+        } else if !self.host_stars.is_empty() {
             let mut extra = BTreeMap::new();
             for provider in self.host_stars {
                 let names = match host_names.entry(provider.clone()) {
@@ -86,7 +102,7 @@ impl LinkedExports {
                 if let Some(module) = provider {
                     table
                         .bindings
-                        .insert(name.clone(), ResolvedBinding::Slot { module, name });
+                        .insert(name.clone(), ResolvedBinding::Host { module, name });
                 }
             }
         }
@@ -101,7 +117,7 @@ impl LinkedExports {
                 (false, Some((module, local))) if matches.next().is_none() => {
                     table.bindings.insert(
                         name,
-                        ResolvedBinding::Slot {
+                        ResolvedBinding::Host {
                             module,
                             name: local,
                         },
@@ -118,7 +134,7 @@ impl LinkedExports {
                 }
             }
         }
-        Ok(table)
+        Ok(is_new.then_some(table))
     }
 }
 
@@ -135,7 +151,7 @@ struct Routes<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Provider<'a> {
-    Slot(usize, &'a str),
+    Slot(usize, u16),
     Namespace(usize, bool),
     Conflict,
     Host(usize, &'a str),
@@ -239,9 +255,9 @@ impl<'a> Linker<'a> {
         }
         for export in &node.exports {
             let name = match export {
-                CompiledExport::Local { name, local } => {
+                CompiledExport::Local { name, slot } => {
                     self.pending
-                        .push((owner, name, Provider::Slot(owner, local)));
+                        .push((owner, name, Provider::Slot(owner, *slot)));
                     name
                 }
                 CompiledExport::Forward {
@@ -417,9 +433,9 @@ impl Routes<'_> {
                     }
                     continue;
                 }
-                Some(Provider::Slot(module, local)) => Some(ResolvedBinding::Slot {
+                Some(Provider::Slot(module, slot)) => Some(ResolvedBinding::Slot {
                     module: urls[module].clone(),
-                    name: local.to_owned(),
+                    slot,
                 }),
                 Some(Provider::Namespace(module, deferred)) => Some(ResolvedBinding::Namespace {
                     module: urls[module].clone(),

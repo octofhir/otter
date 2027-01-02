@@ -314,34 +314,34 @@ fn module_aliases_follow_relocation_while_realm_is_parked() {
         let source = std::sync::Arc::<str>::from("file:///source.mjs");
         vm.insert_module_record(
             source.clone(),
-            crate::module_records::ModuleRecordState::fixture(&source, object),
+            crate::module_records::ModuleRecordState::fixture(
+                &source,
+                crate::module_records::ModuleBody::Pending {
+                    id: 0,
+                    meta: Some(crate::gc_trace::RootCell::new(object)),
+                },
+            ),
         )
         .unwrap();
         let record = vm.module_record_mut(&url).unwrap();
         record.evaluation_error =
             Some(crate::gc_trace::RootCell::new(crate::Value::object(object)));
         vm.with_host_realm(realm, |vm| {
-            assert!(vm.module_env(&url).is_none());
+            assert!(vm.host_module_env(&url).is_none());
             vm.collect_minor_tracing_runtime_roots();
             Ok(())
         })
         .unwrap();
         let moved = vm.escape_scoped(observer).as_object().unwrap();
         assert_ne!(before, moved.offset());
-        assert_eq!(vm.module_env(&url), Some(moved));
-        assert_eq!(vm.module_env(&source), Some(moved));
-        assert_eq!(
-            vm.module_record(&source)
-                .unwrap()
-                .source
-                .as_ref()
-                .unwrap()
-                .pending_meta
-                .as_ref()
-                .unwrap()
-                .get(),
-            moved
-        );
+        assert_eq!(vm.host_module_env(&url), Some(moved));
+        let crate::module_records::ModuleBody::Pending {
+            meta: Some(meta), ..
+        } = &vm.module_record(&source).unwrap().source().unwrap().body
+        else {
+            unreachable!()
+        };
+        assert_eq!(meta.get(), moved);
         assert_eq!(
             vm.module_record(&url).unwrap().error(),
             Some(crate::Value::object(moved))
@@ -399,7 +399,7 @@ fn module_env_keeps_object_alive() {
     let _ = stashed;
     interp.force_gc().expect("force GC");
     let env_handle = interp
-        .module_env(&url)
+        .host_module_env(&url)
         .expect("module env still registered");
     let resolved = crate::object::get(env_handle, interp.gc_heap(), "stash")
         .expect("module-env property survives force_gc");

@@ -19,8 +19,7 @@
 //! - `otter_vm::NativeScope::run_compiled_expression` runs the wrapper.
 
 use crate::{
-    CompileError, CompiledExport, CompiledModule, Compiler, Constant, Op, Operand, Program,
-    SyntaxSourceKind,
+    CompileError, CompiledModule, Compiler, Constant, Op, Operand, Program, SyntaxSourceKind,
 };
 use Operand::{ConstIndex as K, Register as R};
 
@@ -68,6 +67,7 @@ pub(crate) fn compile_import(
     };
     let span = (program.span.start, program.span.end);
     let mut cx = Compiler::module_initializer(url);
+    cx.enter_module_scope();
     let edge = cx
         .module
         .intern_constant(Constant::ModuleRequest { index: 0 });
@@ -94,21 +94,14 @@ pub(crate) fn compile_import(
     let exports = cx.alloc_scratch();
     cx.emit_variadic(Op::Call, &[R(exports), R(require)], &args, span);
     let mark = cx.scratch;
-    let mut bindings = vec![CompiledExport::Local {
-        name: "default".into(),
-        local: "default".into(),
-    }];
-    cx.emit_store_property(0, "default", exports, span);
+    let mut bindings = vec![cx.store_commonjs_export("default".into(), exports, span)?];
     for name in commonjs_export_names(program) {
         cx.reset_scratch(mark);
         let value = cx.alloc_scratch();
         cx.emit_load_property(value, exports, &name, span);
-        cx.emit_store_property(0, &name, value, span);
-        bindings.push(CompiledExport::Local {
-            local: name.clone(),
-            name,
-        });
+        bindings.push(cx.store_commonjs_export(name, value, span)?);
     }
+    cx.exit_scope();
     cx.emit(Op::ReturnUndefined, [], span);
     let mut bytecode = cx
         .finish_entry("CommonJS import")?

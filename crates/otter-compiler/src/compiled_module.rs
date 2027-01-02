@@ -178,8 +178,8 @@ pub enum CompiledExport {
     Local {
         /// Public name.
         name: String,
-        /// Defining slot, including the synthetic default slot.
-        local: String,
+        /// Index in the defining module’s root lexical context.
+        slot: u16,
     },
     /// A named re-export, including aliases of local imports.
     Forward {
@@ -207,7 +207,8 @@ pub enum CompiledExport {
 impl CompiledExport {
     /// Validate a cached export before indexing a dependency.
     #[must_use]
-    pub fn valid_for(&self, group: Option<&otter_bytecode::ModuleRequests>) -> bool {
+    pub fn valid_for(&self, module: &BytecodeModule) -> bool {
+        let group = module.module_resolutions.first();
         use otter_bytecode::ModuleRequestKind;
         let edge = |request: u32| {
             group
@@ -215,7 +216,14 @@ impl CompiledExport {
                 .map(|e| e.kind)
         };
         match self {
-            Self::Local { local, .. } => group.is_none_or(|g| g.binding(local).is_none()),
+            Self::Local { slot, .. } => module
+                .functions
+                .first()
+                .filter(|init| init.is_module)
+                .and_then(|init| init.scopes.first())
+                .filter(|scope| scope.kind == otter_bytecode::ScopeKind::Module)
+                .and_then(|scope| scope.slots.get(usize::from(*slot)))
+                .is_some_and(|descriptor| descriptor.exported),
             Self::Forward { request, .. } | Self::Star { request } => {
                 edge(*request) == Some(ModuleRequestKind::Eager)
             }
@@ -274,8 +282,8 @@ mod tests {
         assert_eq!(group.bindings.len(), 2);
         assert!(group.bindings.iter().all(|binding| binding.request == 0));
         assert!(matches!(&compiled.exports[..], [
-            CompiledExport::Forward{name,request:0,imported}, CompiledExport::Local{name:public,local}
-        ] if name=="renamed" && imported=="value" && public=="answer" && local=="answer"));
+            CompiledExport::Forward{name,request:0,imported}, CompiledExport::Local{name:public,slot:0}
+        ] if name=="renamed" && imported=="value" && public=="answer"));
     }
 
     #[test]

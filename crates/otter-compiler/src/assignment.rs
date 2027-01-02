@@ -166,7 +166,7 @@ impl<'a> PreparedAssignmentTarget<'a> {
     }
 
     /// A direct write has already updated its checked mutable register.
-    /// Mirror it once. Preserve the result if a later operand can overwrite
+    /// Preserve the result if a later operand can overwrite
     /// the binding before its consumer reads the value.
     pub(crate) fn commit(
         self,
@@ -179,7 +179,6 @@ impl<'a> PreparedAssignmentTarget<'a> {
         if let Some(reg) = direct {
             let id = self.identifier().expect("direct register binding");
             debug_assert_eq!(reg, value);
-            id.mirror(cx, reg, span);
             if !result.can_borrow(cx, id.name, span.1) {
                 let dst = result.destination().unwrap_or_else(|| cx.alloc_scratch());
                 cx.emit_move(dst, reg, span);

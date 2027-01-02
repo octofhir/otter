@@ -39,7 +39,6 @@ pub(crate) fn pre_declare_var_bindings(
     span: (u32, u32),
 ) -> Result<(), CompileError> {
     let unit = Rc::clone(&cx.capture);
-    let mut undefined = None;
     for var in &declarations.vars {
         let name = unit.name(var.name);
         if cx.lookup_in_current_scope(name).is_some() {
@@ -47,16 +46,6 @@ pub(crate) fn pre_declare_var_bindings(
         }
         cx.declare_binding(name, otter_bytecode::SlotKind::Var, span)?;
         cx.mark_initialized(name);
-        // Missing module slots denote the TDZ. Publish each exported var
-        // once, even across multiple declarations, during instantiation.
-        if cx.slot_is_exported(name) {
-            let value = *undefined.get_or_insert_with(|| {
-                let dst = cx.alloc_scratch();
-                cx.emit(Op::LoadUndefined, [Operand::Register(dst)], span);
-                dst
-            });
-            cx.emit_store_property(0, name, value, span);
-        }
     }
     Ok(())
 }
@@ -227,7 +216,6 @@ impl Declarations {
                     span,
                 );
             }
-            cx.emit_module_export_mirror(name, tmp, span);
             cx.reset_scratch(mark);
         }
 
@@ -246,9 +234,7 @@ impl Declarations {
             let mark = cx.scratch;
             let tmp = cx.alloc_scratch();
             emit_make_callable(cx, tmp, &record, span);
-            if cx.module_exports.is_some() {
-                cx.emit_store_property(0, "default", tmp, span);
-            }
+            cx.initialize_declaration("default", cx.lookup_in_current_scope("default"), tmp, span)?;
             cx.reset_scratch(mark);
         }
         Ok(())

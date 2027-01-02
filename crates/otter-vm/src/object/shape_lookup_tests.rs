@@ -18,6 +18,11 @@ struct HostPayload;
 
 impl HostObjectData for HostPayload {}
 
+impl TracedHostObjectData for HostPayload {
+    fn trace_gc_slots(&mut self, _: &mut HostDataTracer<'_>) {}
+    fn visit_function_ids(&self, _: &mut HostCodeLivenessTracer<'_>) {}
+}
+
 fn opaque(object: JsObject, heap: &GcHeap) -> bool {
     heap.read_payload(object, |body| body.chain_link_opaque())
 }
@@ -43,7 +48,6 @@ fn host_lookup_opacity_survives_prototype_changes_for_every_allocator() {
     for allocator in 0..3 {
         let mut heap = GcHeap::new().expect("heap");
         let prototype = alloc_object_old_for_fixture(&mut heap).expect("prototype");
-        let env = alloc_object_old_for_fixture(&mut heap).expect("namespace environment");
         let mut roots = |_: &mut otter_gc::BodyTracer<'_>| {};
         let shape = shape_body::alloc_root_shape_body_with_roots(
             &mut heap,
@@ -57,12 +61,9 @@ fn host_lookup_opacity_survives_prototype_changes_for_every_allocator() {
         let mut object = match allocator {
             0 => alloc_host_object_with_roots(&mut heap, HostPayload, &mut roots),
             1 => alloc_host_object_with_shape_roots(&mut heap, shape, HostPayload, &mut roots),
-            2 => alloc_traced_host_object_with_shape_roots(
-                &mut heap,
-                shape,
-                ModuleNamespaceData::new(env, "file:///namespace.mjs".into(), false),
-                &mut roots,
-            ),
+            2 => {
+                alloc_traced_host_object_with_shape_roots(&mut heap, shape, HostPayload, &mut roots)
+            }
             _ => unreachable!(),
         }
         .expect("host object");

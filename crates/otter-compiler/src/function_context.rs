@@ -133,7 +133,7 @@ pub(crate) struct FunctionContext {
     pub(crate) captured_names: HashSet<String>,
     /// `Some` when this context is the top-level `<module-init>` of an
     /// ES-module fragment.
-    pub(crate) module_exports: Option<HashSet<String>>,
+    pub(crate) module_exports: Option<Box<crate::capture::ExportBindings>>,
     /// Set when `alloc_scratch` exhausted the u16 register window.
     pub(crate) register_overflow: bool,
     /// High-water mark of `alloc_scratch`.

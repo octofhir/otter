@@ -119,7 +119,7 @@ impl Runtime {
         let handled = self
             .interp
             .with_dynamic_import_realm(token, |interp| {
-                if interp.module_env(key).is_none() {
+                if !interp.has_module_record(key) {
                     return Ok(Ok(false));
                 }
                 Ok(settle_dynamic_import_on(interp, token, Ok(key), exit))

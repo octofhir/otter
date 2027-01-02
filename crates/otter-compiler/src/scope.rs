@@ -223,7 +223,15 @@ impl FunctionContext {
     /// Install the module scope: scope 0 owns descriptor 0, whose context
     /// the runtime allocates and hands to `<module-init>` as its closure
     /// context. No `CreateContext` is emitted for it.
-    pub(crate) fn install_runtime_created_scope(&mut self) {
+    pub(crate) fn enter_module_scope(&mut self) {
+        self.enter_scope_with_flags(
+            ScopeKind::Module,
+            ScopeFlags {
+                strict: true,
+                var_scope: true,
+                has_extension: false,
+            },
+        );
         debug_assert!(self.scope_descriptors.is_empty() && self.scopes.len() == 1);
         let scope = &mut self.scopes[0];
         self.scope_descriptors.push(ScopeDescriptor {
@@ -237,16 +245,30 @@ impl FunctionContext {
         });
     }
 
+    /// A CommonJS snapshot has no lexical identifier in the importer.
+    /// It uses the same TDZ and slot addressing as a default expression.
+    pub(crate) fn store_commonjs_export(
+        &mut self,
+        name: String,
+        value: u16,
+        span: (u32, u32),
+    ) -> Result<CompiledExport, CompileError> {
+        let (ctx, slot) = self.allocate_slot(&name, SlotKind::Const, true, span)?;
+        self.emit_store_storage(value, BindingStorage::Slot { ctx, slot }, span);
+        Ok(CompiledExport::Local { name, slot })
+    }
+
     /// Append a slot for `name` to the innermost scope's context,
     /// creating the context first when needed.
     fn allocate_slot(
         &mut self,
         name: &str,
         kind: SlotKind,
+        exported: bool,
         span: (u32, u32),
     ) -> Result<(CtxReg, u16), CompileError> {
         let ctx = self.ensure_innermost_context(span)?;
-        let exported = self.slot_is_exported(name);
+
         let descriptor = &mut self.scope_descriptors[usize::from(ctx.descriptor)];
         let slot = u16::try_from(descriptor.slots.len())
             .ok()
@@ -264,20 +286,6 @@ impl FunctionContext {
             exported,
         });
         Ok((ctx.reg, slot))
-    }
-
-    /// Whether a slot declared now in the innermost scope is a locally
-    /// exported module binding.
-    pub(crate) fn slot_is_exported(&self, name: &str) -> bool {
-        let Some(scope) = self.scopes.last() else {
-            return false;
-        };
-        if scope.kind != ScopeKind::Module {
-            return false;
-        }
-        self.module_exports
-            .as_ref()
-            .is_some_and(|names| names.contains(name))
     }
 
     fn ensure_binding_name_available(
@@ -345,8 +353,32 @@ impl FunctionContext {
     ) -> Result<BindingStorage, CompileError> {
         self.ensure_binding_name_available(name, span)?;
         debug_assert!(incoming.is_none_or(|reg| reg < self.scratch));
-        let storage = if needs_slot {
-            let (ctx, slot) = self.allocate_slot(name, kind, span)?;
+        // A local export is observable even without a syntactic capture.
+        // Its aliases all address this slot, including from other chunks.
+        let aliases = if self
+            .scopes
+            .last()
+            .is_some_and(|s| s.kind == ScopeKind::Module)
+        {
+            self.module_exports
+                .as_mut()
+                .and_then(|exports| exports.locals.remove(name))
+        } else {
+            None
+        };
+        let storage = if needs_slot || aliases.is_some() {
+            let (ctx, slot) = self.allocate_slot(name, kind, aliases.is_some(), span)?;
+            if let Some(names) = aliases {
+                let exports = self
+                    .module_exports
+                    .as_mut()
+                    .expect("aliases belong to the module");
+                exports.resolved.extend(
+                    names
+                        .into_iter()
+                        .map(|name| CompiledExport::Local { name, slot }),
+                );
+            }
             BindingStorage::Slot { ctx, slot }
         } else {
             BindingStorage::Register {

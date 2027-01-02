@@ -48,7 +48,7 @@ impl Interpreter {
                 return Ok(true);
             }
             if let Some(object) = current.as_object()
-                && object::module_namespace_env(object, &self.gc_heap).is_some()
+                && object::is_module_namespace(object, &self.gc_heap)
             {
                 return Ok(true);
             }
@@ -92,7 +92,7 @@ impl Interpreter {
             let current_target = interp.escape_scoped(target);
             // Namespace SetImmutablePrototype never evaluates the module.
             if let Some(object) = current_target.as_object()
-                && object::module_namespace_env(object, &interp.gc_heap).is_some()
+                && object::is_module_namespace(object, &interp.gc_heap)
             {
                 return Ok(interp.escape_scoped(proto).is_null());
             }

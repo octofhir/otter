@@ -33,8 +33,9 @@ pub struct ModuleAnalysis<'p, 'a> {
     program: &'p Program<'a>,
     source_kind: crate::SyntaxSourceKind,
     capture: Result<CaptureFacts, CompileError>,
-    exports: Vec<CompiledExport>,
-    exported_names: crate::HashSet<String>,
+    exports: ExportBindings,
+    /// Original statement positions, shared with declaration sites in the same parse.
+    runtime_items: Vec<u32>,
     uses_import_meta: bool,
     bindings: Vec<ImportBinding>,
 }
@@ -82,7 +83,7 @@ pub(crate) fn analyze_module<'p, 'a>(
             .map(|()| facts),
         requests: items.edges.finish()?,
         exports: items.exports,
-        exported_names: items.exported_names,
+        runtime_items: items.runtime_items,
         uses_import_meta: items.uses_import_meta,
         bindings: items.bindings,
     })
@@ -111,46 +112,26 @@ impl Edges {
         Ok(self.requests.into_iter().chain(self.dynamic).collect())
     }
 
-    fn static_request(&mut self, stmt: &Statement<'_>) -> Option<u32> {
-        match stmt {
-            Statement::ImportDeclaration(decl) if !decl.import_kind.is_type() => {
-                let is_deferred = matches!(decl.phase, Some(oxc_ast::ast::ImportPhase::Defer));
-                if is_deferred
-                    && !matches!(
-                        decl.specifiers.as_ref().map(|s| s.as_slice()),
-                        Some([
-                            oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
-                        ])
-                    )
-                {
-                    self.error = Some(otter_syntax::SyntaxError::from_messages(vec![
-                        "SyntaxError: `import defer` may only be used with a namespace import"
-                            .into(),
-                    ]));
-                    return None;
-                }
-                let kind = if is_deferred {
-                    ModuleRequestKind::Deferred
-                } else {
-                    ModuleRequestKind::Eager
-                };
-
-                self.record_request(&decl.source, decl.with_clause.as_deref(), kind)
-            }
-            Statement::ExportFromDeclaration(decl) if !decl.export_kind.is_type() => self
-                .record_request(
-                    &decl.source,
-                    decl.with_clause.as_deref(),
-                    ModuleRequestKind::Eager,
-                ),
-            Statement::ExportAllDeclaration(decl) if !decl.export_kind.is_type() => self
-                .record_request(
-                    &decl.source,
-                    decl.with_clause.as_deref(),
-                    ModuleRequestKind::Eager,
-                ),
-            _ => None,
+    fn import_request(&mut self, decl: &oxc_ast::ast::ImportDeclaration<'_>) -> Option<u32> {
+        let is_deferred = matches!(decl.phase, Some(oxc_ast::ast::ImportPhase::Defer));
+        if is_deferred
+            && !matches!(
+                decl.specifiers.as_ref().map(|s| s.as_slice()),
+                Some([oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)])
+            )
+        {
+            self.error = Some(otter_syntax::SyntaxError::from_messages(vec![
+                "SyntaxError: `import defer` may only be used with a namespace import".into(),
+            ]));
+            return None;
         }
+        let kind = if is_deferred {
+            ModuleRequestKind::Deferred
+        } else {
+            ModuleRequestKind::Eager
+        };
+
+        self.record_request(&decl.source, decl.with_clause.as_deref(), kind)
     }
 
     fn record_request(
@@ -226,31 +207,34 @@ impl Edges {
 pub(crate) struct ModuleItems {
     pub(super) edges: Edges,
     pub(super) uses_import_meta: bool,
-    exports: Vec<CompiledExport>,
+    exports: ExportBindings,
     bindings: Vec<ImportBinding>,
-    exported_names: crate::HashSet<String>,
+    pending: Vec<(String, String)>,
+    runtime_items: Vec<u32>,
+}
+
+/// Resolve names against the root declarations, then consume each local's
+/// complete alias list at the point its context slot is assigned.
+#[derive(Debug, Default)]
+pub(crate) struct ExportBindings {
+    pub(crate) locals: crate::HashMap<String, Vec<String>>,
+    pub(crate) resolved: Vec<CompiledExport>,
 }
 
 impl ModuleItems {
     pub(super) fn export_local(&mut self, name: &str) {
-        self.exports.push(CompiledExport::Local {
-            name: name.to_owned(),
-            local: name.to_owned(),
-        });
+        self.pending.push((name.to_owned(), name.to_owned()));
     }
 
     fn export_named_declaration(&mut self, decl: &oxc_ast::ast::ExportNamedDeclaration<'_>) {
-        if decl.export_kind.is_type() {
-            return;
-        }
         for spec in &decl.specifiers {
             if spec.export_kind.is_type() {
                 continue;
             }
-            self.exports.push(CompiledExport::Local {
-                name: module_export_name_to_str(&spec.exported),
-                local: module_export_name_to_str(&spec.local),
-            });
+            self.pending.push((
+                module_export_name_to_str(&spec.exported),
+                module_export_name_to_str(&spec.local),
+            ));
         }
     }
 
@@ -263,37 +247,27 @@ impl ModuleItems {
         early: &mut strict_validation::EarlyErrors,
     ) {
         use super::declarations::Binding;
-        for export in &mut self.exports {
-            let CompiledExport::Local { name, local } = export else {
-                continue;
-            };
-            if local == "default" {
-                continue;
-            }
-            let binding = facts.id_of(local).and_then(|id| scope.binding(id));
-            match binding {
+        for (name, local) in self.pending.drain(..) {
+            match facts.id_of(&local).and_then(|id| scope.binding(id)) {
                 Some(Binding::Import(index)) => {
                     let import = &self.bindings[index as usize];
-                    let name = std::mem::take(name);
                     let request = import.request;
-                    *export = match &import.name {
+                    self.exports.resolved.push(match &import.name {
                         Some(imported) => CompiledExport::Forward {
                             name,
                             request,
                             imported: imported.clone(),
                         },
                         None => CompiledExport::Namespace { name, request },
-                    };
+                    });
                 }
-                Some(_) => {
-                    self.exported_names.insert(local.clone());
-                }
-                None => early.declaration_error(
+                None if local != "default" => early.declaration_error(
                     "MODULE_UNDECLARED_EXPORT",
-                    local,
+                    &local,
                     "is exported but has no declaration",
                     None,
                 ),
+                _ => self.exports.locals.entry(local).or_default().push(name),
             }
         }
     }
@@ -308,10 +282,8 @@ impl ModuleItems {
             }
             _ => None,
         };
-        self.exports.push(CompiledExport::Local {
-            name: "default".into(),
-            local: local.unwrap_or_else(|| "default".into()),
-        });
+        self.pending
+            .push(("default".into(), local.unwrap_or_else(|| "default".into())));
     }
 }
 
@@ -339,40 +311,63 @@ impl<'a> Builder<'_, 'a> {
         }
     }
 
-    pub(super) fn module_item(&mut self, stmt: &Statement<'a>) {
+    pub(super) fn module_item(&mut self, position: u32, stmt: &Statement<'a>) {
         let items = self.module.as_mut().expect("module items at root");
         if items.edges.error.is_some() {
             return;
         }
-        match (stmt, items.edges.static_request(stmt)) {
-            (Statement::ImportDeclaration(decl), Some(index)) => self.bind_imports(decl, index),
-            (Statement::ExportNamedDeclaration(decl), _) => items.export_named_declaration(decl),
-            (Statement::ExportDefaultDeclaration(decl), _) => {
+        match stmt {
+            Statement::ImportDeclaration(decl) => {
+                if let Some(index) = items.edges.import_request(decl) {
+                    self.bind_imports(decl, index);
+                }
+            }
+            Statement::ExportNamedDeclaration(decl) => items.export_named_declaration(decl),
+            Statement::ExportDefaultDeclaration(decl) => {
+                items.runtime_items.push(position);
                 items.export_default_declaration(decl)
             }
-            (Statement::ExportFromDeclaration(decl), Some(request)) => {
+            Statement::ExportFromDeclaration(decl) => {
+                let Some(request) = items.edges.record_request(
+                    &decl.source,
+                    decl.with_clause.as_deref(),
+                    ModuleRequestKind::Eager,
+                ) else {
+                    return;
+                };
                 for spec in &decl.specifiers {
                     if spec.export_kind.is_type() {
                         continue;
                     }
-                    items.exports.push(CompiledExport::Forward {
+                    items.exports.resolved.push(CompiledExport::Forward {
                         name: module_export_name_to_str(&spec.exported),
                         request,
                         imported: module_export_name_to_str(&spec.local),
                     });
                 }
             }
-            (Statement::ExportAllDeclaration(decl), Some(request)) => {
-                items.exports.push(if let Some(name) = &decl.exported {
-                    CompiledExport::Namespace {
-                        name: module_export_name_to_str(name),
-                        request,
-                    }
-                } else {
-                    CompiledExport::Star { request }
-                });
+            Statement::ExportAllDeclaration(decl) => {
+                let Some(request) = items.edges.record_request(
+                    &decl.source,
+                    decl.with_clause.as_deref(),
+                    ModuleRequestKind::Eager,
+                ) else {
+                    return;
+                };
+                items
+                    .exports
+                    .resolved
+                    .push(if let Some(name) = &decl.exported {
+                        CompiledExport::Namespace {
+                            name: module_export_name_to_str(name),
+                            request,
+                        }
+                    } else {
+                        CompiledExport::Star { request }
+                    });
             }
-            _ => {}
+            Statement::EmptyStatement(_) => {}
+            _ => items.runtime_items.push(position),
         }
     }
 }

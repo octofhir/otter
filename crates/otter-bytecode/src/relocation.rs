@@ -20,7 +20,7 @@ use crate::{BytecodeModule, Constant, Function, ModuleInit};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BytecodeRebaseError {
-    /// A graph node must have a main function and no linked initializers.
+    /// A fragment must contain only source-local tables.
     InvalidFragment,
     /// The resulting pool cannot be addressed by wordcode.
     PoolOverflow,
@@ -87,7 +87,7 @@ impl std::fmt::Display for BytecodeRebaseError {
 impl std::error::Error for BytecodeRebaseError {}
 
 impl BytecodeModule {
-    /// Append an unlinked source module and register its main as initializer.
+    /// Append a source and register its optional initializer.
     /// The graph owner orders sources and sorts the completed lookup tables.
     ///
     /// # Errors
@@ -98,7 +98,8 @@ impl BytecodeModule {
         mut fragment: Self,
     ) -> Result<(), BytecodeRebaseError> {
         use BytecodeRebaseError as Error;
-        if fragment.functions.is_empty()
+        let has_code = !fragment.functions.is_empty();
+        if (!has_code && (!fragment.constants.is_empty() || !fragment.template_sites.is_empty()))
             || !fragment.module_inits.is_empty()
             || !fragment.lazy_environments.is_empty()
         {
@@ -130,7 +131,7 @@ impl BytecodeModule {
             .append(&mut fragment.module_resolutions);
         self.module_inits.push(ModuleInit {
             url,
-            function_id: base,
+            function_id: has_code.then_some(base),
         });
         Ok(())
     }
@@ -187,7 +188,9 @@ impl BytecodeModule {
             }
         }
         for init in &mut self.module_inits {
-            shift(&mut init.function_id, "module init")?;
+            if let Some(id) = &mut init.function_id {
+                shift(id, "module init")?;
+            }
         }
         Ok(())
     }

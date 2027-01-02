@@ -74,6 +74,10 @@ pub(crate) fn is_erased_ts_statement(stmt: &Statement<'_>) -> bool {
         Statement::ExportFromDeclaration(d) if d.export_kind.is_type() => true,
         Statement::ExportAllDeclaration(d) if d.export_kind.is_type() => true,
         Statement::ExportDeclaration(d) if declaration_is_type_only(&d.declaration) => true,
+        Statement::ExportDefaultDeclaration(d) => matches!(
+            d.declaration,
+            oxc_ast::ast::ExportDefaultDeclarationKind::TSInterfaceDeclaration(_)
+        ),
 
         // `declare module "..." { ... }`, `declare namespace N { ... }` and
         // `declare global { ... }`.

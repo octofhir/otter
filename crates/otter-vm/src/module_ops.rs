@@ -82,7 +82,9 @@ impl Interpreter {
                     self.import_namespace(name, mode)
                 }
             }
-            Op::LoadImportBinding => self.load_import_binding(name(second)?, name(third)?),
+            Op::LoadImportBinding => self
+                .module_namespace_get_binding(name(second)?, name(third)?)
+                .map(|value| value.unwrap_or_else(Value::undefined)),
             _ => return Err(Fatal(VmError::InvalidOperand)),
         }
         .map_err(JavaScript)?;
@@ -106,24 +108,6 @@ impl Interpreter {
         } else {
             Ok(namespace)
         }
-    }
-
-    /// `Op::LoadImportBinding` — read named import `name` from the
-    /// source module `url` via its §16.2.1.6 ResolveExport table, so a
-    /// re-exported / star-exported name reads the *defining* module's
-    /// live binding. A slot still in its TDZ (the hole) raises a
-    /// `ReferenceError` (§9.1.1.5 GetBindingValue); otherwise the
-    /// current binding value is returned.
-    fn load_import_binding(&mut self, url: &str, name: &str) -> Result<Value, VmError> {
-        let value = self
-            .resolve_module_binding(url, name)?
-            .unwrap_or_else(Value::undefined);
-        if value.is_hole() {
-            return Err(self.err_this_uninit(
-                (format!("Cannot access '{name}' before initialization")).into(),
-            ));
-        }
-        Ok(value)
     }
 
     /// `Op::EvaluateModule` — evaluate the module named by the constant

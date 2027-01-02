@@ -165,11 +165,10 @@ fn decode_cached_module<'a>(mut bytes: &'a [u8], url: &str) -> Option<(CompiledM
     compiled.exports = serde_json::from_slice(aux).ok()?;
     // The bytecode verifier checked local bindings and phases. Only the
     // references from the separate export declarations still need admission.
-    let group = compiled.bytecode.module_resolutions.first();
     if !compiled
         .exports
         .iter()
-        .all(|export| export.valid_for(group))
+        .all(|export| export.valid_for(&compiled.bytecode))
     {
         return None;
     }
@@ -622,8 +621,7 @@ pub(crate) fn decode_web_module_cache(
 #[derive(Debug)]
 pub struct LinkedProgram {
     /// Unified bytecode module. `<entry>` is at function id 0;
-    /// each source module’s `<module-init>` follows at ids picked by
-    /// the linker.
+    /// only sources with runtime code have initializer functions.
     pub module: otter_bytecode::VerifiedBytecodeModule,
     /// Canonical URL of the entry module — useful for telemetry.
     pub entry_url: String,
@@ -855,7 +853,7 @@ mod tests {
         let entry_path = dir.path().join("entry.ts");
         std::fs::write(
             &entry_path,
-            "import { value } from './dep'; export const out = value;",
+            "import { value } from './dep'; export { value as out };",
         )
         .expect("write entry");
         std::fs::write(dir.path().join("dep.js"), "export const value = 1;").expect("write dep");
@@ -882,6 +880,14 @@ mod tests {
             builder.timings = Some(ModulePhaseTimings::default());
             builder.cache = Some(crate::compile_cache::CompileCache::new(cache_dir.path()));
             let (graph, timings) = builder.build_with_timings(&loader).expect("build graph");
+            let linked = graph.module.module();
+            assert_eq!(linked.functions.len(), 2, "driver and dependency only");
+            let entry = linked
+                .module_inits
+                .iter()
+                .find(|init| init.url == entry_url)
+                .unwrap();
+            assert_eq!(entry.function_id, None);
             let targets: Vec<String> = graph
                 .module
                 .module()

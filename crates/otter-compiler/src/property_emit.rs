@@ -137,14 +137,4 @@ impl Compiler<'_> {
         let key = MemberKey::Named(self.module.intern_name(name));
         MemberReference::Public(base, key).load(self, dst, span);
     }
-    pub(crate) fn emit_store_property(
-        &mut self,
-        base: u16,
-        name: &str,
-        src: u16,
-        span: (u32, u32),
-    ) {
-        let key = MemberKey::Named(self.module.intern_name(name));
-        MemberReference::Public(base, key).store(self, src, span);
-    }
 }

@@ -244,7 +244,6 @@ const fn slot_kind_name(kind: SlotKind) -> &'static str {
         SlotKind::PrivateBrand => "private_brand",
         SlotKind::SuperHome => "super_home",
         SlotKind::ClassSelf => "class_self",
-        SlotKind::ModuleEnv => "module_env",
         SlotKind::ImportMeta => "import_meta",
         SlotKind::Synthetic => "synthetic",
     }

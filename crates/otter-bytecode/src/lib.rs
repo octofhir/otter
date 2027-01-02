@@ -649,8 +649,6 @@ pub enum SlotKind {
     SuperHome,
     /// Static members and `super()` use the class constructor as their home.
     ClassSelf,
-    /// The module environment object.
-    ModuleEnv,
     /// The module's `import.meta` object.
     ImportMeta,
     /// A compiler-private temporary.
@@ -688,9 +686,8 @@ pub struct SlotDescriptor {
     pub name: CompactString,
     /// Binding kind.
     pub kind: SlotKind,
-    /// A module-scope binding that a local `export` names: every store to
-    /// it, including one compiled inside a direct eval, also updates the
-    /// exported value.
+    /// This slot is itself a live export. The linker may address it from
+    /// other modules by descriptor index.
     #[serde(default)]
     pub exported: bool,
 }
@@ -881,24 +878,21 @@ pub struct BytecodeModule {
     pub lazy_environments: Vec<String>,
 }
 
-/// One module's `<module-init>` entry record: `URL → function ID`.
-/// Populated by the linker after merging module fragments.
+/// One source in the linked graph. Even a source with no executable code
+/// retains its requests, export table, evaluation order and async dependencies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleInit {
-    /// Module URL.
+    /// Canonical URL.
     pub url: String,
-    /// Function ID of the module's `<module-init>` in the
-    /// merged function table.
-    pub function_id: u32,
+    /// None for a module consisting entirely of static links.
+    pub function_id: Option<u32>,
 }
 
 impl ModuleInit {
-    /// Register zero is the export environment. Register one selects the
-    /// declaration prologue. Neither argument depends on the module's syntax.
-    pub const LINK_PHASE: u16 = 1;
-    /// The prologue receives a third argument only for modules referencing
-    /// import.meta, including references in nested or lazy functions.
-    pub const IMPORT_META: u16 = 2;
+    /// Register zero selects declaration instantiation or evaluation.
+    pub const LINK_PHASE: u16 = 0;
+    /// The only other argument is import.meta when the source uses it.
+    pub const IMPORT_META: u16 = 1;
     /// Initializer arity also tells the host whether to build import.meta.
     #[must_use]
     pub const fn arity(uses_import_meta: bool) -> u16 {

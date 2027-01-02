@@ -572,7 +572,10 @@ impl Writer {
 
     fn module_init(&mut self, init: &ModuleInit) {
         self.string(&init.url);
-        self.u32(init.function_id);
+        self.bool(init.function_id.is_some());
+        if let Some(id) = init.function_id {
+            self.u32(id);
+        }
     }
 
     fn spans(&mut self, spans: &SpanTable) {
@@ -1066,7 +1069,11 @@ impl<'a> Reader<'a> {
     fn module_init(&mut self) -> Option<ModuleInit> {
         Some(ModuleInit {
             url: self.string()?,
-            function_id: self.u32()?,
+            function_id: if self.bool()? {
+                Some(self.u32()?)
+            } else {
+                None
+            },
         })
     }
 
@@ -1374,7 +1381,6 @@ const fn slot_kind_tag(kind: SlotKind) -> (u8, Option<bool>) {
         SlotKind::PrivateBrand => (12, None),
         SlotKind::SuperHome => (13, None),
         SlotKind::ClassSelf => (16, None),
-        SlotKind::ModuleEnv => (17, None),
         SlotKind::ImportMeta => (18, None),
         SlotKind::Synthetic => (19, None),
         SlotKind::PrivateMethod => (20, None),
@@ -1402,7 +1408,6 @@ const fn slot_kind_from_tag(tag: u8, payload: Option<bool>) -> Option<SlotKind> 
         (12, None) => SlotKind::PrivateBrand,
         (13, None) => SlotKind::SuperHome,
         (16, None) => SlotKind::ClassSelf,
-        (17, None) => SlotKind::ModuleEnv,
         (18, None) => SlotKind::ImportMeta,
         (20, None) => SlotKind::PrivateMethod,
         (19, None) => SlotKind::Synthetic,
@@ -1584,7 +1589,7 @@ mod tests {
             }],
             module_inits: vec![ModuleInit {
                 url: "file:///entry.ts".to_string(),
-                function_id: 0,
+                function_id: Some(0),
             }],
             lazy_environments: Vec::new(),
         }

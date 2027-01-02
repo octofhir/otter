@@ -61,7 +61,7 @@ mod patterns;
 use declarations::Kind;
 pub(crate) use declarations::{Declarations, Lexical, function_at};
 pub use module::ModuleAnalysis;
-pub(crate) use module::analyze_module;
+pub(crate) use module::{ExportBindings, analyze_module};
 pub(crate) type NameId = u32;
 
 /// Capture-relevant facts of one scope: a function body, a class static

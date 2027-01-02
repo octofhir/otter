@@ -444,8 +444,19 @@ fn run_module_allocates_records_before_evaluation() {
         std::fs::canonicalize(&entry).unwrap().display()
     );
     let dep_url = format!("file://{}", std::fs::canonicalize(&dep).unwrap().display());
-    assert!(runtime.interp.module_env(&entry_url).is_some());
-    assert!(runtime.interp.module_env(&dep_url).is_some());
+    assert!(runtime.interp.has_module_record(&entry_url));
+    assert!(runtime.interp.has_module_record(&dep_url));
+
+    // A new graph cannot project its slot indices onto the installed closure.
+    let barrel = dir.path().join("barrel.ts");
+    std::fs::write(&barrel, "export { value } from './dep.ts';").unwrap();
+    runtime.run_module(&barrel).unwrap();
+    std::fs::write(&dep, "export const other = 2, value = 1;").unwrap();
+    let error = runtime.run_module(&barrel).unwrap_err().to_string();
+    assert!(
+        error.contains("conflicts with the installed module"),
+        "{error}"
+    );
 }
 
 #[test]

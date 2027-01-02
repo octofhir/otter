@@ -889,7 +889,7 @@ fn seed_modules() -> BytecodeModule {
         }],
         module_inits: vec![ModuleInit {
             url: "file:///dep.js".to_string(),
-            function_id: 1,
+            function_id: Some(1),
         }],
         lazy_environments: Vec::new(),
     }
@@ -1379,7 +1379,7 @@ fn structural_mutations_are_typed_rejections() {
     };
     let module_init_outside_the_table = {
         let mut module = seed_modules();
-        module.module_inits[0].function_id = 42;
+        module.module_inits[0].function_id = Some(42);
         module
     };
 

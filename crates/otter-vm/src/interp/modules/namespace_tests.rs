@@ -93,12 +93,14 @@ fn unknown_environment_cached_hit_and_actual_refusal_have_distinct_results() {
             .unwrap()
             .expect("retry uses the registered environment");
         let namespace = vm.scoped_value(scope, Value::object(namespace));
-        let env = object::module_namespace_env(
-            vm.escape_scoped(namespace).as_object().unwrap(),
-            &vm.gc_heap,
-        )
-        .unwrap();
-        assert_eq!(vm.module_env("otter:namespace-target"), Some(env));
+        assert_eq!(
+            object::module_namespace(
+                vm.escape_scoped(namespace).as_object().unwrap(),
+                &vm.gc_heap,
+            ),
+            Some(("otter:namespace-target".into(), false))
+        );
+        let env = vm.host_module_env("otter:namespace-target").unwrap();
         assert_eq!(
             object::get(env, &vm.gc_heap, "marker"),
             Some(vm.escape_scoped(marker))
@@ -131,18 +133,18 @@ fn namespace_and_deferred_reexports_preserve_actual_local_allocation_causes() {
             "otter:namespace-facade",
             "otter:deferred-target",
         ] {
-            let env = vm.scoped_object_bare(scope).unwrap();
-            let env = vm.escape_scoped(env).as_object().unwrap();
             vm.insert_module_record(
                 Arc::from(url),
-                crate::module_records::ModuleRecordState::fixture(url, env),
+                crate::module_records::ModuleRecordState::fixture(
+                    url,
+                    crate::module_records::ModuleBody::LinksOnly,
+                ),
             )
             .unwrap();
         }
         vm.module_record_mut("otter:namespace-facade")
             .unwrap()
-            .source
-            .as_mut()
+            .source_mut()
             .unwrap()
             .exports = crate::ModuleExports {
             bindings: BTreeMap::from([

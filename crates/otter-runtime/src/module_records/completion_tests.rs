@@ -474,9 +474,9 @@ fn hosted_failures_keep_original_rejection_fatal_source_and_allocator_domains() 
         runtime
             .interp
             .with_host_realm_id(id, |vm| {
-                assert!(vm.module_env("test:static-namespace").is_some());
-                assert!(vm.module_env("test:completion").is_none());
-                assert!(vm.module_env("file:///hosted-throw-entry.mjs").is_none());
+                assert!(vm.has_module_record("test:static-namespace"));
+                assert!(!vm.has_module_record("test:completion"));
+                assert!(!vm.has_module_record("file:///hosted-throw-entry.mjs"));
                 Ok(())
             })
             .unwrap();
@@ -533,7 +533,7 @@ fn hosted_failures_keep_original_rejection_fatal_source_and_allocator_domains() 
         runtime
             .interp
             .with_host_realm_id(id, |vm| {
-                assert!(vm.module_env("test:completion").is_none());
+                assert!(!vm.has_module_record("test:completion"));
                 Ok(())
             })
             .unwrap();
@@ -631,7 +631,7 @@ fn hosted_failures_keep_original_rejection_fatal_source_and_allocator_domains() 
             runtime
                 .interp
                 .with_host_realm_id(id, |vm| {
-                    assert!(vm.module_env("test:completion").is_none());
+                    assert!(!vm.has_module_record("test:completion"));
                     Ok(())
                 })
                 .unwrap();

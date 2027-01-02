@@ -51,8 +51,7 @@ pub(crate) enum ModuleStatus {
     Evaluated,
 }
 
-/// Destination of an exported name, fixed at instantiation. A slot may
-/// have any string name, including one resembling a namespace marker.
+/// Destination of an exported name, fixed at instantiation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ResolvedBinding {
@@ -60,7 +59,14 @@ pub enum ResolvedBinding {
     Slot {
         /// Canonical URL of the defining module.
         module: Arc<str>,
-        /// Local name of the defining binding, shared by all its export aliases.
+        /// Index in the defining module's root lexical context.
+        slot: u16,
+    },
+    /// A host installer supplies an object rather than a lexical context.
+    Host {
+        /// Canonical host specifier.
+        module: Arc<str>,
+        /// Property supplied by the installer.
         name: String,
     },
     /// Materialize the target module's namespace.
@@ -83,21 +89,37 @@ pub struct ModuleExports {
 #[derive(Debug)]
 pub(crate) struct ModuleSource {
     pub(crate) context: crate::ExecutionContext,
-    pub(crate) function_id: u32,
     request_index: Option<usize>,
     pub(crate) exports: ModuleExports,
-    /// The prologue transfers this root to the shared lexical context.
-    pub(crate) pending_meta: Option<RootCell<crate::JsObject>>,
-    pub(crate) init_closure: Option<RootCell<Value>>,
-    pub(crate) hoisted: bool,
+    pub(crate) body: ModuleBody,
+}
+
+/// Instantiation replaces the pending metadata root with the closure that
+/// owns the initialized lexical context. Static links never need either.
+#[derive(Debug)]
+pub(crate) enum ModuleBody {
+    LinksOnly,
+    Pending {
+        id: u32,
+        meta: Option<RootCell<crate::JsObject>>,
+    },
+    Ready {
+        id: u32,
+        closure: RootCell<Value>,
+    },
+}
+
+/// Source exports live in the closure context. Only hosts have property storage.
+#[derive(Debug)]
+pub(crate) enum ModuleEnvironment {
+    Host(RootCell<crate::JsObject>),
+    Source(ModuleSource),
 }
 
 /// Evaluation-phase state of one Cyclic Module Record (§16.2.1.4).
 #[derive(Debug)]
 pub(crate) struct ModuleRecordState {
-    pub(crate) environment: RootCell<crate::JsObject>,
-    /// An installed host is complete and reads its environment directly.
-    pub(crate) source: Option<ModuleSource>,
+    pub(crate) environment: ModuleEnvironment,
     pub(crate) namespace: Option<RootCell<crate::JsObject>>,
     pub(crate) deferred_namespace: Option<RootCell<crate::JsObject>>,
     /// `[[Status]]` (evaluation slice).
@@ -132,36 +154,54 @@ pub(crate) struct ModuleRecordState {
 impl ModuleRecordState {
     pub(crate) fn linked(
         context: &crate::ExecutionContext,
-        function: &otter_bytecode::Function,
-        environment: crate::JsObject,
+        url: &str,
+        function: Option<&otter_bytecode::Function>,
         import_meta: Option<crate::JsObject>,
         exports: ModuleExports,
     ) -> Self {
         let source = ModuleSource {
             context: context.clone(),
-            function_id: function.id,
-            request_index: context.linked_module().request_index(&function.module_url),
-            pending_meta: import_meta.map(RootCell::new),
+            request_index: context.linked_module().request_index(url),
             exports,
-            init_closure: None,
-            hoisted: false,
+            body: match function {
+                None => ModuleBody::LinksOnly,
+                Some(f) => ModuleBody::Pending {
+                    id: f.id,
+                    meta: import_meta.map(RootCell::new),
+                },
+            },
         };
-        Self::new(environment, Some(source), function.is_async)
+        Self::new(
+            ModuleEnvironment::Source(source),
+            function.is_some_and(|f| f.is_async),
+        )
     }
 
     pub(crate) fn hosted(environment: crate::JsObject) -> Self {
-        Self::new(environment, None, false)
+        Self::new(ModuleEnvironment::Host(RootCell::new(environment)), false)
     }
 
-    fn new(environment: crate::JsObject, source: Option<ModuleSource>, has_tla: bool) -> Self {
+    pub(crate) fn source(&self) -> Option<&ModuleSource> {
+        match &self.environment {
+            ModuleEnvironment::Source(source) => Some(source),
+            ModuleEnvironment::Host(_) => None,
+        }
+    }
+
+    pub(crate) fn source_mut(&mut self) -> Option<&mut ModuleSource> {
+        match &mut self.environment {
+            ModuleEnvironment::Source(source) => Some(source),
+            ModuleEnvironment::Host(_) => None,
+        }
+    }
+
+    fn new(environment: ModuleEnvironment, has_tla: bool) -> Self {
         Self {
-            status: if source.is_some() {
-                ModuleStatus::New
-            } else {
-                ModuleStatus::Evaluated
+            status: match environment {
+                ModuleEnvironment::Source(_) => ModuleStatus::New,
+                ModuleEnvironment::Host(_) => ModuleStatus::Evaluated,
             },
-            source,
-            environment: RootCell::new(environment),
+            environment,
             has_tla,
             namespace: None,
             deferred_namespace: None,
@@ -176,8 +216,7 @@ impl ModuleRecordState {
 
     /// Literal dynamic imports are preloaded for resolution only.
     pub(crate) fn static_requests(&self) -> impl DoubleEndedIterator<Item = (&str, bool)> {
-        self.source
-            .as_ref()
+        self.source()
             .and_then(|source| {
                 Some(&source.context.linked_module().module_resolutions[source.request_index?])
             })
@@ -187,14 +226,15 @@ impl ModuleRecordState {
     }
 
     pub(crate) fn trace(&self, pass: &mut otter_gc::RootTrace<'_>) {
-        self.environment.trace_handle(pass);
-        if let Some(source) = &self.source {
-            if let Some(meta) = &source.pending_meta {
-                meta.trace_handle(pass);
-            }
-            if let Some(closure) = &source.init_closure {
-                closure.trace_extra(pass);
-            }
+        match &self.environment {
+            ModuleEnvironment::Host(env) => env.trace_handle(pass),
+            ModuleEnvironment::Source(source) => match &source.body {
+                ModuleBody::Pending {
+                    meta: Some(meta), ..
+                } => meta.trace_handle(pass),
+                ModuleBody::Ready { closure, .. } => closure.trace_extra(pass),
+                ModuleBody::LinksOnly | ModuleBody::Pending { meta: None, .. } => {}
+            },
         }
         for object in [&self.namespace, &self.deferred_namespace]
             .into_iter()
@@ -211,18 +251,15 @@ impl ModuleRecordState {
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(url: &str, env: crate::JsObject) -> Self {
+    pub(crate) fn fixture(url: &str, body: ModuleBody) -> Self {
         let mut module = crate::test_support::minimal_bytecode_module(url);
         module.functions[0].module_url = url.into();
         let context = crate::ExecutionContext::from_module(module, Default::default()).unwrap();
-        let mut record = Self::linked(
-            &context,
-            context.function(0).unwrap(),
-            env,
-            Some(env),
-            ModuleExports::default(),
-        );
-        record.status = ModuleStatus::Evaluated;
+        let mut record = Self::linked(&context, url, None, None, ModuleExports::default());
+        if !matches!(body, ModuleBody::Pending { .. }) {
+            record.status = ModuleStatus::Evaluated;
+        }
+        record.source_mut().unwrap().body = body;
         record
     }
 

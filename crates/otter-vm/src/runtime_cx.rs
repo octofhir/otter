@@ -3283,11 +3283,8 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
 
     /// Borrow the installed host environment through a traced local.
     pub fn host_module_env(&mut self, specifier: &str) -> Option<Local<'scope>> {
-        let record = self.ctx.cx.interp.module_record(specifier)?;
-        if record.source.is_some() {
-            return None;
-        }
-        Some(self.value(Value::object(record.environment.get())))
+        let env = self.ctx.cx.interp.host_module_env(specifier)?;
+        Some(self.value(Value::object(env)))
     }
 
     /// Enumerate the installed host namespace using the same descriptor
@@ -3297,7 +3294,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
             .ctx
             .cx
             .interp
-            .module_env(specifier)
+            .host_module_env(specifier)
             .ok_or(NativeError::InvalidOperand)?;
         Ok(object::module_namespace_string_keys(env, self.ctx.heap()))
     }
@@ -3320,16 +3317,20 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
 
     /// Has this realm already installed the module at this canonical URL?
     #[must_use]
-    pub fn has_module_env(&self, url: &str) -> bool {
-        self.ctx.cx.interp.module_env(url).is_some()
+    pub fn has_module_record(&self, url: &str) -> bool {
+        self.ctx.cx.interp.has_module_record(url)
     }
 
-    /// Publish the environment, live exports, metadata and owning initializer together.
+    /// Borrow the canonical binding layout when linking a second graph in this realm.
+    pub fn source_module_exports(&self, url: &str) -> Option<&crate::ModuleExports> {
+        Some(&self.ctx.cx.interp.module_record(url)?.source()?.exports)
+    }
+
+    /// Publish a source record with its live exports and optional initializer.
     /// The current host context owns the linker's rebased function id.
-    pub fn register_module_env(
+    pub fn register_source_module(
         &mut self,
         init: &otter_bytecode::ModuleInit,
-        env: Local<'_>,
         exports: crate::ModuleExports,
         make_meta: impl FnOnce(&mut Self) -> Result<Local<'scope>, NativeError>,
     ) -> Result<(), NativeError> {
@@ -3337,31 +3338,32 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
             .ctx
             .execution_context()
             .ok_or(NativeError::InvalidOperand)?;
-        let function = context
-            .function(init.function_id)
-            .ok_or(NativeError::InvalidOperand)?;
-        if function.module_url.as_str() != init.url.as_str() || function.id != init.function_id {
-            return Err(NativeError::InvalidOperand);
-        }
-        let meta = if function.param_count == otter_bytecode::ModuleInit::arity(true) {
-            let meta = make_meta(self)?;
-            Some(
-                self.raw(meta)
-                    .as_object()
-                    .ok_or(NativeError::InvalidOperand)?,
-            )
-        } else if function.param_count == otter_bytecode::ModuleInit::arity(false) {
-            None
-        } else {
-            return Err(NativeError::InvalidOperand);
+        let function = init
+            .function_id
+            .map(|id| {
+                context
+                    .function(id)
+                    .filter(|f| f.module_url == init.url && f.id == id)
+                    .ok_or(NativeError::InvalidOperand)
+            })
+            .transpose()?;
+        let meta = match function {
+            Some(f) if f.param_count == otter_bytecode::ModuleInit::arity(true) => {
+                let meta = make_meta(self)?;
+                Some(
+                    self.raw(meta)
+                        .as_object()
+                        .ok_or(NativeError::InvalidOperand)?,
+                )
+            }
+            Some(f) if f.param_count != otter_bytecode::ModuleInit::arity(false) => {
+                return Err(NativeError::InvalidOperand);
+            }
+            _ => None,
         };
-        // The metadata factory can collect. Read the environment only now.
-        let env = self
-            .raw(env)
-            .as_object()
-            .ok_or(NativeError::InvalidOperand)?;
-        let record =
-            crate::module_records::ModuleRecordState::linked(context, function, env, meta, exports);
+        let record = crate::module_records::ModuleRecordState::linked(
+            context, &init.url, function, meta, exports,
+        );
         self.ctx
             .cx
             .interp

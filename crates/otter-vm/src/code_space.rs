@@ -1060,7 +1060,7 @@ mod tests {
             module_resolutions: Vec::new(),
             module_inits: vec![ModuleInit {
                 url: "test:mod".to_string(),
-                function_id: 1,
+                function_id: Some(1),
             }],
             lazy_environments: Vec::new(),
             function_source: None,
@@ -1103,7 +1103,7 @@ mod tests {
             .expect("valid second chunk links");
         assert_eq!(second.function_base(), 3);
         assert_eq!(second.function_id_constant(0), Some(4));
-        assert_eq!(second.module_inits()[0].function_id, 4);
+        assert_eq!(second.module_inits()[0].function_id, Some(4));
         assert!(second.exec_function(3).is_some());
         assert!(second.exec_function(4).is_some());
         assert!(
@@ -1140,7 +1140,7 @@ mod tests {
         assert_eq!(second.function_base(), 3);
         assert_eq!(second.function(3).map(|function| function.id), Some(3));
         assert_eq!(second.function(4).map(|function| function.id), Some(4));
-        assert_eq!(second.module_inits()[0].function_id, 4);
+        assert_eq!(second.module_inits()[0].function_id, Some(4));
     }
 
     #[test]

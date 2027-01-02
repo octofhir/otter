@@ -6,8 +6,8 @@
 //!
 //! # Invariants
 //! - The runtime shares descriptor zero between both invocations.
-//! - Register zero is always the module environment. Only nested writers
-//!   need to load that environment through the closure context.
+//! - Exports address the same context slots as local reads and writes.
+//! - A module made only of requests and re-exports has no function table.
 //! - Static edges and exported locals come from the same parser arena.
 //!   The statement emitter never resolves a module item.
 //!
@@ -34,6 +34,20 @@ impl ModuleAnalysis<'_, '_> {
         let source_kind = self.source_kind;
         let unit_capture = self.capture?;
         let mut module = ModuleBuilder::new(program.source_text, module_url, true, None);
+        let requests = otter_bytecode::ModuleRequests {
+            referrer: module_url.to_owned(),
+            edges: self.requests,
+            bindings: self.bindings,
+        };
+        let span0 = (program.span.start, program.span.end);
+        if self.runtime_items.is_empty() {
+            return finish_fragment(
+                module.finish(module_url.to_owned(), source_kind),
+                requests,
+                self.exports,
+                span0,
+            );
+        }
         let init_is_async = unit_capture.top_level_await;
         let arity = ModuleInit::arity(self.uses_import_meta);
         module.push_function(Function {
@@ -61,14 +75,8 @@ impl ModuleAnalysis<'_, '_> {
                 .filter_map(|site| site.name.map(|id| unit.name(id).to_owned())),
         );
         top.contains_direct_eval = unit.unit_contains_eval();
-
-        let requests = otter_bytecode::ModuleRequests {
-            referrer: module_url.to_owned(),
-            edges: self.requests,
-            bindings: self.bindings,
-        };
-        let has_local_exports = !self.exported_names.is_empty();
-        top.module_exports = Some(self.exported_names);
+        let default_slot = self.exports.locals.contains_key("default");
+        top.module_exports = Some(Box::new(self.exports));
 
         let mut cx = Compiler::new(module, top, Rc::clone(&unit));
         cx.requests = Some(&requests);
@@ -76,29 +84,12 @@ impl ModuleAnalysis<'_, '_> {
         // The module scope's context (descriptor 0) is allocated by the runtime
         // once per module and handed to both `<module-init>` invocations (link
         // and evaluation) as their closure context.
-        cx.enter_scope_with_flags(
-            otter_bytecode::ScopeKind::Module,
-            otter_bytecode::ScopeFlags {
-                strict: true,
-                var_scope: true,
-                has_extension: false,
-            },
-        );
-        cx.install_runtime_created_scope();
-        let span0 = (program.span.start, program.span.end);
+        cx.enter_module_scope();
         cx.scratch = arity;
         let eval_phase_jump =
             cx.emit_branch_placeholder(Op::JumpIfFalse, Some(ModuleInit::LINK_PHASE), span0);
-        // A pure re-export never mirrors a local write. Only modules that
-        // actually mention import.meta need its shared context slot.
-        if has_local_exports {
-            let storage = cx.declare_forced_slot(
-                crate::compiler::MODULE_ENV_BINDING,
-                otter_bytecode::SlotKind::ModuleEnv,
-                span0,
-            )?;
-            cx.mark_initialized(crate::compiler::MODULE_ENV_BINDING);
-            cx.emit_store_storage(0, storage, span0);
+        if default_slot {
+            cx.declare_binding("default", otter_bytecode::SlotKind::Const, span0)?;
         }
         if self.uses_import_meta {
             let storage = cx.declare_forced_slot(
@@ -119,18 +110,11 @@ impl ModuleAnalysis<'_, '_> {
         cx.emit(Op::ReturnUndefined, [], span0);
         cx.patch_branch_to_here(eval_phase_jump);
 
-        for stmt in &program.body {
+        for index in self.runtime_items {
+            let stmt = &program.body[index as usize];
             let mark = cx.scratch;
             match stmt {
-                // Analysis consumed the bindings. No evaluation work remains.
-                Statement::ImportDeclaration(_)
-                | Statement::ExportNamedDeclaration(_)
-                | Statement::ExportFromDeclaration(_)
-                | Statement::ExportAllDeclaration(_) => continue,
                 Statement::ExportDeclaration(decl) => {
-                    if is_erased_ts_statement(stmt) {
-                        continue;
-                    }
                     match &decl.declaration {
                         Declaration::VariableDeclaration(v) => {
                             compile_variable_declaration(&mut cx, v)?
@@ -160,19 +144,35 @@ impl ModuleAnalysis<'_, '_> {
 
         cx.emit(Op::ReturnUndefined, [], span0);
 
-        let mut bytecode = cx
+        let exports = cx.module_exports.take().expect("module scope");
+        let bytecode = cx
             .finish_entry("module")?
             .finish(module_url.to_owned(), source_kind);
-        if !requests.edges.is_empty() {
-            bytecode.module_resolutions.push(requests);
-        }
-        let metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)?;
-        Ok(CompiledModule {
-            bytecode,
-            metadata,
-            exports: self.exports,
-        })
+        finish_fragment(bytecode, requests, *exports, span0)
     }
+}
+
+fn finish_fragment(
+    mut bytecode: otter_bytecode::BytecodeModule,
+    requests: otter_bytecode::ModuleRequests,
+    exports: super::ExportBindings,
+    span: (u32, u32),
+) -> Result<CompiledModule, CompileError> {
+    if let Some(name) = exports.locals.keys().min() {
+        return Err(CompileError::Unsupported {
+            node: format!("export without runtime binding: {name}"),
+            span,
+        });
+    }
+    if !requests.edges.is_empty() {
+        bytecode.module_resolutions.push(requests);
+    }
+    let metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)?;
+    Ok(CompiledModule {
+        bytecode,
+        metadata,
+        exports: exports.resolved,
+    })
 }
 
 fn emit_default(
@@ -197,6 +197,10 @@ fn emit_default(
             compile_expr_with_inferred_name(cx, expr, "default", span)?
         }
     };
-    cx.emit_store_property(0, "default", value, span);
-    Ok(())
+    cx.initialize_declaration(
+        "default",
+        cx.lookup_in_current_scope("default"),
+        value,
+        span,
+    )
 }

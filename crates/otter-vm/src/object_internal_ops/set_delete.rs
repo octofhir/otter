@@ -279,7 +279,7 @@ impl Interpreter {
             let state = object::state(obj, &self.gc_heap);
             if state.is_opaque() {
                 // Namespace [[Set]] rejects without evaluating a deferred module.
-                if object::module_namespace_env(obj, &self.gc_heap).is_some() {
+                if object::is_module_namespace(obj, &self.gc_heap) {
                     return Ok(false);
                 }
                 if let Some(string) = object::string_data(obj, &self.gc_heap)
@@ -509,7 +509,7 @@ impl Interpreter {
         if let Some(mut obj) = receiver.as_object() {
             let state = object::state(obj, &self.gc_heap);
             if state.is_opaque() {
-                if object::module_namespace_env(obj, &self.gc_heap).is_some() {
+                if object::is_module_namespace(obj, &self.gc_heap) {
                     return Ok(None);
                 }
                 if let Some(string) = object::string_data(obj, &self.gc_heap)

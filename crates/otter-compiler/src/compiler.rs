@@ -15,7 +15,7 @@
 //!   probe range when a sloppy direct eval may shadow it.
 //! - [`VarTarget`] — where a sloppy eval or Annex B function sync writes its
 //!   variable-scope binding.
-//! - module-scope slot names ([`MODULE_ENV_BINDING`] and friends).
+//! - the internal [`IMPORT_META_BINDING`] name.
 //!
 //! # Invariants
 //! - All function frames in a unit borrow the same caller chain and import tables.
@@ -445,8 +445,6 @@ impl<'unit> Compiler<'unit> {
     }
 }
 
-/// Module-scope slot holding the module environment object.
-pub(crate) const MODULE_ENV_BINDING: &str = "%module_env";
 /// Module-scope slot holding the `import.meta` object.
 pub(crate) const IMPORT_META_BINDING: &str = "%import_meta";
 

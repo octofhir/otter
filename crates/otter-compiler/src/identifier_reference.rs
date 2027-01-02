@@ -206,12 +206,6 @@ impl<'a> IdentifierReference<'a> {
         }
     }
 
-    pub(crate) fn mirror(&self, cx: &mut Compiler, value: u16, span: (u32, u32)) {
-        if let Target::Lexical(binding) = &self.target {
-            cx.emit_assignment_mirror(self.name, binding, value, span);
-        }
-    }
-
     /// Dynamic hits branch around the static operation. Get and Put
     /// dispatch on saved registers without probing the scope chain again.
     fn emit(
@@ -306,7 +300,6 @@ impl<'a> IdentifierReference<'a> {
         self.emit(cx, Operation::Write(value), span, |cx| match &self.target {
             Target::Lexical(binding) => {
                 cx.emit_binding_assign(value, self.name, binding, span);
-                self.mirror(cx, value, span);
             }
             Target::Import { .. } => {
                 cx.emit_throw_error(

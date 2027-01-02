@@ -5,7 +5,6 @@
 //! - Single-use reads may probe eval extensions en route to a static slot.
 //! - [`VarTarget`] stores for eval and Annex B variable-scope writes.
 //! - `this` reads and `super()` binds through a `DerivedThis` slot.
-//! - module export mirroring decided from the resolved module binding.
 //!
 //! # Invariants
 //! - A statically uninitialized own binding reads or writes as `TdzError`;
@@ -13,18 +12,17 @@
 //!   checked form even after a textual initializer.
 //! - Immutable bindings reject assignment after the right-hand side ran,
 //!   with a TDZ check first when the slot can still hold the hole.
-//! - Only a store to a locally exported module-scope binding mirrors onto
-//!   the module environment.
+//! - Exported locals use ordinary context stores, including in direct eval.
 //!
 //! # See also
 //! - `identifier_reference` for dynamic selection and global operations.
 //! - `compiler` for resolution and the static chain walk.
 
-use crate::compiler::{Access, MODULE_ENV_BINDING, Resolved, ScopeLocation, VarTarget};
+use crate::compiler::{Access, Resolved, ScopeLocation, VarTarget};
 use crate::function_context::ThisBinding;
 use crate::scope::CtxReg;
 use crate::*;
-use otter_bytecode::{ContextCoord, ScopeKind, SlotKind};
+use otter_bytecode::{ContextCoord, SlotKind};
 
 #[derive(PartialEq, Eq)]
 enum AssignmentPolicy {
@@ -361,10 +359,6 @@ impl Compiler<'_> {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Module export mirroring
-    // ------------------------------------------------------------------
-
     /// Consume the binding selected before its initializer. Declarations
     /// never fall through to with objects or the global object.
     pub(crate) fn initialize_declaration(
@@ -377,7 +371,6 @@ impl Compiler<'_> {
         if let Some(info) = binding {
             self.emit_store_storage(value, info.storage, span);
             self.mark_initialized(name);
-            self.emit_module_export_mirror(name, value, span);
         } else if self.stack.len() == 1
             && self.scopes.len() == 1
             && self.script_global_lexicals.contains(name)
@@ -395,55 +388,5 @@ impl Compiler<'_> {
             });
         }
         Ok(())
-    }
-
-    /// Declaration initialization owns a binding in the current scope.
-    pub(crate) fn emit_module_export_mirror(&mut self, name: &str, value: u16, span: (u32, u32)) {
-        if self.scopes.len() == 1
-            && self
-                .module_exports
-                .as_ref()
-                .is_some_and(|names| names.contains(name))
-        {
-            self.emit_store_property(0, name, value, span);
-        }
-    }
-
-    /// Use the exact binding chosen before the RHS, including its context
-    /// depth. A shadowing local never publishes a module write.
-    pub(crate) fn emit_assignment_mirror(
-        &mut self,
-        name: &str,
-        resolved: &Resolved,
-        value_reg: u16,
-        span: (u32, u32),
-    ) {
-        let exported = match resolved.location {
-            ScopeLocation::Frame { frame, scope: 0 } => self.stack[frame]
-                .module_exports
-                .as_ref()
-                .is_some_and(|names| names.contains(name)),
-            ScopeLocation::Chain { hop } => self
-                .eval_chain
-                .and_then(|c| c.scopes().get(hop))
-                .is_some_and(|scope| {
-                    scope.kind == ScopeKind::Module
-                        && resolved
-                            .slot()
-                            .is_some_and(|slot| scope.slots[slot as usize].exported)
-                }),
-            ScopeLocation::Frame { .. } => false,
-        };
-        if !exported {
-            return;
-        }
-        match resolved.access {
-            Access::Own => self.emit_store_property(0, name, value_reg, span),
-            Access::Outer { .. } => {
-                if let Some(env) = self.load_sibling(resolved, MODULE_ENV_BINDING, span) {
-                    self.emit_store_property(env, name, value_reg, span);
-                }
-            }
-        }
     }
 }

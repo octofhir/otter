@@ -401,7 +401,11 @@ impl<'a> Builder<'_, 'a> {
         let root = self.current().kind == Kind::Module;
         for (index, stmt) in stmts.iter().enumerate() {
             if root {
-                self.module_item(stmt);
+                // Ambient declarations must never allocate a slot or publish an export.
+                if crate::is_erased_ts_statement(stmt) {
+                    continue;
+                }
+                self.module_item(index as u32, stmt);
                 if matches!(stmt, Statement::ImportDeclaration(_)) {
                     continue;
                 }

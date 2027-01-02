@@ -318,10 +318,6 @@ impl HostValueSlot {
     pub(crate) fn replace(&mut self, value: Value) {
         self.value = value;
     }
-
-    pub(crate) fn from_value(value: Value) -> Self {
-        Self { value }
-    }
 }
 
 impl Default for HostValueSlot {
@@ -3629,10 +3625,6 @@ where
 /// visible names. Evaluation state and binding targets belong to the record.
 #[derive(Debug)]
 pub(crate) struct ModuleNamespaceData {
-    /// The module's own environment object. Kept for GC reachability
-    /// and as the fallback key source for unmodeled (host/builtin)
-    /// modules that carry no ResolveExport table.
-    env: HostValueSlot,
     /// Canonical URL of the module this namespace exposes. Used to look
     /// up the module's §16.2.1.6 ResolveExport table so re-exported and
     /// star-exported names resolve to the defining module's live env.
@@ -3641,32 +3633,19 @@ pub(crate) struct ModuleNamespaceData {
 }
 
 impl ModuleNamespaceData {
-    pub(crate) fn new(env: JsObject, module_url: std::sync::Arc<str>, deferred: bool) -> Self {
+    pub(crate) fn new(module_url: std::sync::Arc<str>, deferred: bool) -> Self {
         Self {
-            env: HostValueSlot::from_value(Value::object(env)),
             module_url,
             deferred,
         }
     }
 }
 
-impl TracedHostObjectData for ModuleNamespaceData {
-    fn trace_gc_slots(&mut self, tracer: &mut HostDataTracer<'_>) {
-        tracer.trace(&mut self.env);
-    }
+impl HostObjectData for ModuleNamespaceData {}
 
-    fn visit_function_ids(&self, tracer: &mut HostCodeLivenessTracer<'_>) {
-        tracer.trace(&self.env);
-    }
-}
-
-/// Wrapped module environment when `obj` is a Module Namespace Exotic
-/// Object, else `None`.
 #[must_use]
-pub(crate) fn module_namespace_env(obj: JsObject, heap: &otter_gc::GcHeap) -> Option<JsObject> {
-    with_host_data::<ModuleNamespaceData, _>(obj, heap, |d| d.env.value().as_object())
-        .ok()
-        .flatten()
+pub(crate) fn is_module_namespace(obj: JsObject, heap: &otter_gc::GcHeap) -> bool {
+    with_host_data::<ModuleNamespaceData, _>(obj, heap, |_| ()).is_ok()
 }
 
 /// Stable identity and import phase, safe to retain across module evaluation.

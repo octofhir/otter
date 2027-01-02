@@ -422,25 +422,27 @@ mod tests {
 
     #[test]
     fn module_fragment_marks_module_init() {
+        let erased =
+            lower_module("export declare const x: number; export default interface T {}").unwrap();
+        assert!(erased.exports.is_empty() && erased.bytecode.functions.is_empty());
         let plain = compile_module_src("export let x = 7;");
-        assert_eq!(plain.functions[0].param_count, 2);
+        assert_eq!(plain.functions[0].param_count, 1);
         let module = compile_module_src("export function f() { return import.meta; }");
         let init = &module.functions[0];
         assert!(init.is_module);
         assert_eq!(init.name, "<module-init>");
         assert_eq!(init.module_url, "file:///test/main.ts");
-        // module_env, link-phase flag, import_meta.
-        assert_eq!(init.param_count, 3);
+        // Link-phase flag and import.meta.
+        assert_eq!(init.param_count, 2);
         assert_eq!(module.module, "file:///test/main.ts");
-        // Scope 0 is the runtime-created module scope holding the module
-        // environment and `import.meta`.
+        // Scope zero holds both the live export and import.meta.
         let scope = &init.scopes[0];
         assert_eq!(scope.kind, otter_bytecode::ScopeKind::Module);
         assert!(
             scope
                 .slots
                 .iter()
-                .any(|slot| slot.kind == otter_bytecode::SlotKind::ModuleEnv)
+                .any(|slot| slot.exported && slot.name == "f")
         );
         assert!(
             scope
@@ -456,20 +458,17 @@ mod tests {
     }
 
     #[test]
-    fn module_export_mirrors_assignment() {
+    fn module_assignments_write_only_the_live_context_slot() {
         let module = compile_module_src("export let counter = 0; counter = counter + 1;");
         let init = &module.functions[0];
-        // Two StoreProperty ops expected: initial declaration
-        // mirror + assignment mirror.
-        let store_property_count = init
-            .code
-            .iter()
-            .filter(|i| i.op == Op::StoreProperty)
-            .count();
-        assert!(
-            store_property_count >= 2,
-            "expected >=2 StoreProperty mirrors, got {store_property_count}"
+        assert_eq!(
+            init.code
+                .iter()
+                .filter(|i| i.op == Op::StoreContextSlot)
+                .count(),
+            2
         );
+        assert!(!init.code.iter().any(|i| i.op == Op::StoreProperty));
     }
 
     #[test]

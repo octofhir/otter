@@ -512,7 +512,7 @@ impl Interpreter {
                     let fast = v.as_object().filter(|obj| {
                         v.as_proxy().is_none()
                             && v.as_typed_array(heap).is_none()
-                            && object::module_namespace_env(*obj, heap).is_none()
+                            && !object::is_module_namespace(*obj, heap)
                             && object::string_data(*obj, heap).is_none()
                     });
                     let layout = fast.and_then(|obj| {

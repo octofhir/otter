@@ -25,8 +25,7 @@ use crate::{
 use otter_bytecode::{BytecodeRebaseError, ModuleInit};
 
 impl<'a> crate::Compiler<'a> {
-    /// A source-free module has no declarations or context slots. The link
-    /// invocation returns before any loader effects or errors can occur.
+    /// Synthetic initializers defer require calls and loader errors to evaluation.
     pub(crate) fn module_initializer(url: &'a str) -> Self {
         let mut module = crate::ModuleBuilder::new("", url, true, None);
         module.push_function(Function {

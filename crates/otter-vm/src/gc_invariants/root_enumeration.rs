@@ -311,7 +311,12 @@ fn module_aliases_follow_relocation_while_realm_is_parked() {
         let before = object.offset();
         let observer = vm.scoped_value(scope, crate::Value::object(object));
         vm.register_module_env(url.clone(), object);
-        vm.cache_host_module_env(url.clone(), object);
+        let source = std::sync::Arc::<str>::from("file:///source.mjs");
+        vm.insert_module_record(
+            source.clone(),
+            crate::module_records::ModuleRecordState::fixture(&source, object),
+        )
+        .unwrap();
         let record = vm.module_record_mut(&url).unwrap();
         record.evaluation_error =
             Some(crate::gc_trace::RootCell::new(crate::Value::object(object)));
@@ -324,8 +329,17 @@ fn module_aliases_follow_relocation_while_realm_is_parked() {
         let moved = vm.escape_scoped(observer).as_object().unwrap();
         assert_ne!(before, moved.offset());
         assert_eq!(vm.module_env(&url), Some(moved));
-        assert_eq!(vm.host_module_env_cached(&url), Some(moved));
-        assert_eq!(vm.module_record(&url).unwrap().import_meta.get(), moved);
+        assert_eq!(vm.module_env(&source), Some(moved));
+        assert_eq!(
+            vm.module_record(&source)
+                .unwrap()
+                .source
+                .as_ref()
+                .unwrap()
+                .import_meta
+                .get(),
+            moved
+        );
         assert_eq!(
             vm.module_record(&url).unwrap().error(),
             Some(crate::Value::object(moved))

@@ -130,14 +130,12 @@ impl IteratorCloseMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum NamespaceMode {
-    /// Namespace with host-defined names, or undefined for a closed source.
-    StarSource = 0,
+    /// Eager namespace for a static namespace binding.
+    Namespace = 0,
     /// Lazy namespace for a static deferred import.
     Deferred = 1,
-    /// Module namespace exotic object for a star binding.
-    Namespace = 2,
     /// Deferred import call with a literal request specifier.
-    DeferredPromise = 3,
+    DeferredPromise = 2,
 }
 
 impl NamespaceMode {
@@ -145,10 +143,9 @@ impl NamespaceMode {
     #[must_use]
     pub const fn from_imm32(value: i32) -> Option<Self> {
         match value {
-            0 => Some(Self::StarSource),
+            0 => Some(Self::Namespace),
             1 => Some(Self::Deferred),
-            2 => Some(Self::Namespace),
-            3 => Some(Self::DeferredPromise),
+            2 => Some(Self::DeferredPromise),
             _ => None,
         }
     }

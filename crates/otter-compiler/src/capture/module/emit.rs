@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - [ModuleAnalysis::compile] emits instantiation and evaluation.
-//! - [emit_default] and [emit_star] handle module-only evaluation effects.
+//! - [emit_default] initializes the default export. Star exports are link metadata.
 //!
 //! # Invariants
 //! - The runtime shares descriptor zero between both invocations.
@@ -115,21 +115,14 @@ impl ModuleAnalysis<'_, '_> {
         cx.emit(Op::ReturnUndefined, [], span0);
         cx.patch_branch_to_here(eval_phase_jump);
 
-        let mut stars = self.stars.into_iter();
         for stmt in &program.body {
             let mark = cx.scratch;
             match stmt {
                 // Analysis consumed the bindings. No evaluation work remains.
                 Statement::ImportDeclaration(_)
                 | Statement::ExportNamedDeclaration(_)
-                | Statement::ExportFromDeclaration(_) => continue,
-                Statement::ExportAllDeclaration(decl) => {
-                    if decl.exported.is_some() || decl.export_kind.is_type() {
-                        continue;
-                    }
-                    let index = stars.next().expect("each plain star has a request");
-                    emit_star(&mut cx, index, stmt_span(stmt));
-                }
+                | Statement::ExportFromDeclaration(_)
+                | Statement::ExportAllDeclaration(_) => continue,
                 Statement::ExportDeclaration(decl) => {
                     if is_erased_ts_statement(stmt) {
                         continue;
@@ -159,7 +152,6 @@ impl ModuleAnalysis<'_, '_> {
             }
             cx.reset_scratch(mark);
         }
-        debug_assert!(stars.next().is_none());
         cx.exit_scope();
 
         cx.emit(Op::ReturnUndefined, [], span0);
@@ -203,24 +195,4 @@ fn emit_default(
     };
     cx.emit_store_property(0, "default", value, span);
     Ok(())
-}
-
-/// A host environment may supply additional names at evaluation.
-fn emit_star(cx: &mut Compiler, index: u32, span: (u32, u32)) {
-    let target = cx.module.intern_constant(Constant::ModuleRequest { index });
-    let src = cx.alloc_scratch();
-    cx.emit(
-        Op::ImportNamespace,
-        [
-            Operand::Register(src),
-            Operand::ConstIndex(target),
-            Operand::Imm32(otter_bytecode::NamespaceMode::StarSource as i32),
-        ],
-        span,
-    );
-    cx.emit(
-        Op::StarReexport,
-        [Operand::Register(0), Operand::Register(src)],
-        span,
-    );
 }

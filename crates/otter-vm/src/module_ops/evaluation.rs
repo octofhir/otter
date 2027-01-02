@@ -347,7 +347,7 @@ impl Interpreter {
         let mut stack = vec![(root, record)];
         let mut seen = std::collections::HashSet::from([root.as_ref()]);
         while let Some((key, record)) = stack.pop() {
-            if !record.hoisted {
+            if record.source.as_ref().is_some_and(|source| !source.hoisted) {
                 work.push(key.clone());
             }
             for (target, _) in record.static_requests() {
@@ -379,28 +379,30 @@ impl Interpreter {
         };
         debug_assert_eq!(record.pending_async_dependencies, 0);
         let gated = record.async_order.is_some();
-        let context = record.context.clone();
+        let source = record.source.as_ref().ok_or(VmError::InvalidOperand)?;
+        let context = source.context.clone();
         let function = context
-            .exec_function(record.function_id)
+            .exec_function(source.function_id)
             .ok_or(VmError::InvalidOperand)?;
-        let closure = record
-            .init_closure
-            .as_ref()
-            .map(crate::gc_trace::RootCell::get);
+        let initialized = source.init_closure.as_ref().map(|closure| {
+            (
+                closure.get(),
+                record.environment.get(),
+                source.import_meta.get(),
+            )
+        });
         self.enter_sync_reentry()?;
         let result: Result<_, VmError> = (|| {
-            let self_value = if let Some(closure) = closure {
-                closure
+            let (self_value, env, meta) = if let Some(values) = initialized {
+                values
             } else {
                 let closure = self.alloc_module_init_closure(&context, function)?;
-                self.module_record_mut(url)?.init_closure =
-                    Some(crate::gc_trace::RootCell::new(closure));
-                closure
+                // Closure allocation may have moved both objects.
+                let record = self.module_record_mut(url)?;
+                let source = record.source.as_mut().ok_or(VmError::InvalidOperand)?;
+                source.init_closure = Some(crate::gc_trace::RootCell::new(closure));
+                (closure, record.environment.get(), source.import_meta.get())
             };
-            // Closure allocation may have moved both objects.
-            let record = self.module_record(url).ok_or(VmError::InvalidOperand)?;
-            let env = record.environment.get();
-            let meta = record.import_meta.get();
             let mut frame =
                 crate::PreparedCall::for_code_block(function, None, self_value, Value::undefined());
             let args: SmallVec<[Value; 8]> = smallvec::smallvec![
@@ -411,7 +413,11 @@ impl Interpreter {
             self.bind_bytecode_call_arguments(function, &mut frame, args)?;
             let value = self.run_nested_entry(&context, stack, frame)?;
             if hoist_phase {
-                self.module_record_mut(url)?.hoisted = true;
+                self.module_record_mut(url)?
+                    .source
+                    .as_mut()
+                    .ok_or(VmError::InvalidOperand)?
+                    .hoisted = true;
             }
             if function.is_async {
                 Ok(Some(value.as_promise().ok_or(VmError::InvalidOperand)?))

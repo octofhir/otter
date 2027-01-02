@@ -2239,10 +2239,10 @@ mod tests {
                 ],
             )
         };
-        for mode in 0..=3 {
+        for mode in 0..=2 {
             verify_module(&namespace(mode)).expect("linked namespace mode");
         }
-        for mode in [-1, 4, i32::MAX] {
+        for mode in [-1, 3, i32::MAX] {
             assert!(rejects(&namespace(mode), ImmediateDomain::NamespaceMode));
         }
         verify_module(&lookup(Op::StoreExtension, 1)).expect("strict extension store");

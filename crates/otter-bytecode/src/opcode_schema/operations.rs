@@ -679,33 +679,9 @@ opcodes! {
     /// therefore ignores non-writable inherited properties.
     DefineGlobalVar => "DEFINE_GLOBAL_VAR", Fixed(&[CONST, R]), Fallthrough;
 
-    /// `r<dst> = import.meta.resolve(r<spec>)`. Operands:
-    /// `Register(dst), Register(specifier_reg)`.
-    ///
-    /// Resolves `specifier` against the active frame's
-    /// `module_url` and writes the resulting absolute URL string.
-    /// Foundation supports the relative-path form
-    /// (`./foo` / `../bar`) and the absolute / `https://` /
-    /// `file://` pass-through case; bare specifiers fall through
-    /// to the loader's resolver when one is wired.
-    ///
-    /// # See also
-    /// - <https://html.spec.whatwg.org/multipage/webappapis.html#hostmetagetimportmetaproperties>
-    ImportMetaResolve => "IMPORT_META_RESOLVE", Fixed(&[W, R]), Fallthrough;
-
-    /// `r<dst> = await import(r<spec>)` — runtime-resolved dynamic
-    /// import. Operands: `Register(dst), Register(specifier_reg)`.
-    ///
-    /// Reads the string in `specifier_reg`, looks the result up
-    /// against the active frame's module URL in the linker-built
-    /// resolution table, and writes the target module's `module_env`
-    /// into `dst`. Specifiers that aren't in the resolution table
-    /// raise a `TypeError` (the foundation does not yet support
-    /// re-entrant parse / compile / link for runtime-discovered
-    /// modules — that's filed as part of the loader follow-up).
-    ///
-    /// # See also
-    /// - <https://tc39.es/ecma262/#sec-import-call-runtime-semantics-evaluation>
+    /// Start a dynamic import and return its promise. The VM evaluates
+    /// options before submitting the request to the module host.
+    /// Operands: destination, specifier, options.
     ImportNamespaceDynamic => "IMPORT_NAMESPACE_DYNAMIC", Fixed(&[W, R, R]), Fallthrough;
 
     /// Obtain a namespace without evaluating the linked module.
@@ -721,16 +697,6 @@ opcodes! {
     /// module-init call so eager evaluation and deferred force-eval
     /// share one guarded primitive.
     EvaluateModule => "EVALUATE_MODULE", Fixed(&[W, CONST]), Fallthrough;
-    /// Mark the module with the canonical URL in the constant operand as
-    /// evaluated, without running it. Operand: `ConstIndex(url)`. Emitted
-    /// by the async `<entry>` driver around an explicit module-init call
-    /// so deferred force-eval treats the module as already evaluated and
-    /// does not re-run it.
-    MarkModuleEvaluated => "MARK_MODULE_EVALUATED", Fixed(&[CONST]), Fallthrough;
-    /// Merge host-provided star bindings into the current module's export table.
-    /// Operands: `Register(module_env), Register(star_source)`. The linker
-    /// completely resolves closed sources, which supply undefined here.
-    StarReexport => "STAR_REEXPORT", Fixed(&[R, R]), Fallthrough;
     /// Read a live import through the target's export table. Operands:
     /// `Register(dst), ConstIndex(target_url), ConstIndex(name)`. Reading
     /// an uninitialized binding raises a ReferenceError (§9.1.1.5).

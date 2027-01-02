@@ -104,7 +104,7 @@ pub use file::{ParsedFile, with_file};
 pub use lazy::{CompileOptions, compile_lazy_function};
 pub use otter_resource::CompileSource;
 mod prepared_eval;
-pub use module_link::link_modules;
+pub use module_link::{LinkedModules, link_modules};
 pub use ts_erasure::unwrap_ts_expr;
 
 /// The compiler's maps and sets hash with FxHash: keys are names and node

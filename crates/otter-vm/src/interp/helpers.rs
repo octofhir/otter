@@ -1,7 +1,7 @@
 //! Free functions backing the dispatch loop and builtins glue.
 //!
 //! # Contents
-//! URL resolution for `import.meta.resolve`, register read/write,
+//! Register read/write,
 //! generator resumption kinds,
 //! and small property-key coercions. Re-exported
 //! from the crate root where previously public.
@@ -18,66 +18,6 @@ use crate::heap_read::CurrentMutation as _;
 use crate::heap_read::CurrentPayload as _;
 use crate::heap_read::RootCurrent as _;
 use crate::*;
-
-/// Resolve `specifier` against `referrer`, mirroring the WHATWG URL
-/// join semantics used by `import.meta.resolve`. Foundation handles:
-///
-/// - Absolute URLs (any scheme `xxx://`) and `file://` paths pass
-///   through unchanged.
-/// - Relative paths (`./foo`, `../bar`, `bar.ts`) join against the
-///   referrer's directory.
-/// - Bare specifiers without a referrer return as-is so the embedder's
-///   resolver can pick them up.
-///
-/// # See also
-/// - <https://html.spec.whatwg.org/multipage/webappapis.html#resolve-a-module-specifier>
-pub(crate) fn resolve_relative_url(referrer: Option<&str>, specifier: &str) -> String {
-    // Absolute URLs / data: URIs etc. pass through.
-    if specifier.contains("://") || specifier.starts_with("data:") {
-        return specifier.to_string();
-    }
-    let Some(referrer) = referrer else {
-        return specifier.to_string();
-    };
-    if referrer.is_empty() {
-        return specifier.to_string();
-    }
-    if specifier.starts_with('/') {
-        // Replace path component of referrer.
-        if let Some(scheme_end) = referrer.find("://") {
-            let after = scheme_end + 3;
-            let host_end = referrer[after..]
-                .find('/')
-                .map(|i| after + i)
-                .unwrap_or(referrer.len());
-            return format!("{}{}", &referrer[..host_end], specifier);
-        }
-        return specifier.to_string();
-    }
-    // Relative path — pop referrer's last path segment and join.
-    let dir_end = referrer.rfind('/').unwrap_or(referrer.len());
-    let dir = &referrer[..dir_end];
-    let mut parts: Vec<&str> = if dir.contains("://") {
-        let scheme_end = dir.find("://").map(|i| i + 3).unwrap_or(0);
-        let mut acc = vec![&dir[..scheme_end]];
-        acc.extend(dir[scheme_end..].split('/'));
-        acc
-    } else {
-        dir.split('/').collect()
-    };
-    for component in specifier.split('/') {
-        match component {
-            "" | "." => continue,
-            ".." => {
-                if parts.last().is_some_and(|s| !s.contains("://")) {
-                    parts.pop();
-                }
-            }
-            other => parts.push(other),
-        }
-    }
-    parts.join("/")
-}
 
 pub(crate) fn descriptor_value(desc: &crate::object::PropertyDescriptor) -> Value {
     match &desc.kind {

@@ -965,8 +965,44 @@ impl ModuleLoader {
             .package_type_for_path(path, &self.config.base_dir)
     }
 
+    /// Resolve a module metadata request without loading its target. Web
+    /// import maps and package requests follow ordinary ESM resolution.
+    /// Local URL references need no file probe: the target may not exist.
+    pub(crate) fn resolve_meta(
+        &self,
+        specifier: &str,
+        referrer: &str,
+    ) -> Result<String, LoaderError> {
+        if self.web_modules().is_some() {
+            return self.resolve(specifier, Some(referrer));
+        }
+        if specifier.starts_with("file:")
+            || (referrer.starts_with("file://")
+                && (specifier.starts_with("./")
+                    || specifier.starts_with("../")
+                    || specifier.starts_with('/')
+                    || matches!(specifier, "." | "..")))
+        {
+            let base =
+                referrer_file(Some(referrer)).and_then(|path| url::Url::from_file_path(path).ok());
+            return url::Url::options()
+                .base_url(base.as_ref())
+                .parse(specifier)
+                .map(String::from)
+                .map_err(|error| LoaderError::Resolve {
+                    specifier: specifier.to_owned(),
+                    referrer: referrer.to_owned(),
+                    message: error.to_string(),
+                });
+        }
+        let target = self.resolve(specifier, Some(referrer))?;
+        Ok(referrer_file(Some(&target))
+            .and_then(|path| url::Url::from_file_path(path).ok())
+            .map_or(target, String::from))
+    }
+
     /// Resolve `specifier` against `referrer` and return the
-    /// canonical `file://` URL.
+    /// canonical module URL.
     ///
     /// # Errors
     /// See [`LoaderError`].

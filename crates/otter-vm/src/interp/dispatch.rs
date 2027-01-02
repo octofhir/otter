@@ -583,10 +583,7 @@ impl Interpreter {
                 | Op::PrivateSet
                 | Op::PrivateBrandCheck
                 | Op::ImportNamespace
-                | Op::LoadImportBinding
-                | Op::MarkModuleEvaluated
-                | Op::StarReexport
-                | Op::ImportMetaResolve => self.op_private_or_module(run.publish(pc), view),
+                | Op::LoadImportBinding => self.op_private_or_module(run.publish(pc), view),
                 Op::ArrayPush | Op::SpreadAppend => self.op_array_append(run.publish(pc), view),
                 Op::TdzError => Err(JavaScript(VmError::TemporalDeadZone {
                     local_index: view.const_word(0),

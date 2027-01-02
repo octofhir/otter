@@ -1,7 +1,6 @@
 //! Lower a resolved module graph into one executable bytecode module.
 //!
 //! # Contents
-//! - [CompiledModule::hosted] supplies the initializer for host exports.
 //! - [CompiledModule::failed_import] defers a loader diagnostic to evaluation.
 //! - [link_modules] assigns final fragment order and emits the entry driver.
 //!
@@ -10,6 +9,7 @@
 //! Removing each node on discovery cuts cycles and converging paths. A node
 //! moves directly from the explicit traversal stack into its final tables.
 //! Preloaded dynamic roots follow the entry tree in canonical URL order.
+//! Host leaves contribute only a URL in traversal order.
 //! Only the entry tree can make the driver asynchronous.
 //!
 //! # See also
@@ -73,45 +73,29 @@ impl CompiledModule {
             .finish(url.to_owned(), crate::SyntaxSourceKind::JavaScript);
         Self::from_bytecode(module)
     }
+}
 
-    /// Emit the empty initializer for a module whose exports the host installs.
-    #[must_use]
-    pub fn hosted(url: &str) -> Self {
-        let mut code = FunctionCodeBuilder::new();
-        code.push(Op::ReturnUndefined, &[]);
-        let bytecode = BytecodeModule {
-            module: url.to_string(),
-            template_sites: Vec::new(),
-            source_kind: BytecodeSourceKind::JavaScript,
-            functions: vec![Function {
-                id: 0,
-                name: "<hosted-module-init>".into(),
-                param_count: 2,
-                is_module: true,
-                module_url: url.into(),
-                code: code.finish(),
-                spans: otter_bytecode::SpanTable::default(),
-                ..Default::default()
-            }],
-            constants: Vec::new(),
-            module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
-            lazy_environments: Vec::new(),
-            function_source: None,
-        };
-        Self::new(bytecode, CompiledModuleMetadata::default())
-    }
+/// Ordered results of linking. Host installations have no executable body,
+/// source map or synthetic function index.
+pub struct LinkedModules {
+    /// Relocated sources and the entry driver.
+    pub module: BytecodeModule,
+    /// One map per source, in initializer order.
+    pub metadata: Vec<CompiledModuleMetadata>,
+    /// Host installer order, independent of evaluation and source placement.
+    pub hosts: Vec<String>,
 }
 
 /// Link a resolved graph, preserving source metadata in initializer order.
+/// Each URL is present once. A host leaf has no compiled fragment.
 /// Function zero is reserved for the driver before assigning fragment IDs.
 ///
 /// # Errors
 /// Rejects a missing entry, malformed fragment or unrepresentable table.
 pub fn link_modules(
     entry: &str,
-    mut nodes: BTreeMap<String, CompiledModule>,
-) -> Result<(BytecodeModule, Vec<CompiledModuleMetadata>), BytecodeRebaseError> {
+    mut nodes: BTreeMap<String, Option<CompiledModule>>,
+) -> Result<LinkedModules, BytecodeRebaseError> {
     let mut module = BytecodeModule {
         module: entry.to_owned(),
         template_sites: Vec::new(),
@@ -124,6 +108,7 @@ pub fn link_modules(
         lazy_environments: Vec::new(),
     };
     let mut metadata = Vec::with_capacity(nodes.len());
+    let mut hosts = Vec::new();
 
     let mut is_async = false;
     let root = nodes
@@ -139,10 +124,13 @@ pub fn link_modules(
             continue;
         };
         // A fragment contains only its own source's request group.
-        let edge = node.bytecode.module_resolutions.first().and_then(|group| {
-            debug_assert_eq!(&group.referrer, url);
-            group.edges.get(*cursor)
-        });
+        let edge = node
+            .as_ref()
+            .and_then(|m| m.bytecode.module_resolutions.first())
+            .and_then(|group| {
+                debug_assert_eq!(&group.referrer, url);
+                group.edges.get(*cursor)
+            });
         if let Some(edge) = edge {
             *cursor += 1;
             if let Some((target, _)) = edge.static_target()
@@ -153,6 +141,10 @@ pub fn link_modules(
             continue;
         }
         let ((url, node), _) = path.pop().unwrap();
+        let Some(node) = node else {
+            hosts.push(url);
+            continue;
+        };
         is_async |= in_entry
             && node
                 .bytecode
@@ -160,9 +152,7 @@ pub fn link_modules(
                 .first()
                 .is_some_and(|main| main.is_async);
         module.append_fragment(url, node.bytecode)?;
-        if !node.metadata.source_url.is_empty() {
-            metadata.push(node.metadata);
-        }
+        metadata.push(node.metadata);
     }
 
     // Only source groups move. Within each group import order is observable.
@@ -170,7 +160,11 @@ pub fn link_modules(
         .module_resolutions
         .sort_unstable_by(|a, b| a.referrer.cmp(&b.referrer));
     module.functions[0] = entry_function(entry, &mut module.constants, is_async)?;
-    Ok((module, metadata))
+    Ok(LinkedModules {
+        module,
+        metadata,
+        hosts,
+    })
 }
 
 /// Evaluate the root exactly once. Its gate covers every async dependency.

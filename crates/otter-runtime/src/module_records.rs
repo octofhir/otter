@@ -6,8 +6,8 @@
 //! - Per-module import metadata and final resolution of contested host names.
 //!
 //! # Invariants
-//! - The VM owns one record per realm and URL, including evaluation status,
-//!   retained initializer, environment and metadata.
+//! - Each realm has one record per URL. Hosts publish completed environments
+//!   before any source in the graph, including members of import cycles.
 //! - Successful installations are published immediately. A later failed
 //!   installer never publishes its own record or rolls back earlier ones.
 //! - Native errors are projected by the caller in the active realm.
@@ -15,7 +15,9 @@
 //! # See also
 //! - [crate::hosted_completion] and [crate::module_execution].
 
-use otter_vm::{ExecutionContext, Interpreter, NativeCallInfo, NativeCtx, NativeError};
+use otter_vm::{
+    ExecutionContext, Interpreter, NativeCallInfo, NativeCtx, NativeError, Value, ValueWindow,
+};
 
 use crate::hosted_completion::InstallError;
 use crate::module_graph::{LinkedProgram, ModulePhaseTimings};
@@ -55,8 +57,15 @@ impl LinkedProgram {
                 .saturating_add(crate::module_graph::duration_ns(start.elapsed()));
         }
         let main = matches!(origin, Origin::Main).then_some(self.entry_url.as_str());
-        allocate_for_module_inits(interp, &context, commonjs, main, self.resolved_exports)
-            .map_err(InstallError::Host)?;
+        allocate_for_module_inits(
+            interp,
+            &context,
+            commonjs,
+            main,
+            self.hosts,
+            self.resolved_exports,
+        )
+        .map_err(InstallError::Host)?;
         Ok((context, self.entry_url))
     }
 }
@@ -79,6 +88,14 @@ fn import_meta<'s>(
     let href = file.and_then(|path| url::Url::from_file_path(path).ok());
     let value = scope.string(href.as_ref().map_or(url, url::Url::as_str))?;
     scope.set(meta, "url", value)?;
+    // Capture the loader key, not the mutable public URL or the caller's frame.
+    let key = if href.is_some() {
+        scope.string(url)?
+    } else {
+        value
+    };
+    let resolve = scope.native_with_captures("resolve", 1, &[key], resolve_meta)?;
+    scope.set(meta, "resolve", resolve)?;
     if let Some(main) = node_main {
         let value = scope.boolean(main);
         scope.set(meta, "main", value)?;
@@ -92,12 +109,42 @@ fn import_meta<'s>(
     Ok(meta)
 }
 
+/// The ECMAScript call machinery supplies evaluated arguments. Coercion
+/// can re-enter JS and throw, so retain only owned text across that call.
+fn resolve_meta(
+    ctx: &mut NativeCtx<'_>,
+    args: ValueWindow<'_>,
+    captures: ValueWindow<'_>,
+) -> Result<Value, NativeError> {
+    const NAME: &str = "import.meta.resolve";
+    let referrer = crate::runtime_arg_to_string(captures, 0, ctx.heap());
+    let crate::commonjs::CommonJsHost(host) =
+        ctx.host_service().ok_or(NativeError::InvalidOperand)?;
+    ctx.scope(|scope| {
+        let mut cx = otter_vm::marshal::MarshalCx::new(scope);
+        let value = cx.park(args.first().unwrap_or(Value::UNDEFINED));
+        let units = cx
+            .to_string_units(value)
+            .map_err(|err| err.into_native(NAME))?;
+        let specifier = String::from_utf16(&units).map_err(|_| {
+            crate::runtime_type_error(NAME, "unpaired surrogate in module specifier")
+        })?;
+        let url = host
+            .resolver
+            .resolve_meta(&specifier, &referrer)
+            .map_err(|err| crate::runtime_type_error(NAME, err.to_string()))?;
+        let result = cx.string(&url).map_err(|err| err.into_native(NAME))?;
+        Ok(cx.escape(result))
+    })
+}
+
 /// Instantiate only new canonical URLs in the requesting realm.
 fn allocate_for_module_inits(
     interp: &mut Interpreter,
     context: &ExecutionContext,
     commonjs: &std::sync::Arc<crate::commonjs::CjsConfig>,
     entry: Option<&str>,
+    hosts: Vec<String>,
     mut exports: std::collections::BTreeMap<String, crate::module_graph::LinkedExports>,
 ) -> Result<(), NativeError> {
     // The importing graph's context: a CommonJS-only builtin's namespace
@@ -108,54 +155,35 @@ fn allocate_for_module_inits(
         Some(context),
         |ctx| {
             ctx.scope(|mut scope| {
-                for init in context.module_inits() {
-                    // Validate even a new import of an already installed URL.
-                    let table = exports
-                        .remove(&init.url)
-                        .map(|exports| exports.instantiate(&mut scope, &init.url))
-                        .transpose()?;
-                    if scope.has_module_env(&init.url) {
+                for url in hosts {
+                    if scope.has_module_env(&url) {
                         continue;
                     }
-                    let env = if let Some(hosted) = commonjs
+                    let hosted = commonjs
                         .hosted
                         .iter()
                         .copied()
-                        .find(|hosted| hosted.specifier() == init.url)
-                    {
-                        // One namespace per specifier per isolate: the
-                        // installer's side effects must run once, and a
-                        // namespace-only CommonJS load shares this object.
-                        match scope.cached_host_module_env(init.url.as_str()) {
-                            Some(env) => env,
-                            None => {
-                                // A module that publishes a CommonJS value is
-                                // served from that value, so `default` is the
-                                // object `require` returns. Only a module
-                                // without one falls back to its namespace
-                                // installer, which then becomes its own
-                                // `default`.
-                                let env = if hosted.commonjs_value_install().is_some() {
-                                    synthesize_commonjs_namespace(&mut scope, &init.url, commonjs)?
-                                } else {
-                                    let install = hosted
-                                        .namespace_install()
-                                        .ok_or(NativeError::InvalidOperand)?;
-                                    let namespace = install(
-                                        &mut scope,
-                                        &commonjs.capabilities,
-                                        commonjs.runtime_task_spawner.clone(),
-                                    )?;
-                                    scope.set(namespace, "default", namespace)?;
-                                    namespace
-                                };
-                                scope.cache_host_module_env(init.url.as_str(), env)?;
-                                env
-                            }
-                        }
+                        .find(|host| host.specifier() == url)
+                        .ok_or(NativeError::InvalidOperand)?;
+                    let env = if hosted.commonjs_value_install().is_some() {
+                        synthesize_commonjs_namespace(&mut scope, &url, commonjs)?
                     } else {
-                        scope.bare_object()?
+                        install_namespace(&mut scope, hosted, commonjs)?
                     };
+                    scope.register_host_module(&url, env)?;
+                }
+                let mut host_names = std::collections::BTreeMap::new();
+                for init in context.module_inits() {
+                    let installed = scope.has_module_env(&init.url);
+                    // Validate even a new import of an already installed URL.
+                    let table = exports
+                        .remove(&init.url)
+                        .ok_or(NativeError::InvalidOperand)?
+                        .instantiate(&mut scope, &init.url, installed, &mut host_names)?;
+                    if installed {
+                        continue;
+                    }
+                    let env = scope.bare_object()?;
                     let main = commonjs
                         .node_enabled
                         .then_some(entry == Some(init.url.as_str()));
@@ -166,6 +194,25 @@ fn allocate_for_module_inits(
             })
         },
     )
+}
+
+/// A namespace-only host supplies its own default whether require or import
+/// reaches it first. Callers publish only after their installation succeeds.
+pub(super) fn install_namespace<'s>(
+    scope: &mut otter_vm::NativeScope<'s, '_>,
+    hosted: crate::HostedModule,
+    config: &crate::commonjs::CjsConfig,
+) -> Result<otter_vm::Local<'s>, NativeError> {
+    let install = hosted
+        .namespace_install()
+        .ok_or(NativeError::InvalidOperand)?;
+    let namespace = install(
+        scope,
+        &config.capabilities,
+        config.runtime_task_spawner.clone(),
+    )?;
+    scope.set(namespace, "default", namespace)?;
+    Ok(namespace)
 }
 
 /// Build the ESM namespace for a builtin that publishes only a CommonJS value.

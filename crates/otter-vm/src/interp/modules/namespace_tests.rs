@@ -133,12 +133,18 @@ fn namespace_and_deferred_reexports_preserve_actual_local_allocation_causes() {
         ] {
             let env = vm.scoped_object_bare(scope).unwrap();
             let env = vm.escape_scoped(env).as_object().unwrap();
-            vm.register_module_env(Arc::from(url), env);
+            vm.insert_module_record(
+                Arc::from(url),
+                crate::module_records::ModuleRecordState::fixture(url, env),
+            )
+            .unwrap();
         }
         vm.module_record_mut("otter:namespace-facade")
             .unwrap()
-            .exports = Some(crate::ModuleExports {
-            has_host_star: false,
+            .source
+            .as_mut()
+            .unwrap()
+            .exports = crate::ModuleExports {
             bindings: BTreeMap::from([
                 (
                     "ns".into(),
@@ -155,7 +161,7 @@ fn namespace_and_deferred_reexports_preserve_actual_local_allocation_causes() {
                     },
                 ),
             ]),
-        });
+        };
         let facade = vm
             .get_or_create_module_namespace("otter:namespace-facade")
             .unwrap()

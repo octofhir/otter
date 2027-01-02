@@ -22,8 +22,6 @@ use crate::{Interpreter, JsArray, JsObject, Value};
 use otter_gc::{RootRelocator, RootStorage, RootTrace};
 use std::{collections::HashMap, sync::Arc};
 
-type ModuleObjects = HashMap<Arc<str>, RootCell<JsObject>>;
-
 pub(crate) struct RealmCache {
     pub(crate) global_this: RootCell<JsObject>,
     pub(crate) error_classes: crate::ErrorClassRegistry,
@@ -38,8 +36,6 @@ pub(crate) struct RealmCache {
     pub(crate) rejection_tracker: crate::promise_rejection::RejectionTracker,
     pub(crate) template_objects: rustc_hash::FxHashMap<(u32, u32), RootCell<JsArray>>,
     pub(crate) intl_fallback_symbol: Option<RootCell<crate::symbol::SymbolHandle>>,
-    /// Builtin namespaces survive per-program module resets.
-    pub(crate) host_module_env_cache: ModuleObjects,
 }
 
 pub(crate) struct CachedRoots {
@@ -145,7 +141,6 @@ impl RealmCache {
             rejection_tracker: Default::default(),
             template_objects: Default::default(),
             intl_fallback_symbol: None,
-            host_module_env_cache: Default::default(),
         }
     }
 
@@ -160,9 +155,6 @@ impl RealmCache {
         self.rejection_tracker.trace(pass);
         for record in self.module_records.values() {
             record.trace(pass);
-        }
-        for slot in self.host_module_env_cache.values() {
-            slot.trace_handle(pass);
         }
         for slot in self.template_objects.values() {
             slot.trace_handle(pass);
@@ -324,7 +316,7 @@ mod tests {
             .function_prototype_slots
             .insert(4, (RootCell::new(value), false));
         let mut record = crate::module_records::ModuleRecordState::fixture("source", env);
-        record.init_closure = Some(RootCell::new(value));
+        record.source.as_mut().unwrap().init_closure = Some(RootCell::new(value));
         record.evaluation_error = Some(RootCell::new(value));
         caches
             .realm
@@ -339,6 +331,9 @@ mod tests {
         heap.collect_minor_with_roots(&mut |_| {}).unwrap();
         let caches = &HeapRoots::of(&heap).cached;
         let moved = caches.realm.module_records["source"]
+            .source
+            .as_ref()
+            .unwrap()
             .init_closure
             .as_ref()
             .unwrap()

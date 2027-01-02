@@ -546,9 +546,8 @@ pub(crate) enum TemplateOp {
         arg1: u64,
         arg2: u64,
     },
-    /// Complete synchronous module namespace/binding operations, star
-    /// re-export, module-record marking, and `import.meta.resolve` through the
-    /// shared VM transition. Evaluation and dynamic import retain exact side exits.
+    /// Read an import binding or acquire a namespace through the shared
+    /// VM transition. Evaluation and dynamic import retain exact side exits.
     ModuleOp {
         opcode: u8,
         arg0: u64,
@@ -1479,24 +1478,6 @@ impl TemplatePlan {
                         arg0: u64::from(operands.dst),
                         arg1: u64::from(operands.module_url),
                         arg2: u64::from(operands.binding_name),
-                    }
-                }
-                Op::StarReexport | Op::ImportMetaResolve => {
-                    let operands = lowered.unary_operands()?;
-                    TemplateOp::ModuleOp {
-                        opcode: lowered.op as u8,
-                        arg0: u64::from(operands.dst),
-                        arg1: u64::from(operands.src),
-                        arg2: 0,
-                    }
-                }
-                Op::MarkModuleEvaluated => {
-                    let operands = lowered.constant_only_operands()?;
-                    TemplateOp::ModuleOp {
-                        opcode: Op::MarkModuleEvaluated as u8,
-                        arg0: u64::from(operands.constant),
-                        arg1: 0,
-                        arg2: 0,
                     }
                 }
                 Op::Instanceof | Op::HasProperty => {
@@ -2649,7 +2630,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_maps_synchronous_module_completion() {
+    fn plan_maps_namespace_and_live_binding_reads() {
         let v = view(&[
             (
                 Op::ImportNamespace,
@@ -2682,15 +2663,6 @@ mod tests {
                     Operand::ConstIndex(13),
                     Operand::ConstIndex(14),
                 ],
-            ),
-            (
-                Op::StarReexport,
-                vec![Operand::Register(4), Operand::Register(5)],
-            ),
-            (Op::MarkModuleEvaluated, vec![Operand::ConstIndex(15)]),
-            (
-                Op::ImportMetaResolve,
-                vec![Operand::Register(6), Operand::Register(7)],
             ),
             (Op::ReturnUndefined, vec![]),
         ]);
@@ -2730,33 +2702,6 @@ mod tests {
                 arg0: 3,
                 arg1: 13,
                 arg2: 14,
-            }
-        );
-        assert_eq!(
-            plan.instructions[4].op,
-            TemplateOp::ModuleOp {
-                opcode: Op::StarReexport as u8,
-                arg0: 4,
-                arg1: 5,
-                arg2: 0,
-            }
-        );
-        assert_eq!(
-            plan.instructions[5].op,
-            TemplateOp::ModuleOp {
-                opcode: Op::MarkModuleEvaluated as u8,
-                arg0: 15,
-                arg1: 0,
-                arg2: 0,
-            }
-        );
-        assert_eq!(
-            plan.instructions[6].op,
-            TemplateOp::ModuleOp {
-                opcode: Op::ImportMetaResolve as u8,
-                arg0: 6,
-                arg1: 7,
-                arg2: 0,
             }
         );
     }

@@ -17,8 +17,8 @@
 //! - A record with `evaluation_error` set is always `Evaluated`
 //!   (§16.2.1.5 step 8: an abrupt completion transitions every module
 //!   on the stack to `evaluated`).
-//! - Only registration inserts a record. Environment, import metadata and
-//!   the validated initializer are mandatory even for hosted modules.
+//! - Host installers publish evaluated records shared by require and import.
+//!   Only source modules own executable code, export tables and import metadata.
 //! - The admitted chunk owns both the rebased initializer id and the index
 //!   of its request group. All evaluation walks borrow edges from this pair.
 //! - Records and module environments persist for the owning realm's lifetime,
@@ -51,7 +51,7 @@ pub(crate) enum ModuleStatus {
     Evaluated,
 }
 
-/// Destination of an exported name, including host names discovered at execution. A slot may
+/// Destination of an exported name, fixed at instantiation. A slot may
 /// have any string name, including one resembling a namespace marker.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -63,12 +63,6 @@ pub enum ResolvedBinding {
         /// Local name of the defining binding, shared by all its export aliases.
         name: String,
     },
-    /// A host star forwards the same name. Distinct providers make it
-    /// ambiguous, which must persist across subsequent stars.
-    HostStar {
-        /// The sole provider, or None for a conflict.
-        module: Option<Arc<str>>,
-    },
     /// Materialize the target module's namespace.
     Namespace {
         /// Canonical URL of the target module.
@@ -78,67 +72,33 @@ pub enum ResolvedBinding {
     },
 }
 
-/// Module namespace facts published with the initializer. A host star
-/// contributes names only when its environment has been installed.
+/// Final namespace published with the initializer. Ambiguous names are absent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleExports {
     /// Live targets, including names supplied by host installers.
     pub bindings: std::collections::BTreeMap<String, ResolvedBinding>,
-    /// The module also forwards names from a host-defined environment.
-    pub has_host_star: bool,
 }
 
-impl ModuleExports {
-    pub(crate) fn binding(&self, name: &str) -> Option<&ResolvedBinding> {
-        self.bindings
-            .get(name)
-            .filter(|binding| !matches!(binding, ResolvedBinding::HostStar { module: None }))
-    }
-
-    /// Direct exports take precedence. Converging paths to the same
-    /// provider agree, and no later provider can undo an ambiguity.
-    pub(crate) fn forward_host_name(&mut self, name: String, source: Arc<str>) {
-        use std::collections::btree_map::Entry;
-        if name == "default" {
-            return;
-        }
-        match self.bindings.entry(name) {
-            Entry::Vacant(entry) => {
-                entry.insert(ResolvedBinding::HostStar {
-                    module: Some(source),
-                });
-            }
-            Entry::Occupied(mut entry) => {
-                if let ResolvedBinding::HostStar { module } = entry.get_mut()
-                    && module.as_ref() != Some(&source)
-                {
-                    *module = None;
-                }
-            }
-        }
-    }
+/// The first graph to publish a source owns its code and live export table.
+#[derive(Debug)]
+pub(crate) struct ModuleSource {
+    pub(crate) context: crate::ExecutionContext,
+    pub(crate) function_id: u32,
+    request_index: Option<usize>,
+    pub(crate) exports: ModuleExports,
+    pub(crate) import_meta: RootCell<crate::JsObject>,
+    pub(crate) init_closure: Option<RootCell<Value>>,
+    pub(crate) hoisted: bool,
 }
 
 /// Evaluation-phase state of one Cyclic Module Record (§16.2.1.4).
 #[derive(Debug)]
 pub(crate) struct ModuleRecordState {
-    /// A later graph can refer to this URL using a different chunk.
-    /// Its initializer must never replace the first published owner.
-    pub(crate) context: crate::ExecutionContext,
-    pub(crate) function_id: u32,
-    /// Index into this context's immutable request table, absent for leaves.
-    request_index: Option<usize>,
-    /// The host publishes the environment and import metadata together.
     pub(crate) environment: RootCell<crate::JsObject>,
-    /// Link and evaluation share one closure over the module's bindings.
-    pub(crate) init_closure: Option<RootCell<Value>>,
-    pub(crate) hoisted: bool,
+    /// An installed host is complete and reads its environment directly.
+    pub(crate) source: Option<ModuleSource>,
     pub(crate) namespace: Option<RootCell<crate::JsObject>>,
     pub(crate) deferred_namespace: Option<RootCell<crate::JsObject>>,
-    /// Live re-export targets, or direct host environment lookup when absent.
-    pub(crate) exports: Option<ModuleExports>,
-    /// The host's null-prototype metadata object, shared by hoist and body.
-    pub(crate) import_meta: RootCell<crate::JsObject>,
     /// `[[Status]]` (evaluation slice).
     pub(crate) status: ModuleStatus,
     /// `[[HasTLA]]` — the module's `<module-init>` is async.
@@ -169,26 +129,41 @@ pub(crate) struct ModuleRecordState {
 }
 
 impl ModuleRecordState {
-    pub(crate) fn new(
+    pub(crate) fn linked(
         context: &crate::ExecutionContext,
         function: &otter_bytecode::Function,
         environment: crate::JsObject,
         import_meta: crate::JsObject,
-        exports: Option<ModuleExports>,
+        exports: ModuleExports,
     ) -> Self {
-        Self {
+        let source = ModuleSource {
             context: context.clone(),
             function_id: function.id,
             request_index: context.linked_module().request_index(&function.module_url),
-            environment: RootCell::new(environment),
             import_meta: RootCell::new(import_meta),
             exports,
-            has_tla: function.is_async,
             init_closure: None,
             hoisted: false,
+        };
+        Self::new(environment, Some(source), function.is_async)
+    }
+
+    pub(crate) fn hosted(environment: crate::JsObject) -> Self {
+        Self::new(environment, None, false)
+    }
+
+    fn new(environment: crate::JsObject, source: Option<ModuleSource>, has_tla: bool) -> Self {
+        Self {
+            status: if source.is_some() {
+                ModuleStatus::New
+            } else {
+                ModuleStatus::Evaluated
+            },
+            source,
+            environment: RootCell::new(environment),
+            has_tla,
             namespace: None,
             deferred_namespace: None,
-            status: ModuleStatus::New,
             async_order: None,
             cycle_root: None,
             pending_async_dependencies: 0,
@@ -200,23 +175,29 @@ impl ModuleRecordState {
 
     /// Literal dynamic imports are preloaded for resolution only.
     pub(crate) fn static_requests(&self) -> impl DoubleEndedIterator<Item = (&str, bool)> {
-        self.request_index
+        self.source
+            .as_ref()
+            .and_then(|source| {
+                Some(&source.context.linked_module().module_resolutions[source.request_index?])
+            })
             .into_iter()
-            .flat_map(|index| &self.context.linked_module().module_resolutions[index].edges)
+            .flat_map(|group| &group.edges)
             .filter_map(otter_bytecode::ModuleResolution::static_target)
     }
 
     pub(crate) fn trace(&self, pass: &mut otter_gc::RootTrace<'_>) {
         self.environment.trace_handle(pass);
-        self.import_meta.trace_handle(pass);
+        if let Some(source) = &self.source {
+            source.import_meta.trace_handle(pass);
+            if let Some(closure) = &source.init_closure {
+                closure.trace_extra(pass);
+            }
+        }
         for object in [&self.namespace, &self.deferred_namespace]
             .into_iter()
             .flatten()
         {
             object.trace_handle(pass);
-        }
-        if let Some(closure) = &self.init_closure {
-            closure.trace_extra(pass);
         }
         if let Some(error) = &self.evaluation_error {
             error.trace_extra(pass);
@@ -231,7 +212,13 @@ impl ModuleRecordState {
         let mut module = crate::test_support::minimal_bytecode_module(url);
         module.functions[0].module_url = url.into();
         let context = crate::ExecutionContext::from_module(module, Default::default()).unwrap();
-        let mut record = Self::new(&context, context.function(0).unwrap(), env, env, None);
+        let mut record = Self::linked(
+            &context,
+            context.function(0).unwrap(),
+            env,
+            env,
+            ModuleExports::default(),
+        );
         record.status = ModuleStatus::Evaluated;
         record
     }
@@ -284,7 +271,7 @@ impl Interpreter {
 
     #[cfg(test)]
     pub(crate) fn register_module_env(&mut self, url: Arc<str>, env: crate::JsObject) {
-        let record = ModuleRecordState::fixture(&url, env);
+        let record = ModuleRecordState::hosted(env);
         self.insert_module_record(url, record).unwrap();
     }
 }

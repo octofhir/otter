@@ -10,7 +10,8 @@
 //! Each binding can become ambiguous only once. Repeated offers of the same
 //! source slot or host provider stop at the first converging path.
 //! Binding and re-export indices name the same source-local request group.
-//! Only the final table owns strings. Host exports are not enumerable here.
+//! Host names are unavailable until installation. The linker propagates
+//! host identities, then installation enumerates each wildcard source once.
 //!
 //! # See also
 //! - [ECMAScript module records](https://tc39.es/ecma262/#sec-source-text-module-records)
@@ -32,31 +33,67 @@ pub struct LinkedExports {
     #[serde(flatten)]
     pub resolved: ModuleExports,
     host_requests: BTreeMap<String, HostExportRequest>,
+    /// Distinct hosts reachable via plain stars, including cycles and diamonds.
+    host_stars: Vec<Arc<str>>,
 }
 
 /// A statically named export with possible providers outside the source graph.
 /// A namespace omits an ambiguous star name. An explicit request must resolve.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct HostExportRequest {
-    /// Host URL and name after following any aliases.
+    /// Host URL and name after following aliases. An empty list excludes a
+    /// known source conflict from later wildcard expansion.
     providers: Vec<(Arc<str>, String)>,
     /// Whether a named import or re-export requires this binding.
     required: bool,
 }
 
 impl LinkedExports {
-    /// Check installed own properties without invoking getters. Only requested
-    /// names need validation, including on a later import of an existing module.
+    /// Validate named requests on each import, including already published
+    /// URLs. Only a new namespace needs to discover additional wildcard names.
     pub(crate) fn instantiate(
         self,
         scope: &mut otter_vm::NativeScope<'_, '_>,
         url: &str,
+        installed: bool,
+        host_names: &mut BTreeMap<Arc<str>, Vec<String>>,
     ) -> Result<ModuleExports, NativeError> {
         let mut table = self.resolved;
+        if !installed && !self.host_stars.is_empty() {
+            let mut extra = BTreeMap::new();
+            for provider in self.host_stars {
+                let names = match host_names.entry(provider.clone()) {
+                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        e.insert(scope.host_module_export_names(&provider)?)
+                    }
+                };
+                for name in names {
+                    if name == "default"
+                        || table.bindings.contains_key(name)
+                        || self.host_requests.contains_key(name)
+                    {
+                        continue;
+                    }
+                    // Each provider occurs once. A second offer is ambiguous.
+                    extra
+                        .entry(name.clone())
+                        .and_modify(|slot| *slot = None)
+                        .or_insert_with(|| Some(provider.clone()));
+                }
+            }
+            for (name, provider) in extra {
+                if let Some(module) = provider {
+                    table
+                        .bindings
+                        .insert(name.clone(), ResolvedBinding::Slot { module, name });
+                }
+            }
+        }
         for (name, request) in self.host_requests {
             let mut matches = request.providers.into_iter().filter(|(provider, key)| {
                 scope
-                    .cached_host_module_env(provider)
+                    .host_module_env(provider)
                     .is_some_and(|env| scope.has_own_string_property(env, key))
             });
             match (table.bindings.contains_key(&name), matches.next()) {
@@ -77,9 +114,7 @@ impl LinkedExports {
                     });
                 }
                 _ => {
-                    table
-                        .bindings
-                        .insert(name, ResolvedBinding::HostStar { module: None });
+                    table.bindings.remove(&name);
                 }
             }
         }
@@ -95,7 +130,7 @@ struct Routes<'a> {
     consumers: Vec<usize>,
     stars: Vec<usize>,
     host: bool,
-    open: bool,
+    host_stars: BTreeSet<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,16 +183,16 @@ struct Linker<'a> {
     routes: IndexMap<&'a str, Routes<'a>>,
     requests: Vec<Request<'a>>,
     pending: Vec<(usize, &'a str, Provider<'a>)>,
-    hosts: Vec<usize>,
+    hosts: Vec<(usize, usize)>,
 }
 
 pub(super) fn link(
-    nodes: &BTreeMap<String, CompiledModule>,
+    nodes: &BTreeMap<String, Option<CompiledModule>>,
 ) -> Result<BTreeMap<String, LinkedExports>, GraphError> {
     let mut linker = Linker::default();
     linker.routes.reserve(nodes.len());
     for (url, node) in nodes {
-        linker.record(url, node)?;
+        linker.record(url, node.as_ref())?;
     }
     linker.propagate();
     linker.finish()
@@ -171,13 +206,13 @@ impl<'a> Linker<'a> {
         id
     }
 
-    fn record(&mut self, url: &'a str, node: &'a CompiledModule) -> Result<(), GraphError> {
+    fn record(&mut self, url: &'a str, node: Option<&'a CompiledModule>) -> Result<(), GraphError> {
         let owner = self.id(url);
-        if node.metadata.source_url.is_empty() {
+        let Some(node) = node else {
             self.routes[owner].host = true;
-            self.hosts.push(owner);
+            self.hosts.push((owner, owner));
             return Ok(());
-        }
+        };
         let group = node.bytecode.module_resolutions.first();
         let edge = |index: u32| {
             group
@@ -252,17 +287,18 @@ impl<'a> Linker<'a> {
     }
 
     fn propagate(&mut self) {
-        // Mark the reverse star closure once, even in a cycle. Only those
-        // modules need host probes for competing or explicitly requested names.
-        while let Some(id) = self.hosts.pop() {
+        // Propagate each wildcard provider once per consumer. A named
+        // re-export forwards only its alias, never the provider's whole set.
+        while let Some((id, host)) = self.hosts.pop() {
             let route = &mut self.routes[id];
-            if !std::mem::replace(&mut route.open, true) {
-                self.hosts.extend_from_slice(&route.consumers);
+            if route.host_stars.insert(host) {
+                self.hosts
+                    .extend(route.consumers.iter().map(|&owner| (owner, host)));
             }
         }
         let mut probes = Vec::new();
         for request in &self.requests {
-            if self.routes[request.target].open {
+            if !self.routes[request.target].host_stars.is_empty() {
                 probes.push((request.target, request.name));
             }
         }
@@ -277,7 +313,7 @@ impl<'a> Linker<'a> {
                     self.pending.push((id, name, Provider::Host(id, name)));
                 } else if name != "default" && !entry.direct {
                     for &source in &self.routes[id].stars {
-                        if self.routes[source].open {
+                        if !self.routes[source].host_stars.is_empty() {
                             probes.push((source, name));
                         }
                     }
@@ -305,7 +341,8 @@ impl<'a> Linker<'a> {
                 if destination.is_some_and(|entry| entry.direct) {
                     continue;
                 }
-                if consumer.open && !destination.is_some_and(|entry| entry.probed) {
+                if !consumer.host_stars.is_empty() && !destination.is_some_and(|entry| entry.probed)
+                {
                     probes.push((owner, name));
                 }
                 self.pending.push((owner, name, change));
@@ -358,23 +395,28 @@ impl<'a> Linker<'a> {
 impl Routes<'_> {
     fn publish(self, urls: &[Arc<str>]) -> LinkedExports {
         let mut table = LinkedExports {
-            resolved: ModuleExports {
-                has_host_star: self.open,
-                ..Default::default()
-            },
+            resolved: ModuleExports::default(),
+            host_stars: self
+                .host_stars
+                .into_iter()
+                .map(|id| urls[id].clone())
+                .collect(),
             host_requests: BTreeMap::new(),
         };
         for (name, entry) in self.names {
             let binding = match entry.source {
-                // Later enumeration of a host star cannot revive a conflict.
-                Some(Provider::Conflict) if self.open => {
-                    table
-                        .resolved
-                        .bindings
-                        .insert(name.to_owned(), ResolvedBinding::HostStar { module: None });
+                Some(Provider::Conflict) => {
+                    if !table.host_stars.is_empty() {
+                        table.host_requests.insert(
+                            name.to_owned(),
+                            HostExportRequest {
+                                providers: Vec::new(),
+                                required: false,
+                            },
+                        );
+                    }
                     continue;
                 }
-                Some(Provider::Conflict) => continue,
                 Some(Provider::Slot(module, local)) => Some(ResolvedBinding::Slot {
                     module: urls[module].clone(),
                     name: local.to_owned(),

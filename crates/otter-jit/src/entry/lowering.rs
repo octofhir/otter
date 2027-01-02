@@ -102,12 +102,6 @@ pub(crate) struct ConstantOperands {
     pub(crate) constant: u32,
 }
 
-/// Typed standalone constant-pool index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ConstantOnlyOperands {
-    pub(crate) constant: u32,
-}
-
 /// Typed immediate load operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LoadImmediateOperands {
@@ -376,7 +370,6 @@ enum LoweredOperands {
         mode: otter_bytecode::IteratorCloseMode,
     },
     Constant(ConstantOperands),
-    ConstantOnly(ConstantOnlyOperands),
     LoadImmediate(LoadImmediateOperands),
     Unary(UnaryOperands),
     ToPrimitive(ToPrimitiveOperands),
@@ -453,14 +446,6 @@ impl LoweredInstr {
         }
     }
 
-    pub(crate) fn constant_only_operands(self) -> Result<ConstantOnlyOperands, Unsupported> {
-        match self.operands {
-            LoweredOperands::ConstantOnly(operands) => Ok(operands),
-            _ => Err(Unsupported::OperandShape(
-                "lowered standalone constant operands",
-            )),
-        }
-    }
     pub(crate) fn load_immediate_operands(self) -> Result<LoadImmediateOperands, Unsupported> {
         match self.operands {
             LoweredOperands::LoadImmediate(operands) => Ok(operands),
@@ -806,9 +791,6 @@ impl BaselinePlan {
                     dst: reg(operands, 0)?,
                     constant: const_index(operands, 1)?,
                 }),
-                Op::MarkModuleEvaluated => LoweredOperands::ConstantOnly(ConstantOnlyOperands {
-                    constant: const_index(operands, 0)?,
-                }),
                 Op::ImportNamespace => LoweredOperands::Namespace {
                     dst: reg(operands, 0)?,
                     target: const_index(operands, 1)?,
@@ -857,12 +839,7 @@ impl BaselinePlan {
                 | Op::ArrayPush
                 | Op::SpreadAppend
                 | Op::ForInKeys
-                | Op::StarReexport
-                | Op::ImportMetaResolve => LoweredOperands::Unary(UnaryOperands {
-                    dst: reg(operands, 0)?,
-                    src: reg(operands, 1)?,
-                }),
-                Op::IsEvalIntrinsic => LoweredOperands::Unary(UnaryOperands {
+                | Op::IsEvalIntrinsic => LoweredOperands::Unary(UnaryOperands {
                     dst: reg(operands, 0)?,
                     src: reg(operands, 1)?,
                 }),

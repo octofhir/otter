@@ -3281,16 +3281,29 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         Ok(self.value(result))
     }
 
-    /// Return a previously cached hosted-module namespace in this handle
-    /// arena. The returned local remains valid across later allocations in the
-    /// current scope.
-    pub fn cached_host_module_env(&mut self, specifier: &str) -> Option<Local<'scope>> {
-        let env = self.ctx.cx.interp.host_module_env_cached(specifier)?;
-        Some(self.value(Value::object(env)))
+    /// Borrow the installed host environment through a traced local.
+    pub fn host_module_env(&mut self, specifier: &str) -> Option<Local<'scope>> {
+        let record = self.ctx.cx.interp.module_record(specifier)?;
+        if record.source.is_some() {
+            return None;
+        }
+        Some(self.value(Value::object(record.environment.get())))
     }
 
-    /// Cache a rooted object as a hosted-module namespace.
-    pub fn cache_host_module_env(
+    /// Enumerate the installed host namespace using the same descriptor
+    /// keys as namespace reflection, without invoking JavaScript.
+    pub fn host_module_export_names(&self, specifier: &str) -> Result<Vec<String>, NativeError> {
+        let env = self
+            .ctx
+            .cx
+            .interp
+            .module_env(specifier)
+            .ok_or(NativeError::InvalidOperand)?;
+        Ok(object::module_namespace_string_keys(env, self.ctx.heap()))
+    }
+
+    /// Publish a fully installed builtin. It has no code or evaluation gate.
+    pub fn register_host_module(
         &mut self,
         specifier: &str,
         env: Local<'_>,
@@ -3298,15 +3311,11 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         let env = self
             .raw(env)
             .as_object()
-            .ok_or_else(|| NativeError::TypeError {
-                name: "NativeScope::cache_host_module_env",
-                reason: "expected an object".to_string(),
-            })?;
-        self.ctx
-            .cx
-            .interp
-            .cache_host_module_env(std::sync::Arc::from(specifier), env);
-        Ok(())
+            .ok_or(NativeError::InvalidOperand)?;
+        self.ctx.cx.interp.insert_module_record(
+            specifier.into(),
+            crate::module_records::ModuleRecordState::hosted(env),
+        )
     }
 
     /// Has this realm already installed the module at this canonical URL?
@@ -3322,7 +3331,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         init: &otter_bytecode::ModuleInit,
         env: Local<'_>,
         meta: Local<'_>,
-        exports: Option<crate::ModuleExports>,
+        exports: crate::ModuleExports,
     ) -> Result<(), NativeError> {
         let env = self
             .raw(env)
@@ -3349,7 +3358,7 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
             return Err(NativeError::InvalidOperand);
         }
         let record =
-            crate::module_records::ModuleRecordState::new(context, function, env, meta, exports);
+            crate::module_records::ModuleRecordState::linked(context, function, env, meta, exports);
         self.ctx
             .cx
             .interp

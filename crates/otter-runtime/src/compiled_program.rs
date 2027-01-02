@@ -38,6 +38,8 @@ pub struct CompiledProgram {
     pub entry_url: Option<String>,
     /// Compiler metadata for every source module represented by `bytecode`.
     pub metadata: Vec<CompiledModuleMetadata>,
+    /// Host modules in installation order. They have no bytecode.
+    pub hosts: Vec<String>,
     /// Linked export destinations and pending host requests, per module URL.
     pub resolved_exports: BTreeMap<String, crate::module_graph::LinkedExports>,
 }
@@ -50,6 +52,7 @@ impl CompiledProgram {
             bytecode: compiled.bytecode,
             entry_url: None,
             metadata: vec![compiled.metadata],
+            hosts: Vec::new(),
             resolved_exports: BTreeMap::new(),
         }
     }
@@ -61,6 +64,7 @@ impl CompiledProgram {
             bytecode: linked.module.into_module(),
             entry_url: Some(linked.entry_url),
             metadata: linked.metadata,
+            hosts: linked.hosts,
             resolved_exports: linked.resolved_exports,
         }
     }

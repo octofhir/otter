@@ -792,7 +792,6 @@ fn seed_modules() -> BytecodeModule {
         Op::EvaluateModule,
         &[Operand::Register(0), Operand::ConstIndex(0)],
     );
-    entry.push(Op::MarkModuleEvaluated, &[Operand::ConstIndex(0)]);
     entry.push(
         Op::ImportNamespace,
         &[
@@ -834,14 +833,6 @@ fn seed_modules() -> BytecodeModule {
             Operand::Register(5),
         ],
     );
-    entry.push(
-        Op::ImportMetaResolve,
-        &[Operand::Register(7), Operand::Register(5)],
-    );
-    entry.push(
-        Op::StarReexport,
-        &[Operand::Register(5), Operand::Register(3)],
-    );
     entry.push(Op::Return, &[Operand::Register(4)]);
 
     BytecodeModule {
@@ -852,7 +843,7 @@ fn seed_modules() -> BytecodeModule {
             Function {
                 id: 0,
                 name: "<entry>".into(),
-                locals: 8,
+                locals: 7,
                 code: entry.finish(),
                 module_url: "file:///entry.js".into(),
                 ..Default::default()

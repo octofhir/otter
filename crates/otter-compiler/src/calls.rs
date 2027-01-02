@@ -47,37 +47,6 @@ pub(crate) fn compile_call(
     if matches!(callee, Expression::Super(_)) {
         return crate::expr::construct::compile_super_call(cx, Some(&call.arguments), span);
     }
-    // `import.meta.resolve(specifier)` — sync URL join against the
-    // active module's URL. HTML spec returns a string; foundation
-    // matches that shape via `Op::ImportMetaResolve`.
-    // <https://html.spec.whatwg.org/multipage/webappapis.html#hostmetagetimportmetaproperties>
-    if !call.optional
-        && let Expression::StaticMemberExpression(member) = callee
-        && !member.optional
-        && let Expression::ImportMeta(_) = &member.object
-        && member.property.name.as_str() == "resolve"
-    {
-        if call.arguments.len() != 1 {
-            return Err(CompileError::Unsupported {
-                node: format!("import.meta.resolve/{}", call.arguments.len()),
-                span,
-            });
-        }
-        let arg = call.arguments[0]
-            .as_expression()
-            .ok_or(CompileError::Unsupported {
-                node: "import.meta.resolve: spread argument".to_string(),
-                span,
-            })?;
-        let spec_reg = compile_expr(cx, arg, span)?;
-        let dst = cx.alloc_scratch();
-        cx.emit(
-            Op::ImportMetaResolve,
-            [Operand::Register(dst), Operand::Register(spec_reg)],
-            span,
-        );
-        return Ok(dst);
-    }
     let forward = if cx.arguments_forward_only {
         forwarded_apply(call)
     } else {

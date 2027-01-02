@@ -231,7 +231,14 @@ fn a_later_import_map_rebinds_the_prepared_module_without_recompilation() {
     map.register_import_map(r#"{"imports": {"lib": "/vendor/lib.js"}}"#, PAGE)
         .expect("import map");
     let entry = WebModuleMap::inline_url(PAGE, 0);
-    let text = "import lib from 'lib'; log.push(lib);";
+    let text = r#"
+        import lib from 'lib';
+        const { resolve } = import.meta;
+        import.meta.url = 'https://other.test/';
+        log.push(lib, resolve(...[{toString() { return 'lib'; }}]));
+        import.meta.resolve = function () { return this === import.meta; };
+        log.push(import.meta.resolve('lib'));
+    "#;
     deliver(&map, &entry, text);
     load_graph(
         &map,
@@ -256,7 +263,10 @@ fn a_later_import_map_rebinds_the_prepared_module_without_recompilation() {
     runtime
         .run_module_source(SourceInput::from_javascript(text), entry)
         .expect("module runs");
-    assert_eq!(log(&mut runtime), "scoped");
+    assert_eq!(
+        log(&mut runtime),
+        "scoped,https://site.test/scoped/lib.js,true"
+    );
     assert_eq!(map.parses(), 3, "only the new dependency needed a parse");
 }
 

@@ -126,10 +126,14 @@ fn snapshot() -> JitCompileSnapshot {
         REGISTER_COUNT,
         vec![
             JitTestInstruction::new(
-                Op::ImportMetaResolve,
+                Op::LoadImportBinding,
                 0,
                 0,
-                vec![Operand::Register(3), Operand::Register(0)],
+                vec![
+                    Operand::Register(3),
+                    Operand::ConstIndex(0),
+                    Operand::ConstIndex(1),
+                ],
             ),
             JitTestInstruction::new(Op::Return, 1, 4, vec![Operand::Register(3)]),
         ],

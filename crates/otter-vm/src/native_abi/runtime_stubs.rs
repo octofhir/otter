@@ -753,9 +753,7 @@ runtime_stubs! {
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, StatusWord, None;
 
-    /// Completes synchronous static-module namespace/binding operations,
-    /// star re-export, module-record marking, and `import.meta.resolve` through
-    /// shared VM helpers. Promise-producing module operations remain side exits.
+    /// Acquire a namespace or read a live import binding through the VM.
     STUB_JIT_MODULE_OP = 46 => "jit_module_op",
         Reentrant, Variadic, VARIADIC_STUB_ARGUMENTS, RuntimeStubEffects::reentrant(true),
         Status, StatusWord, None;

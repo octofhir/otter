@@ -53,29 +53,6 @@ impl Interpreter {
         Ok(true)
     }
 
-    /// Look up the cached namespace object for a host-installed builtin
-    /// module specifier (e.g. `otter:kv`). The cache survives
-    /// [`Self::reset_module_state`], so every loader (ESM graph, CommonJS
-    /// `require`) observes the identical namespace for the isolate's life.
-    #[must_use]
-    pub fn host_module_env_cached(&self, specifier: &str) -> Option<JsObject> {
-        self.cached_roots()
-            .realm
-            .host_module_env_cache
-            .get(specifier)
-            .map(gc_trace::RootCell::get)
-    }
-
-    /// Record a freshly installed builtin-module namespace so later loads of
-    /// `specifier` — from any loader, in any later program run — reuse it
-    /// instead of re-running the installer.
-    pub fn cache_host_module_env(&mut self, specifier: std::sync::Arc<str>, env: JsObject) {
-        self.cached_roots_mut()
-            .realm
-            .host_module_env_cache
-            .insert(specifier, gc_trace::RootCell::new(env));
-    }
-
     /// Borrow a module's `module_env` JsObject by URL. Returns
     /// `None` when the URL is unknown — the runtime surfaces
     /// that as a catchable diagnostic upstream rather than
@@ -83,16 +60,6 @@ impl Interpreter {
     #[must_use]
     pub fn module_env(&self, url: &str) -> Option<JsObject> {
         Some(self.module_record(url)?.environment.get())
-    }
-
-    /// Drop the current realm's module records and their roots.
-    ///
-    /// Normal top-level module runs intentionally do not call this: a realm's
-    /// canonical-URL module map survives across entry graphs, as required by
-    /// browser embeddings. Realm disposal drops the complete realm state.
-    pub fn reset_module_state(&mut self) {
-        self.cached_roots_mut().realm.module_records.clear();
-        self.next_module_async_order = 0;
     }
 
     /// Eager Module Namespace Exotic Object (§10.4.6) wrapping the
@@ -160,7 +127,7 @@ impl Interpreter {
     /// live binding value (possibly the TDZ hole), the defining module's
     /// namespace object for a namespace re-export, or `Ok(None)` when
     /// the name is not exported. Backs both the namespace MOP forks and
-    /// [`Op::LoadImportBinding`]. Unmodeled (host) modules with no table
+    /// [`Op::LoadImportBinding`]. Host modules
     /// read their environment directly by name. Namespace creation failures
     /// propagate as local allocation errors rather than becoming absent exports.
     pub(crate) fn resolve_module_binding(
@@ -168,65 +135,60 @@ impl Interpreter {
         module_url: &str,
         name: &str,
     ) -> Result<Option<Value>, VmError> {
-        if let Some(table) = self
-            .module_record(module_url)
-            .and_then(|r| r.exports.as_ref())
-        {
-            match table.bindings.get(name) {
-                None | Some(crate::ResolvedBinding::HostStar { module: None }) => return Ok(None),
-                Some(crate::ResolvedBinding::HostStar {
-                    module: Some(provider),
-                }) => {
-                    return Ok(self
-                        .module_env(provider)
-                        .and_then(|env| crate::object::get(env, &self.gc_heap, name)));
-                }
-                Some(crate::ResolvedBinding::Slot { module, name }) => {
-                    return Ok(self.module_env(module).map(|env| {
-                        crate::object::get(env, &self.gc_heap, name).unwrap_or_else(Value::hole)
-                    }));
-                }
-                Some(crate::ResolvedBinding::Namespace { module, deferred }) => {
-                    let target = std::sync::Arc::clone(module);
-                    return Ok(self
-                        .namespace_for_phase(&target, *deferred)?
-                        .map(Value::object));
-                }
-            };
-        }
-        let Some(env) = self.module_env(module_url) else {
+        let Some(record) = self.module_record(module_url) else {
             return Ok(None);
         };
-        Ok(crate::object::get(env, &self.gc_heap, name))
+        let Some(source) = &record.source else {
+            return Ok(crate::object::get(
+                record.environment.get(),
+                &self.gc_heap,
+                name,
+            ));
+        };
+        match source.exports.bindings.get(name) {
+            None => Ok(None),
+            Some(crate::ResolvedBinding::Slot { module, name }) => {
+                let env = if module.as_ref() == module_url {
+                    record.environment.get()
+                } else {
+                    self.module_env(module).ok_or(VmError::InvalidOperand)?
+                };
+                Ok(Some(
+                    crate::object::get(env, &self.gc_heap, name).unwrap_or_else(Value::hole),
+                ))
+            }
+            Some(crate::ResolvedBinding::Namespace { module, deferred }) => {
+                let target = module.clone();
+                Ok(self
+                    .namespace_for_phase(&target, *deferred)?
+                    .map(Value::object))
+            }
+        }
     }
 
     /// Has and Delete only need membership, even in the TDZ. Never
     /// materialize a namespace binding or collect all keys for one name.
     pub(crate) fn module_namespace_has_export(&self, url: &str, name: &str) -> bool {
-        if let Some(table) = self.module_record(url).and_then(|r| r.exports.as_ref()) {
-            return table.binding(name).is_some();
+        let Some(record) = self.module_record(url) else {
+            return false;
+        };
+        match &record.source {
+            Some(source) => source.exports.bindings.contains_key(name),
+            None => crate::object::get(record.environment.get(), &self.gc_heap, name).is_some(),
         }
-        self.module_env(url)
-            .is_some_and(|env| crate::object::get(env, &self.gc_heap, name).is_some())
     }
 
     /// Deferred namespaces never expose an exported `then`, even after evaluation.
     pub(crate) fn module_namespace_export_names(&self, url: &str, deferred: bool) -> Vec<String> {
-        let mut names: Vec<_> =
-            if let Some(table) = self.module_record(url).and_then(|r| r.exports.as_ref()) {
-                table
-                    .bindings
-                    .iter()
-                    .filter(|(_, binding)| {
-                        !matches!(binding, crate::ResolvedBinding::HostStar { module: None })
-                    })
-                    .map(|(name, _)| name.clone())
-                    .collect()
-            } else if let Some(env) = self.module_env(url) {
-                crate::object::module_namespace_string_keys(env, &self.gc_heap)
-            } else {
-                return Vec::new();
-            };
+        let Some(record) = self.module_record(url) else {
+            return Vec::new();
+        };
+        let mut names: Vec<_> = match &record.source {
+            Some(source) => source.exports.bindings.keys().cloned().collect(),
+            None => {
+                crate::object::module_namespace_string_keys(record.environment.get(), &self.gc_heap)
+            }
+        };
         // Export names are ordered by UTF-16 code units, including supplementary characters.
         names.sort_unstable_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
         if deferred {

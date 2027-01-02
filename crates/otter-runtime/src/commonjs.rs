@@ -827,20 +827,15 @@ fn load_resolved_scoped<'scope>(
                     } else {
                         current
                     }
-                } else if let Some(namespace) = scope.cached_host_module_env(hosted.specifier()) {
+                } else if let Some(namespace) = scope.host_module_env(hosted.specifier()) {
                     namespace
                 } else {
-                    let install = hosted
-                        .namespace_install()
-                        .expect("hosted module has a CommonJS installer");
-                    let namespace =
-                        install(scope, &cfg.capabilities, cfg.runtime_task_spawner.clone())?;
                     publish_namespace = true;
-                    namespace
+                    crate::module_records::install_namespace(scope, *hosted, cfg)?
                 };
                 let exports = finish_module(scope, record.module, exports)?;
                 if publish_namespace {
-                    scope.cache_host_module_env(hosted.specifier(), exports)?;
+                    scope.register_host_module(hosted.specifier(), exports)?;
                 }
                 Ok(exports)
             }

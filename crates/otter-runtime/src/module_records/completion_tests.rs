@@ -190,6 +190,51 @@ function prepareHostedNamespace() {
 "#;
 
 #[test]
+fn hosted_stars_are_complete_before_a_cycle_runs() {
+    let mut runtime = runtime(Arc::new(Mutex::new(None)));
+    script(&mut runtime, None, PREPARE, SETUP_URL).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (file, source) in [
+        (
+            "a.mjs",
+            "export * from './b.mjs'; export * from 'test:static-namespace';",
+        ),
+        ("b.mjs", "export * from './a.mjs';"),
+        (
+            "diamond.mjs",
+            "export * from './a.mjs'; export * from './b.mjs';",
+        ),
+        (
+            "both.mjs",
+            "export * from './a.mjs'; export * from 'test:dynamic-namespace';",
+        ),
+        (
+            "masked.mjs",
+            "export * from './both.mjs'; export const marker = 42;",
+        ),
+        (
+            "main.mjs",
+            r#"
+            import * as cycle from './b.mjs';
+            import * as diamond from './diamond.mjs';
+            import * as both from './both.mjs';
+            import * as masked from './masked.mjs';
+            if (Object.keys(cycle).join() !== 'marker' || diamond.marker !== 1 ||
+                'marker' in both || masked.marker !== 42) throw new Error('star resolution');
+            hostedObjects[0].marker = 12;
+            if (cycle.marker !== 12 || diamond.marker !== 12) throw new Error('stale slot');
+        "#,
+        ),
+        ("bad.mjs", "import {marker} from './both.mjs';"),
+    ] {
+        std::fs::write(dir.path().join(file), source).unwrap();
+    }
+    runtime.run_module(dir.path().join("main.mjs")).unwrap();
+    let err = runtime.run_module(dir.path().join("bad.mjs")).unwrap_err();
+    assert!(err.to_string().contains("no unique binding"), "{err}");
+}
+
+#[test]
 fn actual_static_dynamic_and_commonjs_instantiation_uses_one_realm_record_owner() {
     let mut runtime = runtime(Arc::new(Mutex::new(None)));
     let additional = runtime.create_realm().expect("actual additional realm");

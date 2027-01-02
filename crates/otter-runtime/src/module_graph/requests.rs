@@ -268,6 +268,7 @@ impl ModuleGraphBuilder {
                 let owner = self
                     .nodes
                     .get_mut(&usage.owner)
+                    .and_then(Option::as_mut)
                     .expect("committed importing fragment");
                 let edges = &mut owner.bytecode.module_resolutions[0].edges;
                 for site in usage.sites {

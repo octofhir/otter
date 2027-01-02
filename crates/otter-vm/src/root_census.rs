@@ -147,14 +147,6 @@ impl Interpreter {
             }),
         );
         push(
-            "host_module_env_cache",
-            count_edges(|v| {
-                for env in realm.host_module_env_cache.values() {
-                    env.trace_handle(v);
-                }
-            }),
-        );
-        push(
             "template_objects",
             count_edges(|v| {
                 for value in realm.template_objects.values() {

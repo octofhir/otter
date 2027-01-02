@@ -35,7 +35,6 @@ pub struct ModuleAnalysis<'p, 'a> {
     capture: Result<CaptureFacts, CompileError>,
     exports: Vec<CompiledExport>,
     exported_names: crate::HashSet<String>,
-    stars: Vec<u32>,
     bindings: Vec<ImportBinding>,
 }
 
@@ -83,7 +82,6 @@ pub(crate) fn analyze_module<'p, 'a>(
         requests: items.edges.finish()?,
         exports: items.exports,
         exported_names: items.exported_names,
-        stars: items.stars,
         bindings: items.bindings,
     })
 }
@@ -228,7 +226,6 @@ pub(crate) struct ModuleItems {
     exports: Vec<CompiledExport>,
     bindings: Vec<ImportBinding>,
     exported_names: crate::HashSet<String>,
-    stars: Vec<u32>,
 }
 
 impl ModuleItems {
@@ -369,7 +366,6 @@ impl<'a> Builder<'_, 'a> {
                         request,
                     }
                 } else {
-                    items.stars.push(request);
                     CompiledExport::Star { request }
                 });
             }

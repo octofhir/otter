@@ -183,7 +183,8 @@ pub(super) struct ModuleGraphBuilder {
     cancellation: Option<ModuleLoadCancellation>,
     remote: IndexMap<String, Vec<RemoteImport>>,
     entry_url: String,
-    nodes: BTreeMap<String, CompiledModule>,
+    /// A discovered host has no source fragment or executable initializer.
+    nodes: BTreeMap<String, Option<CompiledModule>>,
     kept: Vec<(String, crate::lazy_body_cache::KeptScript)>,
     /// Static reachability takes priority over speculative literal imports.
     required: IndexMap<String, PendingSource>,
@@ -344,7 +345,11 @@ impl ModuleGraphBuilder {
         debug_assert!(self.remote.is_empty());
         let link_started = self.timings.is_some().then(Instant::now);
         let resolved_exports = exports::link(&self.nodes)?;
-        let (module, metadata) = otter_compiler::link_modules(&self.entry_url, self.nodes)?;
+        let otter_compiler::LinkedModules {
+            module,
+            metadata,
+            hosts,
+        } = otter_compiler::link_modules(&self.entry_url, self.nodes)?;
         let module = otter_bytecode::VerifiedBytecodeModule::new(module)
             .map_err(|error| GraphError::InvalidBytecode(error.to_string()))?;
         if let (Some(timings), Some(started)) = (&mut self.timings, link_started) {
@@ -354,6 +359,7 @@ impl ModuleGraphBuilder {
             LinkedProgram {
                 module,
                 metadata,
+                hosts,
                 resolved_exports,
                 entry_url: self.entry_url,
                 module_sources: self.module_sources,
@@ -373,8 +379,7 @@ impl ModuleGraphBuilder {
     ) -> Result<(), GraphError> {
         debug_assert!(!self.nodes.contains_key(&url));
         if loader.is_hosted_url(&url) {
-            let module = CompiledModule::hosted(&url);
-            self.nodes.insert(url, module);
+            self.nodes.insert(url, None);
             return Ok(());
         }
         let (imports, prepared) = if let Some(scan) = loader
@@ -485,7 +490,7 @@ impl ModuleGraphBuilder {
         if let Some(group) = compiled.bytecode.module_resolutions.first_mut() {
             self.resolve_requests(loader, url, &mut group.edges, imports, optional_dynamic)?;
         }
-        self.nodes.insert(url.to_owned(), compiled);
+        self.nodes.insert(url.to_owned(), Some(compiled));
         Ok(())
     }
 
@@ -516,7 +521,7 @@ impl ModuleGraphBuilder {
                     error,
                 }
             })?;
-        self.nodes.insert(url, fragment);
+        self.nodes.insert(url, Some(fragment));
         Ok(())
     }
 }
@@ -617,13 +622,15 @@ pub(crate) fn decode_web_module_cache(
 #[derive(Debug)]
 pub struct LinkedProgram {
     /// Unified bytecode module. `<entry>` is at function id 0;
-    /// every module's `<module-init>` follows at ids picked by
+    /// each source module’s `<module-init>` follows at ids picked by
     /// the linker.
     pub module: otter_bytecode::VerifiedBytecodeModule,
     /// Canonical URL of the entry module — useful for telemetry.
     pub entry_url: String,
     /// Per-source compiler metadata for linked modules before bytecode merge.
     pub metadata: Vec<CompiledModuleMetadata>,
+    /// Ordered host installations, including any reachable through cycles.
+    pub hosts: Vec<String>,
     /// Live export destinations indexed by canonical module URL.
     pub resolved_exports: BTreeMap<String, LinkedExports>,
     /// `module_url → verbatim source text` for every real compiled

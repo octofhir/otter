@@ -1,9 +1,8 @@
 //! Module bytecodes and dynamic import jobs.
 //!
 //! # Contents
-//! - Namespace creation, live imports and host star exports.
+//! - Namespace creation and live import reads from installed records.
 //! - Dynamic import resolution, scheduling and Promise settlement.
-//! - `import.meta.resolve` relative URL resolution.
 //!
 //! # Invariants
 //! - Constant indices belong to the executing function's chunk.
@@ -20,7 +19,6 @@
 //! - Dynamic requests use checked UTF-8 before cache lookup or host scheduling;
 //!   lone surrogates never alias replacement characters. Options getters complete
 //!   before diagnostics. Only owned text survives the next getter.
-//! - `import.meta.resolve` accepts only string specifiers.
 //!
 //! # See also
 //! - [`crate::module_records`]
@@ -31,8 +29,8 @@
 use crate::activation_stack::{ActivationStack, DispatchFrame};
 use crate::native_abi::CommittedValueError;
 use crate::{
-    DynamicImportRequest, ExecutionContext, Interpreter, JsString, Value, VmError,
-    module_records::ModuleStatus, read_register, resolve_relative_url, write_register,
+    DynamicImportRequest, ExecutionContext, Interpreter, Value, VmError,
+    module_records::ModuleStatus, read_register, write_register,
 };
 use otter_bytecode::{NamespaceMode, Op};
 use smallvec::SmallVec;
@@ -43,7 +41,7 @@ use evaluation::EvaluationMode;
 
 impl Interpreter {
     /// Synchronous module instructions consume the executing chunk's constants.
-    /// Only instructions that produce a value publish a destination, once.
+    /// Both operations publish exactly one destination.
     pub(crate) fn run_module_op(
         &mut self,
         context: &ExecutionContext,
@@ -85,26 +83,6 @@ impl Interpreter {
                 }
             }
             Op::LoadImportBinding => self.load_import_binding(name(second)?, name(third)?),
-            Op::StarReexport => {
-                let frame = active.frame();
-                let src = read_register(frame, second as u16).map_err(Fatal)?;
-                if src.is_undefined() {
-                    return Ok(());
-                }
-                let target = read_register(frame, first as u16).map_err(Fatal)?;
-                return self
-                    .star_reexport(function.module_url(), target, src)
-                    .map_err(JavaScript);
-            }
-            Op::MarkModuleEvaluated => {
-                self.module_record_mut(name(first)?).map_err(Fatal)?.status =
-                    ModuleStatus::Evaluated;
-                return Ok(());
-            }
-            Op::ImportMetaResolve => {
-                let specifier = read_register(active.frame(), second as u16).map_err(Fatal)?;
-                self.import_meta_resolve(function.module_url(), specifier)
-            }
             _ => return Err(Fatal(VmError::InvalidOperand)),
         }
         .map_err(JavaScript)?;
@@ -114,85 +92,20 @@ impl Interpreter {
     /// The linker bound the request including its attributes. Only
     /// the result mode varies, and no mode evaluates the target body.
     fn import_namespace(&mut self, target: &str, mode: NamespaceMode) -> Result<Value, VmError> {
-        let value = match mode {
-            NamespaceMode::StarSource
-                if self
-                    .module_record(target)
-                    .and_then(|record| record.exports.as_ref())
-                    .is_some_and(|table| !table.has_host_star) =>
-            {
-                Value::undefined()
-            }
-            _ => {
-                let namespace = Value::object(
-                    self.namespace_for_phase(
-                        target,
-                        matches!(
-                            mode,
-                            NamespaceMode::Deferred | NamespaceMode::DeferredPromise
-                        ),
-                    )?
-                    .ok_or_else(|| {
-                        self.err_unknown_intrinsic(format!("import * as {target:?}").into())
-                    })?,
-                );
-                if mode == NamespaceMode::DeferredPromise {
-                    // The pending PromiseBody owns the namespace through allocation.
-                    Value::promise(crate::JsPromiseHandle::fulfilled(
-                        &mut self.gc_heap,
-                        namespace,
-                    )?)
-                } else {
-                    namespace
-                }
-            }
-        };
-        Ok(value)
-    }
-
-    /// A closed star never enters property enumeration. Open stars forward
-    /// only host identities. No source values enter the importing environment.
-    fn star_reexport(&mut self, owner: &str, target: Value, src: Value) -> Result<(), VmError> {
-        let source = src.as_object().ok_or(VmError::InvalidOperand)?;
-        let (url, false) = crate::object::module_namespace(source, &self.gc_heap)
-            .ok_or(VmError::InvalidOperand)?
-        else {
-            return Err(VmError::InvalidOperand);
-        };
-        let target = target.as_object().ok_or(VmError::InvalidOperand)?;
-        if self.module_env(owner) != Some(target) {
-            return Err(VmError::InvalidOperand);
-        }
-        let names: Vec<_> = if let Some(table) = self
-            .module_record(&url)
-            .and_then(|record| record.exports.as_ref())
-        {
-            table
-                .bindings
-                .iter()
-                .filter_map(|(name, binding)| match binding {
-                    crate::ResolvedBinding::HostStar {
-                        module: Some(provider),
-                    } => Some((name.clone(), provider.clone())),
-                    _ => None,
-                })
-                .collect()
+        let deferred = mode != NamespaceMode::Namespace;
+        let namespace = self
+            .namespace_for_phase(target, deferred)?
+            .ok_or_else(|| self.err_unknown_intrinsic(format!("import * as {target:?}").into()))?;
+        let namespace = Value::object(namespace);
+        if mode == NamespaceMode::DeferredPromise {
+            // The pending PromiseBody owns the namespace through allocation.
+            Ok(Value::promise(crate::JsPromiseHandle::fulfilled(
+                &mut self.gc_heap,
+                namespace,
+            )?))
         } else {
-            let env = self.module_env(&url).ok_or(VmError::InvalidOperand)?;
-            crate::object::module_namespace_string_keys(env, &self.gc_heap)
-                .into_iter()
-                .map(|name| (name, url.clone()))
-                .collect()
-        };
-        let table = self
-            .module_record_mut(owner)?
-            .exports
-            .as_mut()
-            .ok_or(VmError::InvalidOperand)?;
-        for (name, provider) in names {
-            table.forward_host_name(name, provider);
+            Ok(namespace)
         }
-        Ok(())
     }
 
     /// `Op::LoadImportBinding` — read named import `name` from the
@@ -371,18 +284,6 @@ impl Interpreter {
                 Some(context.clone()),
             )
         })
-    }
-
-    fn import_meta_resolve(&mut self, referrer: &str, spec_value: Value) -> Result<Value, VmError> {
-        let specifier = spec_value
-            .as_string(&self.gc_heap)
-            .ok_or(VmError::TypeMismatch)?
-            .to_lossy_string(&self.gc_heap);
-        let resolved = resolve_relative_url(Some(referrer), &specifier);
-        Ok(Value::string(JsString::from_str(
-            &resolved,
-            &mut self.gc_heap,
-        )?))
     }
 
     /// Evaluate ImportCall options before validating the host request. All

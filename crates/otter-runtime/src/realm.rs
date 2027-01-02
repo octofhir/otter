@@ -466,58 +466,11 @@ impl crate::Runtime {
                     Err(error) => return Ok(Err(OtterError::from(error))),
                 };
                 maps.record_compiled_metadata(&compiled.metadata);
-                // A checkpoint can evacuate the completion after the script's
-                // activation has ended. Keep only its rooted identity across
-                // that boundary, then release it exactly once on every outcome.
-                let script = interp
-                    .run(&context)
-                    .map(|value| interp.persistent_root_insert(value));
-                let checkpoint = crate::checkpoint::after_script(&script, || {
-                    interp.drain_microtasks(|_, _| Ok(false))
-                });
-                let completion = script
-                    .as_ref()
-                    .ok()
-                    .and_then(|root| interp.persistent_root_remove(*root));
-                let result = match (script, checkpoint) {
-                    (
-                        Err(otter_vm::RunError {
-                            error: otter_vm::VmError::Exit { code },
-                            ..
-                        }),
-                        _,
-                    )
-                    | (
-                        Ok(_),
-                        Err(otter_vm::RunError {
-                            error: otter_vm::VmError::Exit { code },
-                            ..
-                        }),
-                    ) => Ok(crate::ExecutionResult::from_exit_code(
-                        code,
-                        started.elapsed(),
-                    )),
-                    (Err(error), _) | (Ok(_), Err(error)) => Err(error),
-                    (Ok(_), Ok(())) => completion
-                        .ok_or_else(|| otter_vm::RunError::bare(otter_vm::VmError::InvalidOperand))
-                        .map(|value| {
-                            crate::ExecutionResult::from_vm_value(
-                                value,
-                                started.elapsed(),
-                                interp.gc_heap_mut(),
-                            )
-                            .with_exit_code(crate::process::exit_code(interp))
-                        }),
-                };
-                Ok(Ok(result))
+                Ok(crate::checkpoint::run_in_realm(interp, &context, started)
+                    .map_err(crate::map_vm_error))
             })
             .map_err(map_realm_vm_error)??;
-        let result = result.map_err(crate::map_vm_error)?;
-        if !result.explicit_exit() {
-            self.pump_layer_a_dynamic_imports()?;
-        }
-        let result = self.attach_execution_stats(result);
-        Ok(self.attach_jit_debug_report(result))
+        self.finish_realm_turn(result)
     }
 
     /// Load, link, and execute an in-memory ES module graph in a realm.
@@ -557,17 +510,23 @@ impl crate::Runtime {
         self.adopt_web_module_bodies(&mut linked);
         self.interp.begin_jit_debug_capture();
         self.source_maps.record_linked(&linked);
-        let config = self.config.clone();
-        let commonjs = std::sync::Arc::clone(&self.commonjs);
+        let commonjs = &self.commonjs;
         let started = std::time::Instant::now();
         let result = self
             .interp
             .with_host_realm(realm, |interp| {
                 Ok(execute_linked_module_in_active_realm(
-                    interp, &config, &commonjs, linked, started,
+                    interp, commonjs, linked, started,
                 ))
             })
             .map_err(map_realm_vm_error)??;
+        self.finish_realm_turn(result)
+    }
+
+    fn finish_realm_turn(
+        &mut self,
+        result: crate::ExecutionResult,
+    ) -> Result<crate::ExecutionResult, OtterError> {
         if !result.explicit_exit() {
             self.pump_layer_a_dynamic_imports()?;
         }
@@ -592,7 +551,6 @@ impl crate::Runtime {
 
 fn execute_linked_module_in_active_realm(
     interp: &mut otter_vm::Interpreter,
-    config: &RuntimeConfig,
     commonjs: &std::sync::Arc<crate::commonjs::CjsConfig>,
     linked: crate::module_graph::LinkedProgram,
     started: std::time::Instant,
@@ -600,7 +558,7 @@ fn execute_linked_module_in_active_realm(
     let module = linked.module;
     let sources = otter_vm::source_registry::SourceRegistry::new(
         linked.module_sources,
-        &config.resource_account,
+        &interp.resource_account(),
     )
     .map_err(OtterError::from)?;
     let context = interp.link_verified_module(module, sources)?;
@@ -612,41 +570,9 @@ fn execute_linked_module_in_active_realm(
         linked.resolved_exports,
     )
     .map_err(|error| crate::hosted_completion::into_runtime(interp, error))?;
-    let script = interp.run(&context);
-    let checkpoint =
-        crate::checkpoint::after_script(&script, || interp.drain_microtasks(|_, _| Ok(false)));
-    let value = match (script, checkpoint) {
-        (
-            Err(otter_vm::RunError {
-                error: otter_vm::VmError::Exit { code },
-                ..
-            }),
-            _,
-        )
-        | (
-            Ok(_),
-            Err(otter_vm::RunError {
-                error: otter_vm::VmError::Exit { code },
-                ..
-            }),
-        ) => {
-            return Ok(crate::ExecutionResult::from_exit_code(
-                code,
-                started.elapsed(),
-            ));
-        }
-        (Err(error), _) | (Ok(_), Err(error)) => {
-            return Err(crate::enrich_runtime_diagnostic_with_cause(
-                interp,
-                crate::map_vm_error(error),
-            ));
-        }
-        (Ok(value), Ok(())) => value,
-    };
-    Ok(
-        crate::ExecutionResult::from_vm_value(value, started.elapsed(), interp.gc_heap_mut())
-            .with_exit_code(crate::process::exit_code(interp)),
-    )
+    crate::checkpoint::run_in_realm(interp, &context, started).map_err(|error| {
+        crate::enrich_runtime_diagnostic_with_cause(interp, crate::map_vm_error(error))
+    })
 }
 
 pub(crate) fn map_realm_vm_error(error: otter_vm::VmError) -> OtterError {

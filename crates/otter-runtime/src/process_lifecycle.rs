@@ -26,7 +26,7 @@ use std::time::Instant;
 use otter_bytecode::TypeOfKind;
 use otter_vm::{NativeCallInfo, NativeCtx, NativeError, NativeScope, Value};
 
-use crate::{ExecutionResult, OtterError, Runtime, checkpoint, process};
+use crate::{ExecutionResult, OtterError, Runtime};
 
 #[derive(Clone, Copy)]
 enum Lifecycle {
@@ -64,39 +64,7 @@ impl Runtime {
                 }
             },
         );
-        let completion_root = outcome.as_ref().ok().copied();
-        let drain =
-            checkpoint::after_script(&outcome, || self.drain_microtasks_dispatching_uncaught());
-        match (outcome, drain) {
-            (Err(error), _) | (Ok(_), Err(error)) => {
-                if let Some(root) = completion_root {
-                    self.interp.persistent_root_remove(root);
-                }
-                if let otter_vm::VmError::Exit { code } = error.error {
-                    return Ok(ExecutionResult::from_exit_code(code, started.elapsed()));
-                }
-                Err(crate::enrich_runtime_diagnostic_with_cause(
-                    &mut self.interp,
-                    crate::map_vm_error(error),
-                ))
-            }
-            (Ok(_), Ok(())) => {
-                if let Err(error) = self.pump_layer_a_dynamic_imports() {
-                    if let Some(root) = completion_root {
-                        self.interp.persistent_root_remove(root);
-                    }
-                    return Err(error);
-                }
-                let value = completion_root
-                    .and_then(|root| self.interp.persistent_root_remove(root))
-                    .expect("lifecycle completion root outlives its checkpoint and import pump");
-                // Rendering performs no VM allocation after removing the root.
-                Ok(
-                    ExecutionResult::from_vm_value(value, started.elapsed(), self.interp.gc_heap())
-                        .with_exit_code(process::exit_code(&self.interp)),
-                )
-            }
-        }
+        self.finish_direct_turn(outcome, started)
     }
 }
 

@@ -237,49 +237,11 @@ impl Runtime {
                 .saturating_add(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
         }
         let execute_started = timings.is_some().then(std::time::Instant::now);
-        let script_outcome = self.interp.run(&context);
-        let drain_outcome = checkpoint::after_script(&script_outcome, || {
-            self.drain_microtasks_dispatching_uncaught()
-        });
-        let value = match (script_outcome, drain_outcome) {
-            (
-                Err(otter_vm::RunError {
-                    error: otter_vm::VmError::Exit { code },
-                    ..
-                }),
-                _,
-            )
-            | (
-                Ok(_),
-                Err(otter_vm::RunError {
-                    error: otter_vm::VmError::Exit { code },
-                    ..
-                }),
-            ) => {
-                if let (Some(timings), Some(started)) = (timings.as_deref_mut(), execute_started) {
-                    timings.execute_time_ns =
-                        started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-                }
-                let result = ExecutionResult::from_exit_code(code, start.elapsed());
-                return Ok((self.attach_execution_stats(result), context));
-            }
-            (Err(error), _) | (Ok(_), Err(error)) => {
-                return Err(enrich_runtime_diagnostic_with_cause(
-                    &mut self.interp,
-                    map_vm_error(error),
-                ));
-            }
-            (Ok(v), Ok(())) => v,
-        };
-        self.pump_layer_a_dynamic_imports()?;
+        let result = self.run_linked_script_with_context_since(context, start)?;
         if let (Some(timings), Some(started)) = (timings, execute_started) {
             timings.execute_time_ns = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         }
-        let result =
-            ExecutionResult::from_vm_value(value, start.elapsed(), self.interp.gc_heap_mut())
-                .with_exit_code(process::exit_code(&self.interp));
-        let result = self.attach_execution_stats(result);
-        Ok((result, context))
+        Ok(result)
     }
 
     pub(super) fn module_loader_for_entry(&self, entry_path: &Path) -> module_loader::ModuleLoader {

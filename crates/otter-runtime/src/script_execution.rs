@@ -116,73 +116,8 @@ impl Runtime {
         context: ExecutionContext,
         start: std::time::Instant,
     ) -> Result<(ExecutionResult, ExecutionContext), OtterError> {
-        let (result, context) = self.run_linked_script_outcome(context, start)?;
+        let outcome = checkpoint::run_rooted(&mut self.interp, &context);
+        let result = self.finish_direct_turn(outcome, start)?;
         Ok((self.attach_execution_stats(result), context))
-    }
-
-    pub(super) fn run_linked_script_outcome(
-        &mut self,
-        context: ExecutionContext,
-        start: std::time::Instant,
-    ) -> Result<(ExecutionResult, ExecutionContext), OtterError> {
-        // Catchable script failure still reaches the checkpoint. A structural
-        // or control failure returns unchanged without executing queued work.
-        let script_outcome = self.interp.run(&context);
-        // The checkpoint and the import pump both allocate in the moving young
-        // generation, so the completion cannot wait in a plain local.
-        let completion_root = script_outcome
-            .as_ref()
-            .ok()
-            .map(|value| self.interp.persistent_root_insert(*value));
-        let drain_outcome = checkpoint::after_script(&script_outcome, || {
-            self.drain_microtasks_dispatching_uncaught()
-        });
-        let release_root = |interp: &mut otter_vm::Interpreter| {
-            completion_root.and_then(|root| interp.persistent_root_remove(root))
-        };
-        match (script_outcome, drain_outcome) {
-            (
-                Err(otter_vm::RunError {
-                    error: otter_vm::VmError::Exit { code },
-                    ..
-                }),
-                _,
-            )
-            | (
-                Ok(_),
-                Err(otter_vm::RunError {
-                    error: otter_vm::VmError::Exit { code },
-                    ..
-                }),
-            ) => {
-                release_root(&mut self.interp);
-                let result = ExecutionResult::from_exit_code(code, start.elapsed());
-                return Ok((result, context));
-            }
-            (Err(script_err), _) => {
-                return Err(enrich_runtime_diagnostic_with_cause(
-                    &mut self.interp,
-                    map_vm_error(script_err),
-                ));
-            }
-            (Ok(_), Err(drain_err)) => {
-                release_root(&mut self.interp);
-                return Err(enrich_runtime_diagnostic_with_cause(
-                    &mut self.interp,
-                    map_vm_error(drain_err),
-                ));
-            }
-            (Ok(_), Ok(())) => {}
-        }
-        if let Err(error) = self.pump_layer_a_dynamic_imports() {
-            release_root(&mut self.interp);
-            return Err(error);
-        }
-        let value =
-            release_root(&mut self.interp).expect("the completion root outlives the checkpoint");
-        let result =
-            ExecutionResult::from_vm_value(value, start.elapsed(), self.interp.gc_heap_mut())
-                .with_exit_code(process::exit_code(&self.interp));
-        Ok((result, context))
     }
 }

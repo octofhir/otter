@@ -346,8 +346,21 @@ impl Runtime {
             &url,
             Some((&self.source_maps, &self.scripts_compiled)),
         )?;
-        self.run_linked_script_outcome(context, std::time::Instant::now())
-            .map(|_| ())
+        let outcome = checkpoint::run_rooted(&mut self.interp, &context);
+        match self.settle_direct_turn(outcome)? {
+            Ok(root) => {
+                self.interp.persistent_root_remove(root);
+                Ok(())
+            }
+            Err(otter_vm::RunError {
+                error: otter_vm::VmError::Exit { .. },
+                ..
+            }) => Ok(()),
+            Err(error) => Err(enrich_runtime_diagnostic_with_cause(
+                &mut self.interp,
+                map_vm_error(error),
+            )),
+        }
     }
 
     pub(super) fn with_admission(

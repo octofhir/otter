@@ -109,34 +109,14 @@ impl Runtime {
         with_value: impl FnOnce(&mut otter_vm::NativeCtx<'_>, otter_vm::Value) -> R,
     ) -> Result<R, OtterError> {
         let context = self.link_classic_script(source, specifier, LAZY_FUNCTIONS)?;
-        let value = match self.interp.run(&context) {
-            Ok(value) => value,
-            Err(err) => {
-                let mapped = map_vm_error(err);
-                return Err(enrich_runtime_diagnostic_with_cause(
-                    &mut self.interp,
-                    mapped,
-                ));
-            }
-        };
-        // Both the checkpoint and the import pump allocate, and the young
-        // generation is a moving collector, so the completion cannot stay in
-        // a plain local across them.
-        let root = self.interp.persistent_root_insert(value);
-        let settled = match self.drain_microtasks_dispatching_uncaught() {
-            Ok(()) => self.pump_layer_a_dynamic_imports(),
-            Err(err) => {
-                let mapped = map_vm_error(err);
-                Err(enrich_runtime_diagnostic_with_cause(
-                    &mut self.interp,
-                    mapped,
-                ))
-            }
-        };
-        if let Err(err) = settled {
-            self.interp.persistent_root_remove(root);
-            return Err(err);
-        }
+        // A failed value evaluation returns immediately. Successful values
+        // share the direct script checkpoint and remain rooted for the callback.
+        let root = checkpoint::run_rooted(&mut self.interp, &context).map_err(|err| {
+            enrich_runtime_diagnostic_with_cause(&mut self.interp, map_vm_error(err))
+        })?;
+        let root = self.settle_direct_turn(Ok(root))?.map_err(|err| {
+            enrich_runtime_diagnostic_with_cause(&mut self.interp, map_vm_error(err))
+        })?;
         let global_value = otter_vm::Value::object(self.interp.global_this());
         Ok(otter_vm::NativeCtx::with_host_context(
             &mut self.interp,

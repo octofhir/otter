@@ -43,7 +43,13 @@ fn malformed_asset_and_source_refusal_do_not_publish_code_or_globals() {
         .expect("resource owner");
     let script = asset("globalThis.refusedStatic = 1;");
     assert!(matches!(
-        prepare(&mut interp, &RuntimeHooks::default(), &script, "<refused>"),
+        prepare(
+            &mut interp,
+            &RuntimeHooks::default(),
+            Script::Bundle(script),
+            "<refused>",
+            None
+        ),
         Err(OtterError::Resource { .. })
     ));
     assert_eq!(
@@ -65,7 +71,13 @@ fn malformed_asset_and_source_refusal_do_not_publish_code_or_globals() {
         ..script
     };
     assert!(matches!(
-        prepare(&mut interp, &RuntimeHooks::default(), &script, "<invalid>"),
+        prepare(
+            &mut interp,
+            &RuntimeHooks::default(),
+            Script::Bundle(script),
+            "<invalid>",
+            None
+        ),
         Err(OtterError::Internal { .. })
     ));
     assert!(otter_vm::NativeCtx::with_host_context(

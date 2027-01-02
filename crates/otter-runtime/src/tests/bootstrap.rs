@@ -231,10 +231,13 @@ fn compile_hooks_bypass_and_never_publish_to_the_shared_bootstrap_cache() {
             .build()
             .expect("runtime with compile hook");
         runtime
-            .run_bootstrap_script_with_cache(
+            .run_bootstrap(
                 COMPILE_HOOK_CACHE_TEST_NAME,
-                source,
-                Some(cache.clone()),
+                static_bootstrap::Script::Class {
+                    source,
+                    cache: Some(&cache),
+                    metadata_budget: otter_compiler::MAX_COMPILED_METADATA_BYTES,
+                },
             )
             .expect("hook-produced bootstrap executes");
         let observed = runtime
@@ -268,8 +271,15 @@ fn bootstrap_cache_hit_restores_cold_compile_frame_spans() {
         .jit_selection(JitSelection::InterpreterOnly)
         .build()
         .expect("cold runtime");
-    cold.run_bootstrap_script_with_cache(name, source, Some(cache.clone()))
-        .expect("cold bootstrap");
+    cold.run_bootstrap(
+        name,
+        static_bootstrap::Script::Class {
+            source,
+            cache: Some(&cache),
+            metadata_budget: otter_compiler::MAX_COMPILED_METADATA_BYTES,
+        },
+    )
+    .expect("cold bootstrap");
     assert!(cache.load(&key).is_some());
     let cold_maps = cold.source_maps.by_module_url.borrow().clone();
     let functions = cold_maps.get(&specifier).expect("cold source map");
@@ -288,8 +298,15 @@ fn bootstrap_cache_hit_restores_cold_compile_frame_spans() {
         .jit_selection(JitSelection::InterpreterOnly)
         .build()
         .expect("cache-hit runtime");
-    hit.run_bootstrap_script_with_cache(name, source, Some(cache))
-        .expect("cached bootstrap");
+    hit.run_bootstrap(
+        name,
+        static_bootstrap::Script::Class {
+            source,
+            cache: Some(&cache),
+            metadata_budget: otter_compiler::MAX_COMPILED_METADATA_BYTES,
+        },
+    )
+    .expect("cached bootstrap");
 
     assert_eq!(
         hit.source_maps
@@ -329,7 +346,14 @@ fn over_budget_cache_metadata_falls_back_without_partial_source_map_installation
         .build()
         .expect("reference runtime");
     expected
-        .run_bootstrap_script_with_cache(name, source, None)
+        .run_bootstrap(
+            name,
+            static_bootstrap::Script::Class {
+                source,
+                cache: None,
+                metadata_budget: otter_compiler::MAX_COMPILED_METADATA_BYTES,
+            },
+        )
         .expect("reference cold bootstrap");
     let expected_maps = expected.source_maps.by_module_url.borrow().clone();
 
@@ -340,11 +364,13 @@ fn over_budget_cache_metadata_falls_back_without_partial_source_map_installation
     let stale = hostile.metadata;
     fallback.source_maps.record_compiled_metadata(&stale);
     fallback
-        .run_bootstrap_script_with_cache_and_metadata_budget(
+        .run_bootstrap(
             name,
-            source.to_string(),
-            Some(cache),
-            1,
+            static_bootstrap::Script::Class {
+                source,
+                cache: Some(&cache),
+                metadata_budget: 1,
+            },
         )
         .expect("over-budget hit falls back to cold compilation");
     assert_eq!(

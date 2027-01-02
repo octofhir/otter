@@ -145,12 +145,7 @@ impl<'a> RuntimeRealmContext<'a> {
     /// # Errors
     /// Returns the verification, link, or evaluation failure.
     pub fn install_static_script(&mut self, script: &crate::ExtensionJs) -> Result<(), OtterError> {
-        let (linked, _metadata) =
-            crate::static_bootstrap::prepare(self.interp, self.hooks, script, "<realm-installer>")?;
-        self.interp.run(&linked).map_err(crate::map_vm_error)?;
-        self.interp
-            .drain_microtasks(|_, _| Ok(false))
-            .map_err(crate::map_vm_error)
+        self.install(crate::static_bootstrap::Script::Bundle(*script))
     }
 
     /// Execute trusted bootstrap source in the active realm.
@@ -158,60 +153,17 @@ impl<'a> RuntimeRealmContext<'a> {
     /// This surface is for extension installation. Page code should use
     /// [`crate::Runtime::run_script_in_realm`] or the corresponding handle API.
     pub fn install_script(&mut self, source: SourceInput) -> Result<(), OtterError> {
-        let text = crate::module_loader::admit_source(
-            &self.interp.resource_account(),
+        self.install(crate::static_bootstrap::Script::Installer(source))
+    }
+
+    fn install(&mut self, script: crate::static_bootstrap::Script<'_>) -> Result<(), OtterError> {
+        let context = crate::static_bootstrap::prepare(
+            self.interp,
+            self.hooks,
+            script,
             "<realm-installer>",
-            source.text,
-        )
-        .map_err(crate::module_loader::LoaderError::into_otter_error)?;
-        let module = if let Some(hook) = self.hooks.compile_hook() {
-            let input = self.interp.resource_account().reserve_compilation(&text)?;
-            let mut bytecode = hook
-                .compile(crate::RuntimeCompileRequest {
-                    url: "<realm-installer>",
-                    text: &text,
-                    kind: source.kind,
-                })?
-                .bytecode;
-            drop(input);
-            bytecode.mark_primordial_iteration();
-            otter_bytecode::VerifiedBytecodeModule::new(bytecode)?
-        } else {
-            // The same bootstrap sources on every launch, so the same cache.
-            let cache = crate::compile_cache::CompileCache::user_default();
-            let key = cache.as_ref().map(|_| {
-                crate::compile_cache::cache_key(text.as_ref(), source.kind, "<realm-installer>")
-            });
-            if let (Some(cache), Some(key)) = (&cache, &key)
-                && let Some(bytecode) = cache.load(key)
-            {
-                bytecode
-            } else {
-                let input = self.interp.resource_account().reserve_compilation(&text)?;
-                let mut compiled = otter_compiler::compile_script_source_to_module(
-                    text.as_ref(),
-                    source.kind,
-                    "<realm-installer>",
-                )
-                .map_err(|error| crate::map_compile_error(error, "<realm-installer>"))?;
-                drop(input);
-                compiled.bytecode.mark_primordial_iteration();
-                let module = otter_bytecode::VerifiedBytecodeModule::new(compiled.bytecode)?;
-                if let (Some(cache), Some(key)) = (&cache, &key) {
-                    cache.store(key, module.module());
-                }
-                module
-            }
-        };
-        let sources = otter_vm::source_registry::SourceRegistry::for_script(
-            &module,
-            "<realm-installer>",
-            text,
-            0,
-            false,
-            &self.interp.resource_account(),
+            None,
         )?;
-        let context = self.interp.link_verified_module(module, sources)?;
         self.interp.run(&context).map_err(crate::map_vm_error)?;
         self.interp
             .drain_microtasks(|_, _| Ok(false))

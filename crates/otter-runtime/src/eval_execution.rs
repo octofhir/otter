@@ -1,4 +1,4 @@
-//! Evaluation, microtask checkpoints and bootstrap script compilation.
+//! Evaluation, microtask checkpoints and classic script compilation.
 //!
 //! # Contents
 //! Eval, microtask dispatch, code caching and compile hooks.
@@ -173,83 +173,6 @@ impl Runtime {
     /// See [`OtterError`] variants.
     pub fn dump(&self, source: SourceInput, specifier: &str) -> Result<CompiledModule, OtterError> {
         self.compile_source_with_policy(&source, specifier, otter_compiler::CompileOptions::Eager)
-    }
-
-    /// Run one trusted bootstrap source under its own specifier, so a stack
-    /// trace through a builtin names the extension it came from.
-    pub(super) fn run_bootstrap_script(
-        &mut self,
-        name: &str,
-        source: impl Into<String>,
-    ) -> Result<ExecutionResult, OtterError> {
-        let cache = if self.config.hooks.compile_hook().is_none() {
-            compile_cache::CompileCache::user_default()
-        } else {
-            None
-        };
-        self.run_bootstrap_script_with_cache(name, source, cache)
-    }
-
-    pub(super) fn run_bootstrap_script_with_cache(
-        &mut self,
-        name: &str,
-        source: impl Into<String>,
-        cache: Option<compile_cache::CompileCache>,
-    ) -> Result<ExecutionResult, OtterError> {
-        self.run_bootstrap_script_with_cache_and_metadata_budget(
-            name,
-            source.into(),
-            cache,
-            otter_compiler::MAX_COMPILED_METADATA_BYTES,
-        )
-    }
-
-    pub(super) fn run_bootstrap_script_with_cache_and_metadata_budget(
-        &mut self,
-        name: &str,
-        source: String,
-        cache: Option<compile_cache::CompileCache>,
-        metadata_budget: usize,
-    ) -> Result<ExecutionResult, OtterError> {
-        let specifier = format!("<bootstrap:{name}>");
-        let source = SourceInput::from_javascript(source);
-        let start = std::time::Instant::now();
-        // Bootstrap sources are byte-identical on every launch, which is what
-        // makes them worth caching. Ordinary script evaluation is deliberately
-        // left alone: its sources are one-offs, and an entry per snippet is a
-        // directory that grows without ever being read again.
-        // A compile hook defines a different compiler contract whose identity
-        // is not the embedded default-compiler fingerprint. It must neither
-        // consume a shared default entry nor publish hook-produced bytecode
-        // under that key.
-        let cache = if self.config.hooks.compile_hook().is_none() {
-            cache
-        } else {
-            None
-        };
-        let key = cache
-            .as_ref()
-            .map(|_| compile_cache::cache_key(&source.text, source.kind, &specifier));
-        let (module, metadata) = if let (Some(cache), Some(key)) = (&cache, &key)
-            && let Some(bytecode) = cache.load(key)
-            && let Ok(metadata) = CompiledModuleMetadata::span_only_from_bytecode_with_budget(
-                bytecode.module(),
-                metadata_budget,
-            ) {
-            (bytecode, metadata)
-        } else {
-            let compiled = self.compile_source(&source, &specifier)?;
-            let module =
-                otter_bytecode::VerifiedBytecodeModule::for_script(compiled.bytecode, &specifier)?;
-            if let (Some(cache), Some(key)) = (&cache, &key) {
-                cache.store(key, module.module());
-            }
-            (module, compiled.metadata)
-        };
-        let context = self.link_script(module, source, &specifier, &metadata, None)?;
-        // Bootstrap does not report execution stats or retain its context.
-        self.run_linked_script_outcome(context, start)
-            .map(|(result, _)| result)
     }
 
     pub(super) fn compile_source(

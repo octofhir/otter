@@ -298,43 +298,56 @@ impl Runtime {
     }
 
     fn run_realm_scripts(&mut self, pending: realm::PendingRealmScripts) -> Result<(), OtterError> {
-        // Extension JS (Web platform shims, etc.) installs its globals
-        // eagerly, in declaration order, after the native function
-        // installers above so it can reference `self`/`structuredClone`
-        // and before the class glue below so that glue sees the real
-        // globals. Each source is a self-contained installer IIFE that
-        // attaches to `globalThis`; evaluating here — at a top-level
-        // frame — keeps every object it allocates rooted through GC.
+        // Extensions see every native global. Class glue sees the completed extensions.
         for (name, script) in pending.extension_js {
-            let start = std::time::Instant::now();
-            let specifier = format!("<bootstrap:{name}>");
-            let installed = static_bootstrap::prepare(
-                &mut self.interp,
-                &self.config.hooks,
-                &script,
-                &specifier,
-            )
-            .and_then(|(context, metadata)| {
-                self.source_maps.record_compiled_metadata(&metadata);
-                self.run_linked_script_outcome(context, start).map(|_| ())
-            });
+            let installed = self.run_bootstrap(name, static_bootstrap::Script::Bundle(script));
             installed.map_err(|err| OtterError::Internal {
                 code: DiagnosticCode::GlobalClassBootstrap.as_str().to_string(),
                 message: format!("extension `{name}` globals failed: {err}"),
             })?;
         }
-        // Co-located class glue: the JS half of a declared class
-        // installs in the same build as its native half, in class
-        // declaration order, after every installer above — so the glue
-        // can reference every installed extension global safely.
+        if pending.class_js.is_empty() {
+            return Ok(());
+        }
+        let cache = self
+            .config
+            .hooks
+            .compile_hook()
+            .is_none()
+            .then(compile_cache::CompileCache::user_default)
+            .flatten();
         for (name, source) in pending.class_js {
-            self.run_bootstrap_script(name, source)
-                .map_err(|err| OtterError::Internal {
-                    code: DiagnosticCode::GlobalClassBootstrap.as_str().to_string(),
-                    message: format!("class `{name}` attached JS glue failed: {err}"),
-                })?;
+            self.run_bootstrap(
+                name,
+                static_bootstrap::Script::Class {
+                    source,
+                    cache: cache.as_ref(),
+                    metadata_budget: otter_compiler::MAX_COMPILED_METADATA_BYTES,
+                },
+            )
+            .map_err(|err| OtterError::Internal {
+                code: DiagnosticCode::GlobalClassBootstrap.as_str().to_string(),
+                message: format!("class `{name}` attached JS glue failed: {err}"),
+            })?;
         }
         Ok(())
+    }
+
+    pub(super) fn run_bootstrap(
+        &mut self,
+        name: &str,
+        script: static_bootstrap::Script<'_>,
+    ) -> Result<(), OtterError> {
+        let url = format!("<bootstrap:{name}>");
+        let context = static_bootstrap::prepare(
+            &mut self.interp,
+            &self.config.hooks,
+            script,
+            &url,
+            Some((&self.source_maps, &self.scripts_compiled)),
+        )?;
+        self.run_linked_script_outcome(context, std::time::Instant::now())
+            .map(|_| ())
     }
 
     pub(super) fn with_admission(

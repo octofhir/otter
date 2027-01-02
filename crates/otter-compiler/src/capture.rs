@@ -1363,6 +1363,13 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
         walk::walk_call_expression(self, it);
     }
 
+    fn visit_return_statement(&mut self, it: &oxc_ast::ast::ReturnStatement<'a>) {
+        if self.top().kind == FrameKind::Unit {
+            early!(self, blocks.reject_top_level_return(it.span));
+        }
+        walk::walk_return_statement(self, it);
+    }
+
     fn visit_new_target(&mut self, it: &oxc_ast::ast::NewTarget) {
         early!(self, strict.enter_new_target(it));
     }

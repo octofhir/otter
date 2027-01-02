@@ -158,10 +158,8 @@ pub fn compile_dynamic_function(
 /// [`EvalGoal::Direct`] supplies the lexical chain the entry closure reads
 /// through `LoadClosureContext`. Other goals have no caller bindings.
 ///
-/// `options` may leave the body's functions lazy; a body that only parses
-/// inside the `super` / `new.target` wrapper compiles them eagerly, since
-/// its spans index the wrapper rather than the text the VM keeps.
-///
+/// Direct eval keeps original source coordinates, including in a method or
+/// constructor. Call-site flags supply lexical permissions to validation.
 /// # Errors
 /// Returns [`CompileError`] when parsing fails or lowering rejects the AST.
 pub fn compile_eval_source(
@@ -187,11 +185,6 @@ fn compile_dynamic_program(
     mode: ProgramMode<'_>,
     options: CompileOptions,
 ) -> Result<BytecodeModule, CompileError> {
-    // §19.2.1.1 PerformEval parses the body with the Script goal.
-    // A `super` reference parses cleanly and is rejected by our own
-    // semantic pass (inner `Err`), whereas oxc rejects `new.target` at
-    // parse time (outer `Err`). Flatten both into one `CompileError` so
-    // the wrap-and-retry below can recover either.
     let source = input.text();
     let source_is_linked = !matches!(input, CompileSource::Standalone(_));
     let escaped = matches!(input, CompileSource::Scoped { escaped: true, .. });
@@ -218,177 +211,18 @@ fn compile_dynamic_program(
         return result;
     }
     let compile = |program: &Program<'_>| lower(ProgramParts::of(program));
-    if let ProgramMode::Function {
-        parameters_end: end,
-    } = mode
-    {
-        return otter_syntax::with_dynamic_function_program(source, kind, end, compile)
-            .map_err(CompileError::from)?;
-    }
-    let direct = match otter_syntax::with_program_goal(
-        source,
-        kind,
-        otter_syntax::SourceGoal::Script,
-        compile,
-    ) {
-        Ok(inner) => inner,
-        Err(parse_err) => Err(CompileError::from(parse_err)),
-    };
-    let ProgramMode::Eval(EvalGoal::Direct { flags, .. }) = mode else {
-        return direct;
-    };
-    match direct {
-        Err(CompileError::Syntax { ref messages, .. })
-            if (flags.super_binding.allows_property()
-                && messages.iter().any(|m| m.contains("super")))
-                || (flags.new_target_allowed
-                    && messages.iter().any(|m| m.contains("new.target"))) =>
-        {
-            // §19.2.1.1 — `super` references and `new.target` are legal
-            // in eval code whose call site supplies them (methods, field
-            // initializers, function bodies). oxc has no allow-super /
-            // allow-new-target parse switch for Script goal, so re-parse
-            // the body inside a synthetic concise method (which is a
-            // non-arrow function with a [[HomeObject]], so both parse)
-            // and lower its statements through the ordinary eval
-            // pipeline. The wrapper is only a parse vehicle; the
-            // extracted statements are compiled with the original eval
-            // flags, so runtime binding of `super` / `new.target`
-            // resolves against the real caller.
-            // A `super()` call only parses inside a derived-class
-            // constructor, so a super-call-capable eval re-parses in
-            // that shape; everything else uses the concise-method
-            // wrapper (which supplies a [[HomeObject]] for `super.x`).
-            let wrapped = if flags.super_binding.allows_call() {
-                format!("(class extends Object {{ constructor() {{\n{source}\n}} }});")
-            } else {
-                format!("({{ __otter_eval__() {{\n{source}\n}} }});")
-            };
-            otter_syntax::with_program_goal(
-                &wrapped,
-                kind,
-                otter_syntax::SourceGoal::Script,
-                |program| {
-                    let body = if flags.super_binding.allows_call() {
-                        extract_wrapped_eval_ctor_body(program)?
-                    } else {
-                        extract_wrapped_eval_body(program)?
-                    };
-                    if statements_contain_top_level_return(&body.statements) {
-                        return Err(CompileError::Unsupported {
-                            node: "SyntaxError: return is not allowed in eval code".to_string(),
-                            span: (program.span.start, program.span.end),
-                        });
-                    }
-                    compile_program_parts(
-                        ProgramParts {
-                            body: &body.statements,
-                            directives: &body.directives,
-                            span: (program.span.start, program.span.end),
-                            strict_directive: body.has_use_strict_directive(),
-                            source_text: program.source_text,
-                            linked_source: false,
-                            escaped,
-                            prepared: None,
-                        },
-                        kind,
-                        module_specifier,
-                        mode,
-                        None,
-                    )
-                },
-            )
-            .map_err(CompileError::from)?
+    match mode {
+        ProgramMode::Function { parameters_end } => {
+            otter_syntax::with_dynamic_function_program(source, kind, parameters_end, compile)
         }
-        other => other,
-    }
-}
-
-/// Locate the synthetic derived-ctor wrapper's body:
-/// `(class extends Object { constructor() { ... } });`.
-fn extract_wrapped_eval_ctor_body<'a, 'b>(
-    program: &'b Program<'a>,
-) -> Result<&'b oxc_ast::ast::FunctionBody<'a>, CompileError> {
-    use oxc_ast::ast::{ClassElement, Expression, Statement};
-    let err = || CompileError::Unsupported {
-        node: "internal: eval super-wrapper shape mismatch".to_string(),
-        span: (program.span.start, program.span.end),
-    };
-    let Some(Statement::ExpressionStatement(es)) = program.body.first() else {
-        return Err(err());
-    };
-    let mut expr = &es.expression;
-    while let Expression::ParenthesizedExpression(p) = expr {
-        expr = &p.expression;
-    }
-    let Expression::ClassExpression(class) = expr else {
-        return Err(err());
-    };
-    let Some(ClassElement::MethodDefinition(ctor)) = class.body.body.first() else {
-        return Err(err());
-    };
-    ctor.value.body.as_deref().ok_or_else(err)
-}
-
-/// Locate the synthetic wrapper's method body:
-/// `({ __otter_eval__() { ... } });`.
-fn extract_wrapped_eval_body<'a, 'b>(
-    program: &'b Program<'a>,
-) -> Result<&'b oxc_ast::ast::FunctionBody<'a>, CompileError> {
-    use oxc_ast::ast::{Expression, ObjectPropertyKind, Statement};
-    let err = || CompileError::Unsupported {
-        node: "internal: eval super-wrapper shape mismatch".to_string(),
-        span: (program.span.start, program.span.end),
-    };
-    let Some(Statement::ExpressionStatement(es)) = program.body.first() else {
-        return Err(err());
-    };
-    let mut expr = &es.expression;
-    while let Expression::ParenthesizedExpression(p) = expr {
-        expr = &p.expression;
-    }
-    let Expression::ObjectExpression(obj) = expr else {
-        return Err(err());
-    };
-    let Some(ObjectPropertyKind::ObjectProperty(prop)) = obj.properties.first() else {
-        return Err(err());
-    };
-    let Expression::FunctionExpression(f) = &prop.value else {
-        return Err(err());
-    };
-    f.body.as_deref().ok_or_else(err)
-}
-
-/// §19.2.1.1 — `return` stays illegal in eval code even though the
-/// wrapper method would let it parse. Walks statements without
-/// descending into nested functions.
-fn statements_contain_top_level_return(stmts: &[oxc_ast::ast::Statement<'_>]) -> bool {
-    use oxc_ast_visit::Visit;
-    #[derive(Default)]
-    struct ReturnFinder {
-        found: bool,
-    }
-    impl<'a> Visit<'a> for ReturnFinder {
-        fn visit_return_statement(&mut self, _: &oxc_ast::ast::ReturnStatement<'a>) {
-            self.found = true;
+        ProgramMode::Eval(EvalGoal::Direct { flags, .. }) if flags.new_target_allowed => {
+            otter_syntax::with_function_eval_program(source, kind, compile)
         }
-        fn visit_function(
-            &mut self,
-            _: &oxc_ast::ast::Function<'a>,
-            _: oxc_syntax::scope::ScopeFlags,
-        ) {
-        }
-        fn visit_arrow_function_expression(
-            &mut self,
-            _: &oxc_ast::ast::ArrowFunctionExpression<'a>,
-        ) {
+        _ => {
+            otter_syntax::with_program_goal(source, kind, otter_syntax::SourceGoal::Script, compile)
         }
     }
-    let mut finder = ReturnFinder::default();
-    for stmt in stmts {
-        finder.visit_statement(stmt);
-    }
-    finder.found
+    .map_err(CompileError::from)?
 }
 
 /// Compile source text into the frozen runtime boundary product.

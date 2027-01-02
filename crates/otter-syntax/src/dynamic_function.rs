@@ -37,7 +37,7 @@ pub fn with_dynamic_function_program<R>(
     crate::parse_program(
         source,
         kind,
-        SourceGoal::Script,
+        kind.to_oxc_with_goal(SourceGoal::Script),
         Some(parameters_end),
         false,
         |program, _| f(program),

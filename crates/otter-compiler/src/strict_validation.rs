@@ -1316,6 +1316,17 @@ impl ControlValidator {
         }
     }
 
+    /// The parser context supplying new.target for direct eval also enables
+    /// Return. Eval code is a Script even when its caller is a function.
+    pub(crate) fn reject_top_level_return(&mut self, span: Span) {
+        self.diagnostics.push(SyntaxDiagnostic {
+            code: "TOP_LEVEL_RETURN".into(),
+            message: "SyntaxError: return is not allowed outside a function".into(),
+            range: Some((span.start, span.end)),
+            help: None,
+        });
+    }
+
     pub(crate) fn enter_function(&mut self) {
         self.enter_label_scope(false);
     }

@@ -9,18 +9,15 @@
 //! - [`SourceKind`] — JavaScript / TypeScript / JSX flavor selector.
 //! - [`detect_source_kind`] — decide kind from file extension.
 //! - [`with_program`] — parse once and consume the AST inside a callback.
+//! - [`with_function_eval_program`] parses eval with a lexical new.target.
 //! - [`with_file_program`] — parser-owned module detection and optional timing.
 //! - [`module_literal_text`] / [`module_attribute_type`] — checked host module text.
 //! - [`SyntaxError`] — concrete error returned when OXC reports
 //!   parser diagnostics.
 //!
 //! # Invariants
-//! - We never re-emit JS source and re-parse, with one exception: a
-//!   sloppy Script-goal CallExpression assignment target (web-compat
-//!   §13.15.1 host exemption) is a fatal OXC parse error, so the
-//!   source is retried once per site with the target rewritten to a
-//!   member store on [`INVALID_ASSIGNMENT_TARGET_PROPERTY`], which
-//!   `otter-compiler` lowers to the runtime ReferenceError.
+//! - Only parser recovery for sloppy call assignment targets and escaped
+//!   `let` labels rewrites script text. Direct eval uses its original text.
 //! - All `Span` values returned through this crate point into the
 //!   source string the callback's `Program` was parsed from.
 //!
@@ -223,7 +220,7 @@ pub fn with_file_program<R>(
     timed: bool,
     lower: impl for<'a> FnOnce(&'a Program<'a>, bool) -> R,
 ) -> Result<(R, Duration), SyntaxError> {
-    parse_program(source, kind, SourceGoal::Module, None, timed, lower)
+    parse_program(source, kind, kind.to_oxc(), None, timed, lower)
 }
 
 /// Parse `source` once under an explicit [`SourceGoal`] and pass the
@@ -243,17 +240,41 @@ pub fn with_program_goal<R>(
     goal: SourceGoal,
     f: impl for<'a> FnOnce(&'a Program<'a>) -> R,
 ) -> Result<R, SyntaxError> {
-    parse_program(source, kind, goal, None, false, |program, _| f(program))
-        .map(|(result, _)| result)
+    parse_program(
+        source,
+        kind,
+        kind.to_oxc_with_goal(goal),
+        None,
+        false,
+        |program, _| f(program),
+    )
+    .map(|(result, _)| result)
+}
+
+/// Parse direct eval with a caller-provided `new.target`. OXC exposes the
+/// Script grammar with NewTarget enabled through its CommonJS context.
+/// That context also permits Return. The compiler's unit-level early-error
+/// pass must reject it outside functions. No wrapper changes the spans.
+///
+/// # Errors
+/// Returns the parser diagnostics for invalid source.
+pub fn with_function_eval_program<R>(
+    source: &str,
+    kind: SourceKind,
+    f: impl for<'a> FnOnce(&'a Program<'a>) -> R,
+) -> Result<R, SyntaxError> {
+    let ty = kind
+        .to_oxc_with_goal(SourceGoal::Script)
+        .with_commonjs(true);
+    parse_program(source, kind, ty, None, false, |program, _| f(program)).map(|(result, _)| result)
 }
 
 fn parse_once<'a>(
     allocator: &'a oxc_allocator::Allocator,
     source: &'a str,
-    kind: SourceKind,
-    goal: SourceGoal,
+    ty: SourceType,
 ) -> oxc_parser::ParserReturn<'a> {
-    Parser::new(allocator, source, kind.to_oxc_with_goal(goal))
+    Parser::new(allocator, source, ty)
         .with_options(ParseOptions {
             parse_regular_expression: true,
             ..Default::default()
@@ -264,7 +285,7 @@ fn parse_once<'a>(
 fn parse_program<R>(
     source: &str,
     kind: SourceKind,
-    goal: SourceGoal,
+    ty: SourceType,
     mut parameters_end: Option<usize>,
     timed: bool,
     lower: impl for<'a> FnOnce(&'a Program<'a>, bool) -> R,
@@ -275,7 +296,7 @@ fn parse_program<R>(
     loop {
         let src = patched.as_deref().unwrap_or(source);
         let allocator = ParserArena::acquire();
-        let ret = parse_once(&allocator, src, kind, goal);
+        let ret = parse_once(&allocator, src, ty);
         if ret.diagnostics.is_empty() {
             let elapsed = started.map_or(Duration::ZERO, |start| start.elapsed());
             if let Some(end) = parameters_end {
@@ -298,7 +319,7 @@ fn parse_program<R>(
         // OXC commits to a `let` declaration on the unescaped keyword and
         // reports a fatal parse error with no AST. Retry with the keyword
         // written as an escape, which OXC parses as the label it is.
-        if goal == SourceGoal::Script
+        if !ty.is_module()
             && attempts < MAX_PARSE_PATCHES
             && let Some((next, edited)) = patch_call_assignment_target(src, kind, &ret.diagnostics)
                 .or_else(|| patch_let_label(src, &ret.diagnostics))

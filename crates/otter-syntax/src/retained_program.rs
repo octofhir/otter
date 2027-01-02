@@ -37,7 +37,7 @@ impl ProgramStorage {
     /// diagnostics and recovery if the unmodified input cannot be parsed.
     #[must_use]
     pub fn parse(&self, kind: SourceKind, goal: SourceGoal) -> Option<Program<'_>> {
-        let parsed = crate::parse_once(&self.arena, &self.source, kind, goal);
+        let parsed = crate::parse_once(&self.arena, &self.source, kind.to_oxc_with_goal(goal));
         parsed.diagnostics.is_empty().then_some(parsed.program)
     }
 

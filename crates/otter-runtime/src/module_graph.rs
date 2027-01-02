@@ -128,7 +128,7 @@ struct PendingSource {
 /// Disk and web entries share a single unlinked module payload. Spans,
 /// source identity and source kind are already present in the bytecode.
 fn encode_cached_module(compiled: &CompiledModule, prefix: &[&[u8]]) -> Option<Vec<u8>> {
-    let aux = serde_json::to_vec(&compiled.metadata.exports).ok()?;
+    let aux = serde_json::to_vec(&compiled.exports).ok()?;
     let limit = crate::compile_cache::MAX_COMPILE_CACHE_ENTRY_BYTES;
     let overhead = prefix.iter().map(|part| part.len()).sum::<usize>() + 8 + aux.len();
     let module = otter_bytecode::binary::encode_module_bounded(
@@ -157,18 +157,16 @@ fn decode_cached_module<'a>(mut bytes: &'a [u8], url: &str) -> Option<(CompiledM
     }
     let bytecode = otter_bytecode::binary::decode_fragment(module, url)?;
     let mut compiled = CompiledModule::from_bytecode(bytecode).ok()?;
-    compiled.metadata.exports = serde_json::from_slice(aux).ok()?;
+    compiled.exports = serde_json::from_slice(aux).ok()?;
     // The bytecode verifier checked local bindings and phases. Only the
     // references from the separate export declarations still need admission.
     let group = compiled.bytecode.module_resolutions.first();
-    for export in &compiled.metadata.exports {
-        if let Some(index) = export.from {
-            if group?.edges.get(index as usize)?.kind != ModuleRequestKind::Eager {
-                return None;
-            }
-        } else if export.name.is_none() {
-            return None;
-        }
+    if !compiled
+        .exports
+        .iter()
+        .all(|export| export.valid_for(group))
+    {
+        return None;
     }
     Some((compiled, rest))
 }
@@ -750,10 +748,7 @@ impl<'a> ModuleGraphBuilder<'a> {
         let fragment = dynamic_failure_fragment(self.loader.resource_account(), &url, err)?;
         self.nodes.insert(
             url,
-            CompiledModule {
-                bytecode: fragment,
-                metadata: CompiledModuleMetadata::default(),
-            },
+            CompiledModule::new(fragment, CompiledModuleMetadata::default()),
         );
         Ok(())
     }

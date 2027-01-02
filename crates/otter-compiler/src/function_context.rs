@@ -136,7 +136,7 @@ pub(crate) struct FunctionContext {
     pub(crate) captured_names: HashSet<String>,
     /// `Some` when this context is the top-level `<module-init>` of an
     /// ES-module fragment.
-    pub(crate) module_state: Option<ModuleState>,
+    pub(crate) module_exports: Option<HashSet<String>>,
     /// Set when `alloc_scratch` exhausted the u16 register window.
     pub(crate) register_overflow: bool,
     /// High-water mark of `alloc_scratch`.
@@ -187,7 +187,7 @@ impl FunctionContext {
             annex_b_eligible_spans: crate::HashSet::default(),
             captured_names: HashSet::default(),
             arguments_forward_only: false,
-            module_state: None,
+            module_exports: None,
             register_overflow: false,
             scratch_peak: 0,
             contains_direct_eval: false,

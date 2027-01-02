@@ -49,15 +49,7 @@ pub(crate) fn pre_declare_var_bindings(
         cx.mark_initialized(name);
         // Missing module slots denote the TDZ. Publish each exported var
         // once, even across multiple declarations, during instantiation.
-        if cx
-            .scopes
-            .last()
-            .is_some_and(|scope| scope.kind == otter_bytecode::ScopeKind::Module)
-            && cx
-                .module_state
-                .as_ref()
-                .is_some_and(|state| state.exported_names.contains(name))
-        {
+        if cx.slot_is_exported(name) {
             let value = *undefined.get_or_insert_with(|| {
                 let dst = cx.alloc_scratch();
                 cx.emit(Op::LoadUndefined, [Operand::Register(dst)], span);
@@ -212,7 +204,7 @@ impl Declarations {
                 cx.emit_var_target_store(tmp, name, target, span);
                 if matches!(target, VarTarget::Own(_))
                     && top
-                    && cx.module_state.is_none()
+                    && cx.module_exports.is_none()
                     && !cx.suppress_global_mirror
                 {
                     let index = cx.module.intern_name(name);
@@ -254,7 +246,9 @@ impl Declarations {
             let mark = cx.scratch;
             let tmp = cx.alloc_scratch();
             emit_make_callable(cx, tmp, &record, span);
-            cx.emit_module_export_default_mirror(tmp, span);
+            if cx.module_exports.is_some() {
+                cx.emit_store_property(0, "default", tmp, span);
+            }
             cx.reset_scratch(mark);
         }
         Ok(())
@@ -276,7 +270,7 @@ pub(crate) fn pre_declare_annex_b_functions(
     }
     let unit = Rc::clone(&cx.capture);
     let global_mirror =
-        cx.stack.len() == 1 && cx.module_state.is_none() && !cx.suppress_global_mirror;
+        cx.stack.len() == 1 && cx.module_exports.is_none() && !cx.suppress_global_mirror;
     for &(id, position) in &declarations.annex {
         let name = unit.name(id);
         cx.annex_b_eligible_spans.insert(position);

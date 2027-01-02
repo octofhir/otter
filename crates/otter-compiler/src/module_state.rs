@@ -1,7 +1,6 @@
-//! Module lowering state and per-unit constant ownership.
+//! Per-unit function, template and constant ownership.
 //!
 //! # Contents
-//! - Exported locals and source-ordered star requests.
 //! - Single-owner function, constant and template tables for one compilation unit.
 //! - Constant interning and definition ranges in the original source.
 //! - module source-kind helpers
@@ -16,21 +15,9 @@
 //!   content index only shortens the search.
 //!
 //! # See also
-//! - `entry` for module compilation
+//! - [ModuleAnalysis::compile] for module compilation
 
 use crate::*;
-
-/// Module-mode state attached to a [`FunctionContext`] when the
-/// function is the top-level `<module-init>` of an ES-module
-/// fragment.
-#[derive(Debug, Default)]
-pub(crate) struct ModuleState {
-    /// Local definitions visible under one or more export names. Only
-    /// the linker needs the aliases, even for writes inside lazy bodies.
-    pub(crate) exported_names: HashSet<String>,
-    /// Plain export-star statements in source order, consumed during emission.
-    pub(crate) stars: std::collections::VecDeque<u32>,
-}
 
 /// The compiler owns these tables for the entire unit. Function frames
 /// borrow the builder only to take and return reusable emission buffers.

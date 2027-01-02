@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - [analyze_module] binds a lowering operation to the original parser arena.
-//! - [ModuleItems] binds imports and collects exported names.
+//! - [ModuleItems] resolves local export aliases at module-scope exit.
 //! - [prefetch_module_requests] scans for edges alone on remote discovery.
 //!
 //! # Invariants
@@ -16,6 +16,8 @@
 //! - [crate::ModuleAnalysis::compile] consumes the analyzed unit.
 //! - [crate::compiled_module] owns the fragment and export format.
 
+mod emit;
+
 use super::{Builder, CaptureFacts};
 use crate::{CompileError, CompiledExport, module_export_name_to_str, strict_validation};
 use indexmap::IndexSet;
@@ -28,11 +30,13 @@ use std::sync::Arc;
 /// discover dependencies but cannot replace the compiler’s request indices.
 pub struct ModuleAnalysis<'p, 'a> {
     /// Static requests in source order, then literal dynamic requests.
-    pub(crate) requests: Vec<ModuleResolution>,
-    pub(crate) program: &'p Program<'a>,
-    pub(crate) capture: Result<CaptureFacts, CompileError>,
-    pub(crate) exports: Vec<CompiledExport>,
-    pub(crate) bindings: Vec<ImportBinding>,
+    requests: Vec<ModuleResolution>,
+    program: &'p Program<'a>,
+    capture: Result<CaptureFacts, CompileError>,
+    exports: Vec<CompiledExport>,
+    exported_names: crate::HashSet<String>,
+    stars: Vec<u32>,
+    bindings: Vec<ImportBinding>,
 }
 
 impl ModuleAnalysis<'_, '_> {
@@ -76,6 +80,8 @@ pub fn analyze_module<'p, 'a>(
             .map(|()| facts),
         requests: items.edges.finish()?,
         exports: items.exports,
+        exported_names: items.exported_names,
+        stars: items.stars,
         bindings: items.bindings,
     })
 }
@@ -272,15 +278,16 @@ pub(crate) struct ModuleItems {
     pub(super) edges: Edges,
     exports: Vec<CompiledExport>,
     bindings: Vec<ImportBinding>,
+    exported_names: crate::HashSet<String>,
+    stars: Vec<u32>,
 }
 
 impl ModuleItems {
-    fn record_export(&mut self, name: Option<String>, local: Option<String>, from: Option<u32>) {
-        self.exports.push(CompiledExport { name, local, from });
-    }
-
     pub(super) fn export_local(&mut self, name: &str) {
-        self.record_export(Some(name.to_owned()), Some(name.to_owned()), None);
+        self.exports.push(CompiledExport::Local {
+            name: name.to_owned(),
+            local: name.to_owned(),
+        });
     }
 
     fn export_named_declaration(&mut self, decl: &oxc_ast::ast::ExportNamedDeclaration<'_>) {
@@ -288,9 +295,57 @@ impl ModuleItems {
             return;
         }
         for spec in &decl.specifiers {
-            let exported = module_export_name_to_str(&spec.exported);
-            let local = Some(module_export_name_to_str(&spec.local));
-            self.record_export(Some(exported), local, None);
+            if spec.export_kind.is_type() {
+                continue;
+            }
+            self.exports.push(CompiledExport::Local {
+                name: module_export_name_to_str(&spec.exported),
+                local: module_export_name_to_str(&spec.local),
+            });
+        }
+    }
+
+    /// Local export lists may precede their imports. Resolve them while
+    /// the root declaration table still exists, before sorting bindings.
+    pub(super) fn finish_exports(
+        &mut self,
+        facts: &CaptureFacts,
+        scope: &super::declarations::Scope,
+        early: &mut strict_validation::EarlyErrors,
+    ) {
+        use super::declarations::Binding;
+        for export in &mut self.exports {
+            let CompiledExport::Local { name, local } = export else {
+                continue;
+            };
+            if local == "default" {
+                continue;
+            }
+            let binding = facts.id_of(local).and_then(|id| scope.binding(id));
+            match binding {
+                Some(Binding::Import(index)) => {
+                    let import = &self.bindings[index as usize];
+                    let name = std::mem::take(name);
+                    let request = import.request;
+                    *export = match &import.name {
+                        Some(imported) => CompiledExport::Forward {
+                            name,
+                            request,
+                            imported: imported.clone(),
+                        },
+                        None => CompiledExport::Namespace { name, request },
+                    };
+                }
+                Some(_) => {
+                    self.exported_names.insert(local.clone());
+                }
+                None => early.declaration_error(
+                    "MODULE_UNDECLARED_EXPORT",
+                    local,
+                    "is exported but has no declaration",
+                    None,
+                ),
+            }
         }
     }
 
@@ -304,7 +359,10 @@ impl ModuleItems {
             }
             _ => None,
         };
-        self.record_export(Some("default".to_string()), local, None);
+        self.exports.push(CompiledExport::Local {
+            name: "default".into(),
+            local: local.unwrap_or_else(|| "default".into()),
+        });
     }
 }
 
@@ -321,17 +379,14 @@ impl<'a> Builder<'_, 'a> {
                 Spec::ImportNamespaceSpecifier(s) => (None, &s.local),
             };
             self.visit_binding_identifier(local);
-            self.import(&local.name, local.span);
-            let local = local.name.as_str();
-            self.module
-                .as_mut()
-                .expect("module import")
-                .bindings
-                .push(ImportBinding {
-                    request,
-                    local: local.to_owned(),
-                    name,
-                });
+            let bindings = &mut self.module.as_mut().expect("module import").bindings;
+            let index = bindings.len() as u32;
+            bindings.push(ImportBinding {
+                request,
+                local: local.name.to_string(),
+                name,
+            });
+            self.import(&local.name, local.span, index);
         }
     }
 
@@ -346,21 +401,28 @@ impl<'a> Builder<'_, 'a> {
             (Statement::ExportDefaultDeclaration(decl), _) => {
                 items.export_default_declaration(decl)
             }
-            (Statement::ExportFromDeclaration(decl), Some(index)) => {
+            (Statement::ExportFromDeclaration(decl), Some(request)) => {
                 for spec in &decl.specifiers {
-                    items.record_export(
-                        Some(module_export_name_to_str(&spec.exported)),
-                        Some(module_export_name_to_str(&spec.local)),
-                        Some(index),
-                    );
+                    if spec.export_kind.is_type() {
+                        continue;
+                    }
+                    items.exports.push(CompiledExport::Forward {
+                        name: module_export_name_to_str(&spec.exported),
+                        request,
+                        imported: module_export_name_to_str(&spec.local),
+                    });
                 }
             }
-            (Statement::ExportAllDeclaration(decl), Some(index)) => {
-                items.record_export(
-                    decl.exported.as_ref().map(module_export_name_to_str),
-                    None,
-                    Some(index),
-                );
+            (Statement::ExportAllDeclaration(decl), Some(request)) => {
+                items.exports.push(if let Some(name) = &decl.exported {
+                    CompiledExport::Namespace {
+                        name: module_export_name_to_str(name),
+                        request,
+                    }
+                } else {
+                    items.stars.push(request);
+                    CompiledExport::Star { request }
+                });
             }
             _ => {}
         }

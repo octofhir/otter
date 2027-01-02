@@ -283,16 +283,16 @@ impl FunctionContext {
 
     /// Whether a slot declared now in the innermost scope is a locally
     /// exported module binding.
-    fn slot_is_exported(&self, name: &str) -> bool {
+    pub(crate) fn slot_is_exported(&self, name: &str) -> bool {
         let Some(scope) = self.scopes.last() else {
             return false;
         };
         if scope.kind != ScopeKind::Module {
             return false;
         }
-        self.module_state
+        self.module_exports
             .as_ref()
-            .is_some_and(|state| state.exported_names.contains(name))
+            .is_some_and(|names| names.contains(name))
     }
 
     fn ensure_binding_name_available(

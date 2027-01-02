@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - general statement dispatch and direct returns for both function body forms
-//! - shared lowering of ordinary, exported and loop declarations
+//! - declaration lowering shared with module and loop emitters
 //! - switch lowering
 //! - label lowering
 //!
@@ -274,164 +274,6 @@ fn compile_statement_body(cx: &mut Compiler, stmt: &Statement<'_>) -> Result<(),
 
         Statement::TryStatement(s) => compile_try_statement(cx, s),
 
-        Statement::ImportDeclaration(decl) => {
-            // Type-only `import type { … }` is erased earlier via
-            // `is_erased_ts_statement`. Runtime bindings are already resolved.
-            // Spec: <https://tc39.es/ecma262/#sec-imports>
-            let span = (decl.span.start, decl.span.end);
-            if cx.module_state.is_none() {
-                return Err(CompileError::Unsupported {
-                    node: "ImportDeclaration outside ES-module fragment".to_string(),
-                    span,
-                });
-            }
-            Ok(())
-        }
-
-        Statement::ExportDeclaration(decl) => {
-            // `export let x = …` / `export function f() {…}` /
-            // `export class C {…}` — the inner declaration compiles via the
-            // regular path and the export mirror runs because the pre-pass
-            // added the name to `exported_names`.
-            //
-            // Spec: <https://tc39.es/ecma262/#sec-exports>
-            let span = (decl.span.start, decl.span.end);
-            if cx.module_state.is_none() {
-                return Err(CompileError::Unsupported {
-                    node: "ExportDeclaration outside ES-module fragment".to_string(),
-                    span,
-                });
-            }
-            use oxc_ast::ast::Declaration;
-            match &decl.declaration {
-                Declaration::VariableDeclaration(v) => compile_variable_declaration(cx, v)?,
-                Declaration::FunctionDeclaration(f) => sync_annex_b_function(cx, f),
-                Declaration::ClassDeclaration(c) => compile_class_declaration(cx, c)?,
-                _ => {
-                    return Err(CompileError::Unsupported {
-                        node: "non-runtime export declaration".into(),
-                        span,
-                    });
-                }
-            }
-            Ok(())
-        }
-
-        // Named exports have no evaluation effect. A local declaration
-        // publishes its own writes, and the linker owns indirect exports.
-        Statement::ExportNamedDeclaration(decl) => {
-            let span = (decl.span.start, decl.span.end);
-            if cx.module_state.is_none() {
-                return Err(CompileError::Unsupported {
-                    node: "named export outside ES-module fragment".into(),
-                    span,
-                });
-            }
-            if !decl.export_kind.is_type() {
-                for spec in &decl.specifiers {
-                    let local = module_export_name_to_str(&spec.local);
-                    if cx
-                        .requests
-                        .and_then(|requests| requests.binding(&local))
-                        .is_none()
-                        && cx.lookup_binding(&local).is_none()
-                    {
-                        return Err(CompileError::Syntax {
-                            messages: vec![format!("export of undeclared `{local}`")],
-                            diagnostics: Vec::new(),
-                        });
-                    }
-                }
-            }
-            Ok(())
-        }
-        Statement::ExportFromDeclaration(decl) => {
-            if cx.module_state.is_none() {
-                return Err(CompileError::Unsupported {
-                    node: "export from outside ES-module fragment".into(),
-                    span: (decl.span.start, decl.span.end),
-                });
-            }
-            Ok(())
-        }
-
-        Statement::ExportDefaultDeclaration(decl) => {
-            // `export default expr` — evaluate the expression
-            // then store on `module_env.default`.
-            //
-            // Spec: <https://tc39.es/ecma262/#sec-exports-runtime-semantics-evaluation>
-            let span = (decl.span.start, decl.span.end);
-            if cx.module_state.is_none() {
-                return Err(CompileError::Unsupported {
-                    node: "ExportDefaultDeclaration outside ES-module fragment".to_string(),
-                    span,
-                });
-            }
-            let value_reg = match &decl.declaration {
-                // The module link phase installs named and anonymous functions.
-                oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(_) => {
-                    return Ok(());
-                }
-                oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c)
-                    if c.id.is_some() =>
-                {
-                    compile_class_declaration(cx, c)?;
-                    return Ok(());
-                }
-                oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) => {
-                    compile_class(cx, c, Some("default"))?
-                }
-                other => {
-                    let expr = other.as_expression().ok_or(CompileError::Unsupported {
-                        node: "ExportDefaultDeclaration: unsupported declaration kind".to_string(),
-                        span,
-                    })?;
-                    compile_expr_with_inferred_name(cx, expr, "default", span)?
-                }
-            };
-            let env_reg = module_env_register(cx, span)?;
-            cx.emit_store_property(env_reg, "default", value_reg, span);
-            Ok(())
-        }
-
-        Statement::ExportAllDeclaration(decl) => {
-            // The linker handles source names. Only host-defined names need
-            // the installed source namespace at execution time.
-            let span = (decl.span.start, decl.span.end);
-            let Some(state) = &mut cx.module_state else {
-                return Err(CompileError::Unsupported {
-                    node: "ExportAllDeclaration outside ES-module fragment".to_string(),
-                    span,
-                });
-            };
-            if decl.exported.is_none() && !decl.export_kind.is_type() {
-                let index = state
-                    .stars
-                    .pop_front()
-                    .ok_or_else(|| CompileError::Unsupported {
-                        node: "missing export-star request".into(),
-                        span,
-                    })?;
-                let target_const = cx.module.intern_constant(Constant::ModuleRequest { index });
-                let src = cx.alloc_scratch();
-                cx.emit(
-                    Op::ImportNamespace,
-                    [
-                        Operand::Register(src),
-                        Operand::ConstIndex(target_const),
-                        Operand::Imm32(otter_bytecode::NamespaceMode::StarSource as i32),
-                    ],
-                    span,
-                );
-                cx.emit(
-                    Op::StarReexport,
-                    [Operand::Register(0), Operand::Register(src)],
-                    span,
-                );
-            }
-            Ok(())
-        }
-
         Statement::WithStatement(w) => compile_with_statement(cx, w),
 
         Statement::SwitchStatement(s) => compile_switch_statement(cx, s),
@@ -445,17 +287,6 @@ fn compile_statement_body(cx: &mut Compiler, stmt: &Statement<'_>) -> Result<(),
             span: stmt_span(other),
         }),
     }
-}
-
-/// Load the module environment object into a register.
-pub(crate) fn module_env_register(
-    cx: &mut Compiler,
-    span: (u32, u32),
-) -> Result<u16, CompileError> {
-    cx.load_module_env(span).ok_or(CompileError::Unsupported {
-        node: "module environment outside an ES-module fragment".to_string(),
-        span,
-    })
 }
 
 /// Dispatch to the first matching case. Selectors preserve source order,
@@ -525,7 +356,7 @@ pub(crate) fn compile_switch_statement(
 }
 
 /// Plain classes and named class exports initialize the same lexical binding.
-fn compile_class_declaration(
+pub(crate) fn compile_class_declaration(
     cx: &mut Compiler,
     class: &oxc_ast::ast::Class<'_>,
 ) -> Result<(), CompileError> {

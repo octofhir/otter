@@ -388,13 +388,12 @@ fn dump_file_uses_module_graph_and_preserves_metadata() {
         requests.target_for("./dep.ts", None),
         Some(dep_url.as_str())
     );
-    assert!(compiled.metadata.iter().any(|metadata| {
-        metadata.source_url == entry_url
-            && metadata
-                .exports
-                .iter()
-                .any(|export| export.name.as_deref() == Some("result"))
-    }));
+    assert!(
+        compiled.resolved_exports[&entry_url]
+            .resolved
+            .bindings
+            .contains_key("result")
+    );
     assert!(runtime.source_maps.contains_module(&entry_url));
     assert!(runtime.source_maps.contains_module(&dep_url));
 }

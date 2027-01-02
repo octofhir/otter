@@ -401,9 +401,9 @@ impl Compiler<'_> {
     pub(crate) fn emit_module_export_mirror(&mut self, name: &str, value: u16, span: (u32, u32)) {
         if self.scopes.len() == 1
             && self
-                .module_state
+                .module_exports
                 .as_ref()
-                .is_some_and(|state| state.exported_names.contains(name))
+                .is_some_and(|names| names.contains(name))
         {
             self.emit_store_property(0, name, value, span);
         }
@@ -420,9 +420,9 @@ impl Compiler<'_> {
     ) {
         let exported = match resolved.location {
             ScopeLocation::Frame { frame, scope: 0 } => self.stack[frame]
-                .module_state
+                .module_exports
                 .as_ref()
-                .is_some_and(|state| state.exported_names.contains(name)),
+                .is_some_and(|names| names.contains(name)),
             ScopeLocation::Chain { hop } => self
                 .eval_chain
                 .and_then(|c| c.scopes.get(hop))
@@ -445,26 +445,5 @@ impl Compiler<'_> {
                 }
             }
         }
-    }
-
-    /// Mirror `value_reg` onto `module_env.default`.
-    pub(crate) fn emit_module_export_default_mirror(&mut self, value_reg: u16, span: (u32, u32)) {
-        if self
-            .stack
-            .first()
-            .and_then(|f| f.module_state.as_ref())
-            .is_none()
-        {
-            return;
-        }
-        let Some(env_reg) = self.load_internal(MODULE_ENV_BINDING, span) else {
-            return;
-        };
-        self.emit_store_property(env_reg, "default", value_reg, span);
-    }
-
-    /// Load the module environment object.
-    pub(crate) fn load_module_env(&mut self, span: (u32, u32)) -> Option<u16> {
-        self.load_internal(MODULE_ENV_BINDING, span)
     }
 }

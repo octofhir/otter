@@ -118,7 +118,7 @@ pub(crate) use for_loops::*;
 pub(crate) use function_context::FunctionContext;
 pub(crate) use functions::*;
 pub(crate) use hoist::*;
-pub(crate) use module_state::{ModuleBuilder, ModuleState, module_export_name_to_str};
+pub(crate) use module_state::{ModuleBuilder, module_export_name_to_str};
 pub(crate) use params::*;
 pub(crate) use property_emit::{MemberKey, MemberReference};
 pub(crate) use scope::{BindingInfo, BindingStorage, Scope};

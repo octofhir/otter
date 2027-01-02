@@ -7,7 +7,8 @@
 //! # Contents
 //! - [`CompiledModule`] wraps VM bytecode with [`CompiledModuleMetadata`].
 //! - Source maps share immutable bytecode tables indexed by local function id.
-//! - [`CompiledExport`] identifies local and forwarded exports.
+//! - [`CompiledExport`] belongs only to the unlinked fragment.
+//!   Linking retains source maps without carrying export syntax into the VM.
 //!
 //! # Invariants
 //! - Metadata is derived from the same OXC AST and bytecode the compiler
@@ -46,13 +47,19 @@ pub struct CompiledModule {
     pub bytecode: BytecodeModule,
     /// Source-level metadata owned by the compiler output.
     pub metadata: CompiledModuleMetadata,
+    /// Source-local exports, consumed before executable code is published.
+    pub exports: Vec<CompiledExport>,
 }
 
 impl CompiledModule {
     /// Build a compiled module from bytecode and compiler metadata.
     #[must_use]
     pub const fn new(bytecode: BytecodeModule, metadata: CompiledModuleMetadata) -> Self {
-        Self { bytecode, metadata }
+        Self {
+            bytecode,
+            metadata,
+            exports: Vec::new(),
+        }
     }
 
     /// Build a compiled module whose metadata is derived from bytecode spans.
@@ -63,7 +70,7 @@ impl CompiledModule {
     /// bounded reservation fails.
     pub fn from_bytecode(bytecode: BytecodeModule) -> Result<Self, CompileError> {
         let metadata = CompiledModuleMetadata::span_only_from_bytecode(&bytecode)?;
-        Ok(Self { bytecode, metadata })
+        Ok(Self::new(bytecode, metadata))
     }
 
     /// Split into the VM bytecode payload.
@@ -83,8 +90,6 @@ pub struct CompiledModuleMetadata {
     /// Local function id indexes this source's tables, including empty slots.
     /// The runtime can retain the entire map after linking moves the functions.
     pub function_spans: Arc<Vec<SpanTable>>,
-    /// Export declarations. Forwarding entries index this source's request group.
-    pub exports: Vec<CompiledExport>,
 }
 
 impl Default for CompiledModuleMetadata {
@@ -93,7 +98,6 @@ impl Default for CompiledModuleMetadata {
             source_url: String::new(),
             source_kind: BytecodeSourceKind::JavaScript,
             function_spans: Arc::default(),
-            exports: Vec::new(),
         }
     }
 }
@@ -161,20 +165,66 @@ impl CompiledModuleMetadata {
             source_url: try_clone_metadata_string(&bytecode.module, bytes)?,
             source_kind: bytecode.source_kind,
             function_spans: Arc::new(tables),
-            exports: Vec::new(),
         })
     }
 }
 
-/// Export metadata emitted by the compiler.
+/// A source binding after declaration analysis. All indices refer to
+/// the fragment's own requests, before host URL resolution.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CompiledExport {
-    /// Only plain `export * from` has no name. A quoted "*" is a name.
-    pub name: Option<String>,
-    /// Local binding name when the export maps to one.
-    pub local: Option<String>,
-    /// Index of the eager source request for a re-export, absent for locals.
-    pub from: Option<u32>,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompiledExport {
+    /// One live environment slot, possibly published under several names.
+    Local {
+        /// Public name.
+        name: String,
+        /// Defining slot, including the synthetic default slot.
+        local: String,
+    },
+    /// A named re-export, including aliases of local imports.
+    Forward {
+        /// Public name.
+        name: String,
+        /// Eager source edge.
+        request: u32,
+        /// Name in the target's namespace.
+        imported: String,
+    },
+    /// An exported namespace retains the request's phase.
+    Namespace {
+        /// Public name.
+        name: String,
+        /// Eager or deferred source edge.
+        request: u32,
+    },
+    /// Plain export-star. A quoted "*" is an ordinary name.
+    Star {
+        /// Eager source edge.
+        request: u32,
+    },
+}
+
+impl CompiledExport {
+    /// Validate a cached export before indexing a dependency.
+    #[must_use]
+    pub fn valid_for(&self, group: Option<&otter_bytecode::ModuleRequests>) -> bool {
+        use otter_bytecode::ModuleRequestKind;
+        let edge = |request: u32| {
+            group
+                .and_then(|g| g.edges.get(request as usize))
+                .map(|e| e.kind)
+        };
+        match self {
+            Self::Local { local, .. } => group.is_none_or(|g| g.binding(local).is_none()),
+            Self::Forward { request, .. } | Self::Star { request } => {
+                edge(*request) == Some(ModuleRequestKind::Eager)
+            }
+            Self::Namespace { request, .. } => matches!(
+                edge(*request),
+                Some(ModuleRequestKind::Eager | ModuleRequestKind::Deferred)
+            ),
+        }
+    }
 }
 
 fn try_clone_metadata_string(
@@ -209,8 +259,11 @@ mod tests {
         "#;
         let compiled = with_program(src, SyntaxSourceKind::TypeScript, |program| {
             let analysis = analyze_module(program)?;
-            assert_eq!(analysis.requests, crate::prefetch_module_requests(program)?);
-            assert_eq!(analysis.requests.len(), 2);
+            assert_eq!(
+                analysis.requests(),
+                crate::prefetch_module_requests(program)?
+            );
+            assert_eq!(analysis.requests().len(), 2);
             analysis.compile(
                 SyntaxSourceKind::TypeScript,
                 "file:///test/main.ts",
@@ -228,11 +281,9 @@ mod tests {
         assert!(group.edges[1].target.is_none());
         assert_eq!(group.bindings.len(), 2);
         assert!(group.bindings.iter().all(|binding| binding.request == 0));
-        assert_eq!(compiled.metadata.exports[0].from, Some(0));
-        assert_eq!(
-            compiled.metadata.exports[1].local.as_deref(),
-            Some("answer")
-        );
+        assert!(matches!(&compiled.exports[..], [
+            CompiledExport::Forward{name,request:0,imported}, CompiledExport::Local{name:public,local}
+        ] if name=="renamed" && imported=="value" && public=="answer" && local=="answer"));
     }
 
     #[test]

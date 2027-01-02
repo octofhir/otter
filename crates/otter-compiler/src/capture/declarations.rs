@@ -127,7 +127,8 @@ struct VarSite {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Binding {
+pub(super) enum Binding {
+    Import(u32),
     Catch,
     PlainFunction,
     Other,
@@ -144,6 +145,15 @@ pub(super) struct Scope {
     last_function: HashMap<NameId, usize>,
     nested: Vec<(NameId, u32)>,
     output: Declarations,
+}
+
+impl Scope {
+    pub(super) fn binding(&self, name: NameId) -> Option<Binding> {
+        self.lexical
+            .get(&name)
+            .copied()
+            .or_else(|| self.vars.contains_key(&name).then_some(Binding::Other))
+    }
 }
 
 pub(super) fn key<T>(items: &[T]) -> usize {
@@ -235,6 +245,13 @@ impl<'a> Builder<'_, 'a> {
 
     pub(super) fn close(&mut self) {
         let mut scope = self.declarations.pop().expect("balanced declarations");
+        if scope.kind == Kind::Module {
+            self.module.as_mut().expect("module items").finish_exports(
+                &self.facts,
+                &scope,
+                self.early.as_mut().expect("checked module"),
+            );
+        }
         let vars = if scope.kind.variable() {
             &scope.vars
         } else {
@@ -341,9 +358,9 @@ impl<'a> Builder<'_, 'a> {
         self.current().output.catch.push(name);
     }
 
-    pub(super) fn import(&mut self, local: &str, span: Span) {
+    pub(super) fn import(&mut self, local: &str, span: Span, index: u32) {
         let id = self.facts.intern(local);
-        self.bind(id, Binding::Other, Some(span));
+        self.bind(id, Binding::Import(index), Some(span));
     }
 
     pub(super) fn lexical(&mut self, name: NameId, span: Span, constant: bool, clause: u32) {

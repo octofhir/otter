@@ -156,14 +156,16 @@ impl Runtime {
         token: u64,
         mut linked: module_graph::LinkedProgram,
     ) -> Result<bool, OtterError> {
-        self.adopt_web_module_bodies(&mut linked);
-        self.source_maps.record_linked(&linked);
+        self.adopt_module_sources(&mut linked);
         self.report_watch_imports(linked.module_sources.keys().map(String::as_str));
         let exit = &mut self.pending_exit_code;
         let commonjs = &self.commonjs;
         self.interp
             .with_dynamic_import_realm(token, |interp| {
-                let entry = install_dynamic_module(interp, commonjs, linked);
+                let entry = linked
+                    .instantiate(interp, commonjs, module_records::Origin::Import, None)
+                    .map(|(_, url)| url)
+                    .map_err(|error| hosted_completion::into_dynamic(interp, error));
                 let outcome = match entry {
                     Ok(ref url) => Ok(url.as_str()),
                     Err(error) => Err(error),
@@ -209,32 +211,6 @@ pub(crate) fn url_to_path(url: &str) -> Option<std::path::PathBuf> {
         return Some(std::path::PathBuf::from(url));
     }
     None
-}
-
-/// Publish each initializer once. Evaluation belongs to the VM, including
-/// when an earlier graph linked the target without running its body.
-fn install_dynamic_module(
-    interp: &mut Interpreter,
-    commonjs: &Arc<commonjs::CjsConfig>,
-    linked: module_graph::LinkedProgram,
-) -> Result<String, DynLoadError> {
-    let sources = otter_vm::source_registry::SourceRegistry::new(
-        linked.module_sources,
-        &interp.resource_account(),
-    )
-    .map_err(|error| DynLoadError::Fatal(OtterError::from(error)))?;
-    let context = interp
-        .link_evictable_verified_module(linked.module, sources)
-        .map_err(|error| DynLoadError::Fatal(OtterError::from(error)))?;
-    crate::module_records::allocate_for_module_inits(
-        interp,
-        &context,
-        commonjs,
-        None,
-        linked.resolved_exports,
-    )
-    .map_err(|error| hosted_completion::into_dynamic(interp, error))?;
-    Ok(linked.entry_url)
 }
 
 /// Deliver exactly once inside the requesting realm.

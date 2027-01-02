@@ -84,7 +84,9 @@ impl Runtime {
         let path = path.as_ref();
         match self.prepare_file(path, otter_compiler::CompileOptions::Eager)? {
             FileEntry::Module(linked) => {
-                self.source_maps.record_linked(&linked);
+                for metadata in &linked.metadata {
+                    self.source_maps.record_compiled_metadata(metadata.clone());
+                }
                 Ok(CompiledProgram::from_linked_program(*linked))
             }
             FileEntry::CommonJs(source) => self.dump_commonjs(&source, &path.to_string_lossy()),

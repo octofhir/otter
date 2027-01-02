@@ -710,9 +710,10 @@ fn namespace_refusal_preserves_actual_allocator_cause_and_retries_the_same_envir
                 };
                 assert!(requested > 0);
                 assert_eq!(limit, CAP);
-                let crate::DynLoadError::Fatal(error) =
-                    crate::hosted_completion::into_dynamic(interp, native)
-                else {
+                let crate::DynLoadError::Fatal(error) = crate::hosted_completion::into_dynamic(
+                    interp,
+                    crate::hosted_completion::InstallError::Host(native),
+                ) else {
                     panic!("completed namespace allocation must stop before promise rejection");
                 };
                 assert!(

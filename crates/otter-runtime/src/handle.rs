@@ -18,7 +18,8 @@
 //! - Module graph preparation produces owned bytecode and metadata on Tokio's
 //!   blocking pool; only realm-local instantiation/evaluation runs on the
 //!   isolate thread.
-//! - Script and module commands carry opaque realm ids; async settlement and
+//! - One linked module command serves file and in-memory sources. Script and
+//!   module commands carry opaque realm ids. Async settlement and
 //!   disposal are routed on the owning isolate.
 //! - Command replies carry only owned public data. Managed yield decisions
 //!   bypass the command inbox while the runner holds the current stack.
@@ -989,18 +990,8 @@ enum RuntimeCommand {
     },
     RunModule {
         id: CommandId,
-        linked: crate::module_graph::LinkedProgram,
-        reply: RunReply,
-    },
-    RunModuleSource {
-        id: CommandId,
-        linked: crate::module_graph::LinkedProgram,
-        reply: RunReply,
-    },
-    RunModuleInRealm {
-        id: CommandId,
-        realm: crate::RuntimeRealmId,
-        linked: crate::module_graph::LinkedProgram,
+        realm: Option<crate::RuntimeRealmId>,
+        linked: Box<crate::module_graph::LinkedProgram>,
         reply: RunReply,
     },
     Eval {
@@ -1296,26 +1287,13 @@ impl RuntimeHandle {
 
     /// Run a module and retain partial JIT diagnostics on abrupt failure.
     pub async fn run_module_with_diagnostics(&self, path: impl Into<PathBuf>) -> ExecutionAttempt {
-        let preparation = self.inner.module_preparation.clone();
         let path = path.into();
-        let cancellation =
-            crate::module_loader::ModuleLoadCancellation::linked(&self.inner.module_cancellation);
-        let linked = match self
-            .await_module_preparation(
-                cancellation.clone(),
-                preparation.prepare_path(path, cancellation),
-            )
-            .await
-        {
-            Ok(linked) => linked,
-            Err(error) => return ExecutionAttempt::from_result(Err(error), None, None),
-        };
-        let (reply, rx) = oneshot::channel();
-        let id = self.next_command_id();
-        if let Err(error) = self.submit(RuntimeCommand::RunModule { id, linked, reply }) {
-            return ExecutionAttempt::from_result(Err(error), None, None);
-        }
-        self.await_run_reply(rx).await
+        self.run_module_graph(None, |cancellation| {
+            self.inner
+                .module_preparation
+                .prepare_path(path, cancellation)
+        })
+        .await
     }
 
     /// Run an in-memory ES module graph rooted at an absolute URL.
@@ -1338,26 +1316,13 @@ impl RuntimeHandle {
         source: SourceInput,
         url: impl Into<String>,
     ) -> ExecutionAttempt {
-        let preparation = self.inner.module_preparation.clone();
         let url = url.into();
-        let cancellation =
-            crate::module_loader::ModuleLoadCancellation::linked(&self.inner.module_cancellation);
-        let linked = match self
-            .await_module_preparation(
-                cancellation.clone(),
-                preparation.prepare_source(source, url, cancellation),
-            )
-            .await
-        {
-            Ok(linked) => linked,
-            Err(error) => return ExecutionAttempt::from_result(Err(error), None, None),
-        };
-        let (reply, rx) = oneshot::channel();
-        let id = self.next_command_id();
-        if let Err(error) = self.submit(RuntimeCommand::RunModuleSource { id, linked, reply }) {
-            return ExecutionAttempt::from_result(Err(error), None, None);
-        }
-        self.await_run_reply(rx).await
+        self.run_module_graph(None, |cancellation| {
+            self.inner
+                .module_preparation
+                .prepare_source(source, url, cancellation)
+        })
+        .await
     }
 
     /// Run an in-memory ES module graph in an additional realm.
@@ -1379,31 +1344,13 @@ impl RuntimeHandle {
         source: SourceInput,
         url: impl Into<String>,
     ) -> ExecutionAttempt {
-        let preparation = self.inner.module_preparation.clone();
         let url = url.into();
-        let cancellation =
-            crate::module_loader::ModuleLoadCancellation::linked(&self.inner.module_cancellation);
-        let linked = match self
-            .await_module_preparation(
-                cancellation.clone(),
-                preparation.prepare_source(source, url, cancellation),
-            )
-            .await
-        {
-            Ok(linked) => linked,
-            Err(error) => return ExecutionAttempt::from_result(Err(error), None, None),
-        };
-        let (reply, rx) = oneshot::channel();
-        let id = self.next_command_id();
-        if let Err(error) = self.submit(RuntimeCommand::RunModuleInRealm {
-            id,
-            realm,
-            linked,
-            reply,
-        }) {
-            return ExecutionAttempt::from_result(Err(error), None, None);
-        }
-        self.await_run_reply(rx).await
+        self.run_module_graph(Some(realm), |cancellation| {
+            self.inner
+                .module_preparation
+                .prepare_source(source, url, cancellation)
+        })
+        .await
     }
 
     /// Evaluate a source bundle through the isolate runner.
@@ -1711,16 +1658,21 @@ impl RuntimeHandle {
             .fetch_add(1, Ordering::Relaxed)
     }
 
-    async fn await_module_preparation<F>(
+    /// Only the source acquisition differs. Once preparation finishes,
+    /// every caller submits the same owned graph with its execution realm.
+    async fn run_module_graph<F>(
         &self,
-        cancellation: crate::module_loader::ModuleLoadCancellation,
-        task: F,
-    ) -> Result<crate::module_graph::LinkedProgram, OtterError>
+        realm: Option<crate::RuntimeRealmId>,
+        prepare: impl FnOnce(crate::module_loader::ModuleLoadCancellation) -> F,
+    ) -> ExecutionAttempt
     where
         F: Future<
             Output = Result<crate::module_graph::LinkedProgram, crate::module_graph::GraphError>,
         >,
     {
+        let cancellation =
+            crate::module_loader::ModuleLoadCancellation::linked(&self.inner.module_cancellation);
+        let task = prepare(cancellation.clone());
         let timeout = self.inner.command_timeout;
         let outcome = if timeout == Duration::ZERO {
             task.await
@@ -1741,11 +1693,31 @@ impl RuntimeHandle {
                         .counters
                         .failed_commands
                         .fetch_add(1, Ordering::Relaxed);
-                    return Err(OtterError::timeout_after(timeout));
+                    return ExecutionAttempt::from_result(Err(OtterError::timeout_after(timeout)), None, None);
                 }
             }
         };
-        outcome.map_err(crate::map_graph_error)
+        let linked = match outcome {
+            Ok(linked) => linked,
+            Err(error) => {
+                return ExecutionAttempt::from_result(
+                    Err(crate::map_graph_error(error)),
+                    None,
+                    None,
+                );
+            }
+        };
+        let (reply, rx) = oneshot::channel();
+        let id = self.next_command_id();
+        if let Err(error) = self.submit(RuntimeCommand::RunModule {
+            id,
+            realm,
+            linked: Box::new(linked),
+            reply,
+        }) {
+            return ExecutionAttempt::from_result(Err(error), None, None);
+        }
+        self.await_run_reply(rx).await
     }
 
     /// Read the isolate's CPU policy, its published counters, and the shared
@@ -2951,20 +2923,33 @@ impl IsolateRunner {
         self.counters.running_command.store(true, Ordering::Relaxed);
         // A new command is a fresh run; its callbacks are live again.
         self.exit_finalized = false;
-        match command {
+        self.dispatch_command(command);
+        self.counters
+            .running_command
+            .store(false, Ordering::Relaxed);
+        self.runtime.interrupt_handle().reset();
+    }
+
+    fn dispatch_command(&mut self, command: RuntimeCommand) {
+        let mut clear_gate = false;
+        let (reply, result, realm) = match command {
             RuntimeCommand::CheckFile { path, reply, .. } => {
-                // Compile-only, no event loop driving needed.
                 send_check_reply(reply, self.runtime.check_file(path), &self.counters);
+                return;
+            }
+            RuntimeCommand::CreateRealm { reply, .. } => {
+                send_realm_reply(reply, self.runtime.create_realm(), &self.counters);
+                return;
+            }
+            RuntimeCommand::DisposeRealm { realm, reply, .. } => {
+                send_check_reply(reply, self.runtime.dispose_realm(realm), &self.counters);
+                return;
             }
             RuntimeCommand::RunFile { path, reply, .. } => {
-                let result = self.runtime.run_file(path);
-                let result = self.drive_event_loop_to_idle(result);
-                let (result, exit_override) = self.finalize_process_exit(result);
-                let attempt = self
-                    .runtime
-                    .finish_jit_debug_attempt(result)
-                    .with_exit_code_override(exit_override);
-                send_run_reply(reply, attempt, &self.counters);
+                (reply, self.runtime.run_file(path), None)
+            }
+            RuntimeCommand::RunBuiltinMain { builtin, reply, .. } => {
+                (reply, self.runtime.run_builtin_main(&builtin), None)
             }
             RuntimeCommand::RunScript {
                 gate,
@@ -2973,24 +2958,9 @@ impl IsolateRunner {
                 reply,
                 ..
             } => {
+                clear_gate = gate.is_some();
                 self.runtime.interp.set_work_slice_gate(gate);
-                let result = self.runtime.run_script(source, &specifier);
-                let result = self.drive_event_loop_to_idle(result);
-                let (result, exit_override) = self.finalize_process_exit(result);
-                self.runtime.interp.set_work_slice_gate(None);
-                let attempt = self
-                    .runtime
-                    .finish_jit_debug_attempt(result)
-                    .with_exit_code_override(exit_override);
-                send_run_reply(reply, attempt, &self.counters);
-            }
-            RuntimeCommand::CreateRealm { reply, .. } => {
-                let result = self.runtime.create_realm();
-                send_realm_reply(reply, result, &self.counters);
-            }
-            RuntimeCommand::DisposeRealm { realm, reply, .. } => {
-                let result = self.runtime.dispose_realm(realm);
-                send_check_reply(reply, result, &self.counters);
+                (reply, self.runtime.run_script(source, &specifier), None)
             }
             RuntimeCommand::RunScriptInRealm {
                 realm,
@@ -2998,42 +2968,22 @@ impl IsolateRunner {
                 specifier,
                 reply,
                 ..
-            } => {
-                let result = self.runtime.run_script_in_realm(realm, source, &specifier);
-                let result = self.drive_event_loop_to_idle(result);
-                let attempt = self.runtime.finish_jit_debug_attempt(result);
-                send_run_reply(reply, attempt, &self.counters);
-            }
-            RuntimeCommand::RunModule { linked, reply, .. } => {
-                let result = self.runtime.run_prepared_module(linked);
-                let result = self.drive_event_loop_to_idle(result);
-                let (result, exit_override) = self.finalize_process_exit(result);
-                let attempt = self
-                    .runtime
-                    .finish_jit_debug_attempt(result)
-                    .with_exit_code_override(exit_override);
-                send_run_reply(reply, attempt, &self.counters);
-            }
-            RuntimeCommand::RunModuleSource { linked, reply, .. } => {
-                let result = self.runtime.run_prepared_module(linked);
-                let result = self.drive_event_loop_to_idle(result);
-                let (result, exit_override) = self.finalize_process_exit(result);
-                let attempt = self
-                    .runtime
-                    .finish_jit_debug_attempt(result)
-                    .with_exit_code_override(exit_override);
-                send_run_reply(reply, attempt, &self.counters);
-            }
-            RuntimeCommand::RunModuleInRealm {
+            } => (
+                reply,
+                self.runtime.run_script_in_realm(realm, source, &specifier),
+                Some(realm),
+            ),
+            RuntimeCommand::RunModule {
                 realm,
                 linked,
                 reply,
                 ..
             } => {
-                let result = self.runtime.run_prepared_module_in_realm(realm, linked);
-                let result = self.drive_event_loop_to_idle(result);
-                let attempt = self.runtime.finish_jit_debug_attempt(result);
-                send_run_reply(reply, attempt, &self.counters);
+                let result = match realm {
+                    Some(target) => self.runtime.run_prepared_module_in_realm(target, *linked),
+                    None => self.runtime.run_prepared_module(*linked),
+                };
+                (reply, result, realm)
             }
             RuntimeCommand::Eval {
                 source,
@@ -3048,29 +2998,24 @@ impl IsolateRunner {
                         .and_then(|()| self.runtime.eval(source)),
                     None => self.runtime.eval(source),
                 };
-                let result = self.drive_event_loop_to_idle(result);
-                let (result, exit_override) = self.finalize_process_exit(result);
-                let attempt = self
-                    .runtime
-                    .finish_jit_debug_attempt(result)
-                    .with_exit_code_override(exit_override);
-                send_run_reply(reply, attempt, &self.counters);
+                (reply, result, None)
             }
-            RuntimeCommand::RunBuiltinMain { builtin, reply, .. } => {
-                let result = self.runtime.run_builtin_main(&builtin);
-                let result = self.drive_event_loop_to_idle(result);
-                let (result, exit_override) = self.finalize_process_exit(result);
-                let attempt = self
-                    .runtime
-                    .finish_jit_debug_attempt(result)
-                    .with_exit_code_override(exit_override);
-                send_run_reply(reply, attempt, &self.counters);
-            }
+        };
+        let result = self.drive_event_loop_to_idle(result);
+        // Additional realms share the isolate, but do not own process exit.
+        let (result, exit_override) = if realm.is_none() {
+            self.finalize_process_exit(result)
+        } else {
+            (result, None)
+        };
+        if clear_gate {
+            self.runtime.interp.set_work_slice_gate(None);
         }
-        self.counters
-            .running_command
-            .store(false, Ordering::Relaxed);
-        self.runtime.interrupt_handle().reset();
+        let attempt = self
+            .runtime
+            .finish_jit_debug_attempt(result)
+            .with_exit_code_override(exit_override);
+        send_run_reply(reply, attempt, &self.counters);
     }
 
     /// Drive the inbox until pending Ref'd timers / host ops drop
@@ -3329,8 +3274,6 @@ impl RuntimeCommand {
             | RuntimeCommand::DisposeRealm { id, .. }
             | RuntimeCommand::RunScriptInRealm { id, .. }
             | RuntimeCommand::RunModule { id, .. }
-            | RuntimeCommand::RunModuleSource { id, .. }
-            | RuntimeCommand::RunModuleInRealm { id, .. }
             | RuntimeCommand::Eval { id, .. }
             | RuntimeCommand::RunBuiltinMain { id, .. } => *id,
         }

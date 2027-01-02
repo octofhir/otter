@@ -125,7 +125,7 @@ impl Runtime {
                     .set(runtime.scripts_compiled.get() + 1);
                 kept.encode()
             });
-            let context = runtime.link_script(module, source, specifier, &metadata, Some(kept))?;
+            let context = runtime.link_script(module, source, specifier, metadata, Some(kept))?;
             runtime
                 .run_linked_script_with_context_since(context, start)
                 .map(|(result, _)| (result, bytes))
@@ -192,15 +192,6 @@ impl Runtime {
         };
         for (key, bytes) in self.code_cache.updated_evals() {
             hook.store(&key, bytes);
-        }
-    }
-
-    /// Associate each accepted web fragment with the text its functions use.
-    pub(crate) fn adopt_web_module_bodies(&self, linked: &mut crate::module_graph::LinkedProgram) {
-        for (url, kept) in linked.kept.drain(..) {
-            if let Some(text) = linked.module_sources.get(&url) {
-                self.code_cache.keep(&url, text, kept);
-            }
         }
     }
 }

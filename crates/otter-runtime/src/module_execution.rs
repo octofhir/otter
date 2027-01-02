@@ -193,53 +193,49 @@ impl Runtime {
         self.execute_linked_module(linked, start, timings)
     }
 
+    /// Move per-source compiler metadata into the session before entering
+    /// the VM. Lazy bodies retain their exact admitted text identities.
+    pub(super) fn adopt_module_sources(&self, linked: &mut module_graph::LinkedProgram) {
+        for (url, kept) in linked.kept.drain(..) {
+            if let Some(text) = linked.module_sources.get(&url) {
+                self.code_cache.keep(&url, text, kept);
+            }
+        }
+        for metadata in linked.metadata.drain(..) {
+            self.source_maps.record_compiled_metadata(metadata);
+        }
+    }
+
     pub(super) fn execute_linked_module(
         &mut self,
         mut linked: module_graph::LinkedProgram,
         start: std::time::Instant,
         mut timings: Option<&mut module_graph::ModulePhaseTimings>,
     ) -> Result<(ExecutionResult, ExecutionContext), OtterError> {
-        let runtime_link_started = timings.is_some().then(std::time::Instant::now);
-        self.adopt_web_module_bodies(&mut linked);
-        self.source_maps.record_linked(&linked);
-        let module = linked.module;
-        let entry_url = linked.entry_url;
-        let sources = otter_vm::source_registry::SourceRegistry::new(
-            linked.module_sources,
-            &self.config.resource_account,
-        );
-        if let (Some(timings), Some(started)) = (timings.as_deref_mut(), runtime_link_started) {
-            timings.link_time_ns = timings
-                .link_time_ns
-                .saturating_add(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
-        }
-        let sources = sources.map_err(OtterError::from)?;
-        let codeblock_started = timings.is_some().then(std::time::Instant::now);
-        let context = self.interp.link_verified_module(module, sources)?;
-        if let (Some(timings), Some(started)) = (timings.as_deref_mut(), codeblock_started) {
-            timings.compile_time_ns = timings
-                .compile_time_ns
-                .saturating_add(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
-        }
-        let instantiate_started = timings.is_some().then(std::time::Instant::now);
-        module_records::allocate_for_module_inits(
-            &mut self.interp,
-            &context,
-            &self.commonjs,
-            Some(&entry_url),
-            linked.resolved_exports,
-        )
-        .map_err(|error| hosted_completion::into_runtime(&mut self.interp, error))?;
+        let link_start = timings
+            .as_ref()
+            .map(|t| (std::time::Instant::now(), t.compile_time_ns));
+        self.adopt_module_sources(&mut linked);
+        let (context, _) = linked
+            .instantiate(
+                &mut self.interp,
+                &self.commonjs,
+                module_records::Origin::Main,
+                timings.as_deref_mut(),
+            )
+            .map_err(|error| hosted_completion::into_runtime(&mut self.interp, error))?;
         self.report_watch_imports(context.source_urls());
-        if let (Some(timings), Some(started)) = (timings.as_deref_mut(), instantiate_started) {
+        if let (Some(timings), Some((started, before))) = (timings.as_deref_mut(), link_start) {
+            let codeblock_ns = timings.compile_time_ns.saturating_sub(before);
+            let elapsed = module_graph::duration_ns(started.elapsed());
             timings.link_time_ns = timings
                 .link_time_ns
-                .saturating_add(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
+                .saturating_add(elapsed.saturating_sub(codeblock_ns));
         }
         let execute_started = timings.is_some().then(std::time::Instant::now);
         let result = self.run_linked_script_with_context_since(context, start)?;
         if let (Some(timings), Some(started)) = (timings, execute_started) {
-            timings.execute_time_ns = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+            timings.execute_time_ns = module_graph::duration_ns(started.elapsed());
         }
         Ok(result)
     }

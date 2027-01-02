@@ -76,7 +76,7 @@ pub struct ModulePhaseTimings {
     pub execute_time_ns: u64,
 }
 
-fn duration_ns(duration: Duration) -> u64 {
+pub(super) fn duration_ns(duration: Duration) -> u64 {
     duration.as_nanos().min(u128::from(u64::MAX)) as u64
 }
 

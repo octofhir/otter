@@ -49,7 +49,7 @@ impl Runtime {
         module: VerifiedBytecodeModule,
         source: SourceInput,
         specifier: &str,
-        metadata: &crate::CompiledModuleMetadata,
+        metadata: crate::CompiledModuleMetadata,
         kept: Option<crate::lazy_body_cache::KeptScript>,
     ) -> Result<otter_vm::ExecutionContext, OtterError> {
         let text = self.admit_script_text(source, specifier)?;

@@ -155,17 +155,10 @@ pub(super) struct RuntimeSourceMapTable {
 }
 
 impl RuntimeSourceMapTable {
-    pub(super) fn record_linked(&self, linked: &module_graph::LinkedProgram) {
-        for metadata in &linked.metadata {
-            self.record_compiled_metadata(metadata);
-        }
-    }
-
-    pub(super) fn record_compiled_metadata(&self, metadata: &CompiledModuleMetadata) {
-        self.by_module_url.borrow_mut().insert(
-            metadata.source_url.clone(),
-            Arc::clone(&metadata.function_spans),
-        );
+    pub(super) fn record_compiled_metadata(&self, metadata: CompiledModuleMetadata) {
+        self.by_module_url
+            .borrow_mut()
+            .insert(metadata.source_url, metadata.function_spans);
     }
 
     pub(super) fn resolve_frame_span(

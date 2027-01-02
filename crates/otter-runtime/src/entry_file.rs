@@ -58,13 +58,8 @@ impl Runtime {
                         compiled.bytecode,
                         &specifier,
                     )?;
-                    let context = runtime.link_script(
-                        module,
-                        source,
-                        &specifier,
-                        &compiled.metadata,
-                        None,
-                    )?;
+                    let context =
+                        runtime.link_script(module, source, &specifier, compiled.metadata, None)?;
                     runtime
                         .run_linked_script_with_context_since(context, start)
                         .map(|(result, _)| result)

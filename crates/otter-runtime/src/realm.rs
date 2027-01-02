@@ -465,7 +465,7 @@ impl crate::Runtime {
                     Ok(context) => context,
                     Err(error) => return Ok(Err(OtterError::from(error))),
                 };
-                maps.record_compiled_metadata(&compiled.metadata);
+                maps.record_compiled_metadata(compiled.metadata);
                 Ok(crate::checkpoint::run_in_realm(interp, &context, started)
                     .map_err(crate::map_vm_error))
             })
@@ -507,17 +507,27 @@ impl crate::Runtime {
         mut linked: crate::module_graph::LinkedProgram,
     ) -> Result<crate::ExecutionResult, OtterError> {
         self.validate_realm(realm)?;
-        self.adopt_web_module_bodies(&mut linked);
+        self.adopt_module_sources(&mut linked);
         self.interp.begin_jit_debug_capture();
-        self.source_maps.record_linked(&linked);
         let commonjs = &self.commonjs;
         let started = std::time::Instant::now();
         let result = self
             .interp
             .with_host_realm(realm, |interp| {
-                Ok(execute_linked_module_in_active_realm(
-                    interp, commonjs, linked, started,
-                ))
+                let result = linked
+                    .instantiate(interp, commonjs, crate::module_records::Origin::Realm, None)
+                    .map_err(|error| crate::hosted_completion::into_runtime(interp, error))
+                    .and_then(|(context, _)| {
+                        crate::checkpoint::run_in_realm(interp, &context, started).map_err(
+                            |error| {
+                                crate::enrich_runtime_diagnostic_with_cause(
+                                    interp,
+                                    crate::map_vm_error(error),
+                                )
+                            },
+                        )
+                    });
+                Ok(result)
             })
             .map_err(map_realm_vm_error)??;
         self.finish_realm_turn(result)
@@ -547,32 +557,6 @@ impl crate::Runtime {
         }
         Ok(())
     }
-}
-
-fn execute_linked_module_in_active_realm(
-    interp: &mut otter_vm::Interpreter,
-    commonjs: &std::sync::Arc<crate::commonjs::CjsConfig>,
-    linked: crate::module_graph::LinkedProgram,
-    started: std::time::Instant,
-) -> Result<crate::ExecutionResult, OtterError> {
-    let module = linked.module;
-    let sources = otter_vm::source_registry::SourceRegistry::new(
-        linked.module_sources,
-        &interp.resource_account(),
-    )
-    .map_err(OtterError::from)?;
-    let context = interp.link_verified_module(module, sources)?;
-    crate::module_records::allocate_for_module_inits(
-        interp,
-        &context,
-        commonjs,
-        None,
-        linked.resolved_exports,
-    )
-    .map_err(|error| crate::hosted_completion::into_runtime(interp, error))?;
-    crate::checkpoint::run_in_realm(interp, &context, started).map_err(|error| {
-        crate::enrich_runtime_diagnostic_with_cause(interp, crate::map_vm_error(error))
-    })
 }
 
 pub(crate) fn map_realm_vm_error(error: otter_vm::VmError) -> OtterError {

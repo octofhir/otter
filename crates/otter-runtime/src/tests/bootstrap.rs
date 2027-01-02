@@ -188,7 +188,7 @@ fn source_map_recompilation_replaces_stale_functions_and_spans() {
             .metadata
     };
     let first = compile("function one() { return 1; } one();");
-    table.record_compiled_metadata(&first);
+    table.record_compiled_metadata(first.clone());
     assert!(Arc::ptr_eq(
         &table.by_module_url.borrow()[url],
         &first.function_spans
@@ -196,13 +196,13 @@ fn source_map_recompilation_replaces_stale_functions_and_spans() {
     assert!(table.resolve_frame_span(url, 1, 0).is_some());
 
     let replacement = compile("42;");
-    table.record_compiled_metadata(&replacement);
+    table.record_compiled_metadata(replacement.clone());
     assert_eq!(
         table.resolve_frame_span(url, 0, 0),
         replacement.function_spans[0].span_at(0)
     );
     assert_eq!(table.resolve_frame_span(url, 1, 0), None);
-    table.record_compiled_metadata(&CompiledModuleMetadata {
+    table.record_compiled_metadata(CompiledModuleMetadata {
         source_url: url.to_owned(),
         ..Default::default()
     });
@@ -362,7 +362,7 @@ fn over_budget_cache_metadata_falls_back_without_partial_source_map_installation
         .build()
         .expect("fallback runtime");
     let stale = hostile.metadata;
-    fallback.source_maps.record_compiled_metadata(&stale);
+    fallback.source_maps.record_compiled_metadata(stale);
     fallback
         .run_bootstrap(
             name,

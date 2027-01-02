@@ -157,7 +157,7 @@ pub(super) fn prepare(
     )?;
     let context = interp.link_verified_module(verified, sources)?;
     if let (Some((maps, _)), Some(spans)) = (main, spans) {
-        maps.record_compiled_metadata(&spans);
+        maps.record_compiled_metadata(spans);
     }
     Ok(context)
 }

@@ -23,7 +23,17 @@
 use crate::{DynLoadError, OtterError};
 use otter_vm::{Interpreter, NativeCallInfo, NativeCtx, NativeError};
 
-pub(super) fn into_runtime(interp: &mut Interpreter, error: NativeError) -> OtterError {
+/// A link failure stops execution. Only an installer can supply a JS throw.
+pub(super) enum InstallError {
+    Link(OtterError),
+    Host(NativeError),
+}
+
+pub(super) fn into_runtime(interp: &mut Interpreter, error: InstallError) -> OtterError {
+    let error = match error {
+        InstallError::Link(error) => return error,
+        InstallError::Host(error) => error,
+    };
     let completion =
         NativeCtx::with_host_context(interp, NativeCallInfo::default_call(), None, |native| {
             native.take_native_error(error)
@@ -31,7 +41,11 @@ pub(super) fn into_runtime(interp: &mut Interpreter, error: NativeError) -> Otte
     crate::enrich_runtime_diagnostic_with_cause(interp, crate::map_vm_error(completion))
 }
 
-pub(super) fn into_dynamic(interp: &mut Interpreter, error: NativeError) -> DynLoadError {
+pub(super) fn into_dynamic(interp: &mut Interpreter, error: InstallError) -> DynLoadError {
+    let error = match error {
+        InstallError::Link(error) => return DynLoadError::Fatal(error),
+        InstallError::Host(error) => error,
+    };
     NativeCtx::with_host_context(interp, NativeCallInfo::default_call(), None, |native| {
         // This host installation has completed. Source-level authored native
         // OOM catchability is unchanged; an OOM escaping installation stops it.

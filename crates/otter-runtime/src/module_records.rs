@@ -1,6 +1,7 @@
 //! Host preparation of ECMAScript module environments.
 //!
 //! # Contents
+//! - [Origin] selects the lifetime and entry metadata of each admitted graph.
 //! - Allocation and installation for ordinary, hosted and CommonJS modules.
 //! - Per-module import metadata and final resolution of contested host names.
 //!
@@ -15,6 +16,50 @@
 //! - [crate::hosted_completion] and [crate::module_execution].
 
 use otter_vm::{ExecutionContext, Interpreter, NativeCallInfo, NativeCtx, NativeError};
+
+use crate::hosted_completion::InstallError;
+use crate::module_graph::{LinkedProgram, ModulePhaseTimings};
+
+/// Static entries stay pinned. An import may be reclaimed after its last
+/// live reference disappears. Only the main entry sets Node's import.meta.main.
+pub(super) enum Origin {
+    Main,
+    Realm,
+    Import,
+}
+
+impl LinkedProgram {
+    /// Bind one verified graph to its active realm and publish its records.
+    /// Entry execution and promise settlement both use these same records.
+    pub(super) fn instantiate(
+        self,
+        interp: &mut Interpreter,
+        commonjs: &std::sync::Arc<crate::commonjs::CjsConfig>,
+        origin: Origin,
+        timings: Option<&mut ModulePhaseTimings>,
+    ) -> Result<(ExecutionContext, String), InstallError> {
+        let sources = otter_vm::source_registry::SourceRegistry::new(
+            self.module_sources,
+            &interp.resource_account(),
+        )
+        .map_err(|error| InstallError::Link(error.into()))?;
+        let start = timings.is_some().then(std::time::Instant::now);
+        let context = match origin {
+            Origin::Main | Origin::Realm => interp.link_verified_module(self.module, sources),
+            Origin::Import => interp.link_evictable_verified_module(self.module, sources),
+        }
+        .map_err(|error| InstallError::Link(error.into()))?;
+        if let (Some(timings), Some(start)) = (timings, start) {
+            timings.compile_time_ns = timings
+                .compile_time_ns
+                .saturating_add(crate::module_graph::duration_ns(start.elapsed()));
+        }
+        let main = matches!(origin, Origin::Main).then_some(self.entry_url.as_str());
+        allocate_for_module_inits(interp, &context, commonjs, main, self.resolved_exports)
+            .map_err(InstallError::Host)?;
+        Ok((context, self.entry_url))
+    }
+}
 
 /// One metadata object for the module's entire lifetime, including hoisted
 /// closures. The local loader keys files by their native canonical path
@@ -48,7 +93,7 @@ fn import_meta<'s>(
 }
 
 /// Instantiate only new canonical URLs in the requesting realm.
-pub(crate) fn allocate_for_module_inits(
+fn allocate_for_module_inits(
     interp: &mut Interpreter,
     context: &ExecutionContext,
     commonjs: &std::sync::Arc<crate::commonjs::CjsConfig>,

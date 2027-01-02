@@ -26,7 +26,7 @@ fn import_meta<'s>(
     node_main: Option<bool>,
 ) -> Result<otter_vm::Local<'s>, NativeError> {
     let meta = scope.bare_object()?;
-    let url = otter_vm::strip_inline_module_marker(key);
+    let url = crate::web_modules::strip_inline_marker(key);
     let file = node_main
         .and_then(|_| url.strip_prefix("file://"))
         .map(std::path::Path::new)

@@ -39,6 +39,7 @@ mod prepare;
 mod requests;
 pub(crate) use prepare::ModulePreparation;
 use requests::RemoteImport;
+pub(crate) use requests::{data_variant, load_import};
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -940,23 +941,7 @@ pub struct LinkedProgram {
 /// - <https://tc39.es/ecma262/#sec-link>
 /// - <https://tc39.es/ecma262/#sec-cyclic-module-records>
 pub fn load_program(loader: &ModuleLoader, entry_path: &Path) -> Result<LinkedProgram, GraphError> {
-    load_program_inner(loader, entry_path, None, None, true).map(|(linked, _)| linked)
-}
-
-/// Load and link the graph rooted at a module an `import()` named.
-///
-/// Same work as [`load_program`], except that the root is a module being
-/// imported: a CommonJS file there gets the interop namespace an `import` of
-/// one gets anywhere else, rather than being read as the module a caller named
-/// on the command line.
-///
-/// # Errors
-/// See [`GraphError`].
-pub fn load_imported_module(
-    loader: &ModuleLoader,
-    entry_path: &Path,
-) -> Result<LinkedProgram, GraphError> {
-    load_program_inner(loader, entry_path, None, None, false).map(|(linked, _)| linked)
+    load_program_inner(loader, entry_path, None, None).map(|(linked, _)| linked)
 }
 
 pub(crate) fn load_program_interruptible(
@@ -964,7 +949,7 @@ pub(crate) fn load_program_interruptible(
     entry_path: &Path,
     interrupt: otter_vm::InterruptFlag,
 ) -> Result<LinkedProgram, GraphError> {
-    load_program_inner(loader, entry_path, None, Some(interrupt), true).map(|(linked, _)| linked)
+    load_program_inner(loader, entry_path, None, Some(interrupt)).map(|(linked, _)| linked)
 }
 
 /// Load and link a module graph from an already-available entry source.
@@ -1027,7 +1012,6 @@ pub fn load_program_profiled(
         entry_path,
         Some(ModulePhaseTimings::default()),
         None,
-        true,
     )?;
     Ok((linked, timings.expect("profiled graph carries timings")))
 }
@@ -1050,7 +1034,6 @@ fn load_program_inner(
     entry_path: &Path,
     mut timings: Option<ModulePhaseTimings>,
     interrupt: Option<otter_vm::InterruptFlag>,
-    entry_is_program: bool,
 ) -> Result<(LinkedProgram, Option<ModulePhaseTimings>), GraphError> {
     // Read the entry directly so the user sees clear errors when
     // the entry path is malformed before any specifier-resolution
@@ -1085,7 +1068,6 @@ fn load_program_inner(
 
     let mut builder = ModuleGraphBuilder::new(loader, entry_url, entry_kind, entry_text);
     builder.timings = timings;
-    builder.entry_is_program = entry_is_program;
     builder.interrupt = interrupt;
     builder.build_with_timings(loader)
 }

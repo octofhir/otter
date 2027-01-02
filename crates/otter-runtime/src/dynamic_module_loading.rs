@@ -7,14 +7,13 @@
 //! Resolution and graph preparation use the host loader once per request.
 //! The token selects the realm for cache lookup, evaluation and settlement.
 //! A cache hit skips loading only. The VM evaluates the record and resolves
-//! the original promise, including when the entry is a hosted wrapper.
+//! the original promise with the namespace of that very record.
 //! No VM value leaves that realm during delivery.
 //!
 //! # See also
 //! - [`crate::Runtime`] owns the isolate session.
 
 use crate::*;
-use otter_vm::dynamic_import::LinkedImport;
 
 impl Runtime {
     /// Cancel one pending dynamic import when its admitted host completion can
@@ -74,14 +73,13 @@ impl Runtime {
     pub(crate) fn complete_dynamic_import_prepared(
         &mut self,
         token: u64,
-        target_url: &str,
         linked: Result<module_graph::LinkedProgram, module_graph::GraphError>,
     ) -> Result<bool, OtterError> {
         if self.interp.dynamic_import_realm_id(token).is_none() {
             return Ok(false);
         }
         match linked {
-            Ok(linked) => self.evaluate_dynamic_linked_module(token, target_url, linked),
+            Ok(linked) => self.evaluate_dynamic_linked_module(token, linked),
             Err(error) => self.reject_dynamic_import(
                 token,
                 DynLoadError::from_graph_error(&error, error.to_string()),
@@ -103,9 +101,11 @@ impl Runtime {
         let target_url = loader
             .resolve(specifier, referrer_opt)
             .map_err(|error| DynLoadError::unresolved(specifier, &error))?;
-        // Attributed imports use a wrapper whose static edge carries the type.
-        let synthetic = attr_type.map(|kind| format!("otter-attr-dynamic:{kind}:{target_url}"));
-        let key = synthetic.as_deref().unwrap_or(&target_url);
+        let data = module_graph::data_variant(&target_url, attr_type)
+            .map_err(|error| DynLoadError::type_error(error.to_string()))?;
+        let key = data
+            .as_ref()
+            .map_or(target_url.as_str(), |(key, _)| key.as_str());
         let exit = &mut self.pending_exit_code;
         let handled = self
             .interp
@@ -113,12 +113,7 @@ impl Runtime {
                 if interp.module_env(key).is_none() {
                     return Ok(Ok(false));
                 }
-                Ok(settle_dynamic_import_on(
-                    interp,
-                    token,
-                    Ok(LinkedImport::direct(key)),
-                    exit,
-                ))
+                Ok(settle_dynamic_import_on(interp, token, Ok(key), exit))
             })
             .map_err(|err| DynLoadError::Fatal(realm::map_realm_vm_error(err)))?
             .unwrap_or(Ok(true))
@@ -127,54 +122,22 @@ impl Runtime {
             return Ok(DynamicImportBegin::Settled);
         }
 
-        let linked = if let Some(kind) = attr_type {
-            let synthetic_url = key;
-            let specifier_literal =
-                serde_json::to_string(&target_url).unwrap_or_else(|_| "\"\"".to_string());
-            let type_literal = serde_json::to_string(kind).unwrap_or_else(|_| "\"\"".to_string());
-            let text = format!(
-                "import __otterData from {specifier_literal} with {{ type: {type_literal} }};\n\
-                 export default __otterData;\n"
-            );
-            let text = module_loader::admit_source(loader.resource_account(), synthetic_url, text)
-                .map_err(module_graph::GraphError::Loader)
-                .map_err(|e| DynLoadError::from_graph_error(&e, synthetic_url))?;
-            let entry = module_loader::ResolvedSource {
-                url: synthetic_url.to_owned(),
-                kind: SourceKind::JavaScript,
-                jsx: None,
-                text,
-            };
-            module_graph::load_program_source(&loader, entry)
-        } else if module_loader::is_http_url(&target_url)
-            || (loader.web_modules().is_some() && !module_loader::is_data_url(&target_url))
+        // A page supplies already delivered typed payloads. On the runner,
+        // network bytes are acquired by the same provider as static edges.
+        if (loader.web_modules().is_none() && module_loader::is_http_url(&target_url))
+            || (loader.web_modules().is_some()
+                && data.is_none()
+                && !module_loader::is_data_url(&target_url))
         {
-            return Ok(DynamicImportBegin::FetchHttps { target_url });
-        } else if loader.is_hosted_url(&target_url) {
-            hosted_completion::prepare_dynamic_graph(&loader, &target_url)
-        } else if module_loader::is_data_url(&target_url) {
-            let entry = loader.load_resolved(target_url.clone()).map_err(|e| {
-                DynLoadError::from_graph_error(
-                    &module_graph::GraphError::from(e),
-                    format!("dynamic import: load failed for \"{target_url}\""),
-                )
-            })?;
-            module_graph::load_program_source(&loader, entry)
-        } else {
-            let target_path = url_to_path(&target_url).ok_or_else(|| {
-                DynLoadError::type_error(format!(
-                    "dynamic import: target is not a file:// URL: \"{target_url}\""
-                ))
-            })?;
-            module_graph::load_imported_module(&loader, &target_path)
+            return Ok(DynamicImportBegin::FetchHttps { target_url, data });
         }
-        .map_err(|e| {
+        let linked = module_graph::load_import(&loader, target_url, data).map_err(|error| {
             DynLoadError::from_graph_error(
-                &e,
-                format!("dynamic import: load failed for \"{target_url}\": {e:?}"),
+                &error,
+                format!("dynamic import: load failed for {specifier:?}: {error}"),
             )
         })?;
-        self.evaluate_dynamic_linked_module(token, key, linked)
+        self.evaluate_dynamic_linked_module(token, linked)
             .map_err(DynLoadError::Fatal)?;
         Ok(DynamicImportBegin::Settled)
     }
@@ -182,7 +145,6 @@ impl Runtime {
     fn evaluate_dynamic_linked_module(
         &mut self,
         token: u64,
-        target_url: &str,
         mut linked: module_graph::LinkedProgram,
     ) -> Result<bool, OtterError> {
         self.adopt_web_module_bodies(&mut linked);
@@ -194,10 +156,7 @@ impl Runtime {
             .with_dynamic_import_realm(token, |interp| {
                 let entry = install_dynamic_module(interp, commonjs, linked);
                 let outcome = match entry {
-                    Ok(ref entry) => Ok(LinkedImport {
-                        entry,
-                        target: target_url,
-                    }),
+                    Ok(ref url) => Ok(url.as_str()),
                     Err(error) => Err(error),
                 };
                 Ok(settle_dynamic_import_on(interp, token, outcome, exit))
@@ -273,7 +232,7 @@ fn install_dynamic_module(
 fn settle_dynamic_import_on(
     interp: &mut Interpreter,
     token: u64,
-    outcome: Result<LinkedImport<'_>, DynLoadError>,
+    outcome: Result<&str, DynLoadError>,
     pending_exit: &mut Option<u8>,
 ) -> Result<bool, OtterError> {
     let outcome = match outcome {

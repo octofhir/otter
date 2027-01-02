@@ -686,8 +686,7 @@ mod tests {
             let target = "file:///import-result.mjs";
             let env = vm.scoped_object_bare(scope).unwrap();
             vm.register_module_env(target.into(), vm.escape_scoped(env).as_object().unwrap());
-            let import = crate::dynamic_import::LinkedImport::direct(target);
-            assert!(vm.settle_dynamic_import(token, Ok(import)).unwrap());
+            assert!(vm.settle_dynamic_import(token, Ok(target)).unwrap());
             assert!(!vm.settle_dynamic_import(token, Err(n(9))).unwrap());
             let moved = vm.escape_scoped(observer).as_promise().unwrap();
             let PromiseState::Fulfilled(value) = moved.state(vm.gc_heap()) else {

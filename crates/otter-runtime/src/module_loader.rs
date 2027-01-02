@@ -243,15 +243,12 @@ pub fn is_data_url(url: &str) -> bool {
     url.starts_with("data:")
 }
 
-/// Decode a `data:` module into its source text and language.
+/// Separate the media type from the decoded payload before choosing the module grammar.
 ///
 /// `data:[<mediatype>][;base64],<data>`. JavaScript and JSON media types
 /// are modules; anything else is not something this loader can evaluate,
 /// which is a resolution failure rather than a parse failure.
-fn decode_data_url(
-    url: &str,
-    account: &otter_resource::ResourceAccount,
-) -> Result<ResolvedSource, LoaderError> {
+fn data_url_payload(url: &str) -> Result<(&str, Vec<u8>), LoaderError> {
     let body = url.strip_prefix("data:").unwrap_or_default();
     let (meta, payload) = body.split_once(',').ok_or_else(|| LoaderError::Load {
         url: url.to_string(),
@@ -270,6 +267,14 @@ fn decode_data_url(
     } else {
         percent_decode(payload)
     };
+    Ok((media_type, bytes))
+}
+
+fn decode_data_url(
+    url: &str,
+    account: &otter_resource::ResourceAccount,
+) -> Result<ResolvedSource, LoaderError> {
+    let (media_type, bytes) = data_url_payload(url)?;
     let text = String::from_utf8(bytes).map_err(|error| LoaderError::Load {
         url: url.to_string(),
         message: format!("data URL payload is not valid UTF-8: {error}"),
@@ -279,13 +284,12 @@ fn decode_data_url(
     let kind = match media_type {
         "" | "text/javascript" | "application/javascript" | "text/plain" => SourceKind::JavaScript,
         "application/json" => {
-            let text = admit_source(account, url, format!("export default {text};"))?;
-            return Ok(ResolvedSource {
-                url: url.to_string(),
-                kind: SourceKind::JavaScript,
-                jsx: None,
-                text,
-            });
+            return decode_data_module(
+                account,
+                url.to_owned(),
+                crate::data_modules::DataFormat::Json,
+                text.as_bytes(),
+            );
         }
         other => {
             return Err(LoaderError::Load {
@@ -298,6 +302,28 @@ fn decode_data_url(
     Ok(ResolvedSource {
         url: url.to_string(),
         kind,
+        jsx: None,
+        text,
+    })
+}
+
+/// Turn one payload into the sole admitted source of its module record.
+pub(super) fn decode_data_module(
+    account: &otter_resource::ResourceAccount,
+    url: String,
+    format: crate::data_modules::DataFormat,
+    bytes: &[u8],
+) -> Result<ResolvedSource, LoaderError> {
+    let shim = crate::data_modules::data_module_source(format, bytes).map_err(|error| {
+        LoaderError::Load {
+            url: url.clone(),
+            message: error.message,
+        }
+    })?;
+    let text = admit_source(account, &url, shim)?;
+    Ok(ResolvedSource {
+        url,
+        kind: SourceKind::JavaScript,
         jsx: None,
         text,
     })
@@ -1219,6 +1245,34 @@ impl ModuleLoader {
         self.load_resolved(url)
     }
 
+    /// Read typed data from the authorized transport. A host specifier must
+    /// never fall through to a file of the same name in the current directory.
+    pub(crate) fn load_data(
+        &self,
+        base: &str,
+        target: String,
+        format: crate::data_modules::DataFormat,
+    ) -> Result<ResolvedSource, LoaderError> {
+        let account = self.resource_account();
+        if is_data_url(base) {
+            let (_, payload) = data_url_payload(base)?;
+            return decode_data_module(account, target, format, &payload);
+        }
+        if is_http_url(base) || self.web_modules().is_some() {
+            let source = self.load_resolved(base.to_owned())?;
+            return decode_data_module(account, target, format, source.text.as_bytes());
+        }
+        let path = base
+            .strip_prefix("file://")
+            .filter(|_| !self.is_hosted_url(base))
+            .ok_or_else(|| LoaderError::Load {
+                url: base.to_owned(),
+                message: "expected a data module URL".into(),
+            })?;
+        let raw = read_file_bytes_accounted(account, base, path)?;
+        decode_data_module(account, target, format, &raw)
+    }
+
     /// Read a source whose canonical URL was already resolved by this loader.
     ///
     /// The graph builder uses this after recording resolution separately, so a
@@ -1276,20 +1330,7 @@ impl ModuleLoader {
             // The raw payload stays charged while the host transform derives
             // the retained module source from it.
             let raw = read_file_bytes_accounted(&account, &url, path)?;
-            let text = crate::data_modules::data_module_source(format, &raw).map_err(|err| {
-                LoaderError::Load {
-                    url: url.clone(),
-                    message: err.message,
-                }
-            })?;
-            drop(raw);
-            let text = admit_source(&account, &url, text)?;
-            return Ok(ResolvedSource {
-                url,
-                kind: SourceKind::JavaScript,
-                jsx: None,
-                text,
-            });
+            return decode_data_module(&account, url, format, &raw);
         }
         let jsx = self.compiler_options_jsx_for_path(Path::new(path));
         let kind = otter_syntax::detect_file_source_kind(Path::new(path)).ok_or_else(|| {

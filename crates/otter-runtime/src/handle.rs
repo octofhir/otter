@@ -938,7 +938,6 @@ enum GuaranteedPayload {
     },
     DynamicImportGraphPrepared {
         token: u64,
-        target_url: String,
         /// Boxed: a linked program embeds a whole bytecode module and its
         /// shared source snapshot, far larger than the sibling variants.
         result: Result<Box<crate::module_graph::LinkedProgram>, crate::module_graph::GraphError>,
@@ -2313,19 +2312,14 @@ struct InboxDynamicImportLoader {
 /// cancel after process exit) the registry token instead of stranding it.
 struct PendingDynamicImportPreparation {
     inbox: InboxSender,
-    post: Option<(u64, String, QueuedCompletion)>,
+    post: Option<(u64, QueuedCompletion)>,
 }
 
 impl PendingDynamicImportPreparation {
-    fn new(
-        inbox: InboxSender,
-        token: u64,
-        target_url: String,
-        completion: QueuedCompletion,
-    ) -> Self {
+    fn new(inbox: InboxSender, token: u64, completion: QueuedCompletion) -> Self {
         Self {
             inbox,
-            post: Some((token, target_url, completion)),
+            post: Some((token, completion)),
         }
     }
 
@@ -2340,15 +2334,11 @@ impl PendingDynamicImportPreparation {
         &mut self,
         result: Result<Box<crate::module_graph::LinkedProgram>, crate::module_graph::GraphError>,
     ) {
-        let Some((token, target_url, completion)) = self.post.take() else {
+        let Some((token, completion)) = self.post.take() else {
             return;
         };
         self.inbox.post_guaranteed(GuaranteedPost {
-            payload: GuaranteedPayload::DynamicImportGraphPrepared {
-                token,
-                target_url,
-                result,
-            },
+            payload: GuaranteedPayload::DynamicImportGraphPrepared { token, result },
             completion,
         });
     }
@@ -2906,20 +2896,18 @@ impl IsolateRunner {
                         completion.begin_dispatch().fail();
                         self.record_fatal_task_error(error);
                     }
-                    Ok(DynamicImportBegin::FetchHttps { target_url }) => {
+                    Ok(DynamicImportBegin::FetchHttps { target_url, data }) => {
                         let preparation = self.module_preparation.clone();
                         let task_handle = self.module_task_handle.clone();
                         let inbox = self.inbox.clone();
                         let cancellation = crate::module_loader::ModuleLoadCancellation::linked(
                             &self.module_cancellation,
                         );
-                        let preparation_target = target_url.clone();
-                        let pending = PendingDynamicImportPreparation::new(
-                            inbox, token, target_url, completion,
-                        );
+                        let pending =
+                            PendingDynamicImportPreparation::new(inbox, token, completion);
                         task_handle.spawn(async move {
                             let result = preparation
-                                .prepare_remote_entry(preparation_target, cancellation)
+                                .prepare_remote_entry(target_url, data, cancellation)
                                 .await;
                             pending.finish(result);
                         });
@@ -2928,22 +2916,17 @@ impl IsolateRunner {
                 self.record_microtask_snapshot();
                 TickOutcome::Processed
             }
-            GuaranteedPayload::DynamicImportGraphPrepared {
-                token,
-                target_url,
-                result,
-            } => {
+            GuaranteedPayload::DynamicImportGraphPrepared { token, result } => {
                 if self.exit_finalized {
                     let _ = self.runtime.cancel_dynamic_import(token);
                     drop(completion);
                     return TickOutcome::Processed;
                 }
                 let active = completion.begin_dispatch();
-                match self.runtime.complete_dynamic_import_prepared(
-                    token,
-                    &target_url,
-                    result.map(|linked| *linked),
-                ) {
+                match self
+                    .runtime
+                    .complete_dynamic_import_prepared(token, result.map(|linked| *linked))
+                {
                     Ok(_) => active.complete(),
                     Err(error) => {
                         let _ = self.runtime.cancel_dynamic_import(token);
@@ -3615,7 +3598,6 @@ mod inbox_tests {
         GuaranteedPost {
             payload: GuaranteedPayload::DynamicImportGraphPrepared {
                 token: sequence,
-                target_url: sequence.to_string(),
                 result: Err(crate::module_graph::GraphError::Interrupted),
             },
             completion: QueuedCompletion::admit_host(pool, counters, RuntimeLiveness::Unref)
@@ -3860,13 +3842,13 @@ mod inbox_tests {
                 .expect("guaranteed completion wake")
                 .expect("guaranteed completion");
             let RuntimeMessage::Guaranteed(GuaranteedPost {
-                payload: GuaranteedPayload::DynamicImportGraphPrepared { target_url, .. },
+                payload: GuaranteedPayload::DynamicImportGraphPrepared { token, .. },
                 completion,
             }) = message
             else {
                 panic!("unexpected guaranteed message");
             };
-            assert_eq!(target_url, expected.to_string());
+            assert_eq!(token, expected);
             completion.begin_dispatch().complete();
         }
         assert_eq!(counters.pending_unref_host_ops.load(Ordering::Relaxed), 0);
@@ -3879,12 +3861,7 @@ mod inbox_tests {
         let completion =
             QueuedCompletion::admit_host(&pool, counters.clone(), RuntimeLiveness::Ref)
                 .expect("dynamic import admission");
-        let pending = PendingDynamicImportPreparation::new(
-            inbox,
-            17,
-            "https://example.invalid/mod.js".to_string(),
-            completion,
-        );
+        let pending = PendingDynamicImportPreparation::new(inbox, 17, completion);
 
         drop(pending);
 
@@ -4314,7 +4291,6 @@ mod inbox_tests {
         let prepared = GuaranteedPost {
             payload: GuaranteedPayload::DynamicImportGraphPrepared {
                 token: prepared_token,
-                target_url: "file:///unused.mjs".to_string(),
                 result: Err(crate::module_graph::GraphError::Interrupted),
             },
             completion: QueuedCompletion::admit_host(

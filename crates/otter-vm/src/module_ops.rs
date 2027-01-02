@@ -29,7 +29,6 @@
 #![forbid(unsafe_code)]
 
 use crate::activation_stack::{ActivationStack, DispatchFrame};
-use crate::dynamic_import::LinkedImport;
 use crate::native_abi::CommittedValueError;
 use crate::{
     ExecutionContext, Interpreter, JsString, Value, VmError, module_records::ModuleStatus,
@@ -254,13 +253,8 @@ impl Interpreter {
                 ncx.scope(|mut scope| {
                     let pending = scope.value(pending_value);
                     scope.with_turn_parts(|vm, stack| {
-                        vm.evaluate_linked_import(
-                            stack,
-                            &job_context,
-                            pending,
-                            LinkedImport::direct(&target),
-                        )
-                        .map_err(|err| err.into_native(vm, "import()"))
+                        vm.evaluate_linked_import(stack, &job_context, pending, &target)
+                            .map_err(|err| err.into_native(vm, "import()"))
                     })?;
                     let undefined = scope.undefined();
                     Ok(scope.finish(undefined))
@@ -290,7 +284,7 @@ impl Interpreter {
         stack: &mut ActivationStack,
         context: &ExecutionContext,
         pending: crate::Local<'_>,
-        import: LinkedImport<'_>,
+        target: &str,
     ) -> Result<(), CommittedValueError> {
         let current = |vm: &Self| {
             vm.escape_scoped(pending)
@@ -298,15 +292,15 @@ impl Interpreter {
                 .expect("import promise stays rooted")
         };
         match self
-            .evaluate_module(stack, import.entry, EvaluationMode::AllowAsync)
+            .evaluate_module(stack, target, EvaluationMode::AllowAsync)
             .map_err(CommittedValueError::completed_call)
         {
             Ok(Some(gate)) => self
-                .subscribe_import_namespace(context, pending, gate, import.target)
+                .subscribe_import_namespace(context, pending, gate, target)
                 .map_err(CommittedValueError::completed_call),
             Ok(None) => {
                 let ns = self
-                    .get_or_create_module_namespace(import.target)
+                    .get_or_create_module_namespace(target)
                     .map_err(|err| CommittedValueError::JavaScript(err.into()))?
                     .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
                 crate::promise_dispatch::resolve_promise(
@@ -550,12 +544,7 @@ impl Interpreter {
                             )
                             .map_err(CommittedValueError::completed_call)?;
                         } else {
-                            vm.evaluate_linked_import(
-                                stack,
-                                &module_context,
-                                pending,
-                                LinkedImport::direct(target),
-                            )?;
+                            vm.evaluate_linked_import(stack, &module_context, pending, target)?;
                         }
                         vm.escape_scoped(pending)
                             .as_promise()
@@ -647,23 +636,5 @@ impl Interpreter {
                 .map_err(|error| CommittedValueError::JavaScript(error.into()))?
         };
         Ok(promise)
-    }
-}
-
-/// Fragment prefix a browser host appends to a document's base URL to give
-/// each inline module script its own module-map key.
-///
-/// Every inline `<script type="module">` of a document has the document's
-/// base URL as its URL, yet each is a separate module record. The host keys
-/// them `<base>#otter-inline-module=<n>`; `import.meta.url` reports the base
-/// URL without the marker.
-pub const INLINE_MODULE_MARKER: &str = "otter-inline-module=";
-
-/// `url` without a trailing inline-module marker fragment, if it has one.
-#[must_use]
-pub fn strip_inline_module_marker(url: &str) -> &str {
-    match url.rfind(INLINE_MODULE_MARKER) {
-        Some(at) if at > 0 && url.as_bytes()[at - 1] == b'#' => &url[..at - 1],
-        _ => url,
     }
 }

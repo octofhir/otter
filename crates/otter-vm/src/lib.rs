@@ -266,7 +266,6 @@ pub use cpu_profile::CpuProfile;
 pub use execution_context::{CallFeedbackStats, ExecutionContext};
 pub use jit_exception_ops::JitExceptionOutcome;
 pub use jit_runtime_ops::UnaryCoercionOp;
-pub use module_ops::{INLINE_MODULE_MARKER, strip_inline_module_marker};
 pub use otter_bytecode::scalar_semantics::BinaryOperator;
 pub use property_ic::PropertyIcStats;
 pub use run_control::{

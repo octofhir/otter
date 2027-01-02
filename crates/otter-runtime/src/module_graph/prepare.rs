@@ -117,6 +117,7 @@ impl ModulePreparation {
     pub(crate) async fn prepare_remote_entry(
         &self,
         target_url: String,
+        data: Option<(String, crate::data_modules::DataFormat)>,
         cancellation: ModuleLoadCancellation,
     ) -> Result<LinkedProgram, GraphError> {
         let (_, entry) = self
@@ -125,6 +126,26 @@ impl ModulePreparation {
             .pop()
             .expect("one remote entry");
         let loader = self.loader_for_entry(Path::new("."));
+        if let Some((target, format)) = data {
+            // A decoded data module has no requests. Decode and compile
+            // within one blocking job, using the typed key of the static edge.
+            return tokio::task::spawn_blocking(move || {
+                if cancellation.is_cancelled() {
+                    return Err(GraphError::Interrupted);
+                }
+                let source = crate::module_loader::decode_data_module(
+                    loader.resource_account(),
+                    target,
+                    format,
+                    entry.text.as_bytes(),
+                )?;
+                let mut graph = source_graph(&loader, source)?;
+                graph.cancellation = Some(cancellation);
+                graph.build_with_timings(&loader).map(|(linked, _)| linked)
+            })
+            .await
+            .map_err(module_prepare_join_error)?;
+        }
         self.prepare_entry(loader, entry, cancellation).await
     }
 

@@ -38,7 +38,7 @@ impl Runtime {
                 } = request;
                 let begun =
                     self.begin_dynamic_import(token, &specifier, &referrer, attr_type.as_deref());
-                if let Ok(DynamicImportBegin::FetchHttps { target_url }) = &begun
+                if let Ok(DynamicImportBegin::FetchHttps { target_url, .. }) = &begun
                     && self.web_module_map().is_some()
                 {
                     self.web_dynamic_imports.push(ParkedWebImport {
@@ -52,7 +52,7 @@ impl Runtime {
                 let result = (|| -> Result<(), OtterError> {
                     match begun? {
                         DynamicImportBegin::Settled => {}
-                        DynamicImportBegin::FetchHttps { target_url } => {
+                        DynamicImportBegin::FetchHttps { target_url, .. } => {
                             let message = format!(
                                 "dynamic import: remote module \"{target_url}\" requires the isolate runner"
                             );
@@ -150,34 +150,25 @@ impl Runtime {
         let mut index = 0;
         while index < self.web_dynamic_imports.len() {
             let target_url = self.web_dynamic_imports[index].target_url.clone();
-            let (entry_url, linked) = match map.peek_graph(&target_url) {
+            let linked = match map.peek_graph(&target_url) {
                 Ok(web_modules::WebModuleGraph::Pending { .. }) => {
                     index += 1;
                     continue;
                 }
                 Ok(web_modules::WebModuleGraph::Ready) => {
                     let loader = self.module_loader_for_entry(Path::new("."));
-                    match loader.load_resolved(target_url.clone()) {
-                        Ok(entry) => (
-                            entry.url.clone(),
-                            module_graph::load_program_source(&loader, entry),
-                        ),
-                        Err(error) => (target_url, Err(module_graph::GraphError::Loader(error))),
-                    }
+                    module_graph::load_import(&loader, target_url, None)
                 }
-                Err(error) => (
-                    target_url.clone(),
-                    Err(module_graph::GraphError::Loader(
-                        module_loader::LoaderError::Load {
-                            url: target_url,
-                            message: error.to_string(),
-                        },
-                    )),
-                ),
+                Err(error) => Err(module_graph::GraphError::Loader(
+                    module_loader::LoaderError::Load {
+                        url: target_url,
+                        message: error.to_string(),
+                    },
+                )),
             };
             let parked = self.web_dynamic_imports.remove(index);
             let active = parked.admission.begin_dispatch();
-            let completed = self.complete_dynamic_import_prepared(parked.token, &entry_url, linked);
+            let completed = self.complete_dynamic_import_prepared(parked.token, linked);
             drop(active);
             completed?;
             settled = true;

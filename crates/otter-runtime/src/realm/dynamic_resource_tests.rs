@@ -135,7 +135,7 @@ fn completed_dynamic_module_keeps_exact_source_refusal_in_default_and_additional
                 .with_host_realm(realm, |interp| Ok(register(interp)))
                 .unwrap(),
         };
-        let result = runtime.complete_dynamic_import_prepared(token, url, Ok(linked));
+        let result = runtime.complete_dynamic_import_prepared(token, Ok(linked));
         let error = match result {
             Err(OtterError::Resource { error }) => error,
             _ => panic!("completed actual source refusal must retain the resource boundary"),

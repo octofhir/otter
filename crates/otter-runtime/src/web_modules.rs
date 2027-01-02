@@ -80,7 +80,7 @@ use otter_syntax::{SourceKind, with_program};
 /// its URL, but each is its own module record. The map keys each one by the
 /// base URL plus this marker and an ordinal; `import.meta.url` and specifier
 /// resolution strip it again.
-pub const INLINE_MODULE_MARKER: &str = otter_vm::INLINE_MODULE_MARKER;
+pub const INLINE_MODULE_MARKER: &str = "otter-inline-module=";
 
 /// One delivered module response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -695,5 +695,8 @@ impl Delivered {
 /// `url` without the inline-module marker fragment, if it carries one.
 #[must_use]
 pub fn strip_inline_marker(url: &str) -> &str {
-    otter_vm::strip_inline_module_marker(url)
+    match url.rfind(INLINE_MODULE_MARKER) {
+        Some(at) if at > 0 && url.as_bytes()[at - 1] == b'#' => &url[..at - 1],
+        _ => url,
+    }
 }

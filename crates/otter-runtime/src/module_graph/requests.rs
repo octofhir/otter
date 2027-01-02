@@ -21,7 +21,6 @@ use crate::module_loader::{LoaderError, ModuleLoader, ResolvedSource};
 use crate::web_modules::WebImports;
 use indexmap::IndexMap;
 use otter_bytecode::{ModuleRequestKind, ModuleResolution};
-use otter_syntax::SourceKind;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -43,25 +42,36 @@ pub(super) struct RemoteImport {
     optional: bool,
 }
 
-impl PendingSource {
-    fn data(
-        loader: &ModuleLoader,
-        base: &str,
-        target: &str,
-        format: DataFormat,
-        raw: &[u8],
-    ) -> Result<Self, GraphError> {
-        let shim = crate::data_modules::data_module_source(format, raw).map_err(|error| {
-            LoaderError::Load {
-                url: base.to_owned(),
-                message: error.message,
-            }
-        })?;
-        Ok(Self {
-            kind: SourceKind::JavaScript,
-            text: crate::module_loader::admit_source(loader.resource_account(), target, shim)?,
-        })
-    }
+/// Identity of a typed dependency, shared by static edges and import().
+pub(crate) fn data_variant(
+    base: &str,
+    attr: Option<&str>,
+) -> Result<Option<(String, DataFormat)>, LoaderError> {
+    let Some(kind) = attr else {
+        return Ok(None);
+    };
+    let format = DataFormat::from_attribute(kind).ok_or_else(|| LoaderError::Load {
+        url: base.to_owned(),
+        message: format!("unsupported import attribute type {kind:?} for '{base}'"),
+    })?;
+    Ok(Some((format!("{base}{MODULE_TYPE_MARKER}{kind}"), format)))
+}
+
+/// Load a previously resolved module as an import, including CommonJS interop.
+/// Neither the specifier nor the authorized file path goes through resolution again.
+pub(crate) fn load_import(
+    loader: &ModuleLoader,
+    base: String,
+    data: Option<(String, DataFormat)>,
+) -> Result<super::LinkedProgram, GraphError> {
+    let typed = data.is_some();
+    let entry = match data {
+        Some((target, format)) => loader.load_data(&base, target, format)?,
+        None => loader.load_resolved(base)?,
+    };
+    let mut graph = ModuleGraphBuilder::new(loader, entry.url, entry.kind, entry.text);
+    graph.entry_is_program = typed;
+    graph.build_with_timings(loader).map(|(program, _)| program)
 }
 
 impl ModuleGraphBuilder {
@@ -115,26 +125,6 @@ impl ModuleGraphBuilder {
         let started = Instant::now();
         let result = loader.load_resolved(url);
         self.add_load_time(started.elapsed());
-        result
-    }
-
-    /// Read a data file's bytes, whose encoding is the format's business
-    /// rather than the loader's.
-    fn read_data_file(&mut self, loader: &ModuleLoader, url: &str) -> Result<Vec<u8>, LoaderError> {
-        if crate::module_loader::is_http_url(url) || loader.web_modules().is_some() {
-            return loader
-                .load_resolved(url.to_string())
-                .map(|source| source.text.as_bytes().to_vec());
-        }
-        let path = url.strip_prefix("file://").unwrap_or(url);
-        let started = Instant::now();
-        let result = std::fs::read(path).map_err(|error| LoaderError::Load {
-            url: url.to_string(),
-            message: error.to_string(),
-        });
-        if self.timings.is_some() {
-            self.add_load_time(started.elapsed());
-        }
         result
     }
 
@@ -244,14 +234,22 @@ impl ModuleGraphBuilder {
             let optional = usage.optional;
             if let Some((target, format)) = usage.data {
                 if !self.discovered(&target, optional) {
-                    match PendingSource::data(
-                        loader,
-                        &requested,
-                        &target,
+                    match crate::module_loader::decode_data_module(
+                        loader.resource_account(),
+                        target.clone(),
                         format,
                         source.text.as_bytes(),
-                    ) {
-                        Ok(data) => self.enqueue(target, data, optional),
+                    )
+                    .map_err(GraphError::Loader)
+                    {
+                        Ok(data) => self.enqueue(
+                            target,
+                            PendingSource {
+                                kind: data.kind,
+                                text: data.text,
+                            },
+                            optional,
+                        ),
                         Err(error)
                             if optional
                                 && !matches!(
@@ -306,19 +304,6 @@ impl ModuleGraphBuilder {
         }
         self.check_interrupted()?;
         let optional = optional_dynamic || dynamic;
-        let format = request
-            .attr_type
-            .as_deref()
-            .map(|kind| {
-                DataFormat::from_attribute(kind).ok_or_else(|| LoaderError::Load {
-                    url: url.to_owned(),
-                    message: format!(
-                        "unsupported import attribute type {kind:?} for '{}'",
-                        request.specifier
-                    ),
-                })
-            })
-            .transpose()?;
         // Attributes select a decoder. The loader still owns path resolution,
         // including extensionless files and capability checks.
         let base = match self.resolve(loader, &request.specifier, url, imports) {
@@ -332,9 +317,9 @@ impl ModuleGraphBuilder {
             }
             Err(error) => return Err(error.into()),
         };
-        let mut target = match request.attr_type.as_deref() {
-            Some(kind) => format!("{base}{MODULE_TYPE_MARKER}{kind}"),
-            None => base.clone(),
+        let (mut target, format) = match data_variant(&base, request.attr_type.as_deref())? {
+            Some((target, format)) => (target, Some(format)),
+            None => (base.clone(), None),
         };
         if target == url || queued.contains_key(&target) || self.discovered(&target, optional) {
             return Ok(Some(target));
@@ -346,8 +331,15 @@ impl ModuleGraphBuilder {
                 sites: Vec::new(),
             }
         } else if let Some(format) = format {
-            let raw = self.read_data_file(loader, &base)?;
-            Dependency::Ready(PendingSource::data(loader, &base, &target, format, &raw)?)
+            let started = self.timings.as_ref().map(|_| Instant::now());
+            let data = loader.load_data(&base, target.clone(), format)?;
+            if let Some(started) = started {
+                self.add_load_time(started.elapsed());
+            }
+            Dependency::Ready(PendingSource {
+                kind: data.kind,
+                text: data.text,
+            })
         } else {
             let loaded = self.load_resolved(loader, base)?;
             // The page map can supply a final URL for a redirected response.

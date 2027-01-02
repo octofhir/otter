@@ -28,14 +28,14 @@ impl Interpreter {
     pub fn settle_dynamic_import(
         &mut self,
         token: u64,
-        outcome: Result<crate::dynamic_import::LinkedImport<'_>, Value>,
+        outcome: Result<&str, Value>,
     ) -> Result<bool, RunError> {
         let Some((promise, context)) = self.dynamic_import_registry_mut().take(token) else {
             return Ok(false);
         };
         match outcome {
             Err(reason) => promise_dispatch::reject_promise(self, promise, reason, Some(&context)),
-            Ok(import) => self.with_handle_scope(|vm, scope| {
+            Ok(target) => self.with_handle_scope(|vm, scope| {
                 let pending = vm.scoped_value(scope, Value::promise(promise));
                 NativeCtx::with_host_context(
                     vm,
@@ -43,7 +43,7 @@ impl Interpreter {
                     Some(&context),
                     |ctx| {
                         ctx.with_turn_parts(|vm, stack| {
-                            vm.evaluate_linked_import(stack, &context, pending, import)
+                            vm.evaluate_linked_import(stack, &context, pending, target)
                                 .map_err(|err| err.into_run_error(vm))
                         })
                     },

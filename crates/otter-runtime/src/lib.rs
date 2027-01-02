@@ -790,7 +790,10 @@ pub enum TimerFireOutcome {
 
 pub(crate) enum DynamicImportBegin {
     Settled,
-    FetchHttps { target_url: String },
+    FetchHttps {
+        target_url: String,
+        data: Option<(String, data_modules::DataFormat)>,
+    },
 }
 
 /// One direct-mode dynamic import and the unique bounded completion carrier

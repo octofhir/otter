@@ -378,8 +378,11 @@ async fn duplicate_redirect_urls_share_one_canonical_module_identity() {
     otter
         .run_module_source(
             SourceInput::from_javascript(
-                "import { value } from 'https://cdn.modules.test/canonical.js';\n\
-                 export const answer = value;",
+                "import * as canonical from 'https://cdn.modules.test/canonical.js';\n\
+                 const alias = './alias-a.js';\n\
+                 if (await import(alias) !== canonical) throw new Error('redirect identity');\n\
+                 const text = await import(alias, {with: {type: 'text'}});\n\
+                 if (text.default !== 'export const value = 42;') throw new Error('typed response');",
             ),
             "https://modules.test/canonical-cache-entry.js",
         )

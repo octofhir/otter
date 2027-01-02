@@ -94,27 +94,6 @@ impl std::fmt::Debug for DynamicImportAdmission {
     }
 }
 
-/// A linked import evaluates the graph entry and resolves to the target's
-/// namespace. Hosted modules can have a separate wrapper entry.
-#[derive(Clone, Copy, Debug)]
-pub struct LinkedImport<'a> {
-    /// Canonical URL whose evaluation drives this import.
-    pub entry: &'a str,
-    /// Canonical URL owning the namespace.
-    pub target: &'a str,
-}
-
-impl<'a> LinkedImport<'a> {
-    /// An ordinary import without a synthetic driver.
-    #[must_use]
-    pub fn direct(target: &'a str) -> Self {
-        Self {
-            entry: target,
-            target,
-        }
-    }
-}
-
 /// Host-side scheduler the runtime layer plugs in. Lives behind
 /// an [`Arc<dyn DynamicImportLoader>`] on [`crate::Interpreter`].
 pub trait DynamicImportLoader: Send + Sync {

@@ -278,12 +278,12 @@ impl<'unit> Compiler<'unit> {
             }
         }
         if let Some(chain) = self.eval_chain {
-            for (index, scope) in chain.scopes.iter().enumerate() {
+            for (index, scope) in chain.scopes().iter().enumerate() {
                 let entry = ChainEntry {
                     location: ScopeLocation::Chain { hop: index },
                     hop: Some(u16::try_from(hop + index as u32).unwrap_or(u16::MAX)),
-                    with: scope.descriptor.kind == otter_bytecode::ScopeKind::With,
-                    extension: scope.descriptor.flags.has_extension,
+                    with: scope.kind == otter_bytecode::ScopeKind::With,
+                    extension: scope.flags.has_extension,
                 };
                 if let Some(found) = visit(&entry, &state) {
                     return Some(found);
@@ -303,7 +303,7 @@ impl<'unit> Compiler<'unit> {
                 self.stack[frame].scopes[scope].bindings.get(name).copied()
             }
             ScopeLocation::Chain { hop } => {
-                let descriptor = &self.eval_chain?.scopes.get(hop)?.descriptor;
+                let descriptor = self.eval_chain?.scopes().get(hop)?;
                 let slot = descriptor.slot_index(name)?;
                 let kind = descriptor.slots[slot].kind;
                 let mut info = BindingInfo::new(

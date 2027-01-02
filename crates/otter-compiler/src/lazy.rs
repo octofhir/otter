@@ -311,7 +311,7 @@ pub(crate) fn lower_target(
     // strictness and the lexical context of an arrow. The unit owns
     // imports independently of this synthetic frame.
     let mut top = FunctionContext::new(&mut module).with_strict(lazy.outer_strict);
-    top.closure_context_empty = request.chain.scopes.is_empty();
+    top.closure_context_empty = request.chain.scopes().is_empty();
     if let LazyForm::Arrow {
         enclosing_async,
         enclosing_generator,

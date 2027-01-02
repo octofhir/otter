@@ -21,8 +21,8 @@
 
 use crate::*;
 use otter_bytecode::{
-    BytecodeModule, ContextCoord, EvalCallerChain, EvalCallerScope, ScopeDescriptor, ScopeFlags,
-    ScopeKind, SlotDescriptor, SlotKind,
+    BytecodeModule, ContextCoord, EvalCallerChain, ScopeDescriptor, ScopeFlags, ScopeKind,
+    SlotDescriptor, SlotKind,
 };
 
 /// Where a chain entry's descriptor lives.
@@ -78,7 +78,7 @@ impl<'m> ChainChecker<'m> {
                 scope: 0,
             }]
         } else {
-            (0..caller.map_or(0, |c| c.scopes.len()))
+            (0..caller.map_or(0, |c| c.scopes().len()))
                 .map(|hop| ChainLink::Caller { hop })
                 .collect()
         };
@@ -182,9 +182,7 @@ impl<'m> ChainChecker<'m> {
             ChainLink::Local { function, scope } => {
                 &self.module.functions[*function].scopes[*scope]
             }
-            ChainLink::Caller { hop } => {
-                &self.caller.expect("caller chain").scopes[*hop].descriptor
-            }
+            ChainLink::Caller { hop } => &self.caller.expect("caller chain").scopes()[*hop],
         }
     }
 
@@ -833,36 +831,29 @@ fn module_exports_mirror_only_the_module_binding() {
     assert!(stores_property("g"));
 }
 
-fn eval_chain(
-    scopes: Vec<(ScopeKind, bool, Vec<(&str, SlotKind)>)>,
-    var_depth: Option<u32>,
-) -> EvalCallerChain {
-    EvalCallerChain {
-        scopes: scopes
-            .into_iter()
-            .map(|(kind, extension, slots)| EvalCallerScope {
-                descriptor: ScopeDescriptor {
-                    kind,
-                    flags: ScopeFlags {
-                        strict: false,
-                        var_scope: kind == ScopeKind::Body,
-                        has_extension: extension,
-                    },
-                    slots: slots
-                        .into_iter()
-                        .map(|(name, kind)| SlotDescriptor {
-                            name: name.into(),
-                            kind,
-                            exported: false,
-                        })
-                        .collect(),
-                }
-                .into(),
-                extension_names: Vec::new(),
-            })
-            .collect(),
-        var_depth,
-    }
+fn eval_chain(scopes: Vec<(ScopeKind, bool, Vec<(&str, SlotKind)>)>) -> EvalCallerChain {
+    scopes
+        .into_iter()
+        .map(|(kind, extension, slots)| {
+            ScopeDescriptor {
+                kind,
+                flags: ScopeFlags {
+                    strict: false,
+                    var_scope: kind == ScopeKind::Body,
+                    has_extension: extension,
+                },
+                slots: slots
+                    .into_iter()
+                    .map(|(name, kind)| SlotDescriptor {
+                        name: name.into(),
+                        kind,
+                        exported: false,
+                    })
+                    .collect(),
+            }
+            .into()
+        })
+        .collect()
 }
 
 fn compile_eval(
@@ -891,13 +882,10 @@ fn compile_eval(
 
 #[test]
 fn direct_eval_resolves_through_the_caller_chain() {
-    let chain = eval_chain(
-        vec![
-            (ScopeKind::Block, false, vec![("y", SlotKind::Let)]),
-            (ScopeKind::Body, true, vec![("x", SlotKind::Var)]),
-        ],
-        Some(1),
-    );
+    let chain = eval_chain(vec![
+        (ScopeKind::Block, false, vec![("y", SlotKind::Let)]),
+        (ScopeKind::Body, true, vec![("x", SlotKind::Var)]),
+    ]);
     let module = compile_eval(
         "var x = 1; var z = 2; y; w; function k() { return z + y; }",
         Some(&chain),
@@ -938,17 +926,14 @@ fn direct_eval_resolves_through_the_caller_chain() {
     let error = compile_eval("var y;", Some(&chain)).unwrap_err();
     assert!(format!("{error:?}").contains("already been declared"));
     // Annex B.3.4 — a simple catch parameter is exempt.
-    let catch = eval_chain(
-        vec![
-            (
-                ScopeKind::Catch,
-                false,
-                vec![("e", SlotKind::CatchParam { simple: true })],
-            ),
-            (ScopeKind::Body, true, vec![]),
-        ],
-        Some(1),
-    );
+    let catch = eval_chain(vec![
+        (
+            ScopeKind::Catch,
+            false,
+            vec![("e", SlotKind::CatchParam { simple: true })],
+        ),
+        (ScopeKind::Body, true, vec![]),
+    ]);
     compile_eval("var e = 1;", Some(&catch)).unwrap();
     // Indirect eval: no caller context at all.
     let indirect = compile_eval("var q = 1; q", None).unwrap();
@@ -957,24 +942,21 @@ fn direct_eval_resolves_through_the_caller_chain() {
 
 #[test]
 fn eval_in_a_derived_constructor_reads_the_this_slot() {
-    let chain = eval_chain(
-        vec![
-            (
-                ScopeKind::Body,
-                false,
-                vec![("this", SlotKind::DerivedThis)],
-            ),
-            (
-                ScopeKind::Class,
-                false,
-                vec![
-                    ("%home", SlotKind::SuperHome),
-                    ("%class", SlotKind::ClassSelf),
-                ],
-            ),
-        ],
-        Some(0),
-    );
+    let chain = eval_chain(vec![
+        (
+            ScopeKind::Body,
+            false,
+            vec![("this", SlotKind::DerivedThis)],
+        ),
+        (
+            ScopeKind::Class,
+            false,
+            vec![
+                ("%home", SlotKind::SuperHome),
+                ("%class", SlotKind::ClassSelf),
+            ],
+        ),
+    ]);
     let module = compile_eval_source(
         crate::CompileSource::Standalone("super(); this"),
         SyntaxSourceKind::JavaScript,

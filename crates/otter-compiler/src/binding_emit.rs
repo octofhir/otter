@@ -425,12 +425,12 @@ impl Compiler<'_> {
                 .is_some_and(|names| names.contains(name)),
             ScopeLocation::Chain { hop } => self
                 .eval_chain
-                .and_then(|c| c.scopes.get(hop))
+                .and_then(|c| c.scopes().get(hop))
                 .is_some_and(|scope| {
-                    scope.descriptor.kind == ScopeKind::Module
+                    scope.kind == ScopeKind::Module
                         && resolved
                             .slot()
-                            .is_some_and(|slot| scope.descriptor.slots[slot as usize].exported)
+                            .is_some_and(|slot| scope.slots[slot as usize].exported)
                 }),
             ScopeLocation::Frame { .. } => false,
         };

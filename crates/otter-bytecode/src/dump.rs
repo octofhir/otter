@@ -23,8 +23,8 @@ pub fn to_json_pretty(module: &BytecodeModule) -> Result<String, serde_json::Err
 mod tests {
     use super::*;
     use crate::{
-        EvalCallerChain, EvalCallerScope, Function, Instruction, Op, Operand, ScopeDescriptor,
-        ScopeFlags, ScopeKind, SlotDescriptor, SlotKind, SourceKind, SpanEntry,
+        Function, Instruction, Op, Operand, ScopeDescriptor, ScopeFlags, ScopeKind, SlotDescriptor,
+        SlotKind, SourceKind, SpanEntry,
     };
 
     #[test]
@@ -90,16 +90,5 @@ mod tests {
             serde_json::from_value::<ScopeDescriptor>(json).unwrap(),
             scope
         );
-
-        let chain = EvalCallerChain {
-            scopes: vec![EvalCallerScope {
-                descriptor: scope.into(),
-                extension_names: vec!["injected".to_string()],
-            }],
-            var_depth: Some(0),
-        };
-        let round_trip: EvalCallerChain =
-            serde_json::from_str(&serde_json::to_string(&chain).unwrap()).unwrap();
-        assert_eq!(round_trip, chain);
     }
 }

@@ -1014,7 +1014,7 @@ fn a_global_lookup_probes_extensions_before_the_global_record() {
 }
 
 #[test]
-fn the_eval_caller_chain_lists_descriptors_extensions_and_the_var_scope() {
+fn eval_compilation_depends_on_scope_shape_across_live_extension_changes() {
     let scopes = vec![
         eval_var_scope(&[("a", SlotKind::Var)]),
         plain(ScopeKind::Block, &[("b", SlotKind::Let)]),
@@ -1039,25 +1039,26 @@ fn the_eval_caller_chain_lists_descriptors_extensions_and_the_var_scope() {
     let mut inner = interp
         .create_context_value(&context, function_id, 1, outer)
         .expect("inner context");
-    let mut root = interp.persistent_root_insert(inner);
-    interp.bind_eval_var(inner, "e", 1, None).expect("eval var");
-    inner = interp.persistent_root_remove(root).expect("rooted inner");
-    root = interp.persistent_root_insert(inner);
-
     let chain = interp
         .eval_caller_chain(&context, inner)
         .expect("caller chain");
-    assert_eq!(chain.scopes.len(), 2);
-    assert_eq!(*chain.scopes[0].descriptor.descriptor(), scopes[1]);
-    assert!(chain.scopes[0].extension_names.is_empty());
-    assert_eq!(*chain.scopes[1].descriptor.descriptor(), scopes[0]);
-    assert_eq!(chain.scopes[1].extension_names, vec!["e".to_string()]);
-    assert_eq!(chain.var_depth, Some(1));
+    assert_eq!(chain.scopes().len(), 2);
+    assert_eq!(*chain.scopes()[0].descriptor(), scopes[1]);
+    assert_eq!(*chain.scopes()[1].descriptor(), scopes[0]);
+    assert_eq!(chain.var_depth(), Some(1));
+
+    let root = interp.persistent_root_insert(inner);
+    interp.bind_eval_var(inner, "e", 1, None).expect("eval var");
+    inner = interp.persistent_root_remove(root).expect("rooted inner");
+    let extended = interp
+        .eval_caller_chain(&context, inner)
+        .expect("extended chain");
+    assert_eq!(extended.fingerprint(), chain.fingerprint());
+    assert_eq!(extended, chain);
 
     let empty = interp
         .eval_caller_chain(&context, Value::undefined())
         .expect("no context");
-    assert!(empty.scopes.is_empty());
-    assert_eq!(empty.var_depth, None);
-    interp.persistent_root_remove(root);
+    assert!(empty.scopes().is_empty());
+    assert_eq!(empty.var_depth(), None);
 }

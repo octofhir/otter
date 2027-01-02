@@ -71,7 +71,7 @@ pub use relocation::BytecodeRebaseError;
 pub use retained_bytes::ModuleBytes;
 pub mod scalar_semantics;
 mod shared_scope;
-pub use shared_scope::{CONTEXT_EXTENSION_BIT, ScopeTable, SharedScope};
+pub use shared_scope::{CONTEXT_EXTENSION_BIT, EvalCallerChain, ScopeTable, SharedScope};
 pub mod span_table;
 pub mod verifier;
 pub mod wordcode;
@@ -719,66 +719,6 @@ pub struct ScopeDescriptor {
     /// unique within one scope.
     #[serde(default)]
     pub slots: Vec<SlotDescriptor>,
-}
-
-/// The context chain a direct eval runs under, as the runtime hands it to
-/// the eval compiler.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EvalCallerChain {
-    /// One entry per live context from the call site's innermost context
-    /// outward; an entry's index is its hop count from that context.
-    pub scopes: Vec<EvalCallerScope>,
-    /// Hop count of the VariableEnvironment context a sloppy eval body's
-    /// `var`s extend, or `None` for the global environment.
-    pub var_depth: Option<u32>,
-}
-
-impl EvalCallerChain {
-    /// A hash of everything a compile against this chain reads from it.
-    #[must_use]
-    pub fn fingerprint(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = rustc_hash::FxHasher::default();
-        self.var_depth.hash(&mut hasher);
-        self.scopes.len().hash(&mut hasher);
-        for scope in &self.scopes {
-            scope.descriptor.fingerprint().hash(&mut hasher);
-            scope.extension_names.hash(&mut hasher);
-        }
-        hasher.finish()
-    }
-}
-
-mod shared_scope_serde {
-    use super::SharedScope;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::sync::Arc;
-
-    pub(super) fn serialize<S: Serializer>(
-        scope: &Arc<SharedScope>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        scope.as_ref().serialize(serializer)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Arc<SharedScope>, D::Error> {
-        SharedScope::deserialize(deserializer).map(Arc::new)
-    }
-}
-
-/// One live context on an [`EvalCallerChain`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EvalCallerScope {
-    /// The context's scope descriptor, shared with the code that created
-    /// the context.
-    #[serde(with = "shared_scope_serde")]
-    pub descriptor: std::sync::Arc<SharedScope>,
-    /// Names currently held by the context's eval extension, in insertion
-    /// order; empty when it has none.
-    #[serde(default)]
-    pub extension_names: Vec<String>,
 }
 
 /// One argument index aliased to one formal parameter binding.

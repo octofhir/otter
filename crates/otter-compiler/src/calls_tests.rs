@@ -187,36 +187,29 @@ fn switch_lexical_arguments_read_after_the_method_lookup() {
 #[test]
 fn caller_chain_const_metadata_does_not_prove_a_live_initialized_value() {
     use otter_bytecode::{
-        EvalCallerChain, EvalCallerScope, ScopeDescriptor, ScopeFlags, ScopeKind, SlotDescriptor,
-        SlotKind,
+        EvalCallerChain, ScopeDescriptor, ScopeFlags, ScopeKind, SlotDescriptor, SlotKind,
     };
-    let chain = EvalCallerChain {
-        scopes: vec![EvalCallerScope {
-            descriptor: ScopeDescriptor {
-                kind: ScopeKind::Body,
-                flags: ScopeFlags {
-                    strict: false,
-                    var_scope: true,
-                    has_extension: false,
-                },
-                slots: vec![
-                    SlotDescriptor {
-                        name: "o".into(),
-                        kind: SlotKind::Let,
-                        exported: false,
-                    },
-                    SlotDescriptor {
-                        name: "value".into(),
-                        kind: SlotKind::Const,
-                        exported: false,
-                    },
-                ],
-            }
-            .into(),
-            extension_names: Vec::new(),
-        }],
-        var_depth: Some(0),
-    };
+    let chain = EvalCallerChain::from_iter([ScopeDescriptor {
+        kind: ScopeKind::Body,
+        flags: ScopeFlags {
+            strict: false,
+            var_scope: true,
+            has_extension: false,
+        },
+        slots: vec![
+            SlotDescriptor {
+                name: "o".into(),
+                kind: SlotKind::Let,
+                exported: false,
+            },
+            SlotDescriptor {
+                name: "value".into(),
+                kind: SlotKind::Const,
+                exported: false,
+            },
+        ],
+    }
+    .into()]);
     let module = crate::compile_eval_source(
         crate::CompileSource::Standalone("o.m(value)"),
         SyntaxSourceKind::JavaScript,

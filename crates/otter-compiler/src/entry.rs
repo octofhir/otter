@@ -550,7 +550,9 @@ fn in_function_var_env_eval(cx: &Compiler) -> bool {
         && cx.scopes.len() == 1
         && cx.in_eval
         && !cx.is_strict
-        && cx.eval_chain.is_some_and(|chain| chain.var_depth.is_some())
+        && cx
+            .eval_chain
+            .is_some_and(|chain| chain.var_depth().is_some())
 }
 
 /// Variable-scope target of a sloppy direct eval's top-level function
@@ -564,10 +566,10 @@ pub(crate) fn eval_var_function_target(
         return None;
     }
     let chain = cx.eval_chain?;
-    let var_depth = chain.var_depth?;
+    let var_depth = chain.var_depth()?;
     let depth = u16::try_from(var_depth).ok()?;
-    let scope = chain.scopes.get(var_depth as usize)?;
-    match scope.descriptor.slot_index(name) {
+    let scope = chain.scopes().get(var_depth)?;
+    match scope.slot_index(name) {
         Some(slot) => Some(crate::compiler::VarTarget::Outer {
             depth,
             slot: slot as u16,
@@ -613,21 +615,20 @@ fn check_eval_var_conflicts(
     span: (u32, u32),
 ) -> Result<(), CompileError> {
     use otter_bytecode::{ScopeKind, SlotKind};
-    let last = match chain.var_depth {
-        Some(depth) => depth as usize,
-        None => chain.scopes.len().saturating_sub(1),
-    };
-    for (hop, scope) in chain.scopes.iter().enumerate().take(last + 1) {
-        if scope.descriptor.kind == ScopeKind::With {
+    for (hop, scope) in chain.scopes().iter().enumerate() {
+        if chain.var_depth().is_some_and(|depth| hop > depth) {
+            break;
+        }
+        if scope.kind == ScopeKind::With {
             continue;
         }
-        let is_var_scope = chain.var_depth == Some(hop as u32);
+        let is_var_scope = chain.var_depth() == Some(hop);
         for var in &declarations.vars {
             let name = unit.name(var.name);
-            let Some(index) = scope.descriptor.slot_index(name) else {
+            let Some(index) = scope.slot_index(name) else {
                 continue;
             };
-            let slot = &scope.descriptor.slots[index];
+            let slot = &scope.slots[index];
             let conflicts = if is_var_scope {
                 matches!(slot.kind, SlotKind::Let | SlotKind::Const | SlotKind::Class)
             } else {
@@ -651,13 +652,9 @@ pub(crate) fn eval_annex_b_blocked(cx: &Compiler, name: &str) -> bool {
     let Some(chain) = cx.eval_chain else {
         return false;
     };
-    let last = match chain.var_depth {
-        Some(depth) => depth as usize,
-        None => chain.scopes.len(),
-    };
-    chain.scopes.iter().take(last).any(|scope| {
-        scope.descriptor.kind != otter_bytecode::ScopeKind::With
-            && scope.descriptor.slot_index(name).is_some()
+    let last = chain.var_depth().unwrap_or(chain.scopes().len());
+    chain.scopes().iter().take(last).any(|scope| {
+        scope.kind != otter_bytecode::ScopeKind::With && scope.slot_index(name).is_some()
     })
 }
 
@@ -665,9 +662,9 @@ pub(crate) fn eval_annex_b_blocked(cx: &Compiler, name: &str) -> bool {
 fn caller_private_names(chain: Option<&EvalCallerChain>) -> crate::HashSet<String> {
     chain
         .into_iter()
-        .flat_map(|chain| chain.scopes.iter())
-        .filter(|scope| scope.descriptor.kind == otter_bytecode::ScopeKind::Class)
-        .flat_map(|scope| scope.descriptor.slots.iter())
+        .flat_map(|chain| chain.scopes().iter())
+        .filter(|scope| scope.kind == otter_bytecode::ScopeKind::Class)
+        .flat_map(|scope| scope.slots.iter())
         .filter(|slot| {
             matches!(
                 slot.kind,
@@ -684,10 +681,7 @@ pub(crate) fn inherit_caller_scopes<'unit>(
     chain: &'unit EvalCallerChain,
 ) {
     cx.eval_chain = Some(chain);
-    cx.has_with = chain
-        .scopes
-        .iter()
-        .any(|scope| scope.descriptor.kind == otter_bytecode::ScopeKind::With);
+    cx.has_with = chain.has_with();
 }
 
 /// Lower a script or eval body into a stand-alone module whose function 0
@@ -750,7 +744,7 @@ fn compile_program_parts(
     early.block_result()?;
     let main_is_async = unit_capture.top_level_await;
     let main_is_strict = force_strict || program.strict_directive;
-    let var_depth = caller_chain.and_then(|chain| chain.var_depth);
+    let var_depth = caller_chain.and_then(|chain| chain.var_depth());
     // §19.2.1.1 — a strict eval owns its variable environment; a sloppy
     // direct eval in a function extends the caller's; everything else
     // (scripts, sloppy global-level evals) declares on the global object.

@@ -34,7 +34,7 @@
 mod slot;
 pub(crate) use slot::SlotWrite;
 
-use otter_bytecode::{EvalCallerChain, EvalCallerScope, ScopeDescriptor, ScopeTable};
+use otter_bytecode::{EvalCallerChain, ScopeDescriptor, ScopeTable};
 
 use crate::context::{self, ContextHandle, ContextShape};
 use crate::eval_env;
@@ -235,10 +235,8 @@ impl Interpreter {
     // Direct eval
     // ------------------------------------------------------------------
 
-    /// The context chain a direct eval at `ctx` compiles against: every live
-    /// context from `ctx` outward with its descriptor and current extension
-    /// names, and the hop count of the first VariableEnvironment context
-    /// (`None`: the global environment).
+    /// Collect only static descriptors for direct eval and lazy compilation.
+    /// The compiler sees no context handles or live extension contents.
     pub(crate) fn eval_caller_chain(
         &self,
         context: &ExecutionContext,
@@ -250,17 +248,7 @@ impl Interpreter {
             let (function_id, scope_index) = context::scope_identity(&self.gc_heap, handle);
             let entry = self.entry_function(Some(context), function_id)?;
             let descriptor = entry.scope(scope_index)?;
-            if chain.var_depth.is_none() && descriptor.flags.var_scope {
-                chain.var_depth =
-                    Some(u32::try_from(chain.scopes.len()).map_err(|_| VmError::InvalidOperand)?);
-            }
-            let extension_names = context::extension(&self.gc_heap, handle)
-                .map(|extension| eval_env::extension_names(&self.gc_heap, extension))
-                .unwrap_or_default();
-            chain.scopes.push(EvalCallerScope {
-                descriptor: std::sync::Arc::clone(descriptor),
-                extension_names,
-            });
+            chain.push(std::sync::Arc::clone(descriptor));
             current = context::parent(&self.gc_heap, handle);
         }
         Ok(chain)

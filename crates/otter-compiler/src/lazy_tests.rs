@@ -4,7 +4,7 @@
 
 use super::*;
 use otter_bytecode::opcode_schema::{OperandPool, opcode_schema};
-use otter_bytecode::{EvalCallerChain, EvalCallerScope, LazyCompileRequest};
+use otter_bytecode::{EvalCallerChain, LazyCompileRequest};
 
 const LAZY: CompileOptions = CompileOptions::Lazy;
 
@@ -143,18 +143,7 @@ fn assert_lazy_matches_eager(source: &str) -> usize {
     .unwrap()
     .bytecode;
     // A top-level function closes over `<main>`'s first context, if any.
-    let chain = EvalCallerChain {
-        scopes: lazy.functions[0]
-            .scopes
-            .first()
-            .map(|descriptor| EvalCallerScope {
-                descriptor: descriptor.clone(),
-                extension_names: Vec::new(),
-            })
-            .into_iter()
-            .collect(),
-        var_depth: None,
-    };
+    let chain = EvalCallerChain::from_iter(lazy.functions[0].scopes.first().cloned());
     let mut compared = 0;
     for record in lazy
         .functions
@@ -353,18 +342,7 @@ fn assert_skipping_changes_nothing(source: &str) -> usize {
     )
     .unwrap()
     .bytecode;
-    let top_chain = EvalCallerChain {
-        scopes: unit.functions[0]
-            .scopes
-            .first()
-            .map(|descriptor| EvalCallerScope {
-                descriptor: descriptor.clone(),
-                extension_names: Vec::new(),
-            })
-            .into_iter()
-            .collect(),
-        var_depth: None,
-    };
+    let top_chain = EvalCallerChain::from_iter(unit.functions[0].scopes.first().cloned());
     let mut work: Vec<(Function, EvalCallerChain)> = unit
         .functions
         .iter()
@@ -417,19 +395,14 @@ fn assert_skipping_changes_nothing(source: &str) -> usize {
         );
         // The body's own scopes stand in for the context its functions close
         // over; both compiles of each see the same chain.
-        let inner = EvalCallerChain {
-            scopes: with.functions[0]
+        let inner = EvalCallerChain::from_iter(
+            with.functions[0]
                 .scopes
                 .iter()
                 .rev()
-                .map(|descriptor| EvalCallerScope {
-                    descriptor: descriptor.clone(),
-                    extension_names: Vec::new(),
-                })
-                .chain(chain.scopes.iter().cloned())
-                .collect(),
-            var_depth: None,
-        };
+                .cloned()
+                .chain(chain.scopes().iter().cloned()),
+        );
         for function in with
             .functions
             .iter()

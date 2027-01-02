@@ -2,6 +2,7 @@
 //!
 //! # Contents
 //! - [ScopeTable] freezes the descriptors and owns their physical admission.
+//! - [EvalCallerChain] describes static environments for eval and lazy bodies.
 //! - [SharedScope] keeps one copy of slot names, physical initialization
 //!   facts, a compact name permutation and a lazily computed fingerprint.
 //! - [CONTEXT_EXTENSION_BIT] bounds the source index in a context header.
@@ -23,6 +24,68 @@ use crate::{
 use otter_resource::{ResourceAccount, ResourceClass, ResourceError, ResourceLease};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+/// Static scopes of a direct eval or lazy closure, in context-hop order.
+/// The descriptors already encode which scopes allow extension probes.
+/// Mutable extension contents belong to runtime lookup alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvalCallerChain {
+    scopes: Vec<Arc<SharedScope>>,
+    var_depth: Option<usize>,
+    has_with: bool,
+}
+
+impl EvalCallerChain {
+    /// Append the next outer scope while walking live contexts.
+    pub fn push(&mut self, scope: Arc<SharedScope>) {
+        if self.var_depth.is_none() && scope.flags.var_scope {
+            self.var_depth = Some(self.scopes.len());
+        }
+        self.has_with |= scope.kind == crate::ScopeKind::With;
+        self.scopes.push(scope);
+    }
+
+    /// Each index is the hop count from the innermost live context.
+    #[must_use]
+    pub fn scopes(&self) -> &[Arc<SharedScope>] {
+        &self.scopes
+    }
+
+    /// Nearest variable environment for sloppy eval declarations.
+    /// An absent context denotes the global environment.
+    #[must_use]
+    pub fn var_depth(&self) -> Option<usize> {
+        self.var_depth
+    }
+
+    /// Whether name lookup can cross an object environment.
+    #[must_use]
+    pub fn has_with(&self) -> bool {
+        self.has_with
+    }
+
+    /// The ordered descriptors determine all compilation inputs on the chain.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = rustc_hash::FxHasher::default();
+        self.scopes.len().hash(&mut hasher);
+        for scope in &self.scopes {
+            scope.fingerprint().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
+impl FromIterator<Arc<SharedScope>> for EvalCallerChain {
+    fn from_iter<T: IntoIterator<Item = Arc<SharedScope>>>(iter: T) -> Self {
+        let mut chain = Self::default();
+        for scope in iter {
+            chain.push(scope);
+        }
+        chain
+    }
+}
 
 /// Indexed lexical metadata. An empty function needs no allocation.
 /// Bytecode, its execution block and retained snapshots share this table.

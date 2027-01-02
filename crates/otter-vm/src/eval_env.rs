@@ -156,12 +156,6 @@ pub(crate) fn extension_insert_absent(
     })
 }
 
-/// Names currently bound, in insertion order.
-#[must_use]
-pub(crate) fn extension_names(heap: &GcHeap, extension: EvalExtensionHandle) -> Vec<String> {
-    heap.read_payload(extension, |body| body.names.clone())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,7 +174,6 @@ mod tests {
             .write(&mut heap, Value::number_i32(7));
         assert!(Entry::find(&heap, extension, "y").is_none());
         extension_set_or_insert(&mut heap, extension, "y", Value::number_i32(9));
-        assert_eq!(extension_names(&heap, extension), vec!["x", "y"]);
         Entry::find(&heap, extension, "x")
             .unwrap()
             .delete(&mut heap);

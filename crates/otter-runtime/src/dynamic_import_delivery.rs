@@ -11,6 +11,58 @@
 
 use crate::*;
 
+/// One direct-mode dynamic import and the unique bounded completion carrier
+/// acquired before its pending Promise was created.
+#[derive(Debug)]
+pub(super) struct LayerADynamicImportRequest {
+    admission: completion_admission::CompletionAdmission,
+    token: u64,
+    request: DynamicImportRequest,
+}
+
+/// A web-module dynamic import waiting for the embedder to deliver its graph.
+/// The admission stays held, so the import's completion credit is not
+/// released while the promise is pending.
+#[derive(Debug)]
+pub(super) struct ParkedWebImport {
+    admission: completion_admission::CompletionAdmission,
+    token: u64,
+    target_url: String,
+}
+
+/// Shared physically bounded FIFO of dynamic-import requests awaiting the
+/// Layer A pump.
+pub(super) type LayerADynamicImportQueue =
+    std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<LayerADynamicImportRequest>>>;
+
+/// Default [`otter_vm::DynamicImportLoader`] for direct-mode runtimes:
+/// queues the request for [`Runtime::pump_layer_a_dynamic_imports`].
+/// Replaced by the isolate runner's inbox-backed loader under Layer B.
+pub(super) struct LayerADynamicImportLoader {
+    pub(super) queue: LayerADynamicImportQueue,
+    pub(super) completion_pool: completion_admission::CompletionAdmissionPool,
+}
+
+impl DynamicImportLoader for LayerADynamicImportLoader {
+    fn admit(&self, request: DynamicImportRequest) -> Result<PublishImport<'_>, String> {
+        let admission = self
+            .completion_pool
+            .admit(completion_admission::CompletionOrigin::HostOperation)
+            .map_err(|error| error.to_string())?;
+        Ok(Box::new(move |token| {
+            self.queue
+                .lock()
+                .map_err(|_| "direct dynamic-import queue is poisoned".to_string())?
+                .push_back(LayerADynamicImportRequest {
+                    admission,
+                    token,
+                    request,
+                });
+            Ok(())
+        }))
+    }
+}
+
 impl Runtime {
     /// Drive direct-mode dynamic imports to completion: pop every
     /// queued `import()` request, load + evaluate it through
@@ -32,27 +84,27 @@ impl Runtime {
                 let LayerADynamicImportRequest {
                     admission,
                     token,
-                    specifier,
-                    referrer,
-                    attr_type,
+                    request,
                 } = request;
-                let begun =
-                    self.begin_dynamic_import(token, &specifier, &referrer, attr_type.as_deref());
-                if let Ok(DynamicImportBegin::FetchHttps { target_url, .. }) = &begun
-                    && self.web_module_map().is_some()
-                {
-                    self.web_dynamic_imports.push(ParkedWebImport {
-                        admission,
-                        token,
-                        target_url: target_url.clone(),
-                    });
-                    continue;
-                }
+                let begun = self.begin_dynamic_import(token, request);
+                let begun = match begun {
+                    Ok(DynamicImportBegin::Pending { target_url, .. })
+                        if self.web_module_map().is_some() =>
+                    {
+                        self.web_dynamic_imports.push(ParkedWebImport {
+                            admission,
+                            token,
+                            target_url,
+                        });
+                        continue;
+                    }
+                    other => other,
+                };
                 let active = admission.begin_dispatch();
                 let result = (|| -> Result<(), OtterError> {
                     match begun? {
                         DynamicImportBegin::Settled => {}
-                        DynamicImportBegin::FetchHttps { target_url, .. } => {
+                        DynamicImportBegin::Pending { target_url, .. } => {
                             let message = format!(
                                 "dynamic import: remote module \"{target_url}\" requires the isolate runner"
                             );

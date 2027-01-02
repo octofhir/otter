@@ -19,7 +19,7 @@
 //!   the canonical namespace through Promise resolution.
 //! - Dynamic requests use checked UTF-8 before cache lookup or host scheduling;
 //!   lone surrogates never alias replacement characters. Options getters complete
-//!   before host validation; their values remain rooted across subsequent getters.
+//!   before diagnostics. Only owned text survives the next getter.
 //! - `import.meta.resolve` accepts only string specifiers.
 //!
 //! # See also
@@ -31,8 +31,8 @@
 use crate::activation_stack::{ActivationStack, DispatchFrame};
 use crate::native_abi::CommittedValueError;
 use crate::{
-    ExecutionContext, Interpreter, JsString, Value, VmError, module_records::ModuleStatus,
-    read_register, resolve_relative_url, write_register,
+    DynamicImportRequest, ExecutionContext, Interpreter, JsString, Value, VmError,
+    module_records::ModuleStatus, read_register, resolve_relative_url, write_register,
 };
 use otter_bytecode::{NamespaceMode, Op};
 use smallvec::SmallVec;
@@ -72,9 +72,11 @@ impl Interpreter {
                         let promise = self.schedule_dynamic_import(
                             active.stack(),
                             context,
-                            name.to_owned(),
-                            referrer.to_owned(),
-                            None,
+                            DynamicImportRequest {
+                                specifier: name.to_owned(),
+                                referrer: referrer.to_owned(),
+                                attr_type: None,
+                            },
                         )?;
                         Ok(Value::promise(promise))
                     }
@@ -384,8 +386,8 @@ impl Interpreter {
     }
 
     /// Evaluate ImportCall options before validating the host request. All
-    /// enumerable values are read (and rooted) before checking attribute types
-    /// or host support, so a later getter's exception keeps its precedence.
+    /// getters run before any diagnostic. A thrown exception takes precedence
+    /// over non-string values, then unsupported keys or malformed text.
     fn evaluate_import_call_options(
         &mut self,
         stack: &mut ActivationStack,
@@ -415,7 +417,8 @@ impl Interpreter {
             // EnumerableOwnProperties(key+value): get all enumerable string
             // values in own-key order before validating any of them.
             let with_handle = interp.scoped_value(scope, with_value);
-            let mut entries = Vec::new();
+            let mut non_string = None;
+            let mut attr_type = Ok(None);
             interp.visit_own_descriptors(
                 scope,
                 context,
@@ -432,43 +435,36 @@ impl Interpreter {
                             with_handle,
                             &crate::VmPropertyKey::String(&name),
                         )?;
-                        entries.push((name, vm.scoped_value(scope, value)));
+                        // Do not retain a movable value while visiting other keys.
+                        // Preserve the first error in each validation phase.
+                        if let Some(text) = value.as_string(&vm.gc_heap) {
+                            if attr_type.is_ok() {
+                                attr_type = if name == "type" {
+                                    text.with_utf16(&vm.gc_heap, String::from_utf16)
+                                        .map(Some)
+                                        .map_err(|_| {
+                                            "module request text contains an unpaired surrogate"
+                                                .to_owned()
+                                        })
+                                } else {
+                                    Err(format!("unsupported import attribute \"{name}\""))
+                                };
+                            }
+                        } else {
+                            non_string.get_or_insert(name);
+                        }
                     }
                     Ok(())
                 },
             )?;
-            for (key, value) in &entries {
-                if interp
-                    .escape_scoped(*value)
-                    .as_string(&interp.gc_heap)
-                    .is_none()
-                {
-                    return Err(CommittedValueError::JavaScript(interp.err_type(
-                        format!("import attribute \"{key}\" value must be a string").into(),
-                    )));
-                }
+            if let Some(key) = non_string {
+                return Err(CommittedValueError::JavaScript(interp.err_type(
+                    format!("import attribute \"{key}\" value must be a string").into(),
+                )));
             }
-            let mut attr_type = None;
-            for (key, value) in entries {
-                if key != "type" {
-                    return Err(CommittedValueError::JavaScript(interp.err_type(
-                        format!("unsupported import attribute \"{key}\"").into(),
-                    )));
-                }
-                let value = interp
-                    .escape_scoped(value)
-                    .as_string(&interp.gc_heap)
-                    .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-                attr_type = Some(
-                    value
-                        .with_utf16(&interp.gc_heap, String::from_utf16)
-                        .map_err(|_| {
-                            CommittedValueError::JavaScript(interp.err_type(
-                                "module request text contains an unpaired surrogate".into(),
-                            ))
-                        })?,
-                );
-            }
+            let attr_type = attr_type.map_err(|message| {
+                CommittedValueError::JavaScript(interp.err_type(message.into()))
+            })?;
             Ok(attr_type)
         })
     }
@@ -551,7 +547,15 @@ impl Interpreter {
                             .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))
                     })?
                 } else {
-                    self.schedule_dynamic_import(stack, context, specifier, referrer, attr_type)?
+                    self.schedule_dynamic_import(
+                        stack,
+                        context,
+                        DynamicImportRequest {
+                            specifier,
+                            referrer,
+                            attr_type,
+                        },
+                    )?
                 }
             }
             Err(error @ CommittedValueError::Fatal(_)) => return Err(error),
@@ -572,69 +576,50 @@ impl Interpreter {
         &mut self,
         stack: &mut ActivationStack,
         context: &ExecutionContext,
-        specifier: String,
-        referrer: String,
-        attr_type: Option<String>,
+        request: DynamicImportRequest,
     ) -> Result<crate::JsPromiseHandle, CommittedValueError> {
-        let promise = if let Some(loader) = self.dynamic_import_loader.clone() {
-            match loader.admit() {
-                Err(error) => {
-                    let reason = self
-                        .make_type_error_with_stack_roots(
-                            stack,
-                            &format!("dynamic import: {error}"),
-                        )
-                        .map_err(CommittedValueError::Fatal)?;
-                    self.rejected_promise_on_stack(stack, Some(context), reason)
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-                }
-                Ok(admission) => {
-                    let pending = self
-                        .pending_promise_on_stack(stack)
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
-                    let realm_id = self.active_realm_id;
-                    let token = self.dynamic_import_registry_mut().insert(
-                        pending,
-                        context.clone(),
-                        realm_id,
-                    );
-                    match loader.schedule(admission, token, specifier, referrer, attr_type) {
-                        Ok(()) => {
-                            self.work_budget_stats.record_host_op_enqueued();
-                            pending
-                        }
-                        Err(error) => {
-                            let reason = self
-                                .make_type_error_with_stack_roots(
-                                    stack,
-                                    &format!("dynamic import: {error}"),
-                                )
-                                .map_err(CommittedValueError::Fatal)?;
-                            let (pending, origin) = self
-                                .dynamic_import_registry_mut()
-                                .take(token)
-                                .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
-                            crate::promise_dispatch::reject_promise(
-                                self,
-                                pending,
-                                reason,
-                                Some(&origin),
-                            );
-                            pending
-                        }
-                    }
-                }
-            }
-        } else {
-            let reason = self
-                .make_type_error_with_stack_roots(
-                    stack,
-                    &format!("dynamic import: module not resolvable: \"{specifier}\""),
-                )
-                .map_err(CommittedValueError::Fatal)?;
-            self.rejected_promise_on_stack(stack, Some(context), reason)
-                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+        use CommittedValueError::{Fatal, JavaScript};
+        let loader = self.dynamic_import_loader.clone();
+        let admission = match &loader {
+            Some(loader) => loader.admit(request),
+            None => Err(format!("module not resolvable: \"{}\"", request.specifier)),
         };
-        Ok(promise)
+        let publish = match admission {
+            Ok(publish) => publish,
+            Err(error) => {
+                let reason = self
+                    .make_type_error_with_stack_roots(stack, &format!("dynamic import: {error}"))
+                    .map_err(Fatal)?;
+                return self
+                    .rejected_promise_on_stack(stack, Some(context), reason)
+                    .map_err(|error| JavaScript(error.into()));
+            }
+        };
+        let pending = self
+            .pending_promise_on_stack(stack)
+            .map_err(|error| JavaScript(error.into()))?;
+        let realm_id = self.active_realm_id;
+        let token = self
+            .dynamic_import_registry_mut()
+            .insert(pending, context.clone(), realm_id);
+        if let Err(error) = publish(token) {
+            // Keep the promise rooted while allocating the exception. Release
+            // the registration even if materializing the exception fails.
+            let reason =
+                self.make_type_error_with_stack_roots(stack, &format!("dynamic import: {error}"));
+            let (pending, origin) = self
+                .dynamic_import_registry_mut()
+                .take(token)
+                .ok_or(Fatal(VmError::InvalidOperand))?;
+            crate::promise_dispatch::reject_promise(
+                self,
+                pending,
+                reason.map_err(Fatal)?,
+                Some(&origin),
+            );
+            return Ok(pending);
+        }
+        self.work_budget_stats.record_host_op_enqueued();
+        Ok(pending)
     }
 }

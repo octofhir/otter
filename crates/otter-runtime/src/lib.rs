@@ -268,8 +268,8 @@ pub use otter_vm::host_completion::{
 };
 pub use otter_vm::promise_rejection::{PromiseRejectionHook, PromiseRejectionHookHandle};
 pub use otter_vm::{
-    DynamicImportAdmission, DynamicImportLoader, DynamicImportLoaderHandle, TimerAdmission,
-    TimerScheduler, TimerSchedulerHandle,
+    DynamicImportLoader, DynamicImportLoaderHandle, DynamicImportRequest, PublishImport,
+    TimerAdmission, TimerScheduler, TimerSchedulerHandle,
 };
 pub use runtime_activity::{RuntimeKeepAlive, RuntimeTask, RuntimeTaskSpawner};
 pub use structured_clone::{
@@ -788,84 +788,10 @@ pub enum TimerFireOutcome {
     },
 }
 
-pub(crate) enum DynamicImportBegin {
-    Settled,
-    FetchHttps {
-        target_url: String,
-        data: Option<(String, data_modules::DataFormat)>,
-    },
-}
-
-/// One direct-mode dynamic import and the unique bounded completion carrier
-/// acquired before its pending Promise was created.
-#[derive(Debug)]
-struct LayerADynamicImportRequest {
-    admission: completion_admission::CompletionAdmission,
-    token: u64,
-    specifier: String,
-    referrer: String,
-    attr_type: Option<String>,
-}
-
-/// A web-module dynamic import waiting for the embedder to deliver its graph.
-/// The admission stays held, so the import's completion credit is not
-/// released while the promise is pending.
-#[derive(Debug)]
-struct ParkedWebImport {
-    admission: completion_admission::CompletionAdmission,
-    token: u64,
-    target_url: String,
-}
-
-/// Shared physically bounded FIFO of dynamic-import requests awaiting the
-/// Layer A pump.
-type LayerADynamicImportQueue =
-    std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<LayerADynamicImportRequest>>>;
-
-/// Default [`otter_vm::DynamicImportLoader`] for direct-mode runtimes:
-/// queues the request for [`Runtime::pump_layer_a_dynamic_imports`].
-/// Replaced by the isolate runner's inbox-backed loader under Layer B.
-struct LayerADynamicImportLoader {
-    queue: LayerADynamicImportQueue,
-    completion_pool: completion_admission::CompletionAdmissionPool,
-}
-
-impl otter_vm::DynamicImportLoader for LayerADynamicImportLoader {
-    fn admit(&self) -> Result<otter_vm::DynamicImportAdmission, String> {
-        let admission = self
-            .completion_pool
-            .admit(completion_admission::CompletionOrigin::HostOperation)
-            .map_err(|error| error.to_string())?;
-        Ok(otter_vm::DynamicImportAdmission::new(Box::new(admission)))
-    }
-
-    fn schedule(
-        &self,
-        admission: otter_vm::DynamicImportAdmission,
-        token: u64,
-        specifier: String,
-        referrer: String,
-        attr_type: Option<String>,
-    ) -> Result<(), String> {
-        let admission = admission
-            .try_into_inner::<completion_admission::CompletionAdmission>()
-            .map_err(|_| "foreign Layer A dynamic-import admission carrier".to_string())?;
-        if !admission.belongs_to(&self.completion_pool) {
-            return Err("Layer A dynamic-import admission belongs to another runtime".to_string());
-        }
-        self.queue
-            .lock()
-            .map_err(|_| "Layer A dynamic-import queue is poisoned".to_string())?
-            .push_back(LayerADynamicImportRequest {
-                admission: *admission,
-                token,
-                specifier,
-                referrer,
-                attr_type,
-            });
-        Ok(())
-    }
-}
+use dynamic_import_delivery::{
+    LayerADynamicImportLoader, LayerADynamicImportQueue, ParkedWebImport,
+};
+use dynamic_module_loading::DynamicImportBegin;
 
 struct DirectTimeoutGuard {
     timeout: Duration,

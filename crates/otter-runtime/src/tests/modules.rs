@@ -206,66 +206,6 @@ fn excessive_completion_capacities_return_config_errors_without_panicking_or_adm
 }
 
 #[test]
-fn layer_a_rejects_foreign_admission_carriers_without_retention() {
-    let capacities = completion_admission::CompletionCapacities {
-        guaranteed: 1,
-        host_operations: 1,
-        timers: 1,
-    };
-    let account_a = ResourceAccount::default();
-    let account_b = ResourceAccount::default();
-    let queue_a = LayerADynamicImportQueue::default();
-    let queue_b = LayerADynamicImportQueue::default();
-    let loader_a = LayerADynamicImportLoader {
-        queue: queue_a.clone(),
-        completion_pool: completion_admission::CompletionAdmissionPool::new(
-            account_a.clone(),
-            capacities,
-        ),
-    };
-    let loader_b = LayerADynamicImportLoader {
-        queue: queue_b.clone(),
-        completion_pool: completion_admission::CompletionAdmissionPool::new(
-            account_b.clone(),
-            capacities,
-        ),
-    };
-
-    let admission =
-        otter_vm::DynamicImportLoader::admit(&loader_a).expect("first-runtime admission");
-    assert!(
-        otter_vm::DynamicImportLoader::schedule(
-            &loader_b,
-            admission,
-            1,
-            "x".to_string(),
-            String::new(),
-            None,
-        )
-        .is_err()
-    );
-    assert!(
-        otter_vm::DynamicImportLoader::schedule(
-            &loader_b,
-            otter_vm::DynamicImportAdmission::new(Box::new(())),
-            2,
-            "x".to_string(),
-            String::new(),
-            None,
-        )
-        .is_err()
-    );
-
-    assert!(queue_a.lock().expect("first queue").is_empty());
-    assert!(queue_b.lock().expect("second queue").is_empty());
-    for account in [account_a, account_b] {
-        let snapshot = account.snapshot();
-        assert_eq!(snapshot.get(ResourceClass::QueuedTasks).current(), 0);
-        assert_eq!(snapshot.get(ResourceClass::HostOperations).current(), 0);
-    }
-}
-
-#[test]
 fn layer_a_fatal_cleanup_removes_current_and_queued_import_roots() {
     let mut runtime = Runtime::builder().build().expect("runtime");
     let (_, context) = runtime
@@ -299,20 +239,18 @@ fn layer_a_fatal_cleanup_removes_current_and_queued_import_roots() {
         .admit(completion_admission::CompletionOrigin::HostOperation)
         .expect("current admission")
         .begin_dispatch();
-    let queued = pool
-        .admit(completion_admission::CompletionOrigin::HostOperation)
-        .expect("queued admission");
-    runtime
-        .layer_a_dynamic_imports
-        .lock()
-        .expect("Layer A queue")
-        .push_back(LayerADynamicImportRequest {
-            admission: queued,
-            token: queued_token,
-            specifier: "unused".to_string(),
+    let loader = LayerADynamicImportLoader {
+        queue: runtime.layer_a_dynamic_imports.clone(),
+        completion_pool: pool,
+    };
+    let publish = loader
+        .admit(DynamicImportRequest {
+            specifier: "unused".into(),
             referrer: String::new(),
             attr_type: None,
-        });
+        })
+        .expect("queued admission");
+    publish(queued_token).expect("queue import");
 
     runtime.cancel_layer_a_dynamic_imports_after_failure(current_token);
     drop(current);

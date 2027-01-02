@@ -293,7 +293,8 @@ pub use closure::{
 pub use collections::{CollectionError, JsMap, JsSet, JsWeakMap, JsWeakSet, MapKey};
 pub use console::{ConsoleLevel, ConsoleSink, ConsoleSinkHandle, StdConsoleSink};
 pub use dynamic_import::{
-    DynamicImportAdmission, DynamicImportLoader, DynamicImportLoaderHandle, DynamicImportRegistry,
+    DynamicImportLoader, DynamicImportLoaderHandle, DynamicImportRegistry, DynamicImportRequest,
+    PublishImport,
 };
 pub use error_classes::{ErrorClassRegistry, ErrorKind};
 pub use handles::{HandleArena, Local, ObjectLayout, PendingValue, PendingValues};

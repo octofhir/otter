@@ -73,8 +73,8 @@ use crate::{
     SourceInput, TimerFireOutcome,
 };
 use otter_vm::{
-    DynamicImportAdmission, DynamicImportLoader, TimerAdmission, TimerScheduler, WorkBudget,
-    WorkBudgetTelemetry,
+    DynamicImportLoader, DynamicImportRequest, PublishImport, TimerAdmission, TimerScheduler,
+    WorkBudget, WorkBudgetTelemetry,
 };
 
 const DEFAULT_COMMAND_CAPACITY: usize = 64;
@@ -932,9 +932,7 @@ enum GuaranteedPayload {
     },
     DynamicImportLoad {
         token: u64,
-        specifier: String,
-        referrer: String,
-        attr_type: Option<String>,
+        request: DynamicImportRequest,
     },
     DynamicImportGraphPrepared {
         token: u64,
@@ -2353,38 +2351,20 @@ impl Drop for PendingDynamicImportPreparation {
 }
 
 impl DynamicImportLoader for InboxDynamicImportLoader {
-    fn admit(&self) -> Result<DynamicImportAdmission, String> {
-        let liveness = RuntimeLiveness::Ref;
-        let completion =
-            QueuedCompletion::admit_host(&self.completion_pool, self.counters.clone(), liveness)
-                .map_err(|error| error.to_string())?;
-        Ok(DynamicImportAdmission::new(Box::new(completion)))
-    }
-
-    fn schedule(
-        &self,
-        admission: DynamicImportAdmission,
-        token: u64,
-        specifier: String,
-        referrer: String,
-        attr_type: Option<String>,
-    ) -> Result<(), String> {
-        let completion = admission
-            .try_into_inner::<QueuedCompletion>()
-            .map_err(|_| "foreign dynamic-import admission carrier".to_string())?;
-        if !completion.belongs_to(&self.completion_pool) {
-            return Err("dynamic-import admission belongs to another isolate".to_string());
-        }
-        self.inbox.post_guaranteed(GuaranteedPost {
-            payload: GuaranteedPayload::DynamicImportLoad {
-                token,
-                specifier,
-                referrer,
-                attr_type,
-            },
-            completion: *completion,
-        });
-        Ok(())
+    fn admit(&self, request: DynamicImportRequest) -> Result<PublishImport<'_>, String> {
+        let completion = QueuedCompletion::admit_host(
+            &self.completion_pool,
+            self.counters.clone(),
+            RuntimeLiveness::Ref,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(Box::new(move |token| {
+            self.inbox.post_guaranteed(GuaranteedPost {
+                payload: GuaranteedPayload::DynamicImportLoad { token, request },
+                completion,
+            });
+            Ok(())
+        }))
     }
 }
 
@@ -2873,30 +2853,20 @@ impl IsolateRunner {
                 self.record_microtask_snapshot();
                 TickOutcome::Processed
             }
-            GuaranteedPayload::DynamicImportLoad {
-                token,
-                specifier,
-                referrer,
-                attr_type,
-            } => {
+            GuaranteedPayload::DynamicImportLoad { token, request } => {
                 if self.exit_finalized {
                     let _ = self.runtime.cancel_dynamic_import(token);
                     drop(completion);
                     return TickOutcome::Processed;
                 }
-                match self.runtime.begin_dynamic_import(
-                    token,
-                    &specifier,
-                    &referrer,
-                    attr_type.as_deref(),
-                ) {
+                match self.runtime.begin_dynamic_import(token, request) {
                     Ok(DynamicImportBegin::Settled) => completion.begin_dispatch().complete(),
                     Err(error) => {
                         let _ = self.runtime.cancel_dynamic_import(token);
                         completion.begin_dispatch().fail();
                         self.record_fatal_task_error(error);
                     }
-                    Ok(DynamicImportBegin::FetchHttps { target_url, data }) => {
+                    Ok(DynamicImportBegin::Pending { target_url, data }) => {
                         let preparation = self.module_preparation.clone();
                         let task_handle = self.module_task_handle.clone();
                         let inbox = self.inbox.clone();
@@ -3752,30 +3722,15 @@ mod inbox_tests {
             counters: counters_a.clone(),
             completion_pool: pool_a.clone(),
         };
-        let loader_b = InboxDynamicImportLoader {
-            inbox: inbox_b.clone(),
-            counters: counters_b.clone(),
-            completion_pool: pool_b.clone(),
-        };
-        let admission = loader_a
-            .admit()
+        let publish = loader_a
+            .admit(DynamicImportRequest {
+                specifier: "x".into(),
+                referrer: String::new(),
+                attr_type: None,
+            })
             .expect("dynamic admission from first isolate");
-        assert!(
-            loader_b
-                .schedule(admission, 1, "x".to_string(), String::new(), None)
-                .is_err()
-        );
-        assert!(
-            loader_b
-                .schedule(
-                    DynamicImportAdmission::new(Box::new(())),
-                    2,
-                    "x".to_string(),
-                    String::new(),
-                    None,
-                )
-                .is_err()
-        );
+        assert_eq!(counters_a.pending_ref_host_ops.load(Ordering::Relaxed), 1);
+        drop(publish);
         assert_eq!(counters_a.pending_ref_host_ops.load(Ordering::Relaxed), 0);
 
         let scheduler_a = InboxTimerScheduler {
@@ -4277,9 +4232,11 @@ mod inbox_tests {
         let load = GuaranteedPost {
             payload: GuaranteedPayload::DynamicImportLoad {
                 token: load_token,
-                specifier: module_url,
-                referrer: String::new(),
-                attr_type: None,
+                request: DynamicImportRequest {
+                    specifier: module_url,
+                    referrer: String::new(),
+                    attr_type: None,
+                },
             },
             completion: QueuedCompletion::admit_host(
                 &runner.completion_pool,

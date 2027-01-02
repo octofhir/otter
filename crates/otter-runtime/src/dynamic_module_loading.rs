@@ -15,6 +15,14 @@
 
 use crate::*;
 
+pub(crate) enum DynamicImportBegin {
+    Settled,
+    Pending {
+        target_url: String,
+        data: Option<(String, data_modules::DataFormat)>,
+    },
+}
+
 impl Runtime {
     /// Cancel one pending dynamic import when its admitted host completion can
     /// no longer be delivered. This removes the registry's GC root without
@@ -39,14 +47,12 @@ impl Runtime {
     pub(crate) fn begin_dynamic_import(
         &mut self,
         token: u64,
-        specifier: &str,
-        referrer: &str,
-        attr_type: Option<&str>,
+        request: DynamicImportRequest,
     ) -> Result<DynamicImportBegin, OtterError> {
         if self.interp.dynamic_import_realm_id(token).is_none() {
             return Ok(DynamicImportBegin::Settled);
         }
-        match self.load_dynamic_module(token, specifier, referrer, attr_type) {
+        match self.load_dynamic_module(token, &request) {
             Ok(result) => Ok(result),
             Err(DynLoadError::Fatal(err)) => Err(err),
             Err(err) => self
@@ -90,10 +96,13 @@ impl Runtime {
     fn load_dynamic_module(
         &mut self,
         token: u64,
-        specifier: &str,
-        referrer: &str,
-        attr_type: Option<&str>,
+        request: &DynamicImportRequest,
     ) -> Result<DynamicImportBegin, DynLoadError> {
+        let DynamicImportRequest {
+            specifier,
+            referrer,
+            attr_type,
+        } = request;
         let (entry_for_loader, referrer_opt) = dynamic_import_origin(referrer).map_err(|e| {
             DynLoadError::type_error(format!("dynamic import: cwd lookup failed: {e}"))
         })?;
@@ -101,7 +110,7 @@ impl Runtime {
         let target_url = loader
             .resolve(specifier, referrer_opt)
             .map_err(|error| DynLoadError::unresolved(specifier, &error))?;
-        let data = module_graph::data_variant(&target_url, attr_type)
+        let data = module_graph::data_variant(&target_url, attr_type.as_deref())
             .map_err(|error| DynLoadError::type_error(error.to_string()))?;
         let key = data
             .as_ref()
@@ -129,7 +138,7 @@ impl Runtime {
                 && data.is_none()
                 && !module_loader::is_data_url(&target_url))
         {
-            return Ok(DynamicImportBegin::FetchHttps { target_url, data });
+            return Ok(DynamicImportBegin::Pending { target_url, data });
         }
         let linked = module_graph::load_import(&loader, target_url, data).map_err(|error| {
             DynLoadError::from_graph_error(

@@ -19,7 +19,7 @@
 //!
 //! # Contents
 //!
-//! - [`DynamicImportLoader`] — host scheduler trait.
+//! - [`DynamicImportLoader`] reserves a single publication for an owned request.
 //! - [`DynamicImportRegistry`] — per-isolate `u64 → pending entry`
 //!   map for dynamic-import promises, origin contexts, and realm ids.
 //!
@@ -47,78 +47,33 @@
 #![forbid(unsafe_code)]
 
 use crate::gc_trace::RootCell;
-use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::JsPromiseHandle;
 use crate::execution_context::ExecutionContext;
 
-/// Unique runtime-owned credit for one dynamic-import completion.
-///
-/// The VM never inspects the payload. It acquires the carrier before creating
-/// the pending Promise and moves that same carrier back through
-/// [`DynamicImportLoader::schedule`]. Dropping it cancels the runtime's RAII
-/// accounting.
-pub struct DynamicImportAdmission(Option<Box<dyn Any + Send>>);
-
-impl DynamicImportAdmission {
-    /// Wrap an embedder-owned admission guard.
-    #[must_use]
-    pub fn new(token: Box<dyn Any + Send>) -> Self {
-        Self(Some(token))
-    }
-
-    /// Recover a guard of the expected concrete type in the loader that
-    /// created it. A foreign carrier is returned intact instead of panicking.
-    pub fn try_into_inner<T: Any + Send>(mut self) -> Result<Box<T>, Self> {
-        let Some(token) = self.0.take() else {
-            return Err(self);
-        };
-        match token.downcast::<T>() {
-            Ok(token) => Ok(token),
-            Err(token) => {
-                self.0 = Some(token);
-                Err(self)
-            }
-        }
-    }
+/// All JS observation and string conversion is complete before admission.
+#[derive(Debug)]
+pub struct DynamicImportRequest {
+    /// Requested module text.
+    pub specifier: String,
+    /// Canonical caller URL, empty for an anonymous script.
+    pub referrer: String,
+    /// The evaluated import attribute named `type`.
+    pub attr_type: Option<String>,
 }
 
-impl std::fmt::Debug for DynamicImportAdmission {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("DynamicImportAdmission")
-            .field("live", &self.0.is_some())
-            .finish()
-    }
-}
+/// Publish the request to its originating queue once the promise is rooted.
+/// Dropping the unpublished operation cancels its completion reservation.
+pub type PublishImport<'a> = Box<dyn FnOnce(u64) -> Result<(), String> + 'a>;
 
-/// Host-side scheduler the runtime layer plugs in. Lives behind
-/// an [`Arc<dyn DynamicImportLoader>`] on [`crate::Interpreter`].
+/// Host scheduler for on-demand imports.
 pub trait DynamicImportLoader: Send + Sync {
-    /// Reserve one physically bounded terminal-completion slot before the VM
-    /// creates a pending Promise or roots it in the import registry.
-    fn admit(&self) -> Result<DynamicImportAdmission, String>;
-
-    /// Schedule an on-demand module load. The VM has already
-    /// registered a pending promise under `token`; the host posts
-    /// a runtime inbox message that, on its next tick, drives the
-    /// `load + compile + link + evaluate` for `specifier` (relative
-    /// to `referrer`) and settles the promise through
-    /// [`crate::Interpreter::settle_dynamic_import`].
-    ///
-    /// `referrer` is empty for entry-script callers; otherwise it
-    /// is the canonical URL of the module that ran the
-    /// `import(expr)` call.
-    fn schedule(
-        &self,
-        admission: DynamicImportAdmission,
-        token: u64,
-        specifier: String,
-        referrer: String,
-        attr_type: Option<String>,
-    ) -> Result<(), String>;
+    /// Reserve capacity before creating a pending Promise. The host keeps
+    /// the request and the credit together until publication or cancellation.
+    /// A publication error means the token never reached the queue.
+    fn admit(&self, request: DynamicImportRequest) -> Result<PublishImport<'_>, String>;
 }
 
 /// Cloneable handle the VM uses to talk to the host scheduler.

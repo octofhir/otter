@@ -85,7 +85,7 @@ mod type_hints;
 mod value_list;
 mod with_statement;
 
-pub use capture::{ModuleAnalysis, analyze_module, prefetch_module_requests};
+pub use capture::{ModuleAnalysis, analyze_module};
 pub use compiled_module::{
     CompiledExport, CompiledModule, CompiledModuleMetadata, MAX_COMPILED_METADATA_BYTES,
 };

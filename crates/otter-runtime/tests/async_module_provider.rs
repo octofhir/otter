@@ -284,8 +284,7 @@ async fn default_provider_follows_allowed_redirect_with_final_identity() {
         calls.lock().expect("hook calls").as_slice(),
         &[
             (initial_url.clone(), Some(entry_url.to_string())),
-            (final_url, Some(initial_url.clone())),
-            (initial_url, Some(entry_url.to_string())),
+            (final_url, Some(initial_url)),
         ]
     );
 }
@@ -386,10 +385,9 @@ async fn duplicate_redirect_urls_share_one_canonical_module_identity() {
         )
         .await
         .expect("post-redirect canonical URL is reusable from cache");
-    // Two aliases each produce one explicit redirect hop. Their concurrent
-    // chains may both request the canonical source before either publishes it;
-    // the later command must reuse the canonical cache entry.
-    assert_eq!(state.calls.load(Ordering::Acquire), 4);
+    // Each alias is authorized separately. The final URL is fetched once
+    // and remains available to later commands.
+    assert_eq!(state.calls.load(Ordering::Acquire), 3);
 }
 
 #[tokio::test(flavor = "current_thread")]

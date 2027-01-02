@@ -1,7 +1,7 @@
 //! Build and link source modules into one executable graph.
 //!
 //! The compiler collects source facts once. The loader resolves its requests
-//! and the same imports drive prefetch, cache validation and code generation.
+//! directly from the compiled fragment, including after a cache hit.
 //! The runtime freezes resolved dependencies and exports. The compiler
 //! consumes that graph in static post-order and emits the entry driver.
 //! The VM owns dependency evaluation, cycles and per-module await gates.
@@ -35,20 +35,23 @@
 //! - `otter_vm::Interpreter::evaluate_module` drives the linked graph.
 
 mod exports;
+mod prepare;
+mod requests;
+pub(crate) use prepare::ModulePreparation;
+use requests::RemoteImport;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub use exports::LinkedExports;
 use indexmap::IndexMap;
-use otter_bytecode::{BytecodeModule, BytecodeRebaseError, ModuleRequestKind, ModuleResolution};
+use otter_bytecode::{BytecodeModule, BytecodeRebaseError};
 use otter_compiler::{CompileError, CompiledModule, CompiledModuleMetadata, analyze_module};
 use otter_syntax::{SourceKind, SyntaxError, with_program};
 use oxc_ast::ast::Program;
 
-use crate::module_loader::{LoaderError, ModuleLoader};
-use crate::web_modules::WebImports;
+use crate::module_loader::{LoaderError, ModuleLoadCancellation, ModuleLoader, ResolvedSource};
 
 /// Opt-in phase timings for one module-graph load and execution.
 ///
@@ -173,8 +176,10 @@ fn decode_cached_module<'a>(mut bytes: &'a [u8], url: &str) -> Option<(CompiledM
 
 /// Owns the scheduling queues, fragments and source handles until they
 /// move directly into one linked program.
-pub(super) struct ModuleGraphBuilder<'a> {
-    loader: &'a ModuleLoader,
+pub(super) struct ModuleGraphBuilder {
+    /// Only asynchronous preparation can suspend on network requests.
+    cancellation: Option<ModuleLoadCancellation>,
+    remote: IndexMap<String, Vec<RemoteImport>>,
     entry_url: String,
     nodes: BTreeMap<String, CompiledModule>,
     kept: Vec<(String, crate::lazy_body_cache::KeptScript)>,
@@ -191,9 +196,9 @@ pub(super) struct ModuleGraphBuilder<'a> {
     cache: Option<crate::compile_cache::CompileCache>,
 }
 
-impl<'a> ModuleGraphBuilder<'a> {
+impl ModuleGraphBuilder {
     fn new(
-        loader: &'a ModuleLoader,
+        loader: &ModuleLoader,
         entry_url: String,
         entry_kind: SourceKind,
         entry_text: otter_resource::SharedSource,
@@ -209,9 +214,10 @@ impl<'a> ModuleGraphBuilder<'a> {
         graph
     }
 
-    fn empty(loader: &'a ModuleLoader, entry_url: String) -> Self {
+    fn empty(loader: &ModuleLoader, entry_url: String) -> Self {
         Self {
-            loader,
+            cancellation: None,
+            remote: IndexMap::new(),
             entry_url,
             nodes: BTreeMap::new(),
             kept: Vec::new(),
@@ -234,7 +240,7 @@ impl<'a> ModuleGraphBuilder<'a> {
     /// The router already holds the parse and input lease for this file.
     /// Release both before processing dependencies or moving the source.
     pub(super) fn parsed_entry(
-        loader: &'a ModuleLoader,
+        loader: &ModuleLoader,
         path: &Path,
         kind: SourceKind,
         program: &Program<'_>,
@@ -244,41 +250,41 @@ impl<'a> ModuleGraphBuilder<'a> {
         let mut graph = Self::empty(loader, url.clone());
         graph.interrupt = Some(interrupt);
         graph.check_interrupted()?;
-        graph.compile_fragment(&url, kind, program.source_text, false, Some(program))?;
+        graph.compile_fragment(
+            loader,
+            &url,
+            kind,
+            program.source_text,
+            false,
+            Some(program),
+        )?;
         Ok(graph)
     }
 
-    pub(super) fn finish_file(mut self, text: String) -> Result<LinkedProgram, GraphError> {
-        let source = crate::module_loader::admit_source(
-            self.loader.resource_account(),
-            &self.entry_url,
-            text,
-        )?;
+    pub(super) fn finish_file(
+        mut self,
+        loader: &ModuleLoader,
+        text: String,
+    ) -> Result<LinkedProgram, GraphError> {
+        let source =
+            crate::module_loader::admit_source(loader.resource_account(), &self.entry_url, text)?;
         self.module_sources.insert(self.entry_url.clone(), source);
-        self.build_with_timings().map(|(linked, _)| linked)
+        self.build_with_timings(loader).map(|(linked, _)| linked)
     }
 
     fn check_interrupted(&self) -> Result<(), GraphError> {
         if self
-            .interrupt
+            .cancellation
             .as_ref()
-            .is_some_and(otter_vm::InterruptFlag::is_set)
+            .is_some_and(ModuleLoadCancellation::is_cancelled)
+            || self
+                .interrupt
+                .as_ref()
+                .is_some_and(otter_vm::InterruptFlag::is_set)
         {
             Err(GraphError::Interrupted)
         } else {
             Ok(())
-        }
-    }
-
-    fn add_resolve_time(&mut self, elapsed: Duration) {
-        if let Some(timings) = &mut self.timings {
-            timings.resolve_time_ns = timings.resolve_time_ns.saturating_add(duration_ns(elapsed));
-        }
-    }
-
-    fn add_load_time(&mut self, elapsed: Duration) {
-        if let Some(timings) = &mut self.timings {
-            timings.load_time_ns = timings.load_time_ns.saturating_add(duration_ns(elapsed));
         }
     }
 
@@ -294,87 +300,49 @@ impl<'a> ModuleGraphBuilder<'a> {
         }
     }
 
-    fn resolve(
-        &mut self,
-        specifier: &str,
-        url: &str,
-        imports: Option<&WebImports>,
-    ) -> Result<String, LoaderError> {
-        if let Some(target) = imports.and_then(|web| web.get(specifier)) {
-            return target
-                .as_ref()
-                .cloned()
-                .map_err(|error| LoaderError::Resolve {
-                    specifier: specifier.to_string(),
-                    referrer: url.to_string(),
-                    message: error.message.clone(),
-                });
-        }
-        let referrer = Some(url);
-        if self.timings.is_none() {
-            return self.loader.resolve(specifier, referrer);
-        }
-        let started = Instant::now();
-        let result = self.loader.resolve(specifier, referrer);
-        self.add_resolve_time(started.elapsed());
-        result
-    }
-
-    fn load_resolved(
-        &mut self,
-        url: String,
-    ) -> Result<crate::module_loader::ResolvedSource, LoaderError> {
-        if self.timings.is_none() {
-            return self.loader.load_resolved(url);
-        }
-        let started = Instant::now();
-        let result = self.loader.load_resolved(url);
-        self.add_load_time(started.elapsed());
-        result
-    }
-
-    /// Read a data file's bytes, whose encoding is the format's business
-    /// rather than the loader's.
-    fn read_data_file(&mut self, url: &str) -> Result<Vec<u8>, LoaderError> {
-        if crate::module_loader::is_http_url(url) || self.loader.web_modules().is_some() {
-            return self
-                .loader
-                .load_resolved(url.to_string())
-                .map(|source| source.text.as_bytes().to_vec());
-        }
-        let path = url.strip_prefix("file://").unwrap_or(url);
-        let started = Instant::now();
-        let result = std::fs::read(path).map_err(|error| LoaderError::Load {
-            url: url.to_string(),
-            message: error.to_string(),
-        });
-        if self.timings.is_some() {
-            self.add_load_time(started.elapsed());
-        }
-        result
-    }
-
     fn build_with_timings(
         mut self,
+        loader: &ModuleLoader,
     ) -> Result<(LinkedProgram, Option<ModulePhaseTimings>), GraphError> {
-        while let Some(((url, source), dynamic)) = self
-            .required
-            .pop()
-            .map(|entry| (entry, false))
-            .or_else(|| self.preloads.pop().map(|entry| (entry, true)))
-        {
+        self.drain(loader)?;
+        self.link()
+    }
+
+    /// Exhaust available static work before speculative imports. A pending
+    /// remote dependency may promote a preload, so do not start it early.
+    fn drain(&mut self, loader: &ModuleLoader) -> Result<(), GraphError> {
+        loop {
+            let ((url, source), dynamic) = if let Some(entry) = self.required.pop() {
+                (entry, false)
+            } else if !self.remote.is_empty() {
+                return Ok(());
+            } else if let Some(entry) = self.preloads.pop() {
+                (entry, true)
+            } else {
+                return Ok(());
+            };
             self.check_interrupted()?;
-            let url_for_error = url.clone();
-            if let Err(err) = self.load_one(url, source.kind, source.text, dynamic) {
+            let url_for_error = dynamic.then(|| url.clone());
+            if let Err(err) = self.load_one(loader, url, source.kind, source.text, dynamic) {
                 // Account exhaustion must reach the host even for a speculative
                 // import. A JS failure stub would turn it into a catchable error.
-                if dynamic && !matches!(err, GraphError::Loader(LoaderError::Resource { .. })) {
-                    self.insert_dynamic_failure_node(url_for_error, &err)?;
+                if let Some(url_for_error) = url_for_error
+                    && !matches!(
+                        err,
+                        GraphError::Interrupted | GraphError::Loader(LoaderError::Resource { .. })
+                    )
+                {
+                    self.insert_dynamic_failure_node(loader, url_for_error, &err)?;
                     continue;
                 }
                 return Err(err);
             }
         }
+    }
+
+    fn link(mut self) -> Result<(LinkedProgram, Option<ModulePhaseTimings>), GraphError> {
+        self.check_interrupted()?;
+        debug_assert!(self.remote.is_empty());
         let link_started = self.timings.is_some().then(Instant::now);
         let resolved_exports = exports::link(&self.nodes)?;
         let (module, metadata) = otter_compiler::link_modules(&self.entry_url, self.nodes)?;
@@ -398,13 +366,14 @@ impl<'a> ModuleGraphBuilder<'a> {
 
     fn load_one(
         &mut self,
+        loader: &ModuleLoader,
         url: String,
         kind: SourceKind,
         text: otter_resource::SharedSource,
         optional_dynamic: bool,
     ) -> Result<(), GraphError> {
         debug_assert!(!self.nodes.contains_key(&url));
-        if self.loader.is_hosted_url(&url) {
+        if loader.is_hosted_url(&url) {
             let module = CompiledModule::hosted(&url);
             self.nodes.insert(url, module);
             return Ok(());
@@ -412,16 +381,17 @@ impl<'a> ModuleGraphBuilder<'a> {
         // Only untyped file dependencies need syntax detection. A module
         // can have no exports, and import() is also valid in CommonJS.
         let explicit_module = (self.entry_is_program && url == self.entry_url)
-            || self.loader.web_modules().is_some()
+            || loader.web_modules().is_some()
+            || crate::module_loader::is_http_url(&url)
             || crate::module_loader::is_data_url(&url)
             || url.ends_with(".mjs")
             || url.ends_with(".mts")
             || crate::url_to_path(&url).is_some_and(|path| {
-                self.loader.package_type_for_path(&path)
+                loader.package_type_for_path(&path)
                     == Some(crate::module_loader::LoaderPackageType::Module)
             });
         if explicit_module {
-            self.compile_fragment(&url, kind, &text, optional_dynamic, None)?;
+            self.compile_fragment(loader, &url, kind, &text, optional_dynamic, None)?;
             self.module_sources.insert(url, text);
             return Ok(());
         }
@@ -441,13 +411,13 @@ impl<'a> ModuleGraphBuilder<'a> {
         let names = match cached {
             Some(names) => {
                 if names.is_none() {
-                    self.compile_fragment(&url, kind, &text, optional_dynamic, None)?;
+                    self.compile_fragment(loader, &url, kind, &text, optional_dynamic, None)?;
                 }
                 names
             }
             None => {
                 let (names, elapsed) = parse_module(
-                    self.loader,
+                    loader,
                     &url,
                     kind,
                     &text,
@@ -455,6 +425,7 @@ impl<'a> ModuleGraphBuilder<'a> {
                     |program, is_module| {
                         if is_module {
                             self.compile_fragment(
+                                loader,
                                 &url,
                                 kind,
                                 &text,
@@ -482,11 +453,11 @@ impl<'a> ModuleGraphBuilder<'a> {
             // charging its replacement to the same account.
             drop(text);
             let shim = crate::module_loader::admit_source(
-                self.loader.resource_account(),
+                loader.resource_account(),
                 &url,
                 commonjs_module_shim(&url, &names),
             )?;
-            self.compile_fragment(&url, kind, &shim, optional_dynamic, None)?;
+            self.compile_fragment(loader, &url, kind, &shim, optional_dynamic, None)?;
             shim
         } else {
             text
@@ -497,14 +468,14 @@ impl<'a> ModuleGraphBuilder<'a> {
 
     fn compile_fragment(
         &mut self,
+        loader: &ModuleLoader,
         url: &str,
         kind: SourceKind,
         text: &str,
         optional_dynamic: bool,
         program: Option<&Program<'_>>,
     ) -> Result<(), GraphError> {
-        let (imports, prepared) = self
-            .loader
+        let (imports, prepared) = loader
             .web_modules()
             .and_then(|web| web.take_scan(url, text))
             .map_or((None, None), |scan| (Some(scan.imports), scan.compiled));
@@ -526,7 +497,6 @@ impl<'a> ModuleGraphBuilder<'a> {
             hit
         } else {
             let timed = self.timings.is_some();
-            let loader = self.loader;
             let mut lower = |program: &Program<'_>| {
                 let start = timed.then(Instant::now);
                 let analysis = analyze_module(program).map_err(|error| GraphError::Parse {
@@ -562,7 +532,13 @@ impl<'a> ModuleGraphBuilder<'a> {
         // the browser, read from disk, or emitted above. Keep a lazy script
         // only after successful resolution. Body fingerprints include URLs.
         if let Some(group) = compiled.bytecode.module_resolutions.first_mut() {
-            self.resolve_requests(url, &mut group.edges, imports.as_deref(), optional_dynamic)?;
+            self.resolve_requests(
+                loader,
+                url,
+                &mut group.edges,
+                imports.as_deref(),
+                optional_dynamic,
+            )?;
         }
         if let Some(script) = kept {
             self.kept.push((url.to_owned(), script));
@@ -571,181 +547,16 @@ impl<'a> ModuleGraphBuilder<'a> {
         Ok(())
     }
 
-    /// A pending preload can become a required module before it runs. Move
-    /// its source so a syntax error fails linking before any JS executes.
-    fn discovered(&mut self, target: &str, optional: bool) -> bool {
-        if self.nodes.contains_key(target) || self.required.contains_key(target) {
-            return true;
-        }
-        if optional {
-            return self.preloads.contains_key(target);
-        }
-        if let Some((url, source)) = self.preloads.swap_remove_entry(target) {
-            self.required.insert(url, source);
-            return true;
-        }
-        false
-    }
-
-    /// Resolve in place, once per specifier and type even across phases.
-    /// Borrowed keys live only until this module's targets are complete.
-    fn resolve_requests(
-        &mut self,
-        url: &str,
-        requests: &mut [ModuleResolution],
-        imports: Option<&WebImports>,
-        optional_dynamic: bool,
-    ) -> Result<(), GraphError> {
-        use std::collections::hash_map::Entry;
-        let mut queued = IndexMap::new();
-        let mut seen: HashMap<(&str, Option<&str>), Option<&str>> = HashMap::new();
-        for edge in requests {
-            let key = (edge.specifier.as_ref(), edge.attr_type.as_deref());
-            match seen.entry(key) {
-                Entry::Vacant(slot) => {
-                    edge.target =
-                        self.resolve_request(url, edge, imports, optional_dynamic, &mut queued)?;
-                    slot.insert(edge.target.as_deref());
-                }
-                Entry::Occupied(slot) => edge.target = slot.get().map(str::to_owned),
-            }
-        }
-        // A failed speculative source must not publish any dependencies.
-        for (url, (source, optional)) in queued {
-            if optional {
-                self.preloads.insert(url, source);
-            } else {
-                self.required.insert(url, source);
-            }
-        }
-        Ok(())
-    }
-
-    fn resolve_request(
-        &mut self,
-        url: &str,
-        request: &ModuleResolution,
-        imports: Option<&WebImports>,
-        optional_dynamic: bool,
-        queued: &mut IndexMap<String, (PendingSource, bool)>,
-    ) -> Result<Option<String>, GraphError> {
-        let is_web = self.loader.web_modules().is_some();
-        let dynamic = request.kind == ModuleRequestKind::Dynamic;
-        if dynamic && (is_web || !dynamic_literal_should_preload(&request.specifier)) {
-            return Ok(None);
-        }
-        self.check_interrupted()?;
-        let optional = optional_dynamic || dynamic;
-        // An import attribute names the format outright, so it
-        // decides how the file is read whatever it is called. The
-        // attribute is part of the module-map key, so each type gets
-        // its own marker URL and its own synthesised module node.
-        // Resolution accepts extension-less fixture paths the normal
-        // probing resolver would reject.
-        if let Some(kind) = request.attr_type.as_deref() {
-            let format =
-                crate::data_modules::DataFormat::from_attribute(kind).ok_or_else(|| {
-                    GraphError::Loader(LoaderError::Load {
-                        url: url.to_string(),
-                        message: format!(
-                            "unsupported import attribute type {kind:?} for '{}'",
-                            request.specifier
-                        ),
-                    })
-                })?;
-            let base = match self.resolve(&request.specifier, url, imports) {
-                Ok(target) => target,
-                Err(error) if is_web => return Err(error.into()),
-                Err(_) => {
-                    resolve_plain_relative_file(&request.specifier, url).ok_or_else(|| {
-                        GraphError::Loader(LoaderError::Resolve {
-                            specifier: request.specifier.to_string(),
-                            referrer: url.to_string(),
-                            message: "data module not found".to_string(),
-                        })
-                    })?
-                }
-            };
-            let target = format!("{base}{MODULE_TYPE_MARKER}{kind}");
-            if target != url && !queued.contains_key(&target) && !self.discovered(&target, optional)
-            {
-                let raw = self.read_data_file(&base)?;
-                let shim =
-                    crate::data_modules::data_module_source(format, &raw).map_err(|error| {
-                        GraphError::Loader(LoaderError::Load {
-                            url: base.clone(),
-                            message: error.message,
-                        })
-                    })?;
-                let shim = crate::module_loader::admit_source(
-                    self.loader.resource_account(),
-                    &target,
-                    shim,
-                )
-                .map_err(GraphError::Loader)?;
-                queued.insert(
-                    target.clone(),
-                    (
-                        PendingSource {
-                            kind: SourceKind::JavaScript,
-                            text: shim,
-                        },
-                        optional,
-                    ),
-                );
-            }
-            return Ok(Some(target));
-        }
-        let requested_target = match self.resolve(&request.specifier, url, imports) {
-            Ok(target) => target,
-            Err(
-                LoaderError::Resolve { .. }
-                | LoaderError::UnknownBuiltin { .. }
-                | LoaderError::PackageNotFound { .. },
-            ) if dynamic => {
-                return Ok(None);
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let target = if requested_target == url
-            || queued.contains_key(&requested_target)
-            || self.discovered(&requested_target, optional)
-        {
-            requested_target
-        } else {
-            let loaded = self.load_resolved(requested_target.clone())?;
-            let target = loaded.url;
-            // A redirect can converge on a different, already scheduled URL.
-            if target == requested_target
-                || (target != url
-                    && !queued.contains_key(&target)
-                    && !self.discovered(&target, optional))
-            {
-                queued.insert(
-                    target.clone(),
-                    (
-                        PendingSource {
-                            kind: loaded.kind,
-                            text: loaded.text,
-                        },
-                        optional,
-                    ),
-                );
-            }
-            target
-        };
-        Ok(Some(target))
-    }
-
     fn insert_dynamic_failure_node(
         &mut self,
+        loader: &ModuleLoader,
         url: String,
         err: &GraphError,
     ) -> Result<(), GraphError> {
         if self.nodes.contains_key(&url) {
             return Ok(());
         }
-        let fragment = dynamic_failure_fragment(self.loader.resource_account(), &url, err)?;
+        let fragment = dynamic_failure_fragment(loader.resource_account(), &url, err)?;
         self.nodes.insert(
             url,
             CompiledModule::new(fragment, CompiledModuleMetadata::default()),
@@ -896,32 +707,6 @@ pub(crate) fn decode_web_module_cache(
     let kept =
         crate::lazy_body_cache::KeptScript::decode(&bytes[..bytes.len() - rest.len()], rest)?;
     Some((compiled, kept))
-}
-
-/// Module-map key prefix distinguishing a `with { type: "…" }` variant of a
-/// URL from its JavaScript-module variant, and one type from another.
-/// Stripped nowhere — the synthesised node carries its full shim source, so
-/// the marker URL is never read from disk.
-const MODULE_TYPE_MARKER: &str = "#otter-module-type=";
-
-/// Join a relative specifier against the referrer's directory and
-/// canonicalise, without extension probing — text-module fixtures
-/// commonly have no extension at all.
-fn resolve_plain_relative_file(specifier: &str, referrer_url: &str) -> Option<String> {
-    let referrer_path = referrer_url.strip_prefix("file://")?;
-    let dir = Path::new(referrer_path).parent()?;
-    let joined = dir.join(specifier);
-    let canonical = std::fs::canonicalize(&joined).ok()?;
-    Some(format!("file://{}", canonical.display()))
-}
-
-pub(crate) fn dynamic_literal_should_preload(specifier: &str) -> bool {
-    specifier.starts_with("./")
-        || specifier.starts_with("../")
-        || specifier.starts_with('/')
-        || specifier.starts_with("file://")
-        || specifier.starts_with("http://")
-        || specifier.starts_with("https://")
 }
 
 /// Names a CommonJS file assigns onto its exports, in first-seen order.
@@ -1205,6 +990,15 @@ pub(crate) fn load_program_source_with_interrupt(
     entry: crate::module_loader::ResolvedSource,
     interrupt: Option<otter_vm::InterruptFlag>,
 ) -> Result<LinkedProgram, GraphError> {
+    let mut builder = source_graph(loader, entry)?;
+    builder.interrupt = interrupt;
+    builder.build_with_timings(loader).map(|(linked, _)| linked)
+}
+
+fn source_graph(
+    loader: &ModuleLoader,
+    entry: ResolvedSource,
+) -> Result<ModuleGraphBuilder, GraphError> {
     url::Url::parse(&entry.url).map_err(|error| {
         GraphError::Loader(LoaderError::Resolve {
             specifier: entry.url.clone(),
@@ -1212,9 +1006,9 @@ pub(crate) fn load_program_source_with_interrupt(
             message: format!("module entry URL must be absolute: {error}"),
         })
     })?;
-    let mut builder = ModuleGraphBuilder::new(loader, entry.url, entry.kind, entry.text);
-    builder.interrupt = interrupt;
-    builder.build_with_timings().map(|(linked, _)| linked)
+    Ok(ModuleGraphBuilder::new(
+        loader, entry.url, entry.kind, entry.text,
+    ))
 }
 
 /// Load, compile, and link a module graph while recording phase timings.
@@ -1293,7 +1087,7 @@ fn load_program_inner(
     builder.timings = timings;
     builder.entry_is_program = entry_is_program;
     builder.interrupt = interrupt;
-    builder.build_with_timings()
+    builder.build_with_timings(loader)
 }
 
 #[cfg(test)]
@@ -1330,7 +1124,7 @@ mod tests {
             SourceKind::TypeScript,
             entry_text,
         )
-        .build_with_timings()
+        .build_with_timings(&loader)
         .expect("build graph");
 
         assert_eq!(timings, None);
@@ -1385,7 +1179,7 @@ mod tests {
             );
             builder.timings = Some(ModulePhaseTimings::default());
             builder.cache = Some(crate::compile_cache::CompileCache::new(cache_dir.path()));
-            let (graph, timings) = builder.build_with_timings().expect("build graph");
+            let (graph, timings) = builder.build_with_timings(&loader).expect("build graph");
             let targets: Vec<String> = graph
                 .module
                 .module()

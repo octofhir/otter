@@ -113,8 +113,8 @@ impl Runtime {
 
         // The AST borrows the file until this callback returns. Finish the graph
         // only after dropping the arena and its compiler input reservation.
-        enum Parsed<'a> {
-            Module(Box<module_graph::ModuleGraphBuilder<'a>>),
+        enum Parsed {
+            Module(Box<module_graph::ModuleGraphBuilder>),
             Script(Box<CompiledModule>),
             CommonJs,
         }
@@ -155,7 +155,7 @@ impl Runtime {
         };
         match parsed {
             Parsed::Module(graph) => graph
-                .finish_file(source.text)
+                .finish_file(&loader, source.text)
                 .map(|linked| FileEntry::Module(Box::new(linked)))
                 .map_err(map_graph_error),
             Parsed::Script(compiled) => Ok(FileEntry::Script(source, compiled)),

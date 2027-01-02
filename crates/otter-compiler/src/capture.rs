@@ -59,7 +59,7 @@ mod declarations;
 mod module;
 use declarations::Kind;
 pub(crate) use declarations::{Declarations, Lexical, function_at};
-pub use module::{ModuleAnalysis, analyze_module, prefetch_module_requests};
+pub use module::{ModuleAnalysis, analyze_module};
 pub(crate) type NameId = u32;
 
 /// Capture-relevant facts of one scope: a function body, a class static
@@ -895,7 +895,7 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
 
     fn visit_label_identifier(&mut self, it: &oxc_ast::ast::LabelIdentifier<'a>) {
         if let Some(module) = &mut self.module {
-            module.edges.visit_label_identifier(it);
+            module.edges.check_module_name(&it.name, it.span);
         }
     }
 
@@ -1091,7 +1091,7 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
 
     fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
         if let Some(module) = &mut self.module {
-            module.edges.visit_binding_identifier(it);
+            module.edges.check_module_name(&it.name, it.span);
         }
         early!(self, strict.enter_binding_identifier(it));
     }
@@ -1347,7 +1347,7 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
 
     fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
         if let Some(module) = &mut self.module {
-            module.edges.visit_identifier_reference(it);
+            module.edges.check_module_name(&it.name, it.span);
         }
         early!(self, strict.enter_identifier_reference(it));
         let id = self.facts.intern_ident(it.name);

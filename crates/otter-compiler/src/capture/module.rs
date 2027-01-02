@@ -3,7 +3,6 @@
 //! # Contents
 //! - [analyze_module] binds a lowering operation to the original parser arena.
 //! - [ModuleItems] resolves local export aliases at module-scope exit.
-//! - [prefetch_module_requests] scans for edges alone on remote discovery.
 //!
 //! # Invariants
 //! - Static requests precede dynamic requests. Only static indices occur
@@ -23,7 +22,7 @@ use crate::{CompileError, CompiledExport, module_export_name_to_str, strict_vali
 use indexmap::IndexSet;
 use otter_bytecode::{ImportBinding, ModuleRequestKind, ModuleResolution};
 use oxc_ast::ast::{Expression, Program, Statement};
-use oxc_ast_visit::{Visit, walk};
+use oxc_ast_visit::Visit;
 use std::sync::Arc;
 
 /// A pending compilation scoped to one immutable parse. The host can
@@ -84,25 +83,6 @@ pub fn analyze_module<'p, 'a>(
         stars: items.stars,
         bindings: items.bindings,
     })
-}
-
-/// Best-effort remote discovery has no lowering phase or live parser
-/// arena to retain. Use the compiler's edge rules without building scopes.
-///
-/// # Errors
-/// Rejects invalid module names, items, specifiers or import attributes.
-pub fn prefetch_module_requests(
-    program: &Program<'_>,
-) -> Result<Vec<ModuleResolution>, otter_syntax::SyntaxError> {
-    let mut edges = Edges::default();
-    for stmt in &program.body {
-        edges.static_request(stmt);
-        if edges.error.is_some() {
-            break;
-        }
-        walk::walk_statement(&mut edges, stmt);
-    }
-    edges.finish()
 }
 
 #[derive(Default)]
@@ -194,7 +174,7 @@ impl Edges {
     }
 
     /// §16.2.1.2 applies inside nested non-async functions as well.
-    fn check_module_name(&mut self, name: &str, span: oxc_span::Span) {
+    pub(super) fn check_module_name(&mut self, name: &str, span: oxc_span::Span) {
         if name != "await" {
             return;
         }
@@ -236,40 +216,6 @@ impl Edges {
                 target: None,
             });
         }
-    }
-}
-
-// Only remote discovery drives this visitor. The compiler feeds the same
-// edge collector directly from its declaration and expression hooks.
-impl<'a> Visit<'a> for Edges {
-    fn visit_statement(&mut self, stmt: &Statement<'a>) {
-        self.nested_statement(stmt);
-        if self.error.is_none() {
-            walk::walk_statement(self, stmt);
-        }
-    }
-
-    fn visit_import_declaration(&mut self, decl: &oxc_ast::ast::ImportDeclaration<'a>) {
-        if !decl.import_kind.is_type() {
-            walk::walk_import_declaration(self, decl);
-        }
-    }
-
-    fn visit_label_identifier(&mut self, it: &oxc_ast::ast::LabelIdentifier<'a>) {
-        self.check_module_name(&it.name, it.span);
-    }
-
-    fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
-        self.check_module_name(&it.name, it.span);
-    }
-
-    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
-        self.check_module_name(&it.name, it.span);
-    }
-
-    fn visit_import_expression(&mut self, it: &oxc_ast::ast::ImportExpression<'a>) {
-        self.dynamic_import(it);
-        walk::walk_import_expression(self, it);
     }
 }
 

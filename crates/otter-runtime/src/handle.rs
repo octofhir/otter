@@ -22,8 +22,8 @@
 //!   disposal are routed on the owning isolate.
 //! - Command replies carry only owned public data. Managed yield decisions
 //!   bypass the command inbox while the runner holds the current stack.
-//! - Remote discovery is advisory: source parse/request diagnostics belong to
-//!   canonical graph preparation, which preserves dynamic-import rejection timing.
+//! - One graph owns all source diagnostics and dynamic-import rejection timing.
+//!   The command handle shares the provider and source cache across preparations.
 //! - Process lifecycle listeners run inside the current diagnostics batch
 //!   through rooted, observable native calls. They create no synthetic Script
 //!   chunk and never begin a public top-level capture.
@@ -44,13 +44,13 @@
 //! - [Event loop](../../../docs/book/src/engine/event-loop.md)
 //! - [Runtime architecture](../../../docs/book/src/engine/architecture.md)
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
@@ -63,13 +63,14 @@ use crate::completion_admission::{
 use crate::event_loop::{
     EventLoop, RuntimeLiveness, TimerRequest, TimerToken, TimerWake, TokioEventLoop,
 };
+use crate::module_graph::ModulePreparation;
 use crate::runtime_activity::{
     RuntimeActivityAccounting, RuntimeKeepAlive, RuntimeTask, RuntimeTaskQueue, RuntimeTaskSpawner,
 };
 use crate::{
     DiagnosticCode, DynamicImportBegin, ExecutionAttempt, ExecutionResult, OtterError,
     ResourceAccount, ResourceClass, ResourceLease, ResourceSnapshot, Runtime, RuntimeConfig,
-    RuntimeModuleLoaderState, SourceInput, TimerFireOutcome,
+    SourceInput, TimerFireOutcome,
 };
 use otter_vm::{
     DynamicImportAdmission, DynamicImportLoader, TimerAdmission, TimerScheduler, WorkBudget,
@@ -167,7 +168,7 @@ struct RuntimeHandleInner {
     inbox: InboxSender,
     runner: Mutex<Option<std::thread::JoinHandle<()>>>,
     event_loop: TokioEventLoop,
-    module_preparation: ModulePreparation,
+    module_preparation: Arc<ModulePreparation>,
     module_cancellation: crate::module_loader::ModuleLoadCancellation,
     interrupt: otter_vm::InterruptFlag,
     atomics_wait_agent: otter_vm::atomics_wait::WaitAgentHandle,
@@ -199,475 +200,6 @@ impl Drop for IsolateExitGuard {
         self.0.stopped.store(true, Ordering::Release);
         self.0.notify.notify_waiters();
     }
-}
-
-#[derive(Clone)]
-struct ModulePreparation {
-    loader: RuntimeModuleLoaderState,
-    hosted_modules: Vec<crate::HostedModule>,
-    capabilities: crate::CapabilitySet,
-    hooks: crate::RuntimeHooks,
-    capability_evaluator: crate::RuntimeCapabilityEvaluator,
-    remote_provider: Option<Arc<dyn crate::module_loader::RemoteModuleProvider>>,
-    remote_cache: Arc<RemoteModuleCache>,
-    /// Ledger remote providers charge while streaming module bodies.
-    resource_account: ResourceAccount,
-}
-
-#[derive(Debug, Default)]
-struct RemoteModuleCache {
-    sources: RwLock<HashMap<String, crate::module_loader::RemoteModuleSource>>,
-}
-
-impl crate::module_loader::RemoteModuleFetch for RemoteModuleCache {
-    fn fetch(&self, url: &str) -> Result<crate::module_loader::RemoteModuleSource, String> {
-        self.sources
-            .read()
-            .map_err(|_| "remote module cache poisoned".to_string())?
-            .get(url)
-            .cloned()
-            .ok_or_else(|| format!("remote module `{url}` was not prefetched"))
-    }
-}
-
-struct CancelModuleLoadOnDrop(Option<crate::module_loader::ModuleLoadCancellation>);
-
-impl CancelModuleLoadOnDrop {
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for CancelModuleLoadOnDrop {
-    fn drop(&mut self) {
-        if let Some(cancellation) = &self.0 {
-            cancellation.cancel();
-        }
-    }
-}
-
-impl ModulePreparation {
-    const MAX_REMOTE_REDIRECTS: usize = 10;
-
-    fn new(config: &RuntimeConfig, event_loop: &TokioEventLoop) -> Self {
-        let remote_provider = config
-            .remote_module_provider
-            .clone()
-            .or_else(|| event_loop.remote_module_provider());
-        Self {
-            loader: RuntimeModuleLoaderState::new(config.loader.clone(), config.expose_internals),
-            hosted_modules: config.hosted_modules.clone(),
-            capabilities: config.capabilities.clone(),
-            hooks: config.hooks.clone(),
-            capability_evaluator: crate::RuntimeCapabilityEvaluator::from_refs(
-                &config.capabilities,
-                &config.hooks,
-            ),
-            remote_provider,
-            remote_cache: Arc::new(RemoteModuleCache::default()),
-            resource_account: config.resource_account.clone(),
-        }
-    }
-
-    fn loader_for_entry(&self, entry: &std::path::Path) -> crate::module_loader::ModuleLoader {
-        self.loader
-            .for_entry(
-                entry,
-                &self.hosted_modules,
-                &self.capabilities,
-                &self.hooks,
-                &self.resource_account,
-            )
-            .with_remote_fetch(self.remote_cache.clone())
-    }
-
-    async fn prepare_source(
-        &self,
-        source: SourceInput,
-        url: String,
-        cancellation: crate::module_loader::ModuleLoadCancellation,
-    ) -> Result<crate::module_graph::LinkedProgram, crate::module_graph::GraphError> {
-        let loader = self.loader_for_entry(std::path::Path::new("."));
-        let entry = loader.admit_entry(url, source)?;
-        self.prepare_entry(loader, entry, cancellation).await
-    }
-
-    async fn prepare_path(
-        &self,
-        entry: PathBuf,
-        cancellation: crate::module_loader::ModuleLoadCancellation,
-    ) -> Result<crate::module_graph::LinkedProgram, crate::module_graph::GraphError> {
-        let loader = self.loader_for_entry(&entry);
-        let load_loader = crate::module_loader::ModuleLoader::with_config(loader.config().clone())
-            .with_remote_fetch(self.remote_cache.clone());
-        let load_entry = entry.clone();
-        let source = tokio::task::spawn_blocking(move || {
-            load_loader
-                .load(&load_entry.to_string_lossy(), None)
-                .map_err(crate::module_graph::GraphError::Loader)
-        })
-        .await
-        .map_err(module_prepare_join_error)??;
-        self.prepare_entry(loader, source, cancellation).await
-    }
-
-    async fn prepare_remote_entry(
-        &self,
-        target_url: String,
-        cancellation: crate::module_loader::ModuleLoadCancellation,
-    ) -> Result<crate::module_graph::LinkedProgram, crate::module_graph::GraphError> {
-        let fetched = self
-            .fetch_remote(target_url.clone(), cancellation.clone())
-            .await?;
-        let entry = crate::module_loader::ResolvedSource {
-            kind: otter_syntax::remote_source_kind(
-                fetched.content_type.as_deref(),
-                &fetched.final_url,
-            ),
-            url: fetched.final_url,
-            jsx: None,
-            text: fetched.source,
-        };
-        let loader = self.loader_for_entry(std::path::Path::new("."));
-        self.prepare_entry(loader, entry, cancellation).await
-    }
-
-    async fn prepare_entry(
-        &self,
-        loader: crate::module_loader::ModuleLoader,
-        entry: crate::module_loader::ResolvedSource,
-        cancellation: crate::module_loader::ModuleLoadCancellation,
-    ) -> Result<crate::module_graph::LinkedProgram, crate::module_graph::GraphError> {
-        let mut cancel_guard = CancelModuleLoadOnDrop(Some(cancellation.clone()));
-        self.prefetch_remote_graph(&loader, entry.clone(), &cancellation)
-            .await?;
-        if cancellation.is_cancelled() {
-            return Err(crate::module_graph::GraphError::Interrupted);
-        }
-        let interrupt = otter_vm::InterruptFlag::new();
-        let interrupt_on_cancel = interrupt.clone();
-        let cancel_watch = cancellation.clone();
-        let watcher = tokio::spawn(async move {
-            cancel_watch.cancelled().await;
-            interrupt_on_cancel.interrupt();
-        });
-        let task = tokio::task::spawn_blocking(move || {
-            crate::module_graph::load_program_source_with_interrupt(&loader, entry, Some(interrupt))
-        });
-        let result = task.await.map_err(module_prepare_join_error)?;
-        watcher.abort();
-        if result.is_ok() {
-            cancel_guard.disarm();
-        }
-        result
-    }
-
-    async fn prefetch_remote_graph(
-        &self,
-        loader: &crate::module_loader::ModuleLoader,
-        entry: crate::module_loader::ResolvedSource,
-        cancellation: &crate::module_loader::ModuleLoadCancellation,
-    ) -> Result<(), crate::module_graph::GraphError> {
-        const MAX_CONCURRENT_FETCHES: usize = 8;
-        let mut frontier = vec![entry];
-        let mut scanned = HashSet::new();
-        let mut requested = HashSet::new();
-        while !frontier.is_empty() {
-            if cancellation.is_cancelled() {
-                return Err(crate::module_graph::GraphError::Interrupted);
-            }
-            let scan_loader =
-                crate::module_loader::ModuleLoader::with_config(loader.config().clone())
-                    .with_remote_fetch(self.remote_cache.clone());
-            let scan_frontier = std::mem::take(&mut frontier);
-            let discovered = tokio::task::spawn_blocking(move || {
-                discover_remote_requests(&scan_loader, scan_frontier)
-            })
-            .await
-            .map_err(module_prepare_join_error)??;
-            let mut missing = Vec::new();
-            for (url, text) in discovered {
-                if !requested.insert(url.clone()) {
-                    continue;
-                }
-                let cached = self.cached_remote_source(&url)?;
-                if let Some(source) = cached {
-                    if !text && scanned.insert(source.final_url.clone()) {
-                        frontier.push(remote_resolved_source(source));
-                    }
-                } else {
-                    missing.push((url, text));
-                }
-            }
-            for batch in missing.chunks(MAX_CONCURRENT_FETCHES) {
-                let mut tasks = tokio::task::JoinSet::new();
-                for (url, text) in batch.iter().cloned() {
-                    let preparation = self.clone();
-                    let cancellation = cancellation.clone();
-                    tasks.spawn(async move {
-                        let source = preparation.fetch_remote(url, cancellation).await?;
-                        Ok::<_, crate::module_graph::GraphError>((source, text))
-                    });
-                }
-                while let Some(result) = tasks.join_next().await {
-                    let (source, text) = result.map_err(module_prepare_join_error)??;
-                    if !text && scanned.insert(source.final_url.clone()) {
-                        frontier.push(remote_resolved_source(source));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn cached_remote_source(
-        &self,
-        url: &str,
-    ) -> Result<Option<crate::module_loader::RemoteModuleSource>, crate::module_graph::GraphError>
-    {
-        let source = self
-            .remote_cache
-            .sources
-            .read()
-            .map_err(|_| remote_cache_error(url))?
-            .get(url)
-            .cloned();
-        let Some(source) = source else {
-            return Ok(None);
-        };
-        if source.final_url != url {
-            let initiator = url::Url::parse(url).map_err(|error| {
-                crate::module_graph::GraphError::Loader(crate::module_loader::LoaderError::Load {
-                    url: url.to_string(),
-                    message: format!("invalid cached remote module URL: {error}"),
-                })
-            })?;
-            let final_url = url::Url::parse(&source.final_url).map_err(|error| {
-                crate::module_graph::GraphError::Loader(crate::module_loader::LoaderError::Load {
-                    url: source.final_url.clone(),
-                    message: format!("invalid cached remote module final URL: {error}"),
-                })
-            })?;
-            if !self
-                .capability_evaluator
-                .check_network(&final_url, Some(&initiator))
-            {
-                return Err(remote_capability_error(final_url.as_str()));
-            }
-        }
-        Ok(Some(source))
-    }
-
-    async fn fetch_remote(
-        &self,
-        url: String,
-        cancellation: crate::module_loader::ModuleLoadCancellation,
-    ) -> Result<crate::module_loader::RemoteModuleSource, crate::module_graph::GraphError> {
-        if cancellation.is_cancelled() {
-            return Err(crate::module_graph::GraphError::Interrupted);
-        }
-        let requested_url = url;
-        let mut current_url = requested_url.clone();
-        let mut aliases = Vec::new();
-        let mut followed = 0usize;
-        loop {
-            if cancellation.is_cancelled() {
-                return Err(crate::module_graph::GraphError::Interrupted);
-            }
-            let cached = self.cached_remote_source(&current_url)?;
-            if let Some(source) = cached {
-                if !aliases.is_empty() {
-                    let mut cache = self
-                        .remote_cache
-                        .sources
-                        .write()
-                        .map_err(|_| remote_cache_error(&current_url))?;
-                    for alias in aliases {
-                        cache.insert(alias, source.clone());
-                    }
-                }
-                return Ok(source);
-            }
-            let provider = self.remote_provider.as_ref().ok_or_else(|| {
-                crate::module_graph::GraphError::Loader(crate::module_loader::LoaderError::Load {
-                    url: current_url.clone(),
-                    message: "remote module loading requires a host provider or the http feature"
-                        .into(),
-                })
-            })?;
-            let response = provider
-                .fetch(crate::module_loader::RemoteModuleRequest {
-                    url: current_url.clone(),
-                    account: self.resource_account.clone(),
-                    cancellation: cancellation.clone(),
-                })
-                .await;
-            if cancellation.is_cancelled() {
-                return Err(crate::module_graph::GraphError::Interrupted);
-            }
-            let response = response.map_err(|error| match error {
-                crate::module_loader::RemoteModuleError::Cancelled => {
-                    crate::module_graph::GraphError::Interrupted
-                }
-                crate::module_loader::RemoteModuleError::Resource { error } => {
-                    crate::module_graph::GraphError::Loader(
-                        crate::module_loader::LoaderError::Resource { error },
-                    )
-                }
-                other => crate::module_graph::GraphError::Loader(
-                    crate::module_loader::LoaderError::Load {
-                        url: current_url.clone(),
-                        message: other.to_string(),
-                    },
-                ),
-            })?;
-            match response {
-                crate::module_loader::RemoteModuleResponse::Source {
-                    source,
-                    content_type,
-                } => {
-                    let source = crate::module_loader::RemoteModuleSource {
-                        source,
-                        content_type,
-                        final_url: current_url.clone(),
-                    };
-                    let mut cache = self
-                        .remote_cache
-                        .sources
-                        .write()
-                        .map_err(|_| remote_cache_error(&current_url))?;
-                    cache.insert(current_url, source.clone());
-                    for alias in aliases {
-                        cache.insert(alias, source.clone());
-                    }
-                    return Ok(source);
-                }
-                crate::module_loader::RemoteModuleResponse::Redirect { location } => {
-                    if followed >= Self::MAX_REMOTE_REDIRECTS {
-                        return Err(crate::module_graph::GraphError::Loader(
-                            crate::module_loader::LoaderError::Load {
-                                url: current_url,
-                                message: format!(
-                                    "remote module exceeded {} redirects",
-                                    Self::MAX_REMOTE_REDIRECTS
-                                ),
-                            },
-                        ));
-                    }
-                    let previous = url::Url::parse(&current_url).map_err(|error| {
-                        crate::module_graph::GraphError::Loader(
-                            crate::module_loader::LoaderError::Load {
-                                url: current_url.clone(),
-                                message: format!("invalid remote module URL: {error}"),
-                            },
-                        )
-                    })?;
-                    let next = previous.join(&location).map_err(|error| {
-                        crate::module_graph::GraphError::Loader(
-                            crate::module_loader::LoaderError::Load {
-                                url: current_url.clone(),
-                                message: format!(
-                                    "invalid remote module redirect `{location}`: {error}"
-                                ),
-                            },
-                        )
-                    })?;
-                    if !crate::module_loader::is_http_url(next.as_str()) {
-                        return Err(crate::module_graph::GraphError::Loader(
-                            crate::module_loader::LoaderError::Load {
-                                url: next.to_string(),
-                                message: "remote module redirect must use http or https"
-                                    .to_string(),
-                            },
-                        ));
-                    }
-                    if !self
-                        .capability_evaluator
-                        .check_network(&next, Some(&previous))
-                    {
-                        return Err(remote_capability_error(next.as_str()));
-                    }
-                    aliases.push(current_url);
-                    current_url = next.to_string();
-                    followed += 1;
-                }
-            }
-        }
-    }
-}
-
-fn remote_capability_error(target: &str) -> crate::module_graph::GraphError {
-    let resource = url::Url::parse(target)
-        .map(|url| crate::module_loader::network_resource(&url))
-        .unwrap_or_else(|_| target.to_string());
-    crate::module_graph::GraphError::Loader(crate::module_loader::LoaderError::CapabilityDenied {
-        specifier: target.to_string(),
-        capability: "net".to_string(),
-        resource,
-    })
-}
-
-fn module_prepare_join_error(error: tokio::task::JoinError) -> crate::module_graph::GraphError {
-    crate::module_graph::GraphError::Loader(crate::module_loader::LoaderError::Load {
-        url: "<module-prepare>".to_string(),
-        message: error.to_string(),
-    })
-}
-
-fn remote_cache_error(url: &str) -> crate::module_graph::GraphError {
-    crate::module_graph::GraphError::Loader(crate::module_loader::LoaderError::Load {
-        url: url.to_string(),
-        message: "remote module cache poisoned".to_string(),
-    })
-}
-
-fn remote_resolved_source(
-    source: crate::module_loader::RemoteModuleSource,
-) -> crate::module_loader::ResolvedSource {
-    crate::module_loader::ResolvedSource {
-        kind: otter_syntax::remote_source_kind(source.content_type.as_deref(), &source.final_url),
-        url: source.final_url,
-        jsx: None,
-        text: source.source,
-    }
-}
-
-fn discover_remote_requests(
-    loader: &crate::module_loader::ModuleLoader,
-    sources: Vec<crate::module_loader::ResolvedSource>,
-) -> Result<Vec<(String, bool)>, crate::module_graph::GraphError> {
-    let mut queue = sources;
-    let mut visited = HashSet::new();
-    let mut remote = Vec::new();
-    while let Some(source) = queue.pop() {
-        if !visited.insert(source.url.clone()) {
-            continue;
-        }
-        // Only the graph knows whether a syntax failure belongs to the entry
-        // or a catchable dynamic import. Prefetch is best effort.
-        let Ok(Ok(requests)) = otter_syntax::with_program(
-            &source.text,
-            source.kind,
-            otter_compiler::prefetch_module_requests,
-        ) else {
-            continue;
-        };
-        for request in requests {
-            if request.kind == otter_bytecode::ModuleRequestKind::Dynamic
-                && !crate::module_graph::dynamic_literal_should_preload(&request.specifier)
-            {
-                continue;
-            }
-            let data = request.attr_type.is_some();
-            let target = loader.resolve(&request.specifier, Some(&source.url))?;
-            if crate::module_loader::is_http_url(&target) {
-                remote.push((target, data));
-            } else if !data && !loader.is_hosted_url(&target) {
-                queue.push(loader.load_resolved(target)?);
-            }
-        }
-    }
-    Ok(remote)
 }
 
 struct RuntimeCounters {
@@ -2605,7 +2137,7 @@ fn run_isolate(
     >,
     inbox: InboxSender,
     event_loop: TokioEventLoop,
-    module_preparation: ModulePreparation,
+    module_preparation: Arc<ModulePreparation>,
     module_cancellation: crate::module_loader::ModuleLoadCancellation,
     completion_pool: CompletionAdmissionPool,
     ipc_resources: ResourceAccount,
@@ -2997,7 +2529,7 @@ struct IsolateRunner {
     rx: mpsc::Receiver<RuntimeMessage>,
     inbox: InboxSender,
     counters: Arc<RuntimeCounters>,
-    module_preparation: ModulePreparation,
+    module_preparation: Arc<ModulePreparation>,
     module_cancellation: crate::module_loader::ModuleLoadCancellation,
     module_task_handle: tokio::runtime::Handle,
     deferred_commands: VecDeque<QueuedCommand>,

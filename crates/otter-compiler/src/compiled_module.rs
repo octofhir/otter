@@ -259,10 +259,6 @@ mod tests {
         "#;
         let compiled = with_program(src, SyntaxSourceKind::TypeScript, |program| {
             let analysis = analyze_module(program)?;
-            assert_eq!(
-                analysis.requests(),
-                crate::prefetch_module_requests(program)?
-            );
             assert_eq!(analysis.requests().len(), 2);
             analysis.compile(
                 SyntaxSourceKind::TypeScript,

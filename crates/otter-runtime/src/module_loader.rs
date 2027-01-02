@@ -23,8 +23,7 @@
 //! - The host may grant module loading under one canonical project root.
 //!   The grant leaves filesystem APIs gated and respects explicit denials.
 //! - Remote source caching and concurrent fetch scheduling are owned by the
-//!   higher-level async graph driver. This loader only reads its completed
-//!   cache while CPU-bound graph construction runs on a blocking worker.
+//!   async graph driver. This loader resolves URLs and admits local sources.
 //! - A `node:` specifier names one of the hosted builtins an `import` may
 //!   reach, or nothing: it never falls back to a package or a file.
 //! - A failure Node reports with a code of its own carries what Node says
@@ -43,24 +42,10 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
-use otter_syntax::{SourceKind, remote_source_kind};
+use otter_syntax::SourceKind;
 use oxc_resolver::{ResolveOptions, Resolver, TsconfigDiscovery};
 
 use crate::{CapabilityRequest, CapabilitySet, RuntimeCapability, RuntimeHooks};
-
-/// One remote module fetched over http/https.
-#[derive(Debug, Clone)]
-pub(crate) struct RemoteModuleSource {
-    /// Accounted UTF-8 source text; alias cache entries share one charge.
-    pub source: otter_resource::SharedSource,
-    /// Response `Content-Type` header, used to classify the source kind
-    /// (Deno-style: the server's declared media type is authoritative for a
-    /// specifier that carries no meaningful path extension).
-    pub content_type: Option<String>,
-    /// Post-redirect final URL. Relative imports inside the module resolve
-    /// against this, and it becomes the module's canonical graph key.
-    pub final_url: String,
-}
 
 #[derive(Debug)]
 struct ModuleLoadCancellationInner {
@@ -233,12 +218,6 @@ pub type RemoteModuleFuture =
 pub trait RemoteModuleProvider: Send + Sync + std::fmt::Debug + 'static {
     /// Fetch one module without blocking an isolate or Tokio worker.
     fn fetch(&self, request: RemoteModuleRequest) -> RemoteModuleFuture;
-}
-
-/// Synchronous cache view consumed only by the CPU graph builder after the
-/// async fetch/prefetch phase has completed.
-pub(crate) trait RemoteModuleFetch: Send + Sync + std::fmt::Debug {
-    fn fetch(&self, url: &str) -> Result<RemoteModuleSource, String>;
 }
 
 /// Whether `url` is an http/https URL (a remote module).
@@ -566,9 +545,9 @@ fn join_remote_url(referrer: &str, specifier: &str) -> Result<String, String> {
 /// One resolved + loaded module.
 #[derive(Debug, Clone)]
 pub struct ResolvedSource {
-    /// Canonical `file://` URL of the resolved source.
+    /// Canonical URL, including the final URL after any redirects.
     pub url: String,
-    /// Source-language flavour, picked from the file's extension.
+    /// Source language selected by the loader or response media type.
     pub kind: SourceKind,
     /// Nearest merged `tsconfig.json#compilerOptions.jsx`, when present.
     ///
@@ -864,7 +843,6 @@ pub struct ModuleLoader {
     esm_resolver: Resolver,
     cjs_resolver: Resolver,
     filesystem_package_scope_cache: FilesystemPackageScopeCache,
-    remote_fetch: Option<Arc<dyn RemoteModuleFetch>>,
 }
 
 impl std::fmt::Debug for ModuleLoader {
@@ -921,17 +899,7 @@ impl ModuleLoader {
             esm_resolver: Resolver::new(esm_options),
             cjs_resolver: Resolver::new(cjs_options),
             filesystem_package_scope_cache: FilesystemPackageScopeCache::default(),
-            remote_fetch: None,
         }
-    }
-
-    /// Install the blocking remote-module fetch hook (http/https loading).
-    /// The runtime wires this from its event loop's HTTP client; without it,
-    /// http(s) imports fail with a clean load error instead of a network call.
-    #[must_use]
-    pub(crate) fn with_remote_fetch(mut self, remote_fetch: Arc<dyn RemoteModuleFetch>) -> Self {
-        self.remote_fetch = Some(remote_fetch);
-        self
     }
 
     /// Borrow the active config.
@@ -1025,10 +993,8 @@ impl ModuleLoader {
         // clean capability denial before any network I/O happens.
         if is_http_url(specifier) {
             self.check_network_capability(specifier, referrer)?;
-            // Capability granted: an absolute http(s) specifier resolves to
-            // itself. The static graph loader fetches it through the wired
-            // remote-fetch hook; the dynamic-import path handles it on the
-            // isolate-runner thread via the Tokio handle.
+            // The async graph driver schedules the authorized URL and
+            // checks every redirect before following it.
             return Ok(specifier.to_string());
         }
         // A relative or absolute-path specifier imported from a remote module
@@ -1283,28 +1249,12 @@ impl ModuleLoader {
                 text,
             });
         }
-        // Remote (http/https) module: fetch through the wired hook, following
-        // redirects. The response Content-Type classifies the source kind, and
-        // the post-redirect final URL becomes the canonical graph key so the
-        // module's own relative imports resolve against where it actually came
-        // from (Deno-style).
+        // HTTP bodies enter the graph only via the async provider or
+        // the page map above. A synchronous loader never initiates I/O here.
         if is_http_url(&url) {
-            let Some(fetcher) = &self.remote_fetch else {
-                return Err(LoaderError::Load {
-                    url: url.clone(),
-                    message: "remote module loading is not enabled in this runtime".to_string(),
-                });
-            };
-            let fetched = fetcher.fetch(&url).map_err(|message| LoaderError::Load {
-                url: url.clone(),
-                message,
-            })?;
-            let kind = remote_source_kind(fetched.content_type.as_deref(), &fetched.final_url);
-            return Ok(ResolvedSource {
-                url: fetched.final_url,
-                kind,
-                jsx: None,
-                text: fetched.source,
+            return Err(LoaderError::Load {
+                url,
+                message: "remote module loading is not enabled in this runtime".to_string(),
             });
         }
         let path = url.strip_prefix("file://").unwrap_or(&url);

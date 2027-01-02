@@ -363,6 +363,23 @@ pub(crate) fn install_class_surfaces(
     })
 }
 
+/// Install native globals in declaration order before any JS glue.
+pub(super) fn install_realm_globals(
+    interp: &mut otter_vm::Interpreter,
+    config: &RuntimeConfig,
+    task_spawner: Option<&crate::RuntimeTaskSpawner>,
+) -> Result<(), OtterError> {
+    for installer in &config.realm_installers {
+        installer.install(
+            interp,
+            &config.capabilities,
+            &config.hooks,
+            task_spawner.cloned(),
+        )?;
+    }
+    Ok(())
+}
+
 fn install_class(
     interp: &mut otter_vm::Interpreter,
     class: GlobalClassInner,
@@ -404,14 +421,7 @@ impl crate::Runtime {
         let task_spawner = self.runtime_task_spawner.clone();
         let install = |interp: &mut otter_vm::Interpreter| -> Result<(), OtterError> {
             let pending = install_class_surfaces(interp, config)?;
-            for installer in &config.realm_installers {
-                installer.install(
-                    interp,
-                    &config.capabilities,
-                    &config.hooks,
-                    task_spawner.clone(),
-                )?;
-            }
+            install_realm_globals(interp, config, task_spawner.as_ref())?;
             // The glue below already calls these natives (a namespace's
             // private natives sit on it until then): they must run in
             // this realm.

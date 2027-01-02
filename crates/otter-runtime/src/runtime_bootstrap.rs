@@ -4,7 +4,10 @@
 //! Creation and restoration of the VM and its realm services.
 //!
 //! # Invariants
-//! Configuration is validated before the session is published.
+//! Configuration and admission precede heap creation. The direct queue,
+//! compiler cache and loader are per-run services for both heap origins.
+//! Only a fresh heap executes extension code. Both origins start user
+//! execution with the configured budget and diagnostics.
 //!
 //! # See also
 //! - [`crate::Runtime`] owns the isolate session.
@@ -103,8 +106,7 @@ impl Runtime {
             kind,
             ..
         } = Self::admit_config(config, RuntimeAdmissionKind::Direct)?;
-        let mut runtime = Self::assemble_restored(&snapshot.isolate, config, None)?;
-        runtime.attach_run_state(None)?;
+        let runtime = Self::assemble(config, None, Some(&snapshot.isolate))?;
         Ok(runtime.with_admission(resource_leases, kind))
     }
 
@@ -117,104 +119,6 @@ impl Runtime {
         donor_config.allow_blocking_atomics_wait = options.allow_blocking_atomics_wait;
         donor_config.jit_selection = options.jit_selection;
         donor_config
-    }
-
-    /// Build a full runtime around a restored interpreter: the same
-    /// host wiring `from_config` applies after bootstrap, minus
-    /// everything that already lives in the image.
-    pub(super) fn assemble_restored(
-        snapshot: &otter_vm::snapshot::IsolateSnapshot,
-        config: RuntimeConfig,
-        runtime_task_spawner: Option<RuntimeTaskSpawner>,
-    ) -> Result<Self, OtterError> {
-        let module_loader =
-            RuntimeModuleLoaderState::new(config.loader.clone(), config.expose_internals);
-        let completion_pool = completion_admission::CompletionAdmissionPool::new(
-            config.resource_account.clone(),
-            config.completion_capacities,
-        );
-        let commonjs = commonjs_config(&config, &module_loader, runtime_task_spawner.clone());
-        let mut interp = Interpreter::from_isolate_snapshot_capped(
-            snapshot,
-            config.max_heap_bytes,
-            &config.resource_account,
-        )
-        .map_err(|err| match err {
-            otter_gc::ImageError::OutOfMemory(oom) => string_oom_to_error(oom),
-            otter_gc::ImageError::Resource(error) => OtterError::Resource { error },
-            other => OtterError::Internal {
-                code: DiagnosticCode::IsolateStart.as_str().to_string(),
-                message: format!("snapshot restore failed: {other}"),
-            },
-        })?;
-        config.install_guest_inputs(&mut interp)?;
-        interp.set_max_stack_depth(config.max_stack_depth);
-        // Host services are host machinery, not heap state: a restored
-        // isolate wires its run's own.
-        interp.insert_host_service(commonjs::CommonJsHost(Arc::clone(&commonjs)));
-        interp.set_allow_blocking_atomics_wait(config.allow_blocking_atomics_wait);
-        interp.set_console_sink(config.console_sink.clone());
-        // A restored isolate runs no bootstrap, so its configured per-turn
-        // policy is in force from the first instruction it executes.
-        interp.set_work_budget(config.work_budget);
-        // §19.4.1 / §20.2.1.1 — the compiler is host machinery, not
-        // heap state, so a restored isolate wires it fresh.
-        let code_cache = lazy_body_cache::CodeCache::install(&mut interp, &config.hooks);
-        if let Some(hook) = config.promise_rejection_hook.clone() {
-            interp.set_promise_rejection_hook(hook);
-        }
-        let layer_a_dynamic_imports = LayerADynamicImportQueue::default();
-        // Diagnostics are host machinery too: the image carries heap state,
-        // while the donor configuration carries tracing and JIT-diagnostics
-        // requests. Reinstall them without re-running any realm installer.
-        interp.set_jit_debug_request(config.jit_debug);
-        interp.set_jit_compiler_threads(config.jit_compile_threads);
-        if config.gc_trace {
-            let _ = interp
-                .gc_heap_mut()
-                .start_gc_pause_capture(GC_TRACE_RECORDS);
-        }
-        match config.jit_selection {
-            JitSelection::ProductionTiered => {
-                interp.set_jit_compiler(Some(std::sync::Arc::new(
-                    otter_jit::OtterJitCompiler::production_tiered(),
-                )));
-            }
-            JitSelection::Template => {
-                interp.set_jit_compiler(Some(std::sync::Arc::new(
-                    otter_jit::OtterJitCompiler::template_only(),
-                )));
-            }
-            JitSelection::InterpreterOnly => {}
-        }
-        if let Some(factory) = &config.tracer_factory {
-            interp.set_tracer(Some(factory.build()));
-        }
-        if let Some(interval) = config.cpu_profile_interval {
-            interp.enable_cpu_profiler(interval);
-        }
-        interp.set_dynamic_import_loader(std::sync::Arc::new(LayerADynamicImportLoader {
-            queue: layer_a_dynamic_imports.clone(),
-            completion_pool,
-        }));
-        Ok(Runtime {
-            interp,
-            code_cache,
-            scripts_compiled: std::cell::Cell::new(0),
-            restored_from_snapshot: true,
-            config,
-            enforce_direct_timeout: true,
-            module_loader,
-            source_maps: RuntimeSourceMapTable::default(),
-            diagnostics: RuntimeDiagnosticsSink::default(),
-            layer_a_dynamic_imports,
-            web_dynamic_imports: Vec::new(),
-            runtime_task_spawner,
-            commonjs,
-            pending_exit_code: None,
-            worker_child_ready: false,
-            admission_leases: None,
-        })
     }
 
     pub(crate) fn from_config_with_task_spawner(
@@ -237,64 +141,16 @@ impl Runtime {
                     image.snapshot(surface_fingerprint(&config)?, &config.resource_account)
                 }),
         };
-        let runtime = match snapshot {
-            Some(snapshot) => {
-                let mut runtime =
-                    Self::assemble_restored(&snapshot, config, runtime_task_spawner.clone())?;
-                runtime.enforce_direct_timeout = runtime_task_spawner.is_none();
-                runtime.attach_run_state(runtime_task_spawner)?;
-                runtime
-            }
-            None => Self::build_from_config(config, runtime_task_spawner)?,
-        };
+        let runtime = Self::assemble(config, runtime_task_spawner, snapshot.as_ref())?;
         Ok(runtime.with_admission(resource_leases, kind))
-    }
-
-    /// Give a restored runtime this run's own state: the `process`
-    /// properties and every host service a static native reads.
-    pub(super) fn attach_run_state(
-        &mut self,
-        runtime_task_spawner: Option<RuntimeTaskSpawner>,
-    ) -> Result<(), OtterError> {
-        let runtime = self;
-        let config = &runtime.config;
-        if config.install_process_global {
-            process::reattach_after_restore(
-                &mut runtime.interp,
-                config.process_argv.as_deref(),
-                &config.process_exec_argv,
-                &config.process_cwd,
-                &config.process_env_overlay,
-                &config.capabilities,
-                &config.hooks,
-                &config.warning_options,
-                config.process_title.as_deref(),
-                runtime_task_spawner.as_ref(),
-                &runtime.commonjs,
-            )?;
-        }
-        if runtime.config.install_worker_global {
-            worker::insert_main_worker_host(runtime);
-        }
-        let realm_installers = runtime.config.realm_installers.clone();
-        let capabilities = runtime.config.capabilities.clone();
-        let hooks = runtime.config.hooks.clone();
-        for installer in realm_installers {
-            installer.install_run_services(
-                &mut runtime.interp,
-                &capabilities,
-                &hooks,
-                runtime_task_spawner.clone(),
-            )?;
-        }
-        Ok(())
     }
 
     /// Build an isolate while its already-charged admission lease remains in
     /// the caller, so every bootstrap failure releases the slot exactly once.
-    pub(super) fn build_from_config(
+    fn assemble(
         config: RuntimeConfig,
         runtime_task_spawner: Option<RuntimeTaskSpawner>,
+        snapshot: Option<&otter_vm::snapshot::IsolateSnapshot>,
     ) -> Result<Self, OtterError> {
         let module_loader =
             RuntimeModuleLoaderState::new(config.loader.clone(), config.expose_internals);
@@ -303,49 +159,44 @@ impl Runtime {
             config.completion_capacities,
         );
         let commonjs = commonjs_config(&config, &module_loader, runtime_task_spawner.clone());
-        // The interpreter owns both per-isolate heaps; the string and GC
-        // allocators honor the configured cap.
-        let mut interp = Interpreter::with_string_heap_cap(config.max_heap_bytes)?;
-        // Everything this build allocates — globals, prototypes, the objects
-        // the bootstrap sources create — lives as long as the runtime does.
-        // Allocating it young makes the first scavenges copy the whole set and
-        // every later one re-trace it, for objects that were never going to
-        // die, so the build runs tenured and the nursery starts empty.
-        interp.gc_heap_mut().set_tenure_all(true);
+        let mut interp = if let Some(snapshot) = snapshot {
+            Interpreter::from_isolate_snapshot_capped(
+                snapshot,
+                config.max_heap_bytes,
+                &config.resource_account,
+            )
+            .map_err(|err| match err {
+                otter_gc::ImageError::OutOfMemory(oom) => string_oom_to_error(oom),
+                otter_gc::ImageError::Resource(error) => OtterError::Resource { error },
+                other => OtterError::Internal {
+                    code: DiagnosticCode::IsolateStart.as_str().to_string(),
+                    message: format!("snapshot restore failed: {other}"),
+                },
+            })?
+        } else {
+            let mut interp = Interpreter::with_string_heap_cap(config.max_heap_bytes)?;
+            // Fresh builtins live for the isolate's lifetime.
+            interp.gc_heap_mut().set_tenure_all(true);
+            interp
+        };
         config.install_guest_inputs(&mut interp)?;
         interp.set_max_stack_depth(config.max_stack_depth);
         interp.insert_host_service(commonjs::CommonJsHost(Arc::clone(&commonjs)));
         interp.set_allow_blocking_atomics_wait(config.allow_blocking_atomics_wait);
-        interp.set_resource_account(config.resource_account.clone())?;
+        if snapshot.is_none() {
+            interp.set_resource_account(config.resource_account.clone())?;
+        } else {
+            interp.set_work_budget(config.work_budget);
+        }
         interp.set_console_sink(config.console_sink.clone());
         if let Some(hook) = config.promise_rejection_hook.clone() {
             interp.set_promise_rejection_hook(hook);
         }
         let layer_a_dynamic_imports = LayerADynamicImportQueue::default();
-        // Attached class glue and extension JS are deferred until the
-        // runtime is fully assembled: the sources reference globals
-        // installed later in this build, and evaluation needs the
-        // compile pipeline. Both run in top-level activations whose scanned
-        // registers retain every constructed value through collecting calls.
-        let pending = realm::install_class_surfaces(&mut interp, &config)?;
-        if config.install_process_global {
-            process::install_global(
-                &mut interp,
-                config.process_argv.as_deref(),
-                &config.process_exec_argv,
-                &config.process_cwd,
-                &config.process_env_overlay,
-                &config.capabilities,
-                &config.hooks,
-                &config.warning_options,
-                config.process_title.as_deref(),
-                runtime_task_spawner.as_ref(),
-                &commonjs,
-            )?;
-        }
-        if config.expose_gc {
-            install_expose_gc_global(&mut interp)?;
-        }
+        let pending = snapshot
+            .is_none()
+            .then(|| realm::install_class_surfaces(&mut interp, &config))
+            .transpose()?;
         // §19.4.1 / §20.2.1.1 — wire the compiler so `eval(src)` /
         // `new Function(...)` reach a real parse + compile path.
         let code_cache = lazy_body_cache::CodeCache::install(&mut interp, &config.hooks);
@@ -358,7 +209,7 @@ impl Runtime {
         }
         interp.set_dynamic_import_loader(std::sync::Arc::new(LayerADynamicImportLoader {
             queue: layer_a_dynamic_imports.clone(),
-            completion_pool: completion_pool.clone(),
+            completion_pool,
         }));
         let enforce_direct_timeout = runtime_task_spawner.is_none();
         let mut runtime = Runtime {
@@ -376,24 +227,77 @@ impl Runtime {
             commonjs,
             pending_exit_code: None,
             worker_child_ready: false,
-            restored_from_snapshot: false,
+            restored_from_snapshot: snapshot.is_some(),
             admission_leases: None,
         };
-        if runtime.config.install_worker_global {
-            worker::install_main_worker_globals(&mut runtime)?;
+        if runtime.restored_from_snapshot {
+            runtime.configure_execution();
         }
-        let realm_installers = runtime.config.realm_installers.clone();
-        let capabilities = runtime.config.capabilities.clone();
-        let hooks = runtime.config.hooks.clone();
-        let runtime_task_spawner = runtime.runtime_task_spawner.clone();
-        for installer in realm_installers {
-            installer.install(
+        if runtime.config.install_process_global {
+            process::install_global(&mut runtime)?;
+        }
+        if let Some(pending) = pending {
+            if runtime.config.expose_gc {
+                install_expose_gc_global(&mut runtime.interp)?;
+            }
+            if runtime.config.install_worker_global {
+                worker::install_main_worker_globals(&mut runtime)?;
+            }
+            realm::install_realm_globals(
                 &mut runtime.interp,
-                &capabilities,
-                &hooks,
-                runtime_task_spawner.clone(),
+                &runtime.config,
+                runtime.runtime_task_spawner.as_ref(),
             )?;
+            runtime.run_realm_scripts(pending)?;
+            runtime.configure_execution();
+            runtime.interp.gc_heap_mut().set_tenure_all(false);
+            runtime.interp.reset_work_budget_stats();
+            runtime.interp.set_work_budget(runtime.config.work_budget);
+        } else {
+            if runtime.config.install_worker_global {
+                worker::insert_main_worker_host(&mut runtime);
+            }
+            for installer in &runtime.config.realm_installers {
+                installer.install_run_services(
+                    &mut runtime.interp,
+                    &runtime.config.capabilities,
+                    &runtime.config.hooks,
+                    runtime.runtime_task_spawner.clone(),
+                )?;
+            }
         }
+        Ok(runtime)
+    }
+
+    fn configure_execution(&mut self) {
+        // Fresh construction runs trusted installers before the user execution
+        // tier policy is installed. Bootstrap therefore avoids compiler tier
+        // decisions; calls made after the runtime is returned use the
+        // configured compiler.
+        self.interp
+            .set_jit_compiler_threads(self.config.jit_compile_threads);
+        if self.config.gc_trace {
+            let _ = self
+                .interp
+                .gc_heap_mut()
+                .start_gc_pause_capture(GC_TRACE_RECORDS);
+        }
+        match self.config.jit_selection {
+            JitSelection::ProductionTiered => {
+                self.interp.set_jit_compiler(Some(std::sync::Arc::new(
+                    otter_jit::OtterJitCompiler::production_tiered(),
+                )));
+            }
+            JitSelection::Template => {
+                self.interp.set_jit_compiler(Some(std::sync::Arc::new(
+                    otter_jit::OtterJitCompiler::template_only(),
+                )));
+            }
+            JitSelection::InterpreterOnly => {}
+        }
+    }
+
+    fn run_realm_scripts(&mut self, pending: realm::PendingRealmScripts) -> Result<(), OtterError> {
         // Extension JS (Web platform shims, etc.) installs its globals
         // eagerly, in declaration order, after the native function
         // installers above so it can reference `self`/`structuredClone`
@@ -405,16 +309,14 @@ impl Runtime {
             let start = std::time::Instant::now();
             let specifier = format!("<bootstrap:{name}>");
             let installed = static_bootstrap::prepare(
-                &mut runtime.interp,
-                &runtime.config.hooks,
+                &mut self.interp,
+                &self.config.hooks,
                 &script,
                 &specifier,
             )
             .and_then(|(context, metadata)| {
-                runtime.source_maps.record_compiled_metadata(&metadata);
-                runtime
-                    .run_linked_script_outcome(context, start)
-                    .map(|_| ())
+                self.source_maps.record_compiled_metadata(&metadata);
+                self.run_linked_script_outcome(context, start).map(|_| ())
             });
             installed.map_err(|err| OtterError::Internal {
                 code: DiagnosticCode::GlobalClassBootstrap.as_str().to_string(),
@@ -426,52 +328,13 @@ impl Runtime {
         // declaration order, after every installer above — so the glue
         // can reference every installed extension global safely.
         for (name, source) in pending.class_js {
-            runtime
-                .run_bootstrap_script(name, source)
+            self.run_bootstrap_script(name, source)
                 .map_err(|err| OtterError::Internal {
                     code: DiagnosticCode::GlobalClassBootstrap.as_str().to_string(),
                     message: format!("class `{name}` attached JS glue failed: {err}"),
                 })?;
         }
-        // Fresh construction runs trusted installers before the user execution
-        // tier policy is installed. Bootstrap therefore avoids compiler tier
-        // decisions; calls made after the runtime is returned use the
-        // configured compiler.
-        runtime
-            .interp
-            .set_jit_compiler_threads(runtime.config.jit_compile_threads);
-        if runtime.config.gc_trace {
-            let _ = runtime
-                .interp
-                .gc_heap_mut()
-                .start_gc_pause_capture(GC_TRACE_RECORDS);
-        }
-        match runtime.config.jit_selection {
-            JitSelection::ProductionTiered => {
-                runtime.interp.set_jit_compiler(Some(std::sync::Arc::new(
-                    otter_jit::OtterJitCompiler::production_tiered(),
-                )));
-            }
-            JitSelection::Template => {
-                runtime.interp.set_jit_compiler(Some(std::sync::Arc::new(
-                    otter_jit::OtterJitCompiler::template_only(),
-                )));
-            }
-            JitSelection::InterpreterOnly => {}
-        }
-        // Bootstrap is over; user allocations go back through the nursery,
-        // where most of them die.
-        runtime.interp.gc_heap_mut().set_tenure_all(false);
-        // The work policy governs the isolate's user execution, not its
-        // construction: the builtin shims above are host-chosen work of a
-        // fixed size, and metering them against a caller's slice limit
-        // would reject the isolate instead of the script it was configured
-        // for. The counters start from zero with it, so what an embedder
-        // reads is its own workload no matter what bootstrap accounts for.
-        let budget = runtime.config.work_budget;
-        runtime.interp.reset_work_budget_stats();
-        runtime.interp.set_work_budget(budget);
-        Ok(runtime)
+        Ok(())
     }
 
     pub(super) fn with_admission(

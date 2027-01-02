@@ -7,11 +7,9 @@
 //!   about the run — working directory, clock origin, CommonJS configuration
 //!   and capability grants — inserted beside the run's own record of the
 //!   terminal modes it changes ([`crate::terminal::TerminalModes`]).
-//! - [`ProcessRunState`] and [`define_run_state`]: the `process` properties
+//! - [`define_run_state`]: the `process` properties
 //!   that belong to one run — arguments, executable, identity, environment,
 //!   warning switches and inherited channel.
-//! - [`reattach_after_restore`] brings the `process` of a runtime restored
-//!   from a startup image to this run.
 //! - [`crate::process_events`] owns EventEmitter and warning behavior.
 //! - [`crate::process_flags`] owns the immutable NODE_OPTIONS allowlist.
 //!
@@ -71,7 +69,7 @@ use otter_vm::{
     NumberValue, Value,
 };
 
-use crate::{CapabilitySet, DiagnosticCode, OtterError, RuntimeHooks};
+use crate::{CapabilitySet, DiagnosticCode, OtterError, RuntimeConfig};
 
 pub(crate) fn default_cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -101,51 +99,53 @@ pub(crate) fn process_host(ctx: &NativeCtx<'_>) -> Result<ProcessHost, NativeErr
         })
 }
 
-pub(crate) fn install_global(
-    interp: &mut Interpreter,
-    process_argv: Option<&[String]>,
-    process_exec_argv: &[String],
-    process_cwd: &Path,
-    process_env_overlay: &std::collections::BTreeMap<String, String>,
-    capabilities: &CapabilitySet,
-    hooks: &RuntimeHooks,
-    warning_options: &crate::WarningOptions,
-    process_title: Option<&str>,
-    runtime_task_spawner: Option<&crate::RuntimeTaskSpawner>,
-    cjs: &std::sync::Arc<crate::commonjs::CjsConfig>,
-) -> Result<(), OtterError> {
+pub(crate) fn install_global(runtime: &mut crate::Runtime) -> Result<(), OtterError> {
+    let interp = &mut runtime.interp;
+    let config = &runtime.config;
+    let cjs = &runtime.commonjs;
+    let restored = runtime.restored_from_snapshot;
     // Claimed before `process.env` is built, so the variable naming the
     // channel is gone from it — a process this one launches must not believe
     // it inherited the same channel.
-    let channel = inherited_channel(runtime_task_spawner);
+    let channel = inherited_channel(runtime.runtime_task_spawner.as_ref());
     let snapshot = runtime_process_snapshot();
-    let default_argv;
-    let process_argv = if let Some(argv) = process_argv {
-        argv
-    } else {
-        default_argv = [snapshot.exec_path.clone()];
-        &default_argv
-    };
-    let run = &ProcessRunState {
-        argv: process_argv,
-        exec_argv: process_exec_argv,
-        env_overlay: process_env_overlay,
-        capabilities,
-        hooks,
-        warning_options,
-        title: process_title,
-        cjs,
-    };
     interp.insert_host_service(ProcessHost {
-        cwd: crate::process_control::WorkingDirectory::new(process_cwd.to_path_buf()),
+        cwd: crate::process_control::WorkingDirectory::new(config.process_cwd.clone()),
         start: Instant::now(),
         cjs: cjs.clone(),
-        capabilities: capabilities.clone(),
+        capabilities: config.capabilities.clone(),
     });
     #[cfg(unix)]
     interp.insert_host_service(crate::terminal::TerminalModes::default());
-    let function_prototype = function_prototype_object(interp);
     let global_object = interp.global_this();
+    // Restored heaps already carry every static native. Refresh only the
+    // per-run fields on the existing object, preserving its identity.
+    if restored {
+        return NativeCtx::with_host_context(
+            interp,
+            otter_vm::NativeCallInfo::default_call(),
+            None,
+            |ctx| {
+                ctx.scope(|mut scope| {
+                    let global = scope.value(Value::object(global_object));
+                    let process = scope.get(global, "process")?;
+                    if !scope.is_object(process) {
+                        return Ok(());
+                    }
+                    define_run_state(
+                        &mut scope,
+                        process,
+                        config,
+                        cjs,
+                        &snapshot,
+                        channel.as_ref(),
+                    )
+                })
+            },
+        )
+        .map_err(process_bootstrap_error);
+    }
+    let function_prototype = function_prototype_object(interp);
     let process_tag_symbol = interp
         .well_known_symbols()
         .get(otter_vm::symbol::WellKnown::ToStringTag);
@@ -179,7 +179,14 @@ pub(crate) fn install_global(
                     .to_flags(),
                 )?;
 
-                define_run_state(&mut scope, process, run, &snapshot, channel.as_ref())?;
+                define_run_state(
+                    &mut scope,
+                    process,
+                    config,
+                    cjs,
+                    &snapshot,
+                    channel.as_ref(),
+                )?;
                 for (name, value) in [
                     ("platform", node_platform()),
                     ("arch", node_arch()),
@@ -353,31 +360,23 @@ pub(crate) fn install_global(
     result.map_err(process_bootstrap_error)
 }
 
-/// Everything `process` reports about this run: what the process was
-/// launched with and the policy it runs under.
-pub(crate) struct ProcessRunState<'a> {
-    pub(crate) argv: &'a [String],
-    pub(crate) exec_argv: &'a [String],
-    pub(crate) env_overlay: &'a std::collections::BTreeMap<String, String>,
-    pub(crate) capabilities: &'a CapabilitySet,
-    pub(crate) hooks: &'a RuntimeHooks,
-    pub(crate) warning_options: &'a crate::WarningOptions,
-    pub(crate) title: Option<&'a str>,
-    pub(crate) cjs: &'a std::sync::Arc<crate::commonjs::CjsConfig>,
-}
-
 /// Define the properties of `process` that belong to this run — its
 /// arguments, executable, identity, environment, warning switches and
 /// inherited channel — over whatever an earlier run left there.
 fn define_run_state(
     scope: &mut NativeScope<'_, '_>,
     process: Local<'_>,
-    run: &ProcessRunState<'_>,
+    config: &RuntimeConfig,
+    cjs: &std::sync::Arc<crate::commonjs::CjsConfig>,
     snapshot: &RuntimeProcessSnapshot,
     channel: Option<&std::sync::Arc<crate::ipc::IpcChannel>>,
 ) -> Result<(), NativeError> {
-    let argv = scope.array(run.argv.len())?;
-    for (index, arg) in run.argv.iter().enumerate() {
+    let args = config
+        .process_argv
+        .as_deref()
+        .unwrap_or_else(|| std::slice::from_ref(&snapshot.exec_path));
+    let argv = scope.array(args.len())?;
+    for (index, arg) in args.iter().enumerate() {
         // Node resolves `argv[0]` to `process.execPath`; the raw
         // spawn-time first argument survives only as `argv0`.
         let arg = if index == 0 {
@@ -388,22 +387,25 @@ fn define_run_state(
         scope.set_index(argv, index, arg)?;
     }
     scope.set(process, "argv", argv)?;
-    let exec_argv = scope.array(run.exec_argv.len())?;
-    for (index, flag) in run.exec_argv.iter().enumerate() {
+    let exec_argv = scope.array(config.process_exec_argv.len())?;
+    for (index, flag) in config.process_exec_argv.iter().enumerate() {
         let flag = scope.string(flag)?;
         scope.set_index(exec_argv, index, flag)?;
     }
     scope.set(process, "execArgv", exec_argv)?;
     for (name, value) in [
-        (
-            "argv0",
-            run.argv.first().map(String::as_str).unwrap_or("otter"),
-        ),
+        ("argv0", args.first().map(String::as_str).unwrap_or("otter")),
         ("execPath", snapshot.exec_path.as_str()),
         // Node's default title is the spawn path (`--title`
         // overrides it); a plain writable property is enough
         // until a real setproctitle lands.
-        ("title", run.title.unwrap_or(snapshot.exec_path.as_str())),
+        (
+            "title",
+            config
+                .process_title
+                .as_deref()
+                .unwrap_or(snapshot.exec_path.as_str()),
+        ),
     ] {
         let value = scope.string(value)?;
         scope.set(process, name, value)?;
@@ -412,24 +414,29 @@ fn define_run_state(
     scope.set(process, "pid", pid)?;
     let ppid = scope.number(f64::from(pid_to_i32(snapshot.ppid.unwrap_or(0))));
     scope.set(process, "ppid", ppid)?;
-    let env = crate::process_env::build(scope, run.env_overlay, run.capabilities, run.hooks)?;
+    let env = crate::process_env::build(
+        scope,
+        &config.process_env_overlay,
+        &config.capabilities,
+        &config.hooks,
+    )?;
     scope.set(process, "env", env)?;
     if let Some(channel) = channel {
-        crate::process_ipc::install(scope, process, channel, run.cjs)?;
+        crate::process_ipc::install(scope, process, channel, cjs)?;
     }
     // Warning-channel switches: the documented mutable process
     // properties carry the deprecation flags, and hidden slots
     // carry the printer configuration. The slots stay writable so a
     // restored `process` takes this run's values over the image's.
     for (name, on) in [
-        ("noDeprecation", run.warning_options.no_deprecation),
-        ("throwDeprecation", run.warning_options.throw_deprecation),
-        ("traceDeprecation", run.warning_options.trace_warnings),
+        ("noDeprecation", config.warning_options.no_deprecation),
+        ("throwDeprecation", config.warning_options.throw_deprecation),
+        ("traceDeprecation", config.warning_options.trace_warnings),
     ] {
         let value = scope.boolean(on);
         scope.set(process, name, value)?;
     }
-    let no_warnings = scope.boolean(run.warning_options.no_warnings);
+    let no_warnings = scope.boolean(config.warning_options.no_warnings);
     scope.define(
         process,
         "__otter_no_warnings__",
@@ -441,7 +448,7 @@ fn define_run_state(
         }
         .to_flags(),
     )?;
-    let trace_warnings = scope.boolean(run.warning_options.trace_warnings);
+    let trace_warnings = scope.boolean(config.warning_options.trace_warnings);
     scope.define(
         process,
         "__otter_trace_warnings__",
@@ -453,8 +460,8 @@ fn define_run_state(
         }
         .to_flags(),
     )?;
-    let disabled = scope.array(run.warning_options.disabled.len())?;
-    for (index, code) in run.warning_options.disabled.iter().enumerate() {
+    let disabled = scope.array(config.warning_options.disabled.len())?;
+    for (index, code) in config.warning_options.disabled.iter().enumerate() {
         let code = scope.string(code)?;
         scope.set_index(disabled, index, code)?;
     }
@@ -470,69 +477,6 @@ fn define_run_state(
         .to_flags(),
     )?;
     Ok(())
-}
-
-/// Bring the `process` of a runtime restored from a startup image to this
-/// run: its host services, and every property [`define_run_state`] owns.
-/// A restored realm without `process` is left as it is.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn reattach_after_restore(
-    interp: &mut Interpreter,
-    process_argv: Option<&[String]>,
-    process_exec_argv: &[String],
-    process_cwd: &Path,
-    process_env_overlay: &std::collections::BTreeMap<String, String>,
-    capabilities: &CapabilitySet,
-    hooks: &RuntimeHooks,
-    warning_options: &crate::WarningOptions,
-    process_title: Option<&str>,
-    runtime_task_spawner: Option<&crate::RuntimeTaskSpawner>,
-    cjs: &std::sync::Arc<crate::commonjs::CjsConfig>,
-) -> Result<(), OtterError> {
-    let channel = inherited_channel(runtime_task_spawner);
-    let snapshot = runtime_process_snapshot();
-    let default_argv;
-    let process_argv = if let Some(argv) = process_argv {
-        argv
-    } else {
-        default_argv = [snapshot.exec_path.clone()];
-        &default_argv
-    };
-    let run = &ProcessRunState {
-        argv: process_argv,
-        exec_argv: process_exec_argv,
-        env_overlay: process_env_overlay,
-        capabilities,
-        hooks,
-        warning_options,
-        title: process_title,
-        cjs,
-    };
-    interp.insert_host_service(ProcessHost {
-        cwd: crate::process_control::WorkingDirectory::new(process_cwd.to_path_buf()),
-        start: Instant::now(),
-        cjs: cjs.clone(),
-        capabilities: capabilities.clone(),
-    });
-    #[cfg(unix)]
-    interp.insert_host_service(crate::terminal::TerminalModes::default());
-    let global_object = interp.global_this();
-    let result: Result<(), NativeError> = NativeCtx::with_host_context(
-        interp,
-        otter_vm::NativeCallInfo::default_call(),
-        None,
-        |ctx| {
-            ctx.scope(|mut scope| {
-                let global_object = scope.value(Value::object(global_object));
-                let process = scope.get(global_object, "process")?;
-                if !scope.is_object(process) {
-                    return Ok(());
-                }
-                define_run_state(&mut scope, process, run, &snapshot, channel.as_ref())
-            })
-        },
-    );
-    result.map_err(process_bootstrap_error)
 }
 
 fn process_bootstrap_error(error: NativeError) -> OtterError {

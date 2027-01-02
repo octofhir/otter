@@ -197,7 +197,7 @@ impl Constant {
                     0
                 }
             }
-            Self::Number { .. } | Self::FunctionId { .. } => 0,
+            Self::Number { .. } | Self::FunctionId { .. } | Self::ModuleRequest { .. } => 0,
             Self::BigInt { decimal } => decimal.capacity() as u64,
             Self::RegExp {
                 pattern_utf16,

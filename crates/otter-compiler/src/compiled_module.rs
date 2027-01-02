@@ -208,10 +208,9 @@ mod tests {
             export const answer = alias;
         "#;
         let compiled = with_program(src, SyntaxSourceKind::TypeScript, |program| {
-            let mut analysis = analyze_module(program)?;
+            let analysis = analyze_module(program)?;
             assert_eq!(analysis.requests, crate::prefetch_module_requests(program)?);
             assert_eq!(analysis.requests.len(), 2);
-            analysis.requests[0].target = Some("file:///test/other.ts".into());
             analysis.compile(
                 SyntaxSourceKind::TypeScript,
                 "file:///test/main.ts",

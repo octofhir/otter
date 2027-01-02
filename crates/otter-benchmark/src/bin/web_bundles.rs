@@ -170,15 +170,9 @@ fn compile_once(
                 |program| {
                     parsed = started.elapsed();
                     let url = format!("https://bench.invalid/{}", script.name);
-                    let Ok(mut analysis) = otter_compiler::analyze_module(program) else {
+                    let Ok(analysis) = otter_compiler::analyze_module(program) else {
                         return false;
                     };
-                    // This compile-only harness has no module loader.
-                    for request in &mut analysis.requests {
-                        if request.kind != otter_bytecode::ModuleRequestKind::Dynamic {
-                            request.target = Some(request.specifier.to_string());
-                        }
-                    }
                     analysis
                         .compile(SourceKind::JavaScript, &url, options)
                         .is_ok()

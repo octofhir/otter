@@ -8,6 +8,8 @@
 //! # Invariants
 //! - Constant indices belong to the executing function's chunk.
 //! - Named import reads borrow the exporting URL and name from that chunk.
+//! - Deferred literal calls use the defining module’s preload table. A
+//!   missing preload goes to the same host admission as ordinary import().
 //! - The requesting context owns import resolution and the result promise.
 //!   [evaluation] uses the target record for static edges and execution.
 //! - Dynamic import returns a Promise for catchable failures. Structural/control
@@ -61,7 +63,25 @@ impl Interpreter {
             Op::ImportNamespace => {
                 let mode = NamespaceMode::from_imm32(third as i32)
                     .ok_or(Fatal(VmError::InvalidOperand))?;
-                self.import_namespace(name(second)?, mode)
+                let name = name(second)?;
+                if mode == NamespaceMode::DeferredPromise {
+                    let owner = context.module_owner();
+                    let referrer = function.module_url();
+                    if let Some(target) = owner.module_resolution_target(referrer, name, None) {
+                        self.import_namespace(target, mode)
+                    } else {
+                        let promise = self.schedule_dynamic_import(
+                            active.stack(),
+                            context,
+                            name.to_owned(),
+                            referrer.to_owned(),
+                            None,
+                        )?;
+                        Ok(Value::promise(promise))
+                    }
+                } else {
+                    self.import_namespace(name, mode)
+                }
             }
             Op::LoadImportBinding => self.load_import_binding(name(second)?, name(third)?),
             Op::StarReexport => {
@@ -90,7 +110,7 @@ impl Interpreter {
         write_register(active.frame_mut(), first as u16, value).map_err(Fatal)
     }
 
-    /// The compiler resolved the request including its attributes. Only
+    /// The linker bound the request including its attributes. Only
     /// the result mode varies, and no mode evaluates the target body.
     fn import_namespace(&mut self, target: &str, mode: NamespaceMode) -> Result<Value, VmError> {
         let value = match mode {
@@ -541,70 +561,8 @@ impl Interpreter {
                             .as_promise()
                             .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))
                     })?
-                } else if let Some(loader) = self.dynamic_import_loader.clone() {
-                    match loader.admit() {
-                        Err(error) => {
-                            let reason = self
-                                .make_type_error_with_stack_roots(
-                                    stack,
-                                    &format!("dynamic import: {error}"),
-                                )
-                                .map_err(CommittedValueError::Fatal)?;
-                            self.rejected_promise_on_stack(stack, Some(context), reason)
-                                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
-                        }
-                        Ok(admission) => {
-                            let pending = self
-                                .pending_promise_on_stack(stack)
-                                .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
-                            let realm_id = self.active_realm_id;
-                            let token = self.dynamic_import_registry_mut().insert(
-                                pending,
-                                context.clone(),
-                                realm_id,
-                            );
-                            match loader.schedule(
-                                admission,
-                                token,
-                                specifier,
-                                referrer.clone(),
-                                attr_type,
-                            ) {
-                                Ok(()) => {
-                                    self.work_budget_stats.record_host_op_enqueued();
-                                    pending
-                                }
-                                Err(error) => {
-                                    let reason = self
-                                        .make_type_error_with_stack_roots(
-                                            stack,
-                                            &format!("dynamic import: {error}"),
-                                        )
-                                        .map_err(CommittedValueError::Fatal)?;
-                                    let (pending, origin) =
-                                        self.dynamic_import_registry_mut().take(token).ok_or(
-                                            CommittedValueError::Fatal(VmError::InvalidOperand),
-                                        )?;
-                                    crate::promise_dispatch::reject_promise(
-                                        self,
-                                        pending,
-                                        reason,
-                                        Some(&origin),
-                                    );
-                                    pending
-                                }
-                            }
-                        }
-                    }
                 } else {
-                    let reason = self
-                        .make_type_error_with_stack_roots(
-                            stack,
-                            &format!("dynamic import: module not resolvable: \"{specifier}\""),
-                        )
-                        .map_err(CommittedValueError::Fatal)?;
-                    self.rejected_promise_on_stack(stack, Some(context), reason)
-                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                    self.schedule_dynamic_import(stack, context, specifier, referrer, attr_type)?
                 }
             }
             Err(error @ CommittedValueError::Fatal(_)) => return Err(error),
@@ -617,6 +575,78 @@ impl Interpreter {
             }
         };
         Ok(Value::promise(promise))
+    }
+
+    /// Own the request text before admitting any host work. A successful
+    /// schedule transfers the rooted pending promise to the registry.
+    fn schedule_dynamic_import(
+        &mut self,
+        stack: &mut ActivationStack,
+        context: &ExecutionContext,
+        specifier: String,
+        referrer: String,
+        attr_type: Option<String>,
+    ) -> Result<crate::JsPromiseHandle, CommittedValueError> {
+        let promise = if let Some(loader) = self.dynamic_import_loader.clone() {
+            match loader.admit() {
+                Err(error) => {
+                    let reason = self
+                        .make_type_error_with_stack_roots(
+                            stack,
+                            &format!("dynamic import: {error}"),
+                        )
+                        .map_err(CommittedValueError::Fatal)?;
+                    self.rejected_promise_on_stack(stack, Some(context), reason)
+                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+                }
+                Ok(admission) => {
+                    let pending = self
+                        .pending_promise_on_stack(stack)
+                        .map_err(|error| CommittedValueError::JavaScript(error.into()))?;
+                    let realm_id = self.active_realm_id;
+                    let token = self.dynamic_import_registry_mut().insert(
+                        pending,
+                        context.clone(),
+                        realm_id,
+                    );
+                    match loader.schedule(admission, token, specifier, referrer, attr_type) {
+                        Ok(()) => {
+                            self.work_budget_stats.record_host_op_enqueued();
+                            pending
+                        }
+                        Err(error) => {
+                            let reason = self
+                                .make_type_error_with_stack_roots(
+                                    stack,
+                                    &format!("dynamic import: {error}"),
+                                )
+                                .map_err(CommittedValueError::Fatal)?;
+                            let (pending, origin) = self
+                                .dynamic_import_registry_mut()
+                                .take(token)
+                                .ok_or(CommittedValueError::Fatal(VmError::InvalidOperand))?;
+                            crate::promise_dispatch::reject_promise(
+                                self,
+                                pending,
+                                reason,
+                                Some(&origin),
+                            );
+                            pending
+                        }
+                    }
+                }
+            }
+        } else {
+            let reason = self
+                .make_type_error_with_stack_roots(
+                    stack,
+                    &format!("dynamic import: module not resolvable: \"{specifier}\""),
+                )
+                .map_err(CommittedValueError::Fatal)?;
+            self.rejected_promise_on_stack(stack, Some(context), reason)
+                .map_err(|error| CommittedValueError::JavaScript(error.into()))?
+        };
+        Ok(promise)
     }
 }
 

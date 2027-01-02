@@ -830,6 +830,12 @@ pub enum SourceKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "value")]
 pub enum Constant {
+    /// Source-local URL relocation. Only an unlinked module may contain
+    /// this entry. The linker replaces it with the final URL string.
+    ModuleRequest {
+        /// Index into the fragment's single request group.
+        index: u32,
+    },
     /// String used by an operand that needs a name. The same constant
     /// can also supply a JavaScript string value.
     String {

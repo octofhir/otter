@@ -226,7 +226,7 @@ fn a_code_cache_from_one_load_runs_the_next_without_parsing() {
 }
 
 #[test]
-fn a_module_whose_imports_resolve_elsewhere_by_run_time_is_compiled_again() {
+fn a_later_import_map_rebinds_the_prepared_module_without_recompilation() {
     let (mut runtime, map) = page();
     map.register_import_map(r#"{"imports": {"lib": "/vendor/lib.js"}}"#, PAGE)
         .expect("import map");
@@ -242,8 +242,7 @@ fn a_module_whose_imports_resolve_elsewhere_by_run_time_is_compiled_again() {
         )],
     );
     assert_eq!(map.parses(), 2);
-    // A later map scopes `lib` differently for the page's own modules: the
-    // walk's compile names the old target, so the graph compiles anew.
+    // The later scoped rule changes the target before the graph links.
     map.register_import_map(
         r#"{"scopes": {"https://site.test/app/": {"lib": "/scoped/lib.js"}}}"#,
         PAGE,
@@ -258,6 +257,7 @@ fn a_module_whose_imports_resolve_elsewhere_by_run_time_is_compiled_again() {
         .run_module_source(SourceInput::from_javascript(text), entry)
         .expect("module runs");
     assert_eq!(log(&mut runtime), "scoped");
+    assert_eq!(map.parses(), 3, "only the new dependency needed a parse");
 }
 
 #[test]
@@ -338,11 +338,8 @@ fn a_redirected_module_resolves_its_imports_from_where_it_landed() {
         .run_module_source(SourceInput::from_javascript(text), entry)
         .expect("module runs");
     assert_eq!(log(&mut runtime), "https://site.test/v2/new.js,v2");
-    // The entry was compiled before anyone knew where `./old.js` lands:
-    // its import names the requested URL, so the graph compiles it again
-    // against the redirect. The redirected module and its dependency run
-    // from their first parse.
-    assert_eq!(map.parses(), 4);
+    // The linker binds the redirected target without recompiling the entry.
+    assert_eq!(map.parses(), 3);
 }
 
 #[test]

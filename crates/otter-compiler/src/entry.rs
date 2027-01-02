@@ -877,7 +877,7 @@ fn compile_program_parts(
 }
 
 impl ModuleAnalysis<'_, '_> {
-    /// Lower the analyzed module after the host resolves its requests.
+    /// Lower an analyzed module independently of host resolution.
     /// Declaration sites and function keys belong to this exact parse.
     ///
     /// # Errors

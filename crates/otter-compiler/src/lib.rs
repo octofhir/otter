@@ -155,13 +155,7 @@ mod tests {
 
     fn lower_module(src: &str) -> Result<CompiledModule, CompileError> {
         with_program(src, SyntaxSourceKind::TypeScript, |program| {
-            let mut analysis = analyze_module(program)?;
-            for edge in &mut analysis.requests {
-                edge.target = Some(format!(
-                    "file:///test/{}",
-                    edge.specifier.trim_start_matches("./")
-                ));
-            }
+            let analysis = analyze_module(program)?;
             analysis.compile(
                 SyntaxSourceKind::TypeScript,
                 "file:///test/main.ts",
@@ -487,7 +481,7 @@ mod tests {
         let edges = &module.requests_for(&module.module).unwrap().edges;
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].specifier.as_ref(), "./other.ts");
-        assert_eq!(edges[0].target.as_deref(), Some("file:///test/other.ts"));
+        assert!(edges[0].target.is_none());
     }
 
     #[test]

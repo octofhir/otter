@@ -708,8 +708,9 @@ opcodes! {
     /// - <https://tc39.es/ecma262/#sec-import-call-runtime-semantics-evaluation>
     ImportNamespaceDynamic => "IMPORT_NAMESPACE_DYNAMIC", Fixed(&[W, R, R]), Fallthrough;
 
-    /// Resolve a linked module by canonical URL without evaluating it.
-    /// Operands are Register(dst), ConstIndex(target_url), Imm32([NamespaceMode]).
+    /// Obtain a namespace without evaluating the linked module.
+    /// The name operand is the canonical URL for static forms and the
+    /// original specifier for a deferred import call (DeferredPromise).
     ImportNamespace => "IMPORT_NAMESPACE", Fixed(&[W, CONST, NAMESPACE_MODE]), Fallthrough;
     /// Evaluate the module with the canonical URL in the constant
     /// operand (and its not-yet-evaluated, non-deferred dependency

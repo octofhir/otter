@@ -43,11 +43,11 @@
 //! - The map is keyed by request URL and holds each response once, so two
 //!   graphs, or two `import()` calls, that request the same URL share one
 //!   fetch and one source (the HTML module map).
-//! - A delivered module is parsed once. The walk that finds its requests —
-//!   or [`WebModuleMap::prepare`], before delivery — also compiles it against
-//!   the targets they resolve to; the graph that runs it takes that compile
-//!   while its imports still resolve the same, and parses again only when
-//!   they do not.
+//! - Static requests resolve relative to the response URL once per import
+//!   map. The walk and graph share the requested URLs. Only loading knows
+//!   the final redirect targets, which the linker binds into the fragment.
+//! - Prepared scans may arrive from another document or an earlier map.
+//!   No serialized target is trusted as a current import-map decision.
 //! - A module delivered with a code cache for its exact text, URL and this
 //!   engine build is not parsed at all: the walk reads its requests and its
 //!   compile from the bytes, which pass the bytecode verifier. Bytes that do
@@ -62,14 +62,14 @@
 //! - [`crate::import_map`] — specifier resolution.
 //! - <https://html.spec.whatwg.org/multipage/webappapis.html#fetching-scripts>
 
+use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, Weak};
 
 use url::Url;
 
 use crate::import_map::{ImportMap, ImportMapResolveError};
 use crate::lazy_body_cache::KeptScript;
-use crate::module_graph::resolve_edges;
 use otter_bytecode::{ModuleRequestKind, ModuleResolution};
 use otter_compiler::{CompiledModule, analyze_module};
 use otter_syntax::{SourceKind, with_program};
@@ -189,12 +189,70 @@ pub struct PreparedWebModule {
     scan: Result<WebModuleScan, String>,
 }
 
-/// The map keeps static specifier text for later walks even after handing
-/// the compile and its first-call bodies to the graph. Dynamic imports are
-/// discovered at execution time.
-struct WebModuleScan {
-    specifiers: Vec<Arc<str>>,
-    compiled: Option<(CompiledModule, Option<KeptScript>)>,
+/// The graph consumes the fragment. The document keeps only the static
+/// lookups needed for later discovery walks.
+pub(crate) struct WebModuleScan {
+    pub(crate) imports: Arc<WebImports>,
+    pub(crate) compiled: Option<(CompiledModule, Option<KeptScript>)>,
+}
+
+/// Requested URLs, before network redirects and module-type selection.
+/// A scan belongs to a single immutable response (including its final URL).
+/// A weak identity lets Arc::make_mut invalidate all scans on a map merge
+/// without retaining any previous import map.
+#[derive(Clone)]
+pub(crate) struct WebImports {
+    map: Weak<ImportMap>,
+    targets: IndexMap<Arc<str>, Result<String, ImportMapResolveError>>,
+}
+
+impl WebImports {
+    fn new(edges: &[ModuleResolution], url: &str, map: &Arc<ImportMap>) -> Arc<Self> {
+        let mut targets = IndexMap::new();
+        let base = Url::parse(strip_inline_marker(url));
+        for edge in edges
+            .iter()
+            .take_while(|edge| edge.kind != ModuleRequestKind::Dynamic)
+        {
+            targets
+                .entry(edge.specifier.clone())
+                .or_insert_with(|| Self::lookup(map, url, &base, &edge.specifier));
+        }
+        Arc::new(Self {
+            map: Arc::downgrade(map),
+            targets,
+        })
+    }
+
+    fn lookup(
+        map: &ImportMap,
+        url: &str,
+        base: &Result<Url, url::ParseError>,
+        specifier: &str,
+    ) -> Result<String, ImportMapResolveError> {
+        let base = base.as_ref().map_err(|error| ImportMapResolveError {
+            message: format!("invalid module URL {url}: {error}"),
+        })?;
+        map.resolve(specifier, base).map(String::from)
+    }
+
+    pub(crate) fn get(&self, specifier: &str) -> Option<&Result<String, ImportMapResolveError>> {
+        self.targets.get(specifier)
+    }
+}
+
+impl WebModuleScan {
+    fn refresh(&mut self, url: &str, map: &Arc<ImportMap>) {
+        if self.imports.map.as_ptr() == Arc::as_ptr(map) {
+            return;
+        }
+        let imports = Arc::make_mut(&mut self.imports);
+        let base = Url::parse(strip_inline_marker(url));
+        for (specifier, target) in &mut imports.targets {
+            *target = WebImports::lookup(map, url, &base, specifier);
+        }
+        imports.map = Arc::downgrade(map);
+    }
 }
 
 const _: fn() = || {
@@ -335,9 +393,8 @@ impl WebModuleMap {
 
     /// Parse and compile `response`, unless `code_cache` holds its compiled
     /// form, which is then decoded and verified instead. Runs on any thread;
-    /// its static requests resolve through the import map the document has
-    /// now, and a graph that finds them resolving differently later compiles
-    /// the module again.
+    /// the current map supplies discovery URLs. A later merge refreshes
+    /// those URLs before the next walk or graph handoff.
     #[must_use]
     pub fn prepare(
         &self,
@@ -459,14 +516,11 @@ impl WebModuleMap {
         self.write().parses += 1;
     }
 
-    /// The walk's compile of the module delivered as `final_url` with
-    /// exactly `text`, handed over once.
-    pub(crate) fn take_compiled(
-        &self,
-        final_url: &str,
-        text: &str,
-    ) -> Option<(CompiledModule, Option<KeptScript>)> {
-        let mut state = self.write();
+    /// Hand off the fragment once, sharing one snapshot of the static
+    /// requests even if an earlier graph already consumed the fragment.
+    pub(crate) fn take_scan(&self, final_url: &str, text: &str) -> Option<WebModuleScan> {
+        let mut guard = self.write();
+        let state = &mut *guard;
         let delivered = match state.slots.get_mut(final_url) {
             Some(Slot::Delivered(delivered)) if delivered.source.final_url == final_url => {
                 delivered
@@ -482,7 +536,12 @@ impl WebModuleMap {
         if delivered.source.text != text {
             return None;
         }
-        delivered.scan.as_mut()?.as_mut().ok()?.compiled.take()
+        let scan = delivered.scan.as_mut()?.as_mut().ok()?;
+        scan.refresh(final_url, &state.import_map);
+        Some(WebModuleScan {
+            imports: Arc::clone(&scan.imports),
+            compiled: scan.compiled.take(),
+        })
     }
 
     fn walk(&self, entry_url: &str, request: bool) -> Result<WebModuleGraph, WebModuleError> {
@@ -535,26 +594,20 @@ impl WebModuleMap {
             let final_url = &delivered.source.final_url;
             let scan = delivered
                 .scan
-                .as_ref()
+                .as_mut()
                 .expect("scanned above")
-                .as_ref()
+                .as_mut()
                 .map_err(|message| WebModuleError::Parse {
                     url: final_url.clone(),
                     message: message.clone(),
                 })?;
-            let base = Url::parse(strip_inline_marker(final_url));
-            for specifier in &scan.specifiers {
-                let target = base
-                    .as_ref()
-                    .map_err(|error| ImportMapResolveError {
-                        message: format!("invalid module URL {final_url}: {error}"),
-                    })
-                    .and_then(|base| state.import_map.resolve(specifier, base))
-                    .map_err(|error| WebModuleError::Resolve {
-                        referrer: final_url.clone(),
-                        message: error.message,
-                    })?;
-                stack.push(target.to_string());
+            scan.refresh(final_url, &state.import_map);
+            for target in scan.imports.targets.values() {
+                let target = target.as_ref().map_err(|error| WebModuleError::Resolve {
+                    referrer: final_url.clone(),
+                    message: error.message.clone(),
+                })?;
+                stack.push(target.clone());
             }
         }
         if pending {
@@ -565,62 +618,37 @@ impl WebModuleMap {
     }
 }
 
-fn static_specifiers(requests: &[ModuleResolution]) -> Vec<Arc<str>> {
-    requests
-        .iter()
-        .take_while(|edge| edge.kind != ModuleRequestKind::Dynamic)
-        .map(|edge| Arc::clone(&edge.specifier))
-        .collect()
-}
-
 /// Off-thread preparation and synchronous walks use the same cache and
 /// parser. If lowering cannot proceed, the walk still needs the static
 /// specifiers. The graph reports the actual resolution or compiler error.
 fn scan_response(
     source: &WebModuleSource,
     bytes: Option<Vec<u8>>,
-    import_map: &ImportMap,
+    import_map: &Arc<ImportMap>,
 ) -> Result<WebModuleScan, String> {
     let url = &source.final_url;
     if let Some(bytes) = bytes
         && let Some((compiled, kept)) =
             crate::module_graph::decode_web_module_cache(&bytes, &source.text, url)
     {
-        let specifiers = compiled
+        let edges = compiled
             .bytecode
-            .requests_for(url)
-            .map_or_else(Vec::new, |group| static_specifiers(&group.edges));
+            .module_resolutions
+            .first()
+            .map_or(&[][..], |group| group.edges.as_slice());
         return Ok(WebModuleScan {
-            specifiers,
+            imports: WebImports::new(edges, url, import_map),
             compiled: Some((compiled, Some(kept))),
         });
     }
     with_program(&source.text, SourceKind::JavaScript, |program| {
-        let mut analysis = analyze_module(program)?;
-        let specifiers = static_specifiers(&analysis.requests);
-        let base = Url::parse(strip_inline_marker(url)).ok();
-        let resolved = resolve_edges(&mut analysis.requests, |request| {
-            if request.kind == ModuleRequestKind::Dynamic {
-                return Ok(None);
-            }
-            if request.attr_type.is_some() {
-                return Err(());
-            }
-            import_map
-                .resolve(&request.specifier, base.as_ref().ok_or(())?)
-                .map(|url| Some(url.to_string()))
-                .map_err(|_| ())
-        });
-        let compiled = resolved.ok().and_then(|_| {
-            analysis
-                .compile(SourceKind::JavaScript, url, crate::LAZY_FUNCTIONS)
-                .ok()
-                .map(|module| (module, None))
-        });
-        Ok(WebModuleScan {
-            specifiers,
-            compiled,
-        })
+        let analysis = analyze_module(program)?;
+        let imports = WebImports::new(analysis.requests(), url, import_map);
+        let compiled = analysis
+            .compile(SourceKind::JavaScript, url, crate::LAZY_FUNCTIONS)
+            .ok()
+            .map(|module| (module, None));
+        Ok(WebModuleScan { imports, compiled })
     })
     .and_then(|result| result)
     .map_err(|error| error.to_string())

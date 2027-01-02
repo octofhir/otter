@@ -405,16 +405,14 @@ fn compile_statement_body(cx: &mut Compiler, stmt: &Statement<'_>) -> Result<(),
                 });
             };
             if decl.exported.is_none() && !decl.export_kind.is_type() {
-                let target = state
+                let index = state
                     .stars
                     .pop_front()
-                    .and_then(|index| cx.requests?.edges.get(index as usize))
-                    .and_then(|edge| edge.target.as_deref())
                     .ok_or_else(|| CompileError::Unsupported {
-                        node: "unresolved export-star request".into(),
+                        node: "missing export-star request".into(),
                         span,
                     })?;
-                let target_const = cx.module.intern_name(target);
+                let target_const = cx.module.intern_constant(Constant::ModuleRequest { index });
                 let src = cx.alloc_scratch();
                 cx.emit(
                     Op::ImportNamespace,

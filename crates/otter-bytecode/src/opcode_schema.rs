@@ -136,7 +136,7 @@ pub enum NamespaceMode {
     Deferred = 1,
     /// Module namespace exotic object for a star binding.
     Namespace = 2,
-    /// Fulfilled promise for a statically resolved deferred import call.
+    /// Deferred import call with a literal request specifier.
     DeferredPromise = 3,
 }
 

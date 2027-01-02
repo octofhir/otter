@@ -110,13 +110,22 @@ impl<'a> IdentifierReference<'a> {
             Target::Lexical(binding)
         } else if let Some((requests, binding)) = import {
             use otter_bytecode::NamespaceMode;
-            let (target, deferred) =
+            let edge =
                 requests
-                    .binding_target(binding)
+                    .binding_request(binding)
                     .ok_or_else(|| CompileError::Unsupported {
-                        node: "invalid or unresolved import binding".into(),
+                        node: "invalid import binding".into(),
                         span,
                     })?;
+            let deferred = edge.kind == otter_bytecode::ModuleRequestKind::Deferred;
+            let url = if let Some(target) = edge.target.as_deref() {
+                // A first-call body borrows the defining module’s linked group.
+                cx.module.intern_name(target)
+            } else {
+                cx.module.intern_constant(Constant::ModuleRequest {
+                    index: binding.request,
+                })
+            };
             let (op, operand) = if let Some(name) = &binding.name {
                 (Op::LoadImportBinding, K(cx.module.intern_name(name)))
             } else {
@@ -127,11 +136,7 @@ impl<'a> IdentifierReference<'a> {
                 };
                 (Op::ImportNamespace, I(mode as i32))
             };
-            Target::Import {
-                op,
-                url: cx.module.intern_name(target),
-                operand,
-            }
+            Target::Import { op, url, operand }
         } else if fused && let Some(site) = resolution.tail {
             Target::LookupGlobal {
                 key: cx.module.intern_name(name),

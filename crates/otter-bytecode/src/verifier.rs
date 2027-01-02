@@ -68,6 +68,8 @@ use crate::{
 /// Constant-pool variant required by an opcode operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BytecodeConstantKind {
+    /// Unlinked source-local module target.
+    ModuleRequest,
     /// WTF-16 string/property/name data.
     String,
     /// WTF-16 data used as a value or a private name description.
@@ -87,6 +89,7 @@ pub enum BytecodeConstantKind {
 impl BytecodeConstantKind {
     const fn of(constant: &Constant) -> Self {
         match constant {
+            Constant::ModuleRequest { .. } => Self::ModuleRequest,
             Constant::String { .. } => Self::String,
             Constant::StringLiteral { .. } => Self::StringLiteral,
             Constant::Number { .. } => Self::Number,
@@ -205,7 +208,7 @@ impl VerifiedBytecodeModule {
         module: BytecodeModule,
         function_base: u32,
     ) -> Result<Self, BytecodeVerifyError> {
-        admit_module(&module, function_base)?;
+        admit_module(&module, function_base, false)?;
         Self::with_headers(module, function_base, false, None)
     }
 
@@ -215,7 +218,7 @@ impl VerifiedBytecodeModule {
     /// # Errors
     /// Returns the first structural rejection, as [`Self::new`] does.
     pub fn for_script(module: BytecodeModule, url: &str) -> Result<Self, BytecodeVerifyError> {
-        admit_module(&module, 0)?;
+        admit_module(&module, 0, false)?;
         Self::with_headers(module, 0, false, Some(url))
     }
 
@@ -1150,7 +1153,12 @@ pub fn verify_module_at_base(
     module: &BytecodeModule,
     expected_base: u32,
 ) -> Result<(), BytecodeVerifyError> {
-    let function_end = admit_module(module, expected_base)?;
+    // Structural checks also cover compiler output before the linker
+    // consumes source-local request constants. Executable admission never does.
+    let fragment = expected_base == 0
+        && module.module_inits.is_empty()
+        && module.functions.first().is_some_and(|f| f.is_module);
+    let function_end = admit_module(module, expected_base, fragment)?;
     let mut named_sites = 0;
     for (index, function) in module.functions.iter().enumerate() {
         let header = VerifiedFunction::admit(function, index, expected_base, &mut named_sites)?;
@@ -1193,10 +1201,20 @@ fn checked_function_end(
 pub(crate) fn admit_module(
     module: &BytecodeModule,
     expected_base: u32,
+    fragment: bool,
 ) -> Result<u32, BytecodeVerifyError> {
     let function_end = checked_function_end(module, expected_base)?;
+    // The linker materializes one URL per interned request constant. A
+    // decoded fragment must not multiply a large URL across duplicate slots.
+    let mut relocations = std::collections::HashSet::new();
     for (constant_index, constant) in module.constants.iter().enumerate() {
-        if let Constant::FunctionId { index } = constant {
+        if let Constant::ModuleRequest { index } = constant {
+            if !fragment || module.static_request(*index).is_none() || !relocations.insert(*index) {
+                return Err(BytecodeVerifyError::ModuleBinding {
+                    index: *index as usize,
+                });
+            }
+        } else if let Constant::FunctionId { index } = constant {
             verify_function_id(*index, expected_base, function_end).map_err(|()| {
                 BytecodeVerifyError::FunctionConstant {
                     constant_index,
@@ -1213,7 +1231,7 @@ pub(crate) fn admit_module(
             return Err(BytecodeVerifyError::ModuleRequestOrder { index });
         }
         previous = Some(group.referrer.as_str());
-        if !group.valid_layout() {
+        if !group.valid_layout(fragment) {
             return Err(BytecodeVerifyError::ModuleBinding { index });
         }
     }
@@ -1407,6 +1425,9 @@ fn verify_function(
                     let expected = expected_constant_kind(op);
                     let actual = BytecodeConstantKind::of(constant);
                     if actual != expected
+                        && !(actual == BytecodeConstantKind::ModuleRequest
+                            && operand_index == 1
+                            && matches!(op, Op::LoadImportBinding | Op::ImportNamespace))
                         && !(matches!(op, Op::LoadString | Op::NewPrivateName)
                             && actual == BytecodeConstantKind::StringLiteral)
                     {

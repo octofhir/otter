@@ -179,8 +179,7 @@ fn imported_constant_names_read_the_resolved_export() {
         "import {value as NaN,other as Infinity} from './constants.js';export function read(){return [NaN,Infinity];}",
         SyntaxSourceKind::JavaScript,
         |program| {
-            let mut analysis = crate::analyze_module(program)?;
-            analysis.requests[0].target = Some("file:///identifiers/constants.js".into());
+            let analysis = crate::analyze_module(program)?;
             analysis.compile(SyntaxSourceKind::JavaScript,
                 "file:///identifiers/main.js", crate::CompileOptions::default())
         },
@@ -191,11 +190,7 @@ fn imported_constant_names_read_the_resolved_export() {
         assert_eq!(
             code.iter()
                 .filter(|i| i.op == Op::LoadImportBinding
-                    && is_name(
-                        &module,
-                        code.operand(i, 1),
-                        "file:///identifiers/constants.js"
-                    )
+                    && matches!(code.operand(i,1),Some(Operand::ConstIndex(k)) if matches!(module.constants[k as usize], Constant::ModuleRequest { index: 0 }))
                     && is_name(&module, code.operand(i, 2), name))
                 .count(),
             1

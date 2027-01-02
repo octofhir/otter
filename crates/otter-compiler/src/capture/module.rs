@@ -8,7 +8,7 @@
 //! # Invariants
 //! - Static requests precede dynamic requests. Only static indices occur
 //!   in bindings and re-exports. A type-only import creates no runtime name.
-//! - The host resolves requests before lowering. Syntax errors in the body
+//! - Only the graph resolves host requests. Syntax errors in the body
 //!   still allow a web loader to discover the static dependency list.
 //! - Only the compiled fragment and owned requests outlive the parser.
 //!
@@ -24,15 +24,23 @@ use oxc_ast::ast::{Expression, Program, Statement};
 use oxc_ast_visit::{Visit, walk};
 use std::sync::Arc;
 
-/// A pending compilation scoped to one immutable parse. Host resolution
-/// changes targets in place before [Self::compile] consumes the unit.
+/// A pending compilation scoped to one immutable parse. The host can
+/// discover dependencies but cannot replace the compiler’s request indices.
 pub struct ModuleAnalysis<'p, 'a> {
     /// Static requests in source order, then literal dynamic requests.
-    pub requests: Vec<ModuleResolution>,
+    pub(crate) requests: Vec<ModuleResolution>,
     pub(crate) program: &'p Program<'a>,
     pub(crate) capture: Result<CaptureFacts, CompileError>,
     pub(crate) exports: Vec<CompiledExport>,
     pub(crate) bindings: Vec<ImportBinding>,
+}
+
+impl ModuleAnalysis<'_, '_> {
+    /// Dependencies in source order before any host resolution.
+    #[must_use]
+    pub fn requests(&self) -> &[ModuleResolution] {
+        &self.requests
+    }
 }
 
 /// Collect requests, bindings and capture facts in the same traversal.

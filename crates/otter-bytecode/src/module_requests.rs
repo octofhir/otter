@@ -6,6 +6,8 @@
 //!
 //! # Invariants
 //! - Binding and re-export indices stay local when a fragment moves.
+//! - Unlinked fragments carry no target URLs. After linking every static
+//!   request has a target, while dynamic preloads remain optional.
 //! - Static dependencies precede dynamic preloads. Local names are sorted
 //!   independently of observable dependency order.
 //!
@@ -48,29 +50,36 @@ impl ModuleRequests {
         Some(&self.bindings[index])
     }
 
-    /// A local binding can only refer to an eager import or to a
-    /// deferred namespace. The returned URL is ready for emission.
+    /// The compiler needs only the phase and source-local request index.
+    /// A deferred binding is always a namespace.
     #[must_use]
-    pub fn binding_target(&self, binding: &ImportBinding) -> Option<(&str, bool)> {
-        let (url, deferred) = self.edges.get(binding.request as usize)?.static_target()?;
-        (!deferred || binding.name.is_none()).then_some((url, deferred))
+    pub fn binding_request(&self, binding: &ImportBinding) -> Option<&ModuleResolution> {
+        let edge = self.edges.get(binding.request as usize)?;
+        match edge.kind {
+            ModuleRequestKind::Eager => Some(edge),
+            ModuleRequestKind::Deferred if binding.name.is_none() => Some(edge),
+            _ => None,
+        }
     }
 
     /// Validate the layout before a decoded fragment is admitted.
     /// Dynamic preloads are a suffix, never dependencies of static bindings.
-    pub(crate) fn valid_layout(&self) -> bool {
+    pub(crate) fn valid_layout(&self, fragment: bool) -> bool {
         let mut dynamic = false;
         for edge in &self.edges {
+            if fragment && edge.target.is_some() {
+                return false;
+            }
             if edge.kind == ModuleRequestKind::Dynamic {
                 dynamic = true;
-            } else if dynamic || edge.target.is_none() {
+            } else if dynamic || (!fragment && edge.target.is_none()) {
                 return false;
             }
         }
         let mut last = None;
         for binding in &self.bindings {
             if last.is_some_and(|name: &str| name >= binding.local.as_str())
-                || self.binding_target(binding).is_none()
+                || self.binding_request(binding).is_none()
             {
                 return false;
             }
@@ -79,7 +88,7 @@ impl ModuleRequests {
         true
     }
 
-    /// Resolve a complete request key in this source's table.
+    /// Resolve a complete dynamic request in a linked source.
     #[must_use]
     pub fn target_for(&self, specifier: &str, attr_type: Option<&str>) -> Option<&str> {
         self.edges
@@ -115,7 +124,7 @@ pub struct ModuleResolution {
     /// module is two requests with two targets.
     #[serde(default)]
     pub attr_type: Option<String>,
-    /// Canonical URL. Only a dynamic literal can remain unresolved after linking.
+    /// Empty in an unlinked fragment. Only dynamic literals may stay unresolved after linking.
     pub target: Option<String>,
     /// Static evaluation phase or dynamic preload.
     pub kind: ModuleRequestKind,
@@ -134,6 +143,19 @@ impl ModuleResolution {
 }
 
 impl BytecodeModule {
+    /// A relocation is always relative to one unlinked source. Neither
+    /// another fragment's table nor an unresolved preload may supply it.
+    pub(crate) fn static_request(&self, index: u32) -> Option<&ModuleResolution> {
+        let [group] = self.module_resolutions.as_slice() else {
+            return None;
+        };
+        (group.referrer == self.module).then_some(())?;
+        group
+            .edges
+            .get(index as usize)
+            .filter(|edge| edge.kind != ModuleRequestKind::Dynamic)
+    }
+
     /// Position of a source's requests in this immutable linked module.
     /// Request groups are sorted by URL independently of initializer order.
     #[must_use]

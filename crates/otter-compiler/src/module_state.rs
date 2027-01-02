@@ -7,8 +7,8 @@
 //! - module source-kind helpers
 //!
 //! # Invariants
-//! - Host-provided resolved imports are trusted by lowering; static attribute
-//!   keys are validated before AST requests become `(specifier, attr_type)`.
+//! - Fragments intern source-local request indices. Only linked lazy bodies
+//!   may intern the defining module’s canonical URL directly.
 //! - A string first seen as a value acquires a name slot in place if a later
 //!   operand needs that spelling. Its index and content hash stay stable.
 //! - The constant pool is append-only. Interning returns the lowest index whose
@@ -291,10 +291,9 @@ mod tests {
             otter_syntax::with_program(&source, SyntaxSourceKind::JavaScript, |program| {
                 let result = analyze_module(program)
                     .map_err(CompileError::from)
-                    .and_then(|mut analysis| {
-                        let request = &mut analysis.requests[0];
+                    .and_then(|analysis| {
+                        let request = &analysis.requests()[0];
                         assert_eq!(request.attr_type.is_some(), clause.contains("json"));
-                        request.target = Some("file:///dep.js".into());
                         analysis.compile(
                             SyntaxSourceKind::JavaScript,
                             "file:///main.js",

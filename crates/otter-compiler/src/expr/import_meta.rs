@@ -7,8 +7,8 @@
 //!
 //! # Invariants
 //! - Instance field initializers and their arrows have no constructor target.
-//! - A literal deferred import uses the enclosing module's target even in
-//!   a nested function. Dynamic options are evaluated by the VM.
+//! - A deferred call names its literal specifier. Only the linked module
+//!   knows which requests were preloaded. Dynamic options run in the VM.
 //!
 //! # See also
 //! - [`super`] — expression dispatch and shared helpers.
@@ -66,11 +66,9 @@ pub(crate) fn compile_import(
         && imp.options.is_none()
         && let Expression::StringLiteral(lit) = unwrap_ts_expr(&imp.source)
         && let Some(specifier) = cx.module.literal_name(lit)
-        && let Some(target) = cx
-            .requests
-            .and_then(|requests| requests.target_for(specifier, None))
+        && cx.requests.is_some()
     {
-        let target_const = cx.module.intern_name(target);
+        let target_const = cx.module.intern_name(specifier);
         let promise_dst = cx.alloc_scratch();
         cx.emit(
             Op::ImportNamespace,

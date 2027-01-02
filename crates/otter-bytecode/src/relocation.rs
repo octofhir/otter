@@ -5,7 +5,8 @@
 //! - [BytecodeModule::rebase_functions] translates all absolute function IDs.
 //!
 //! # Invariants
-//! Graph linking patches local pool references while moving the function table.
+//! Graph linking patches local pool references and binds request constants
+//! to canonical URL strings during the function-id relocation pass.
 //! Code-space rebasing leaves words and retained function proofs untouched.
 //! Failed relocation drops the incoming module before appending any records.
 //!
@@ -167,9 +168,22 @@ impl BytecodeModule {
             }
             visit(function)?;
         }
-        for constant in &mut self.constants {
-            if let Constant::FunctionId { index } = constant {
-                shift(index, "constant")?;
+        // Bind URL operands in the existing pool relocation pass. Distinct
+        // requests can converge or diverge after redirects and map changes.
+        for i in 0..self.constants.len() {
+            match &mut self.constants[i] {
+                Constant::FunctionId { index } => shift(index, "constant")?,
+                Constant::ModuleRequest { index } => {
+                    let index = *index;
+                    let url = self
+                        .static_request(index)
+                        .and_then(|edge| edge.target.as_deref())
+                        .ok_or(BytecodeRebaseError::InvalidFragment)?;
+                    self.constants[i] = Constant::String {
+                        utf16: url.encode_utf16().collect(),
+                    };
+                }
+                _ => {}
             }
         }
         for init in &mut self.module_inits {

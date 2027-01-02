@@ -236,7 +236,7 @@ pub fn decode_fragment(bytes: &[u8], url: &str) -> Option<BytecodeModule> {
     {
         return None;
     }
-    crate::verifier::admit_module(&module, 0).ok()?;
+    crate::verifier::admit_module(&module, 0, true).ok()?;
     Some(module)
 }
 
@@ -509,6 +509,10 @@ impl Writer {
             Constant::Number { bits } => {
                 self.u8(1);
                 self.u64(*bits);
+            }
+            Constant::ModuleRequest { index } => {
+                self.u8(7);
+                self.u32(*index);
             }
             Constant::FunctionId { index } => {
                 self.u8(2);
@@ -1009,6 +1013,7 @@ impl<'a> Reader<'a> {
             },
             1 => Constant::Number { bits: self.u64()? },
             2 => Constant::FunctionId { index: self.u32()? },
+            7 => Constant::ModuleRequest { index: self.u32()? },
             3 => Constant::BigInt {
                 decimal: self.string()?,
             },
@@ -1871,6 +1876,8 @@ mod tests {
         for function in &mut module.functions {
             function.module_url = module.module.as_str().into();
         }
+        let target = module.module_resolutions[0].edges[0].target.take();
+        module.constants.push(Constant::ModuleRequest { index: 0 });
         assert!(decode_fragment(&encode_module(&module), &module.module).is_some());
         let reject = |module: &BytecodeModule| {
             let bytes = encode_module(module);
@@ -1888,8 +1895,9 @@ mod tests {
         module.module_resolutions[0].bindings[0].name = Some(String::new());
         reject(&module);
         module.module_resolutions[0].bindings[0].name = None;
-        let target = module.module_resolutions[0].edges[0].target.take();
+        *module.constants.last_mut().unwrap() = Constant::ModuleRequest { index: 1 };
         reject(&module);
+        module.constants.pop();
         module.module_resolutions[0].edges[0].target = target;
         module.functions[0].id = 1;
         let bytes = encode_module(&module);

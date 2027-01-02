@@ -320,11 +320,6 @@ pub(super) fn map_vm_error(run_err: otter_vm::RunError) -> OtterError {
             DiagnosticCode::SyntaxError,
             detail_message,
         ),
-        VmError::UnknownIntrinsic => runtime_diagnostic(
-            DiagnosticKind::Type,
-            DiagnosticCode::UnknownMethod,
-            detail_message,
-        ),
         VmError::TemporalDeadZone { local_index } => runtime_diagnostic(
             DiagnosticKind::Reference,
             DiagnosticCode::Tdz,

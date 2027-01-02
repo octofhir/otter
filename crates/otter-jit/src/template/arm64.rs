@@ -2053,18 +2053,16 @@ pub(crate) fn emit_operation<'a>(
         }
         TemplateOp::ModuleOp {
             opcode,
-            arg0,
-            arg1,
-            arg2,
+            dst,
+            operand,
         } => {
             module_op::emit_module_op(
                 ops,
                 relocations,
                 transitions,
                 opcode,
-                arg0,
-                arg1,
-                arg2,
+                u64::from(dst),
+                u64::from(operand),
                 bail,
                 threw,
                 fatal,

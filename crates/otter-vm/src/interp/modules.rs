@@ -16,7 +16,7 @@
 
 #![forbid(unsafe_code)]
 #![allow(unused_imports)]
-use crate::module_records::{ModuleBody, ModuleEnvironment};
+use crate::module_records::ModuleEnvironment;
 use crate::*;
 
 impl Interpreter {
@@ -89,7 +89,23 @@ impl Interpreter {
         target_url: &str,
         deferred: bool,
     ) -> Result<Option<JsObject>, otter_gc::OutOfMemory> {
-        let Some((url, record)) = self.module_entry(target_url) else {
+        let Some(index) = self
+            .cached_roots()
+            .realm
+            .module_records
+            .get_index_of(target_url)
+        else {
+            return Ok(None);
+        };
+        self.namespace_at(index, deferred)
+    }
+
+    pub(crate) fn namespace_at(
+        &mut self,
+        index: usize,
+        deferred: bool,
+    ) -> Result<Option<JsObject>, otter_gc::OutOfMemory> {
+        let Some((url, record)) = self.cached_roots().realm.module_records.get_index(index) else {
             return Ok(None);
         };
         let cached = if deferred {
@@ -101,8 +117,11 @@ impl Interpreter {
             return Ok(Some(ns.get()));
         }
         let ns = self.alloc_module_namespace_object(url.clone(), deferred)?;
-        let record = self
-            .module_record_mut(target_url)
+        let (_, record) = self
+            .cached_roots_mut()
+            .realm
+            .module_records
+            .get_index_mut(index)
             .expect("allocation cannot remove a module");
         let slot = if deferred {
             &mut record.deferred_namespace
@@ -131,8 +150,7 @@ impl Interpreter {
     /// `(module_url, exported name)` pair. Returns the defining module's
     /// live binding value (possibly the TDZ hole), the defining module's
     /// namespace object for a namespace re-export, or `Ok(None)` when
-    /// the name is not exported. Backs both the namespace MOP forks and
-    /// [`Op::LoadImportBinding`]. Host modules
+    /// the name is not exported. Host modules
     /// read their environment directly by name. Namespace creation failures
     /// propagate as local allocation errors rather than becoming absent exports.
     pub(crate) fn resolve_module_binding(
@@ -159,15 +177,7 @@ impl Interpreter {
                         .and_then(|r| r.source())
                         .ok_or(VmError::InvalidOperand)?
                 };
-                let ModuleBody::Ready { closure, .. } = &target.body else {
-                    return Err(VmError::InvalidOperand);
-                };
-                let context = crate::active_frame::closure_context_of(closure.get(), &self.gc_heap)
-                    .as_context()
-                    .ok_or(VmError::InvalidOperand)?;
-                crate::context::read_slot(&self.gc_heap, context, *slot)
-                    .map(Some)
-                    .ok_or(VmError::InvalidOperand)
+                target.read_slot(&self.gc_heap, *slot).map(Some)
             }
             Some(crate::ResolvedBinding::Host { module, name }) => {
                 let env = self

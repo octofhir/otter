@@ -2,7 +2,7 @@
 //!
 //! # Contents
 //! - [CompiledModule::failed_import] defers a loader diagnostic to evaluation.
-//! - [link_modules] assigns final fragment order and emits the entry driver.
+//! - [link_modules] assigns final fragment order and records the entry URL.
 //!
 //! # Invariants
 //! The runtime supplies resolved requests and validates exports before linking.
@@ -10,7 +10,6 @@
 //! moves directly from the explicit traversal stack into its final tables.
 //! Preloaded dynamic roots follow the entry tree in canonical URL order.
 //! Host leaves contribute only a URL in traversal order.
-//! Only the entry tree can make the driver asynchronous.
 //!
 //! # See also
 //! - [BytecodeModule::append_fragment] owns index relocation.
@@ -19,10 +18,10 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    BytecodeModule, BytecodeSourceKind, CompiledModule, CompiledModuleMetadata, Constant, Function,
-    FunctionCodeBuilder, Op, Operand, SpanEntry,
+    BytecodeModule, BytecodeSourceKind, CompiledModule, CompiledModuleMetadata, Function, Op,
+    Operand,
 };
-use otter_bytecode::{BytecodeRebaseError, ModuleInit};
+use otter_bytecode::BytecodeRebaseError;
 
 impl<'a> crate::Compiler<'a> {
     /// Synthetic initializers defer require calls and loader errors to evaluation.
@@ -30,19 +29,12 @@ impl<'a> crate::Compiler<'a> {
         let mut module = crate::ModuleBuilder::new("", url, true, None);
         module.push_function(Function {
             name: "<module-init>".into(),
-            is_module: true,
+            module_plan: Some(Box::default()),
             is_strict: true,
-            param_count: ModuleInit::arity(false),
             ..Default::default()
         });
         let top = crate::FunctionContext::new(&mut module).with_strict(true);
-        let mut cx = Self::new(module, top, crate::capture::CaptureFacts::default());
-        cx.scratch = ModuleInit::arity(false);
-        let evaluate =
-            cx.emit_branch_placeholder(Op::JumpIfFalse, Some(ModuleInit::LINK_PHASE), (0, 0));
-        cx.emit(Op::ReturnUndefined, [], (0, 0));
-        cx.patch_branch_to_here(evaluate);
-        cx
+        Self::new(module, top, crate::capture::CaptureFacts::default())
     }
 }
 
@@ -78,7 +70,7 @@ impl CompiledModule {
 /// Ordered results of linking. Host installations have no executable body,
 /// source map or synthetic function index.
 pub struct LinkedModules {
-    /// Relocated sources and the entry driver.
+    /// Relocated sources and the canonical entry URL.
     pub module: BytecodeModule,
     /// One map per source, in initializer order.
     pub metadata: Vec<CompiledModuleMetadata>,
@@ -88,7 +80,6 @@ pub struct LinkedModules {
 
 /// Link a resolved graph, preserving source metadata in initializer order.
 /// Each URL is present once. A host leaf has no compiled fragment.
-/// Function zero is reserved for the driver before assigning fragment IDs.
 ///
 /// # Errors
 /// Rejects a missing entry, malformed fragment or unrepresentable table.
@@ -100,26 +91,23 @@ pub fn link_modules(
         module: entry.to_owned(),
         template_sites: Vec::new(),
         source_kind: BytecodeSourceKind::TypeScript,
-        functions: vec![Function::default()],
+        functions: Vec::new(),
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::with_capacity(nodes.len()),
+        module_inits: Some(Vec::with_capacity(nodes.len())),
         function_source: None,
         lazy_environments: Vec::new(),
     };
     let mut metadata = Vec::with_capacity(nodes.len());
     let mut hosts = Vec::new();
 
-    let mut is_async = false;
     let root = nodes
         .remove_entry(entry)
         .ok_or(BytecodeRebaseError::InvalidFragment)?;
     let mut path = vec![(root, 0)];
-    let mut in_entry = true;
     loop {
         let Some(((url, node), cursor)) = path.last_mut() else {
             let Some(root) = nodes.pop_first() else { break };
-            in_entry = false;
             path.push((root, 0));
             continue;
         };
@@ -145,12 +133,6 @@ pub fn link_modules(
             hosts.push(url);
             continue;
         };
-        is_async |= in_entry
-            && node
-                .bytecode
-                .functions
-                .first()
-                .is_some_and(|main| main.is_async);
         module.append_fragment(url, node.bytecode)?;
         metadata.push(node.metadata);
     }
@@ -159,48 +141,9 @@ pub fn link_modules(
     module
         .module_resolutions
         .sort_unstable_by(|a, b| a.referrer.cmp(&b.referrer));
-    module.functions[0] = entry_function(entry, &mut module.constants, is_async)?;
     Ok(LinkedModules {
         module,
         metadata,
         hosts,
-    })
-}
-
-/// Evaluate the root exactly once. Its gate covers every async dependency.
-fn entry_function(
-    url: &str,
-    constants: &mut Vec<Constant>,
-    is_async: bool,
-) -> Result<Function, BytecodeRebaseError> {
-    let mut code = FunctionCodeBuilder::new();
-    let mut spans = Vec::new();
-    let mut emit = |op, args: &[Operand]| {
-        spans.push(SpanEntry {
-            pc: code.next_pc(),
-            span: (0, 0),
-        });
-        code.push(op, args);
-    };
-    let target = u32::try_from(constants.len()).map_err(|_| BytecodeRebaseError::PoolOverflow)?;
-    constants.push(Constant::String {
-        utf16: url.encode_utf16().collect(),
-    });
-    emit(
-        Op::EvaluateModule,
-        &[Operand::Register(0), Operand::ConstIndex(target)],
-    );
-    if is_async {
-        emit(Op::Await, &[Operand::Register(0), Operand::Register(0)]);
-    }
-    emit(Op::ReturnUndefined, &[]);
-    Ok(Function {
-        id: 0,
-        name: "<entry>".into(),
-        code: code.finish(),
-        spans: otter_bytecode::SpanTable::new(&spans),
-        scratch: 1,
-        is_async,
-        ..Default::default()
     })
 }

@@ -126,31 +126,6 @@ impl IteratorCloseMode {
     }
 }
 
-/// Result of a linked module lookup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-pub enum NamespaceMode {
-    /// Eager namespace for a static namespace binding.
-    Namespace = 0,
-    /// Lazy namespace for a static deferred import.
-    Deferred = 1,
-    /// Deferred import call with a literal request specifier.
-    DeferredPromise = 2,
-}
-
-impl NamespaceMode {
-    /// Decode the bytecode operand, rejecting unknown modes.
-    #[must_use]
-    pub const fn from_imm32(value: i32) -> Option<Self> {
-        match value {
-            0 => Some(Self::Namespace),
-            1 => Some(Self::Deferred),
-            2 => Some(Self::DeferredPromise),
-            _ => None,
-        }
-    }
-}
-
 /// Closed set of primitive literals carried directly as non-cell value bits.
 /// The VM checks the encoding against its tagged constants at compile time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,8 +180,8 @@ pub enum ImmediateDomain {
     PrimitiveLiteral,
     /// Incoming completion of a synchronous iterator close.
     IteratorCloseMode,
-    /// Result kind for a linked module lookup.
-    NamespaceMode,
+    /// Ordinal in the source module’s sorted import table.
+    ImportIndex,
     /// Index into the executing function's [`crate::Function::scopes`].
     ScopeIndex,
     /// A packed [`ContextCoord`] naming one slot.
@@ -234,7 +209,7 @@ impl ImmediateDomain {
             Self::ContextDepth => value >= 0 && value <= u16::MAX as i32,
             Self::IteratorCloseMode => IteratorCloseMode::from_imm32(value).is_some(),
             Self::PrimitiveLiteral => PrimitiveLiteral::from_imm32(value).is_some(),
-            Self::NamespaceMode => NamespaceMode::from_imm32(value).is_some(),
+            Self::ImportIndex => value >= 0,
             Self::MemberDefinition => MemberDefinition::from_imm32(value).is_some(),
         }
     }
@@ -1201,7 +1176,7 @@ const SYMBOL: OperandSpec = OperandSpec::intrinsic(ImmediateDomain::WellKnown);
 const ERROR_KIND: OperandSpec = OperandSpec::intrinsic(ImmediateDomain::ErrorKind);
 const PRIMITIVE: OperandSpec = OperandSpec::immediate(ImmediateDomain::PrimitiveLiteral);
 const CLOSE_MODE: OperandSpec = OperandSpec::immediate(ImmediateDomain::IteratorCloseMode);
-const NAMESPACE_MODE: OperandSpec = OperandSpec::immediate(ImmediateDomain::NamespaceMode);
+const IMPORT_INDEX: OperandSpec = OperandSpec::immediate(ImmediateDomain::ImportIndex);
 const SCOPE: OperandSpec = OperandSpec::immediate(ImmediateDomain::ScopeIndex);
 const COORD: OperandSpec = OperandSpec::immediate(ImmediateDomain::ContextCoord);
 const DEPTH: OperandSpec = OperandSpec::immediate(ImmediateDomain::ContextDepth);

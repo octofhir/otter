@@ -987,7 +987,7 @@ impl Baker<'_> {
             // A method call's lookup shares the action cache.
             let (kind, name_operand) = match op {
                 Op::LoadProperty | Op::HasNamedProperty | Op::CallMethodValue => (Load, 2),
-                Op::StoreProperty => (Store, 1),
+                Op::StoreProperty => (Store, 2),
                 _ => continue,
             };
             let Some(key) = instruction
@@ -2385,8 +2385,7 @@ impl Baker<'_> {
         instruction: &jit::JitInstructionMetadata,
     ) -> Option<(u32, crate::object::FieldLocation)> {
         let name_operand = match instruction.op(code_block) {
-            Op::LoadProperty => 2,
-            Op::StoreProperty => 1,
+            Op::LoadProperty | Op::StoreProperty => 2,
             _ => return None,
         };
         let hints = &context.function(code_block.id)?.class_hint_sites;

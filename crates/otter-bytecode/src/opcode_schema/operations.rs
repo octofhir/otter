@@ -509,25 +509,18 @@ opcodes! {
     /// raise `TypeMismatch`.
     LoadProperty => "LOAD_PROPERTY", Fixed(&[W, R, CONST]), Fallthrough;
     /// `r<obj>.<name> = r<src>`. Operands:
-    /// `obj, name_const, src, scratch_dst`.
-    ///
-    /// The fourth operand reserves a register that the runtime
-    /// uses as the throwaway destination when an accessor setter is
-    /// invoked on the receiver's prototype chain — the setter's
-    /// completion value is discarded by §10.1.9 OrdinarySet, but the
-    /// dispatch loop's `invoke` helper needs a register slot to
-    /// write the return into. Data-property writes leave the slot
-    /// untouched.
+    /// `obj, src, name_const`. The two inputs share one operand word.
+    /// OrdinarySet discards an accessor's return without writing any register.
     ///
     /// # See also
     /// - <https://tc39.es/ecma262/#sec-ordinaryset>
-    StoreProperty => "STORE_PROPERTY", Fixed(&[R, CONST, R, W]), Fallthrough;
+    StoreProperty => "STORE_PROPERTY", Fixed(&[R, R, CONST]), Fallthrough;
     /// [`Op::StoreProperty`] with strict-mode PutValue failure
     /// semantics forced regardless of the executing function's own
     /// strictness. §15.7.1 — class heritage and computed-key
     /// expressions are strict code even when lowered inline into a
     /// sloppy function's frame.
-    StorePropertyStrict => "STORE_PROPERTY_STRICT", Fixed(&[R, CONST, R, W]), Fallthrough;
+    StorePropertyStrict => "STORE_PROPERTY_STRICT", Fixed(&[R, R, CONST]), Fallthrough;
     /// `r<dst> = delete r<obj>.<name>` (boolean result).
     /// Operands: `dst, obj, name_const`.
     DeleteProperty => "DELETE_PROPERTY", Fixed(&[W, R, CONST]), Fallthrough;
@@ -684,23 +677,11 @@ opcodes! {
     /// Operands: destination, specifier, options.
     ImportNamespaceDynamic => "IMPORT_NAMESPACE_DYNAMIC", Fixed(&[W, R, R]), Fallthrough;
 
-    /// Obtain a namespace without evaluating the linked module.
-    /// The name operand is the canonical URL for static forms and the
-    /// original specifier for a deferred import call (DeferredPromise).
-    ImportNamespace => "IMPORT_NAMESPACE", Fixed(&[W, CONST, NAMESPACE_MODE]), Fallthrough;
-    /// Evaluate the module with the canonical URL in the constant
-    /// operand (and its not-yet-evaluated, non-deferred dependency
-    /// closure, in post-order). Idempotent: a module whose body has
-    /// already run is skipped. Operands: `Register(dst),
-    /// ConstIndex(url)`. Emitted by
-    /// the synthesised `<entry>` driver in place of an inline
-    /// module-init call so eager evaluation and deferred force-eval
-    /// share one guarded primitive.
-    EvaluateModule => "EVALUATE_MODULE", Fixed(&[W, CONST]), Fallthrough;
-    /// Read a live import through the target's export table. Operands:
-    /// `Register(dst), ConstIndex(target_url), ConstIndex(name)`. Reading
-    /// an uninitialized binding raises a ReferenceError (§9.1.1.5).
-    LoadImportBinding => "LOAD_IMPORT_BINDING", Fixed(&[W, CONST, CONST]), Fallthrough;
+    /// Dynamic import.defer with a literal request and no options.
+    ImportDeferred => "IMPORT_DEFERRED", Fixed(&[W, CONST]), Fallthrough;
+    /// Read one linked local import, including namespace imports.
+    /// Operands: destination register, source-local binding ordinal.
+    LoadImportBinding => "LOAD_IMPORT_BINDING", Fixed(&[W, IMPORT_INDEX]), Fallthrough;
     /// Load an intrinsic well-known symbol for a language operation.
     /// Operands are Register(dst) and a [`crate::WellKnown`] index. Ordinary JavaScript
     /// property reads still resolve the current Symbol binding.

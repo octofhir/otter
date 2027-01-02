@@ -1927,7 +1927,7 @@ pub fn vm_to_native_error(
         // boundary so a host (e.g. the CommonJS loader) can surface a clean
         // process termination instead of an uncatchable-looking TypeError.
         crate::VmError::Exit { code } => NativeError::Exit { code },
-        // URIError / UnknownIntrinsic / InvalidRegExp are
+        // URIError and InvalidRegExp are
         // raised with a message or name detail of their own.
         crate::VmError::URIError => NativeError::URIError {
             name,
@@ -1954,10 +1954,6 @@ pub fn vm_to_native_error(
                 message: reason,
             }
         }
-        crate::VmError::UnknownIntrinsic => NativeError::TypeError {
-            name,
-            reason: message(),
-        },
         // Everything else raises no detail. The isolate's slot holds one
         // error's detail at a time and is only emptied where an error
         // surfaces, so reading it here would pin whatever was raised last

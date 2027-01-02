@@ -59,7 +59,7 @@ fn views(caller: Function, middle: Function, base: Function) -> Vec<JitCompileSn
             function_source: None,
             template_sites: vec![],
             module_resolutions: vec![],
-            module_inits: vec![],
+            module_inits: None,
             lazy_environments: Vec::new(),
         },
         Default::default(),

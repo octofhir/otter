@@ -239,7 +239,7 @@ impl<'a> Linker<'a> {
                 })
         };
         if let Some(group) = group {
-            for binding in &group.bindings {
+            for binding in group.bindings.iter() {
                 if let Some(name) = binding.name.as_deref() {
                     let (specifier, (target, _)) = edge(binding.request)?;
                     let target = self.id(target);

@@ -73,7 +73,7 @@ impl<'unit> ModuleBuilder<'unit> {
             constants: self.constants,
             template_sites: self.template_sites,
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: self.needs_snapshot.then(|| self.source.to_owned().into()),
         }

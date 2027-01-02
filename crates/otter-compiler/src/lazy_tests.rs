@@ -42,7 +42,6 @@ fn retained_eval_uses_the_exact_function_node_until_scope_exit() {
                     function,
                     chain: &EvalCallerChain::default(),
                     script_lexicals: module.script_lexicals(),
-                    requests: None,
                 };
                 crate::prepared_eval::lower_cached(&request, *lazy, kind)
                     .is_some_and(|body| body.is_ok())
@@ -157,7 +156,6 @@ fn assert_lazy_matches_eager(source: &str) -> usize {
             function: record,
             chain: &chain,
             script_lexicals: lazy.script_lexicals(),
-            requests: lazy.requests_for("test.js"),
         })
         .unwrap_or_else(|error| panic!("lazy compile of {}: {error:?}", record.name));
         let eager_function = eager
@@ -284,7 +282,6 @@ fn a_body_compile_names_its_functions_after_the_module_the_vm_found() {
         function: record,
         chain: &EvalCallerChain::default(),
         script_lexicals: &[],
-        requests: None,
     })
     .unwrap();
     assert_eq!(body.module, "https://example.test/page.js");
@@ -359,7 +356,6 @@ fn assert_skipping_changes_nothing(source: &str) -> usize {
                 function: record,
                 chain: &chain,
                 script_lexicals: unit.script_lexicals(),
-                requests: unit.requests_for("test.js"),
             })
             .unwrap_or_else(|error| panic!("body compile of {}: {error:?}", record.name))
         };

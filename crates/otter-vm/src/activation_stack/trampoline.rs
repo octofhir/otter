@@ -37,6 +37,7 @@ pub(crate) enum Delivery {
         waiting: bool,
     },
     SuspendedThrow(Value),
+    Discarded,
     Returned {
         destination: u16,
         value: Value,
@@ -62,6 +63,7 @@ pub(crate) enum Transfer {
 impl Delivery {
     fn child(tag: u32, result: NativeResultPair, overflow: impl FnOnce() -> VmError) -> Self {
         match result.validate(NativeResultDomain::Execution) {
+            Some(NativeResultStatus::Success) if tag == u32::MAX => Self::Discarded,
             Some(NativeResultStatus::Success) => match u16::try_from(tag) {
                 Ok(destination) => Self::Returned {
                     destination,

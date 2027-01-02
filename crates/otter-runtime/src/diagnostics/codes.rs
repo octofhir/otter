@@ -65,8 +65,6 @@ pub enum DiagnosticCode {
     TypeMismatch,
     /// Catchable JS `TypeError`.
     TypeError,
-    /// Method lookup failed on a built-in (e.g. `Math.foo`).
-    UnknownMethod,
     /// Read of a let/const before its initializer ran.
     Tdz,
     /// `RangeError` from JS call-stack limit.
@@ -149,7 +147,6 @@ impl DiagnosticCode {
             CompileUnknown => "COMPILE_UNKNOWN",
             TypeMismatch => "TYPE_MISMATCH",
             TypeError => "TYPE_ERROR",
-            UnknownMethod => "UNKNOWN_METHOD",
             Tdz => "TDZ",
             StackOverflow => "STACK_OVERFLOW",
             NotCallable => "NOT_CALLABLE",
@@ -192,9 +189,10 @@ impl DiagnosticCode {
             ModuleResolutionError => Cat::Resolve,
             CapabilityDenied | ModuleCapabilityDenied => Cat::Permission,
             CompileUnknown => Cat::Compile,
-            TypeMismatch | TypeError | UnknownMethod | Tdz | StackOverflow | NotCallable
-            | Uncaught | JsonCyclic | JsonBigint | JsonDepth | JsonParse | JsonBadArg
-            | BudgetExceeded => Cat::Runtime,
+            TypeMismatch | TypeError | Tdz | StackOverflow | NotCallable | Uncaught
+            | JsonCyclic | JsonBigint | JsonDepth | JsonParse | JsonBadArg | BudgetExceeded => {
+                Cat::Runtime
+            }
             PmManifestEmptyName
             | PmManifestEmptyVersion
             | PmManifestEmptyDependencyName
@@ -235,7 +233,6 @@ impl DiagnosticCode {
             "COMPILE_UNKNOWN" => CompileUnknown,
             "TYPE_MISMATCH" => TypeMismatch,
             "TYPE_ERROR" => TypeError,
-            "UNKNOWN_METHOD" => UnknownMethod,
             "TDZ" => Tdz,
             "STACK_OVERFLOW" => StackOverflow,
             "NOT_CALLABLE" => NotCallable,
@@ -283,7 +280,6 @@ impl DiagnosticCode {
             CompileUnknown,
             TypeMismatch,
             TypeError,
-            UnknownMethod,
             Tdz,
             StackOverflow,
             NotCallable,

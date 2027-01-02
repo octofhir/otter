@@ -131,6 +131,30 @@ pub(crate) fn compile_block_statements(
     Ok(())
 }
 
+/// A module declaration becomes a slot initializer, never an executable store.
+fn publish_function(
+    cx: &mut Compiler,
+    storage: BindingStorage,
+    record: crate::functions::ClosureRecord,
+) {
+    let BindingStorage::Slot { slot, .. } = storage else {
+        unreachable!("module declaration must own a slot")
+    };
+    let constant = cx.module.intern_constant(Constant::FunctionId {
+        index: record.function_id,
+    });
+    cx.module.functions[0]
+        .module_plan
+        .as_mut()
+        .unwrap()
+        .functions
+        .push(otter_bytecode::ModuleFunction {
+            slot,
+            constant,
+            capture: record.needs_context,
+        });
+}
+
 impl Declarations {
     pub(crate) fn instantiate(
         &self,
@@ -186,6 +210,13 @@ impl Declarations {
         for (name, f, target) in pending {
             let span = (f.span.start, f.span.end);
             let record = compile_function(cx, name, f, FunctionKind::Declaration)?;
+            if top && cx.module_exports.is_some() {
+                let Some(VarTarget::Own(storage)) = target else {
+                    unreachable!()
+                };
+                publish_function(cx, storage, record);
+                continue;
+            }
             let mark = cx.scratch;
             let tmp = cx.alloc_scratch();
             emit_make_callable(cx, tmp, &record, span);
@@ -222,7 +253,6 @@ impl Declarations {
         // An anonymous default has no local name. The link phase must
         // still publish its closure before evaluation starts.
         if let Some(f) = default {
-            let span = (f.span.start, f.span.end);
             let record = compile_function(
                 cx,
                 "default",
@@ -231,11 +261,12 @@ impl Declarations {
                     self_binding: false,
                 },
             )?;
-            let mark = cx.scratch;
-            let tmp = cx.alloc_scratch();
-            emit_make_callable(cx, tmp, &record, span);
-            cx.initialize_declaration("default", cx.lookup_in_current_scope("default"), tmp, span)?;
-            cx.reset_scratch(mark);
+            let storage = cx
+                .lookup_in_current_scope("default")
+                .expect("default export")
+                .storage;
+            publish_function(cx, storage, record);
+            cx.mark_initialized("default");
         }
         Ok(())
     }

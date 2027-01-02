@@ -7,13 +7,12 @@
 //! # Invariants
 //! - The first published record owns the requests, code, metadata and
 //!   continuation of its body, even when reached from a different graph.
-//! - A deferred read checks every static edge before running any prologue.
+//! - A deferred read checks every static edge before executing any body.
 //! - The DFS path owns unfinished request cursors. The component stack
 //!   retains members until their root closes, even after their cursor ends.
 //! - Both stacks contain only URLs and traversal state. JS may collect
 //!   or grow the realm registry between two edges.
-//! - Initializers re-enter above the current activation floor. The prologue
-//!   publishes its rooted closure only on success. Its context owns import.meta.
+//! - All declarations and metadata are installed before graph evaluation.
 //! - One settled dependency releases one count. A ready parent can still
 //!   reject its ancestors until its own body succeeds.
 //! - Reaction closures capture URLs. All moving values stay in records or
@@ -25,7 +24,7 @@
 #![forbid(unsafe_code)]
 
 use crate::activation_stack::ActivationStack;
-use crate::module_records::{ModuleBody, ModuleRecordState, ModuleStatus};
+use crate::module_records::{ModuleRecordState, ModuleStatus};
 use crate::native_abi::CommittedValueError;
 use crate::{ExecutionContext, Interpreter, Value, VmError};
 use smallvec::SmallVec;
@@ -107,12 +106,8 @@ impl Interpreter {
             ModuleStatus::New => {}
         }
         let url_arc = key.clone();
-        // §16.2.1.7 InitializeEnvironment — instantiate hoisted
-        // function declarations for every module in the subtree
-        // before ANY body evaluates, so cyclic importers observe the
-        // exporting module's functions during their own evaluation.
-        for module in self.modules_to_hoist(key, record, mode)? {
-            self.run_module_initializer(stack, &module)?;
+        if mode == EvaluationMode::DeferredRead {
+            self.check_sync_dependencies(key, record)?;
         }
         let mut active = Vec::new();
         self.module_evaluation_depth += 1;
@@ -246,7 +241,7 @@ impl Interpreter {
         // A module without pending dependencies runs now. A parked parent
         // enters this same body when its last dependency fulfills.
         if pending == 0 {
-            self.run_module_initializer(stack, url_arc)?;
+            self.execute_module_body(stack, url_arc)?;
         }
 
         if active[index].ancestor == index {
@@ -333,42 +328,30 @@ impl Interpreter {
         Ok(())
     }
 
-    /// Discover unhoisted initializers and check ReadyForSyncExecution in
-    /// the same walk. A deferred read must check every static edge, including
-    /// defer-phase edges, before running even the first prologue. Borrow keys
-    /// during discovery and retain only the work that crosses a GC boundary.
-    fn modules_to_hoist<'a>(
+    /// ReadyForSyncExecution must reject before any side effect. Only
+    /// deferred namespace reads need this precondition across the subtree.
+    fn check_sync_dependencies<'a>(
         &'a self,
-        root: &'a Arc<str>,
+        root: &'a str,
         record: &'a ModuleRecordState,
-        mode: EvaluationMode,
-    ) -> Result<Vec<Arc<str>>, VmError> {
-        let mut work = Vec::new();
-        let mut stack = vec![(root, record)];
-        let mut seen = std::collections::HashSet::from([root.as_ref()]);
-        while let Some((key, record)) = stack.pop() {
-            if record
-                .source()
-                .is_some_and(|source| matches!(source.body, ModuleBody::Pending { .. }))
-            {
-                work.push(key.clone());
-            }
+    ) -> Result<(), VmError> {
+        let mut stack = vec![record];
+        let mut seen = std::collections::HashSet::from([root]);
+        while let Some(record) = stack.pop() {
             for (target, _) in record.static_requests() {
-                if !seen.insert(target) {
-                    continue;
-                }
-                let (key, child) = self.evaluation_entry(target, mode)?;
-                if child.status == ModuleStatus::New {
-                    stack.push((key, child));
+                if seen.insert(target) {
+                    let (_, child) = self.evaluation_entry(target, EvaluationMode::DeferredRead)?;
+                    if child.status == ModuleStatus::New {
+                        stack.push(child);
+                    }
                 }
             }
         }
-        Ok(work)
+        Ok(())
     }
 
-    /// A new record only runs the prologue. Active records enter the same
-    /// closure for the body once their last dependency is ready.
-    fn run_module_initializer(
+    /// A declaration-only parent can still await an asynchronous dependency.
+    fn execute_module_body(
         &mut self,
         stack: &mut ActivationStack,
         url: &Arc<str>,
@@ -381,52 +364,28 @@ impl Interpreter {
         debug_assert_eq!(record.pending_async_dependencies, 0);
         let gated = record.async_order.is_some();
         let source = record.source().ok_or(VmError::InvalidOperand)?;
-        let (id, callee, meta) = match &source.body {
-            ModuleBody::LinksOnly => {
-                // Re-exports wait for dependencies and propagate their failures.
-                if gated {
-                    self.settle_module(url, Ok(()));
-                }
-                return Ok(());
+        let Some(id) = source.entry else {
+            if gated {
+                self.settle_module(url, Ok(()));
             }
-            ModuleBody::Pending { id, meta } => {
-                (*id, None, meta.as_ref().map(|m| Value::object(m.get())))
-            }
-            ModuleBody::Ready { id, closure } => (*id, Some(closure.get()), None),
+            return Ok(());
         };
-        debug_assert_eq!(record.status == ModuleStatus::New, callee.is_none());
         let context = source.context.clone();
+        let environment = source.environment.get();
         let function = context.exec_function(id).ok_or(VmError::InvalidOperand)?;
+        let closure = self.main_self_closure(&context, id, environment)?;
+        let frame =
+            crate::PreparedCall::for_code_block(function, None, closure, Value::undefined());
         self.enter_sync_reentry()?;
-        let result: Result<_, VmError> = self.with_handle_scope(|vm, scope| {
-            let meta = meta.map(|object| vm.scoped_value(scope, object));
-            let self_value = match callee {
-                Some(value) => value,
-                None => vm.alloc_module_init_closure(&context, function)?,
-            };
-            let pending = callee.is_none().then(|| vm.scoped_value(scope, self_value));
-            let mut frame =
-                crate::PreparedCall::for_code_block(function, None, self_value, Value::undefined());
-            let mut args: SmallVec<[Value; 8]> =
-                smallvec::smallvec![Value::boolean(pending.is_some())];
-            if let Some(meta) = meta {
-                args.push(vm.escape_scoped(meta));
-            }
-            vm.bind_bytecode_call_arguments(function, &mut frame, args)?;
-            let value = vm.run_nested_entry(&context, stack, frame)?;
-            if let Some(pending) = pending {
-                let closure = crate::gc_trace::RootCell::new(vm.escape_scoped(pending));
-                vm.module_record_mut(url)?
-                    .source_mut()
-                    .ok_or(VmError::InvalidOperand)?
-                    .body = ModuleBody::Ready { id, closure };
-            }
-            if function.is_async {
-                Ok(Some(value.as_promise().ok_or(VmError::InvalidOperand)?))
-            } else {
-                Ok(None)
-            }
-        });
+        let result = self
+            .run_nested_entry(&context, stack, frame)
+            .and_then(|value| {
+                if function.is_async {
+                    Ok(Some(value.as_promise().ok_or(VmError::InvalidOperand)?))
+                } else {
+                    Ok(None)
+                }
+            });
         self.leave_sync_reentry();
         if !gated {
             return result.map(|_| ());
@@ -556,7 +515,7 @@ impl Interpreter {
         }
         ready.sort_unstable_by_key(|(order, _)| *order);
         for (_, module) in ready {
-            self.run_module_initializer(stack, &module)?;
+            self.execute_module_body(stack, &module)?;
         }
         Ok(())
     }

@@ -3,7 +3,7 @@
 //! The compiler collects source facts once. The loader resolves its requests
 //! directly from the compiled fragment, including after a cache hit.
 //! The runtime freezes resolved dependencies and exports. The compiler
-//! consumes that graph in static post-order and emits the entry driver.
+//! relocates its fragments in static post-order.
 //! The VM owns dependency evaluation, cycles and per-module await gates.
 //!
 //! # Contents
@@ -17,7 +17,7 @@
 //! # Invariants
 //! - Module URLs are canonical absolute URLs supplied by the loader or
 //!   embedder (`file:`, `http:`, `https:`, or a registered host scheme).
-//! - Import operands in a cached fragment are local relocations. The
+//! - Static imports have stable source-local ordinals. The
 //!   loader supplies canonical targets before exports and bytecode link.
 //!   The cache holds unresolved fragments only. No host URL decision
 //!   participates in lowering, including availability of literal preloads.
@@ -620,8 +620,7 @@ pub(crate) fn decode_web_module_cache(
 /// Admitted module graph, source owners and entry URL.
 #[derive(Debug)]
 pub struct LinkedProgram {
-    /// Unified bytecode module. `<entry>` is at function id 0;
-    /// only sources with runtime code have initializer functions.
+    /// Unified bytecode module. The graph enters by URL and has only source bodies.
     pub module: otter_bytecode::VerifiedBytecodeModule,
     /// Canonical URL of the entry module — useful for telemetry.
     pub entry_url: String,
@@ -832,11 +831,17 @@ mod tests {
         assert!(linked.module_sources.contains_key(&entry_url));
         assert!(linked.module.module().function_source.is_none());
         assert_eq!(linked.entry_url, entry_url);
-        let entry = &linked.module.module().functions[0];
-        assert_eq!(entry.name, "<entry>");
-        assert!(!entry.is_async);
-        assert_eq!(entry.scratch, 1);
-        assert_eq!(linked.module.module().module_inits.len(), 2);
+        let functions = &linked.module.module().functions;
+        assert_eq!(functions.len(), 2);
+        assert!(
+            functions
+                .iter()
+                .all(|f| f.module_plan.is_some() && f.param_count == 0)
+        );
+        assert_eq!(
+            linked.module.module().module_inits.as_ref().unwrap().len(),
+            2
+        );
         assert_eq!(linked.metadata.len(), 2);
     }
 
@@ -881,10 +886,11 @@ mod tests {
             builder.cache = Some(crate::compile_cache::CompileCache::new(cache_dir.path()));
             let (graph, timings) = builder.build_with_timings(&loader).expect("build graph");
             let linked = graph.module.module();
-            assert_eq!(linked.functions.len(), 2, "driver and dependency only");
+            assert_eq!(linked.functions.len(), 1, "dependency only");
             let entry = linked
                 .module_inits
                 .iter()
+                .flatten()
                 .find(|init| init.url == entry_url)
                 .unwrap();
             assert_eq!(entry.function_id, None);
@@ -938,7 +944,10 @@ mod tests {
         let loader = ModuleLoader::new(dir.path().to_path_buf());
         let (linked, timings) = load_program_profiled(&loader, &entry_path).expect("profile graph");
 
-        assert_eq!(linked.module.module().module_inits.len(), 2);
+        assert_eq!(
+            linked.module.module().module_inits.as_ref().unwrap().len(),
+            2
+        );
         assert!(timings.resolve_time_ns > 0);
         assert!(timings.load_time_ns > 0);
         assert!(timings.parse_time_ns > 0);

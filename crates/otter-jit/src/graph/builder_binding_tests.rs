@@ -85,7 +85,7 @@ fn views() -> Vec<JitCompileSnapshot> {
             function_source: None,
             template_sites: vec![],
             module_resolutions: vec![],
-            module_inits: vec![],
+            module_inits: None,
             lazy_environments: Vec::new(),
         },
         Default::default(),

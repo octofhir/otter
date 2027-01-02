@@ -329,7 +329,6 @@ pub(crate) fn lower_target(
         }
     }
     let mut cx = Compiler::new(module, top, capture);
-    cx.requests = request.requests;
     cx.skips = skips.map(Rc::new);
     crate::entry::inherit_caller_scopes(&mut cx, request.chain);
     cx.lazy_unit = Some(LazyUnit {

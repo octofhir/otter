@@ -411,13 +411,13 @@ impl ExecutionContext {
         &self.payload.executable
     }
 
-    /// Entry executable function for a script/module turn.
+    /// Entry function for scripts and eval. Module graphs enter by URL.
     #[must_use]
     pub(crate) fn exec_main(&self) -> &CodeBlock {
         self.payload
             .executable
             .function(0)
-            .expect("bytecode modules always carry main function 0")
+            .expect("scripts always carry main function 0")
     }
 
     /// Tagged-template site descriptor (§13.2.8.4).
@@ -433,7 +433,11 @@ impl ExecutionContext {
     /// Module initialization records for linked module graphs.
     #[must_use]
     pub fn module_inits(&self) -> &[ModuleInit] {
-        &self.payload.module.module_inits
+        self.payload
+            .module
+            .module_inits
+            .as_deref()
+            .unwrap_or_default()
     }
 
     /// Function-table lookup by global VM function id in this context's chunk.
@@ -801,7 +805,7 @@ mod tests {
                 is_generator: false,
                 is_async_generator: false,
                 is_derived_constructor: false,
-                is_module: false,
+                module_plan: None,
                 needs_arguments: false,
                 arguments_object_kind: ArgumentsObjectKind::Unmapped,
                 source_text_range: None,
@@ -820,7 +824,7 @@ mod tests {
             }],
             constants,
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         }
@@ -966,9 +970,8 @@ mod tests {
                     Op::StoreProperty,
                     [
                         Operand::Register(0),
-                        Operand::ConstIndex(0),
                         Operand::Register(1),
-                        Operand::Register(2),
+                        Operand::ConstIndex(0),
                     ],
                 ),
                 instr(
@@ -1004,9 +1007,8 @@ mod tests {
                     Op::StoreProperty,
                     [
                         Operand::Register(0),
-                        Operand::ConstIndex(0),
                         Operand::Register(1),
-                        Operand::Register(2),
+                        Operand::ConstIndex(0),
                     ],
                 ),
                 instr(
@@ -1045,9 +1047,8 @@ mod tests {
                     Op::StoreProperty,
                     [
                         Operand::Register(0),
-                        Operand::ConstIndex(0),
                         Operand::Register(1),
-                        Operand::Register(2),
+                        Operand::ConstIndex(0),
                     ],
                 ),
                 instr(
@@ -1081,9 +1082,8 @@ mod tests {
                 Op::StoreProperty,
                 [
                     Operand::Register(0),
-                    Operand::ConstIndex(0),
                     Operand::Register(1),
-                    Operand::Register(2),
+                    Operand::ConstIndex(0),
                 ],
             )
         };
@@ -1245,9 +1245,8 @@ mod tests {
                         Op::StoreProperty,
                         [
                             Operand::Register(0),
-                            Operand::ConstIndex(0),
                             Operand::Register(1),
-                            Operand::Register(2),
+                            Operand::ConstIndex(0),
                         ],
                     ),
                     instr(
@@ -1328,9 +1327,8 @@ mod tests {
                         Op::StoreProperty,
                         [
                             Operand::Register(0),
-                            Operand::ConstIndex(0),
                             Operand::Register(1),
-                            Operand::Register(2),
+                            Operand::ConstIndex(0),
                         ],
                     ),
                     instr(
@@ -1347,9 +1345,8 @@ mod tests {
                         Op::StoreProperty,
                         [
                             Operand::Register(0),
-                            Operand::ConstIndex(1),
                             Operand::Register(1),
-                            Operand::Register(2),
+                            Operand::ConstIndex(1),
                         ],
                     ),
                     instr(
@@ -1407,9 +1404,8 @@ mod tests {
                     Op::StoreProperty,
                     [
                         Operand::Register(0),
-                        Operand::ConstIndex(0),
                         Operand::Register(1),
-                        Operand::Register(2),
+                        Operand::ConstIndex(0),
                     ],
                 ),
                 instr(

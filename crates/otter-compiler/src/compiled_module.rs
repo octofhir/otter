@@ -219,7 +219,7 @@ impl CompiledExport {
             Self::Local { slot, .. } => module
                 .functions
                 .first()
-                .filter(|init| init.is_module)
+                .filter(|init| init.module_plan.is_some())
                 .and_then(|init| init.scopes.first())
                 .filter(|scope| scope.kind == otter_bytecode::ScopeKind::Module)
                 .and_then(|scope| scope.slots.get(usize::from(*slot)))

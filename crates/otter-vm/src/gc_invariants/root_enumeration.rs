@@ -316,10 +316,7 @@ fn module_aliases_follow_relocation_while_realm_is_parked() {
             source.clone(),
             crate::module_records::ModuleRecordState::fixture(
                 &source,
-                crate::module_records::ModuleBody::Pending {
-                    id: 0,
-                    meta: Some(crate::gc_trace::RootCell::new(object)),
-                },
+                Some(crate::Value::object(object)),
             ),
         )
         .unwrap();
@@ -335,13 +332,14 @@ fn module_aliases_follow_relocation_while_realm_is_parked() {
         let moved = vm.escape_scoped(observer).as_object().unwrap();
         assert_ne!(before, moved.offset());
         assert_eq!(vm.host_module_env(&url), Some(moved));
-        let crate::module_records::ModuleBody::Pending {
-            meta: Some(meta), ..
-        } = &vm.module_record(&source).unwrap().source().unwrap().body
-        else {
-            unreachable!()
-        };
-        assert_eq!(meta.get(), moved);
+        let environment = vm
+            .module_record(&source)
+            .unwrap()
+            .source()
+            .unwrap()
+            .environment
+            .get();
+        assert_eq!(environment, crate::Value::object(moved));
         assert_eq!(
             vm.module_record(&url).unwrap().error(),
             Some(crate::Value::object(moved))

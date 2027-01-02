@@ -75,6 +75,8 @@ pub use crate::feedback::ExecutableCode;
 #[derive(Debug)]
 pub(crate) struct ExecutableModule {
     functions: Box<[OnceLock<Arc<CodeBlock>>]>,
+    /// Published once after source and host environments have been installed.
+    pub(crate) imports: OnceLock<crate::module_records::ModuleImports>,
     bytecode: Arc<crate::code_space::LinkedBytecode>,
     /// For each function linked as a lazy record, the base id of the chunk
     /// its first call compiled the body into. Empty when the module has no
@@ -130,6 +132,7 @@ impl ExecutableModule {
             }
         }
         Ok(Self {
+            imports: OnceLock::new(),
             functions: functions.into_boxed_slice(),
             bytecode,
             forwards: forwards.into_boxed_slice(),
@@ -137,6 +140,19 @@ impl ExecutableModule {
             account: account.clone(),
             _table_lease: table_lease,
         })
+    }
+
+    /// Dynamic compilation keeps its defining source's live providers.
+    pub(crate) fn inherit_imports(
+        &self,
+        table: Option<&Arc<crate::module_records::SourceImports>>,
+    ) -> Result<(), crate::VmError> {
+        if let Some(table) = table {
+            self.imports
+                .set(crate::module_records::ModuleImports::Single(table.clone()))
+                .map_err(|_| crate::VmError::InvalidOperand)?;
+        }
+        Ok(())
     }
 
     /// Freeze lazy-record destinations without inspecting or building a body.
@@ -234,6 +250,11 @@ impl ExecutableModule {
             self.bytecode.property_ic_base + proof.named_site_offset(),
             &self.account,
         )?;
+        block.imports = self
+            .imports
+            .get()
+            .and_then(|table| table.for_source(block.module_url()))
+            .cloned();
         // A lazily compiled body runs under the id of the record it replaces.
         if index == 0
             && let Some(alias) = self.alias()
@@ -713,7 +734,7 @@ impl CodeBlock {
             observes_this: true,
             needs_arguments: false,
             arguments_object_kind: ArgumentsObjectKind::Unmapped,
-            is_module: false,
+            imports: None,
             module_url: Default::default(),
             scopes: Default::default(),
             contains_direct_eval: false,
@@ -1116,8 +1137,8 @@ pub struct CodeBlock {
     pub(crate) needs_arguments: bool,
     /// Arguments object shape requested by the compiler.
     pub(crate) arguments_object_kind: ArgumentsObjectKind,
-    /// `true` when this function is an ES module body.
-    pub(crate) is_module: bool,
+    /// Direct providers for the defining source's static import ordinals.
+    pub(crate) imports: Option<Arc<crate::module_records::SourceImports>>,
     /// Source module URL carried by frames for module resolution.
     pub(crate) module_url: otter_bytecode::CompactString,
     /// Scope descriptors of every context this function creates, indexed by
@@ -1243,7 +1264,7 @@ impl CodeBlock {
             is_async_generator: function.is_async_generator,
             needs_arguments: function.needs_arguments,
             arguments_object_kind: function.arguments_object_kind,
-            is_module: function.is_module,
+            imports: None,
             module_url,
             scopes: function.scopes.clone(),
             contains_direct_eval: function.contains_direct_eval,
@@ -1309,7 +1330,7 @@ mod tests {
                 })
                 .collect(),
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         }
@@ -1576,9 +1597,8 @@ mod tests {
                 op: Op::StoreProperty,
                 operands: vec![
                     Operand::Register(1),
-                    Operand::ConstIndex(0),
                     Operand::Register(0),
-                    Operand::Register(2),
+                    Operand::ConstIndex(0),
                 ],
             },
             Instruction {

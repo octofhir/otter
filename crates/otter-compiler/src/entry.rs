@@ -515,6 +515,7 @@ pub(crate) fn inherit_caller_scopes<'unit>(
     chain: &'unit EvalCallerChain,
 ) {
     cx.eval_chain = Some(chain);
+    cx.imports = chain.imports.as_deref().unwrap_or_default();
     cx.has_with = chain.has_with();
 }
 

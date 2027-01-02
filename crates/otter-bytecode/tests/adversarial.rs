@@ -79,7 +79,7 @@ fn seed_minimal() -> BytecodeModule {
         function_source: None,
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     }
 }
@@ -129,7 +129,7 @@ fn seed_handlers() -> BytecodeModule {
         function_source: None,
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     }
 }
@@ -213,7 +213,7 @@ fn seed_rich() -> BytecodeModule {
             },
         ],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     }
 }
@@ -380,7 +380,7 @@ fn seed_calls() -> BytecodeModule {
             },
         ],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     }
 }
@@ -448,7 +448,7 @@ fn seed_iterators() -> BytecodeModule {
         function_source: None,
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     }
 }
@@ -570,7 +570,7 @@ fn seed_suspensions() -> BytecodeModule {
             Constant::FunctionId { index: 3 },
         ],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     }
 }
@@ -774,7 +774,7 @@ fn seed_classes() -> BytecodeModule {
             Constant::FunctionId { index: 2 },
         ],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     }
 }
@@ -789,40 +789,12 @@ fn seed_modules() -> BytecodeModule {
 
     let mut entry = FunctionCodeBuilder::new();
     entry.push(
-        Op::EvaluateModule,
-        &[Operand::Register(0), Operand::ConstIndex(0)],
-    );
-    entry.push(
-        Op::ImportNamespace,
-        &[
-            Operand::Register(1),
-            Operand::ConstIndex(0),
-            Operand::Imm32(0),
-        ],
-    );
-    entry.push(
-        Op::ImportNamespace,
-        &[
-            Operand::Register(2),
-            Operand::ConstIndex(0),
-            Operand::Imm32(1),
-        ],
-    );
-    entry.push(
-        Op::ImportNamespace,
-        &[
-            Operand::Register(3),
-            Operand::ConstIndex(0),
-            Operand::Imm32(2),
-        ],
+        Op::ImportDeferred,
+        &[Operand::Register(3), Operand::ConstIndex(0)],
     );
     entry.push(
         Op::LoadImportBinding,
-        &[
-            Operand::Register(4),
-            Operand::ConstIndex(0),
-            Operand::ConstIndex(1),
-        ],
+        &[Operand::Register(4), Operand::Imm32(0)],
     );
     entry.push(Op::NewObject, &[Operand::Register(5)]);
     entry.push(
@@ -852,8 +824,7 @@ fn seed_modules() -> BytecodeModule {
                 id: 1,
                 name: "<module-init>".into(),
                 locals: 1,
-                param_count: 2,
-                is_module: true,
+                module_plan: Some(Box::default()),
                 is_strict: true,
                 code: module_init.finish(),
                 module_url: "file:///dep.js".into(),
@@ -871,7 +842,12 @@ fn seed_modules() -> BytecodeModule {
         ],
         module_resolutions: vec![ModuleRequests {
             referrer: "file:///entry.js".to_string(),
-            bindings: Vec::new(),
+            bindings: vec![otter_bytecode::ImportBinding {
+                local: "name".into(),
+                request: 0,
+                name: Some("name".into()),
+            }]
+            .into(),
             edges: vec![
                 ModuleResolution {
                     specifier: "./dep.js".into(),
@@ -887,10 +863,10 @@ fn seed_modules() -> BytecodeModule {
                 },
             ],
         }],
-        module_inits: vec![ModuleInit {
+        module_inits: Some(vec![ModuleInit {
             url: "file:///dep.js".to_string(),
             function_id: Some(1),
-        }],
+        }]),
         lazy_environments: Vec::new(),
     }
 }
@@ -1044,7 +1020,7 @@ fn seed_contexts() -> BytecodeModule {
             Constant::FunctionId { index: 2 },
         ],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     }
 }
@@ -1379,7 +1355,7 @@ fn structural_mutations_are_typed_rejections() {
     };
     let module_init_outside_the_table = {
         let mut module = seed_modules();
-        module.module_inits[0].function_id = Some(42);
+        module.module_inits.as_mut().unwrap()[0].function_id = Some(42);
         module
     };
 
@@ -1523,7 +1499,7 @@ fn verification_cost_stays_linear_in_handler_nesting() {
             function_source: None,
             constants: Vec::new(),
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
         }
     }

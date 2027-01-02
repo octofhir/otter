@@ -6,7 +6,7 @@
 //!
 //! # Invariants
 //! - Constant indices belong to the executing function's chunk.
-//! - Named import reads borrow the exporting URL and name from that chunk.
+//! - Static imports address realm records through source-local ordinals.
 //! - Deferred literal calls use the defining module’s preload table. A
 //!   missing preload goes to the same host admission as ordinary import().
 //! - The requesting context owns import resolution and the result promise.
@@ -32,7 +32,7 @@ use crate::{
     DynamicImportRequest, ExecutionContext, Interpreter, Value, VmError,
     module_records::ModuleStatus, read_register, write_register,
 };
-use otter_bytecode::{NamespaceMode, Op};
+use otter_bytecode::Op;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -40,91 +40,103 @@ mod evaluation;
 use evaluation::EvaluationMode;
 
 impl Interpreter {
-    /// Synchronous module instructions consume the executing chunk's constants.
-    /// Both operations publish exactly one destination.
+    /// Static reads address a realm provider directly. Only a dynamic
+    /// deferred request needs a specifier and a promise.
     pub(crate) fn run_module_op(
         &mut self,
         context: &ExecutionContext,
         function: &crate::CodeBlock,
         active: &mut DispatchFrame<'_>,
         op: Op,
-        [first, second, third]: [u32; 3],
+        dst: u16,
+        operand: u32,
     ) -> Result<(), CommittedValueError> {
+        use crate::{ResolvedBinding, module_records::ModuleEnvironment};
         use CommittedValueError::{Fatal, JavaScript};
-        let name = |index| {
-            context
-                .string_constant_str(index)
-                .ok_or(Fatal(VmError::InvalidOperand))
-        };
+        let invalid = Fatal(VmError::InvalidOperand);
         let value = match op {
-            Op::ImportNamespace => {
-                let mode = NamespaceMode::from_imm32(third as i32)
-                    .ok_or(Fatal(VmError::InvalidOperand))?;
-                let name = name(second)?;
-                if mode == NamespaceMode::DeferredPromise {
-                    let owner = context.module_owner();
-                    let referrer = function.module_url();
-                    if let Some(target) = owner.module_resolution_target(referrer, name, None) {
-                        self.import_namespace(target, mode)
-                    } else {
-                        let promise = self.schedule_dynamic_import(
-                            active.stack(),
-                            context,
-                            DynamicImportRequest {
-                                specifier: name.to_owned(),
-                                referrer: referrer.to_owned(),
-                                attr_type: None,
-                            },
-                        )?;
-                        Ok(Value::promise(promise))
-                    }
+            Op::ImportDeferred => {
+                let name = context.string_constant_str(operand).ok_or(invalid)?;
+                let owner = context.module_owner();
+                let referrer = function.module_url();
+                let promise = if let Some(target) =
+                    owner.module_resolution_target(referrer, name, None)
+                {
+                    let namespace = self
+                        .namespace_for_phase(target, true)
+                        .map_err(|e| JavaScript(e.into()))?
+                        .ok_or(Fatal(VmError::InvalidOperand))?;
+                    crate::JsPromiseHandle::fulfilled(&mut self.gc_heap, Value::object(namespace))
+                        .map_err(|e| JavaScript(e.into()))?
                 } else {
-                    self.import_namespace(name, mode)
+                    self.schedule_dynamic_import(
+                        active.stack(),
+                        context,
+                        DynamicImportRequest {
+                            specifier: name.to_owned(),
+                            referrer: referrer.to_owned(),
+                            attr_type: None,
+                        },
+                    )?
+                };
+                Value::promise(promise)
+            }
+            Op::LoadImportBinding => {
+                let imports = function.imports.as_ref().ok_or(invalid)?;
+                let target = imports
+                    .targets
+                    .get(operand as usize)
+                    .ok_or(Fatal(VmError::InvalidOperand))?;
+                let records = &self.cached_roots().realm.module_records;
+                match target {
+                    ResolvedBinding::Slot { module, slot } => {
+                        let source = records
+                            .get_index(*module)
+                            .and_then(|(_, record)| record.source())
+                            .ok_or(Fatal(VmError::InvalidOperand))?;
+                        let value = source.read_slot(&self.gc_heap, *slot).map_err(Fatal)?;
+                        if value.is_hole() {
+                            let name = imports
+                                .bindings
+                                .get(operand as usize)
+                                .and_then(|binding| binding.name.as_deref())
+                                .ok_or(Fatal(VmError::InvalidOperand))?;
+                            return Err(JavaScript(self.err_this_uninit(
+                                format!("Cannot access '{name}' before initialization").into(),
+                            )));
+                        }
+                        value
+                    }
+                    ResolvedBinding::Host { module, name } => {
+                        let Some((_, record)) = records.get_index(*module) else {
+                            return Err(Fatal(VmError::InvalidOperand));
+                        };
+                        let ModuleEnvironment::Host(env) = &record.environment else {
+                            return Err(Fatal(VmError::InvalidOperand));
+                        };
+                        crate::object::get(env.get(), &self.gc_heap, name)
+                            .unwrap_or_else(Value::undefined)
+                    }
+                    ResolvedBinding::Namespace { module, deferred } => Value::object(
+                        self.namespace_at(*module, *deferred)
+                            .map_err(|e| JavaScript(e.into()))?
+                            .ok_or(Fatal(VmError::InvalidOperand))?,
+                    ),
                 }
             }
-            Op::LoadImportBinding => self
-                .module_namespace_get_binding(name(second)?, name(third)?)
-                .map(|value| value.unwrap_or_else(Value::undefined)),
-            _ => return Err(Fatal(VmError::InvalidOperand)),
-        }
-        .map_err(JavaScript)?;
-        write_register(active.frame_mut(), first as u16, value).map_err(Fatal)
+            _ => return Err(invalid),
+        };
+        write_register(active.frame_mut(), dst, value).map_err(Fatal)
     }
 
-    /// The linker bound the request including its attributes. Only
-    /// the result mode varies, and no mode evaluates the target body.
-    fn import_namespace(&mut self, target: &str, mode: NamespaceMode) -> Result<Value, VmError> {
-        let deferred = mode != NamespaceMode::Namespace;
-        let namespace = self
-            .namespace_for_phase(target, deferred)?
-            .ok_or_else(|| self.err_unknown_intrinsic(format!("import * as {target:?}").into()))?;
-        let namespace = Value::object(namespace);
-        if mode == NamespaceMode::DeferredPromise {
-            // The pending PromiseBody owns the namespace through allocation.
-            Ok(Value::promise(crate::JsPromiseHandle::fulfilled(
-                &mut self.gc_heap,
-                namespace,
-            )?))
-        } else {
-            Ok(namespace)
-        }
-    }
-
-    /// `Op::EvaluateModule` — evaluate the module named by the constant
-    /// operand and its non-deferred dependency closure (idempotent).
-    /// Return the evaluation gate for an async subtree or undefined for
-    /// synchronous completion. The entry driver awaits this value.
-    pub(crate) fn evaluate_module_constant(
+    /// A graph enters through its canonical record, with the same gate as
+    /// dynamic imports. No bytecode frame surrounds the evaluation walk.
+    pub(crate) fn evaluate_entry(
         &mut self,
-        context: &ExecutionContext,
         stack: &mut ActivationStack,
-        url_idx: u32,
-    ) -> Result<Value, VmError> {
-        let url = context
-            .string_constant_str(url_idx)
-            .ok_or(VmError::InvalidOperand)?;
-        let gate = self.evaluate_module(stack, url, EvaluationMode::AllowAsync)?;
-        Ok(gate.map_or_else(Value::undefined, Value::promise))
+        url: &str,
+    ) -> Result<Option<crate::promise::JsPromiseHandle>, VmError> {
+        self.evaluate_module(stack, url, EvaluationMode::AllowAsync)
     }
 
     /// §13.3.10 ContinueDynamicImport deferral — evaluate `target` in

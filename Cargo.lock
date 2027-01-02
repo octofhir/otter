@@ -2937,7 +2937,6 @@ dependencies = [
 name = "otter-vm"
 version = "0.1.0"
 dependencies = [
- "arrayvec",
  "corosensei",
  "criterion",
  "fixed_decimal",

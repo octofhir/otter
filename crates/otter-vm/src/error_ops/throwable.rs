@@ -226,10 +226,6 @@ impl Interpreter {
                     dynamic_message.as_str(),
                 )
             }
-            VmError::UnknownIntrinsic => (
-                error_classes::ErrorKind::TypeError,
-                "unknown intrinsic method",
-            ),
             VmError::OutOfMemory { .. } => {
                 dynamic_message = err.to_string();
                 (

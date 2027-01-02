@@ -261,8 +261,7 @@ pub enum ErrorDetail {
     /// SyntaxError / URIError / BudgetExceeded / ThisUninitialized /
     /// InvalidRegExp).
     Message(Box<str>),
-    /// An identifier or intrinsic-method name (UndefinedIdentifier /
-    /// UnknownIntrinsic).
+    /// The unresolved identifier.
     Name(Box<str>),
     /// Display rendering of an uncaught thrown value.
     Uncaught(Box<str>),
@@ -327,10 +326,6 @@ pub enum VmError {
     /// A configured work budget rejected the current isolate slice at
     /// a checkpoint. Message in [`ErrorDetail::Message`].
     BudgetExceeded,
-    /// `CALL_STRING_METHOD` referenced a method name not in
-    /// [`crate::string::prototype::STRING_PROTOTYPE_METHODS`]. Name in
-    /// [`ErrorDetail::Name`].
-    UnknownIntrinsic,
     /// A `let`/`const` binding was read before its initializer ran
     /// (Temporal Dead Zone).
     TemporalDeadZone {
@@ -435,7 +430,6 @@ impl std::fmt::Display for VmError {
             VmError::ResourceLimit => write!(f, "resource admission refused"),
             VmError::Interrupted => write!(f, "interrupted"),
             VmError::BudgetExceeded => write!(f, "budget exceeded"),
-            VmError::UnknownIntrinsic => write!(f, "unknown intrinsic method"),
             VmError::TemporalDeadZone { local_index } => {
                 write!(f, "cannot access local {local_index} before initialization")
             }

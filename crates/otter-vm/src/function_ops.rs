@@ -884,7 +884,7 @@ impl Interpreter {
                 continue;
             };
             let function = entry.source();
-            if function.is_module || function.name == "<main>" {
+            if function.module_plan.is_some() || function.name == "<main>" {
                 continue;
             }
             if function.is_strict || function.is_generator || function.is_async {

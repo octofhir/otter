@@ -8,7 +8,7 @@
 //! # Invariants
 //! - Each realm has one record per URL. Hosts publish completed environments
 //!   before any source in the graph, including members of import cycles.
-//! - Successful installations are published immediately. A later failed
+//! - Successful host installations are published immediately. A later failed
 //!   installer never publishes its own record or rolls back earlier ones.
 //! - Native errors are projected by the caller in the active realm.
 //!
@@ -173,23 +173,21 @@ fn install_module_records(
                     scope.register_host_module(&url, env)?;
                 }
                 let mut host_names = std::collections::BTreeMap::new();
-                for init in context.module_inits() {
-                    // Validate even a new import of an already installed URL.
-                    let Some(table) = exports
-                        .remove(&init.url)
-                        .ok_or(NativeError::InvalidOperand)?
-                        .instantiate(&mut scope, &init.url, &mut host_names)?
-                    else {
-                        continue;
-                    };
-                    let main = commonjs
-                        .node_enabled
-                        .then_some(entry == Some(init.url.as_str()));
-                    scope.register_source_module(init, table, |scope| {
-                        import_meta(scope, &init.url, main)
-                    })?;
-                }
-                Ok(())
+                scope.install_source_modules(
+                    |scope, url| {
+                        exports
+                            .remove(url)
+                            .ok_or(NativeError::InvalidOperand)?
+                            .instantiate(scope, url, &mut host_names)
+                    },
+                    |scope, url| {
+                        import_meta(
+                            scope,
+                            url,
+                            commonjs.node_enabled.then_some(entry == Some(url)),
+                        )
+                    },
+                )
             })
         },
     )

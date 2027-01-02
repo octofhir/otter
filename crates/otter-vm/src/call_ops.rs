@@ -43,8 +43,7 @@ use crate::runtime_activation::CommittedValueError;
 use smallvec::SmallVec;
 
 use crate::{
-    CodeBlock, ExecutionContext, Interpreter, NativeCallInfo, NativeCtx, Value, VmError,
-    VmPropertyKey,
+    ExecutionContext, Interpreter, NativeCallInfo, NativeCtx, Value, VmError, VmPropertyKey,
 };
 
 /// Run `body` on the native view of the current turn that a native call
@@ -165,19 +164,6 @@ impl Interpreter {
             }
             true
         })
-    }
-
-    pub(crate) fn bind_bytecode_call_arguments(
-        &mut self,
-        function: &CodeBlock,
-        frame: &mut crate::PreparedCall,
-        args: SmallVec<[Value; 8]>,
-    ) -> Result<(), VmError> {
-        if function.param_count > function.register_count {
-            return Err(VmError::InvalidOperand);
-        }
-        frame.arguments = args;
-        Ok(())
     }
 
     /// Synchronously invoke `callee(args)` with the given `this` and return

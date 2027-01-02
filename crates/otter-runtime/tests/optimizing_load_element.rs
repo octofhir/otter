@@ -219,7 +219,7 @@ fn fixture_module() -> BytecodeModule {
             bits: 0.25f64.to_bits(),
         }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     }

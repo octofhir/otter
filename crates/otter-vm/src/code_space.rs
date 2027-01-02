@@ -663,9 +663,11 @@ impl CodeSpace {
         let (function_base, property_ic_base) = self.next_bases()?;
         let verified = verified.rebase_to(function_base)?;
         let function_count = verified.function_count();
-        // `<main>` runs as soon as the chunk links, so its proof is established
-        // here; every other function is verified when it is first built.
-        verified.function(0)?;
+        // Only scripts and lazy bodies have a fixed entry at zero.
+        // Every graph body is admitted on first use, including the first dependency.
+        if verified.module().module_inits.is_none() {
+            verified.function(0)?;
+        }
         let module = LinkedBytecode::new(verified, property_ic_base, account)?;
         let executable = ExecutableModule::lazy(Arc::clone(&module), lazy, &[], account)?;
         let payload = ChunkPayload::new(module, Arc::new(executable), sources, None, account)?;
@@ -1058,10 +1060,7 @@ mod tests {
             functions,
             constants: vec![Constant::FunctionId { index: 1 }],
             module_resolutions: Vec::new(),
-            module_inits: vec![ModuleInit {
-                url: "test:mod".to_string(),
-                function_id: Some(1),
-            }],
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         }
@@ -1084,6 +1083,18 @@ mod tests {
         assert!(context.exec_function(3).is_none());
     }
 
+    fn graph_with_initializer() -> BytecodeModule {
+        let mut module = module_with_functions(2);
+        module.module = "test:mod".into();
+        module.functions[1].module_url = "test:mod".into();
+        module.functions[1].module_plan = Some(Box::default());
+        module.module_inits = Some(vec![ModuleInit {
+            url: module.module.clone(),
+            function_id: Some(1),
+        }]);
+        module
+    }
+
     #[test]
     fn second_chunk_rebases_ids_constants_and_inits() {
         let space = Arc::new(CodeSpace::default());
@@ -1096,7 +1107,7 @@ mod tests {
             .expect("valid first chunk links");
         let second = space
             .link_module(
-                module_with_functions(2),
+                graph_with_initializer(),
                 crate::source_registry::SourceRegistry::default(),
                 &unlimited(),
             )
@@ -1127,7 +1138,7 @@ mod tests {
                 &unlimited(),
             )
             .expect("first chunk links");
-        let verified = VerifiedBytecodeModule::new(module_with_functions(2))
+        let verified = VerifiedBytecodeModule::new(graph_with_initializer())
             .expect("cache fixture verifies once");
 
         let second = space
@@ -1197,7 +1208,6 @@ mod tests {
         module.constants = vec![Constant::String {
             utf16: "x".encode_utf16().collect(),
         }];
-        module.module_inits.clear();
         module.functions[1].code = module.functions[0].code.clone();
         let second_module = module.clone();
         let first = space
@@ -1246,7 +1256,6 @@ mod tests {
         module.constants = vec![Constant::String {
             utf16: "x".encode_utf16().collect(),
         }];
-        module.module_inits.clear();
 
         let context = space
             .link_evictable_module(
@@ -1342,7 +1351,6 @@ mod tests {
         let space = Arc::new(CodeSpace::default());
         let mut malformed = module_with_functions(1);
         malformed.constants.clear();
-        malformed.module_inits.clear();
         malformed.functions[0].code = vec![
             Instruction {
                 pc: 0,

@@ -23,7 +23,7 @@ impl Runtime {
     ///    import + literal-string `import("./x")` into a unified
     ///    linked [`BytecodeModule`].
     /// 3. Publish each module environment and its import metadata once.
-    /// 4. Run `<entry>` through the existing dispatch loop. Drain
+    /// 4. Evaluate the canonical entry and its dependencies. Drain
     ///    microtasks afterwards.
     ///
     /// # Errors

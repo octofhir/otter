@@ -168,7 +168,7 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         view: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
-        let &[base, name, src, scratch] = view.wide::<4>().ok_or(Fatal(VmError::InvalidOperand))?;
+        let (base, src, name) = view.triple();
         let slot = view.data_property();
         let registers = run.activation.frame().registers.cells();
         let receiver = registers[base as usize].get();
@@ -213,8 +213,8 @@ impl Interpreter {
         )? {
             run.activation
                 .stage_call(
-                    crate::activation_stack::StagedCall::invoke(setter, receiver, scratch as u16),
-                    otter_bytecode::wordcode::RegisterList::Words(&[src]),
+                    crate::activation_stack::StagedCall::setter(setter, receiver),
+                    otter_bytecode::wordcode::RegisterList::Words(&[u32::from(src)]),
                 )
                 .map_err(Fatal)?;
             return Ok(OpStep::Call);

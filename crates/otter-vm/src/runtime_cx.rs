@@ -3326,48 +3326,73 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         Some(&self.ctx.cx.interp.module_record(url)?.source()?.exports)
     }
 
-    /// Publish a source record with its live exports and optional initializer.
-    /// The current host context owns the linker's rebased function id.
-    pub fn register_source_module(
+    /// Prepare new sources in dependency order. Validate existing canonical
+    /// records too, but never replace their environments. Only the final,
+    /// callback-free phase can append records to the realm directory.
+    pub fn install_source_modules(
         &mut self,
-        init: &otter_bytecode::ModuleInit,
-        exports: crate::ModuleExports,
-        make_meta: impl FnOnce(&mut Self) -> Result<Local<'scope>, NativeError>,
+        mut exports: impl FnMut(&mut Self, &str) -> Result<Option<crate::ModuleExports>, NativeError>,
+        mut make_meta: impl FnMut(&mut Self, &str) -> Result<Local<'scope>, NativeError>,
     ) -> Result<(), NativeError> {
         let context = self
             .ctx
             .execution_context()
             .ok_or(NativeError::InvalidOperand)?;
-        let function = init
-            .function_id
-            .map(|id| {
-                context
-                    .function(id)
-                    .filter(|f| f.module_url == init.url && f.id == id)
-                    .ok_or(NativeError::InvalidOperand)
-            })
-            .transpose()?;
-        let meta = match function {
-            Some(f) if f.param_count == otter_bytecode::ModuleInit::arity(true) => {
-                let meta = make_meta(self)?;
-                Some(
-                    self.raw(meta)
-                        .as_object()
-                        .ok_or(NativeError::InvalidOperand)?,
-                )
+        let mut pending = Vec::new();
+        for init in context.module_inits() {
+            let Some(table) = exports(self, &init.url)? else {
+                continue;
+            };
+            let function = init
+                .function_id
+                .map(|id| context.function(id).ok_or(NativeError::InvalidOperand))
+                .transpose()?;
+            let meta = if function
+                .and_then(|f| f.module_plan.as_ref())
+                .is_some_and(|plan| plan.meta.is_some())
+            {
+                Some(make_meta(self, &init.url)?)
+            } else {
+                None
+            };
+            pending.push((init.url.as_str(), table, function, meta));
+        }
+        let start = self.ctx.cx.interp.cached_roots().realm.module_records.len();
+        let result = (|| {
+            for (url, table, function, meta) in pending {
+                let meta = meta.map(|local| self.raw(local));
+                let vm = &mut *self.ctx.cx.interp;
+                let environment = function
+                    .map(|f| {
+                        vm.instantiate_module_environment(context, f, meta)
+                            .map_err(|err| {
+                                native_function::vm_to_native_error(vm, err, "instantiate module")
+                            })
+                    })
+                    .transpose()?;
+                let record = crate::module_records::ModuleRecordState::linked(
+                    context,
+                    url,
+                    environment.unwrap_or_else(Value::undefined),
+                    function,
+                    table,
+                );
+                vm.insert_module_record(url.into(), record)?;
             }
-            Some(f) if f.param_count != otter_bytecode::ModuleInit::arity(false) => {
-                return Err(NativeError::InvalidOperand);
-            }
-            _ => None,
-        };
-        let record = crate::module_records::ModuleRecordState::linked(
-            context, &init.url, function, meta, exports,
-        );
-        self.ctx
-            .cx
-            .interp
-            .insert_module_record(init.url.as_str().into(), record)
+            self.ctx.cx.interp.link_module_imports(context)
+        })();
+        if result.is_err() {
+            // No script has run or observed this suffix. Earlier graphs and
+            // completed host installations keep their indices and roots.
+            self.ctx
+                .cx
+                .interp
+                .cached_roots_mut()
+                .realm
+                .module_records
+                .truncate(start);
+        }
+        result
     }
 
     /// Strictly read a JavaScript string into owned Rust text.

@@ -252,15 +252,11 @@ impl CodeCache {
 }
 
 // The enclosing script key covers the text and compiler. Relocation changes
-// the URL, while the binding chain and resolved imports affect lowering.
+// the URL. The chain fingerprint includes the source-local import ordinals.
 fn fingerprint(input: LazyCompileRequest<'_>) -> u64 {
     let mut hasher = DefaultHasher::new();
     input.escaped.hash(&mut hasher);
     input.chain.fingerprint().hash(&mut hasher);
     input.script_lexicals.hash(&mut hasher);
-    if let Some(requests) = input.requests {
-        requests.bindings.hash(&mut hasher);
-        requests.edges.hash(&mut hasher);
-    }
     hasher.finish()
 }

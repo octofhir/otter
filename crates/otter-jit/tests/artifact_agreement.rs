@@ -58,7 +58,7 @@ fn module_from(name: &str, locals: u16, code: FunctionCodeBuilder) -> BytecodeMo
         function_source: None,
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     }
 }

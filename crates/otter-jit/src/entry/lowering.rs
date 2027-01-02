@@ -228,16 +228,6 @@ pub(crate) struct GlobalDeclarationOperands {
     pub(crate) values: [Option<u16>; 2],
 }
 
-/// Typed named-import binding operands (`dst`, module URL, exported name).
-/// Module live bindings retain their existing typed module boundary; they are
-/// not part of the schema-owned lexical/global/dynamic binding family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ImportBindingOperands {
-    pub(crate) dst: u16,
-    pub(crate) module_url: u32,
-    pub(crate) binding_name: u32,
-}
-
 /// Typed named-property load operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PropertyLoadOperands {
@@ -252,7 +242,6 @@ pub(crate) struct PropertyStoreOperands {
     pub(crate) object: u16,
     pub(crate) name: u32,
     pub(crate) value: u16,
-    pub(crate) scratch: u16,
 }
 
 /// Range into a plan-owned homogeneous operand side buffer.
@@ -384,12 +373,6 @@ enum LoweredOperands {
     ReturnDerived(ReturnDerivedOperands),
     BindingValue(BindingValueOperands),
     GlobalDeclaration(GlobalDeclarationOperands),
-    Namespace {
-        dst: u16,
-        target: u32,
-        mode: otter_bytecode::NamespaceMode,
-    },
-    ImportBinding(ImportBindingOperands),
     PropertyLoad(PropertyLoadOperands),
     PropertyStore(PropertyStoreOperands),
     NewArray(NewArrayOperands),
@@ -545,22 +528,6 @@ impl LoweredInstr {
             _ => Err(Unsupported::OperandShape(
                 "lowered global-declaration operands",
             )),
-        }
-    }
-
-    pub(crate) fn namespace_operands(
-        self,
-    ) -> Result<(u16, u32, otter_bytecode::NamespaceMode), Unsupported> {
-        match self.operands {
-            LoweredOperands::Namespace { dst, target, mode } => Ok((dst, target, mode)),
-            _ => Err(Unsupported::OperandShape("lowered namespace operands")),
-        }
-    }
-
-    pub(crate) fn import_binding_operands(self) -> Result<ImportBindingOperands, Unsupported> {
-        match self.operands {
-            LoweredOperands::ImportBinding(operands) => Ok(operands),
-            _ => Err(Unsupported::OperandShape("lowered import-binding operands")),
         }
     }
 
@@ -781,6 +748,7 @@ impl BaselinePlan {
                     dst: reg(operands, 0)?,
                 }),
                 Op::MakeFunction
+                | Op::ImportDeferred
                 | Op::LoadString
                 | Op::LoadRegExp
                 | Op::NewArrayBoilerplate
@@ -791,21 +759,10 @@ impl BaselinePlan {
                     dst: reg(operands, 0)?,
                     constant: const_index(operands, 1)?,
                 }),
-                Op::ImportNamespace => LoweredOperands::Namespace {
-                    dst: reg(operands, 0)?,
-                    target: const_index(operands, 1)?,
-                    mode: otter_bytecode::NamespaceMode::from_imm32(imm32(operands, 2)?)
-                        .ok_or(Unsupported::OperandShape("namespace mode"))?,
-                },
-                Op::LoadImportBinding => LoweredOperands::ImportBinding(ImportBindingOperands {
-                    dst: reg(operands, 0)?,
-                    module_url: const_index(operands, 1)?,
-                    binding_name: const_index(operands, 2)?,
-                }),
                 Op::Return | Op::Throw => LoweredOperands::Source(SourceOperands {
                     src: reg(operands, 0)?,
                 }),
-                Op::LoadInt32 | Op::LoadPrimitive => {
+                Op::LoadInt32 | Op::LoadPrimitive | Op::LoadImportBinding => {
                     LoweredOperands::LoadImmediate(LoadImmediateOperands {
                         dst: reg(operands, 0)?,
                         value: imm32(operands, 1)?,
@@ -1065,9 +1022,8 @@ impl BaselinePlan {
                 }),
                 Op::StoreProperty => LoweredOperands::PropertyStore(PropertyStoreOperands {
                     object: reg(operands, 0)?,
-                    name: const_index(operands, 1)?,
-                    value: reg(operands, 2)?,
-                    scratch: reg(operands, 3)?,
+                    name: const_index(operands, 2)?,
+                    value: reg(operands, 1)?,
                 }),
                 Op::Add
                 | Op::Sub

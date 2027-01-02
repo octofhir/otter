@@ -334,6 +334,16 @@ impl StagedCall {
         }
     }
 
+    pub(crate) fn setter(callee: Value, receiver: Value) -> Self {
+        Self {
+            callee,
+            receiver,
+            construct: None,
+            return_register: None,
+            arguments: ArgumentSource::Staged,
+        }
+    }
+
     pub(crate) fn invoke(callee: Value, receiver: Value, dst: u16) -> Self {
         Self {
             callee,

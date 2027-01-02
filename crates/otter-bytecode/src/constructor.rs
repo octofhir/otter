@@ -159,10 +159,9 @@ impl<'a> Analysis<'a> {
             Op::LoadInt32 => registers[reg(0)] = Origin::Source(FieldSource::Int32(word(1) as i32)),
             Op::LoadUndefined => registers[reg(0)] = Origin::Source(FieldSource::Undefined),
             Op::StoreProperty | Op::StorePropertyStrict => {
-                let name = word(1);
+                let name = word(2);
                 let receiver = registers[reg(0)];
-                let value = registers[reg(2)];
-                registers[reg(3)] = Origin::Unknown;
+                let value = registers[reg(1)];
                 if receiver == Origin::This
                     && let Some(Constant::String { utf16 }) = self.constants.get(name as usize)
                     && self.seen.insert(utf16.as_slice())
@@ -262,7 +261,7 @@ mod tests {
                 is_generator: false,
                 is_async_generator: false,
                 is_derived_constructor: false,
-                is_module: false,
+                module_plan: None,
                 needs_arguments: false,
                 arguments_object_kind: ArgumentsObjectKind::Unmapped,
                 source_text_range: None,
@@ -285,7 +284,7 @@ mod tests {
                 string_constant("tag"),
             ],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         })
@@ -314,9 +313,8 @@ mod tests {
                 Op::StoreProperty,
                 [
                     Operand::Register(4),
-                    Operand::ConstIndex(0),
                     Operand::Register(5),
-                    Operand::Register(6),
+                    Operand::ConstIndex(0),
                 ],
             ),
             instr(3, Op::ReturnUndefined, []),
@@ -338,9 +336,8 @@ mod tests {
                 Op::StoreProperty,
                 [
                     Operand::Register(4),
-                    Operand::ConstIndex(0),
                     Operand::Register(5),
-                    Operand::Register(6),
+                    Operand::ConstIndex(0),
                 ],
             ),
             instr(5, Op::LoadThis, [Operand::Register(7)]),
@@ -350,9 +347,8 @@ mod tests {
                 Op::StoreProperty,
                 [
                     Operand::Register(7),
-                    Operand::ConstIndex(1),
                     Operand::Register(8),
-                    Operand::Register(9),
+                    Operand::ConstIndex(1),
                 ],
             ),
             instr(8, Op::LoadThis, [Operand::Register(10)]),
@@ -362,9 +358,8 @@ mod tests {
                 Op::StoreProperty,
                 [
                     Operand::Register(10),
-                    Operand::ConstIndex(2),
                     Operand::Register(11),
-                    Operand::Register(12),
+                    Operand::ConstIndex(2),
                 ],
             ),
             instr(11, Op::ReturnUndefined, []),
@@ -384,33 +379,30 @@ mod tests {
     }
 
     #[test]
-    fn strict_stores_keep_signed_sources_and_kill_their_output_register() {
-        let store = |pc, name, value, scratch| {
+    fn strict_stores_preserve_signed_sources() {
+        let store = |pc, name, value| {
             instr(
                 pc,
                 Op::StorePropertyStrict,
                 [
                     Operand::Register(2),
-                    Operand::ConstIndex(name),
                     Operand::Register(value),
-                    Operand::Register(scratch),
+                    Operand::ConstIndex(name),
                 ],
             )
         };
-        let source = |scratch| {
-            source_for(vec![
-                instr(0, Op::LoadThis, [Operand::Register(2)]),
-                instr(
-                    1,
-                    Op::LoadInt32,
-                    [Operand::Register(3), Operand::Imm32(-73)],
-                ),
-                store(2, 0, 3, scratch),
-                store(3, 1, 3, 5),
-                instr(4, Op::ReturnUndefined, []),
-            ])
-        };
-        let ConstructorSource::Initialize(init) = source(4) else {
+        let source = source_for(vec![
+            instr(0, Op::LoadThis, [Operand::Register(2)]),
+            instr(
+                1,
+                Op::LoadInt32,
+                [Operand::Register(3), Operand::Imm32(-73)],
+            ),
+            store(2, 0, 3),
+            store(3, 1, 3),
+            instr(4, Op::ReturnUndefined, []),
+        ]);
+        let ConstructorSource::Initialize(init) = source else {
             panic!("strict initializer");
         };
         assert!(
@@ -418,9 +410,6 @@ mod tests {
                 .iter()
                 .all(|field| field.source == super::FieldSource::Int32(-73))
         );
-        let overwritten = source(3);
-        assert!(matches!(overwritten, ConstructorSource::Reserve(_)));
-        assert!(overwritten.names().eq([0, 1]));
     }
 
     #[test]
@@ -433,9 +422,8 @@ mod tests {
                 Op::StoreProperty,
                 [
                     Operand::Register(2),
-                    Operand::ConstIndex(0),
                     Operand::Register(3),
-                    Operand::Register(4),
+                    Operand::ConstIndex(0),
                 ],
             ),
             instr(3, Op::LoadThis, [Operand::Register(5)]),
@@ -445,9 +433,8 @@ mod tests {
                 Op::StoreProperty,
                 [
                     Operand::Register(5),
-                    Operand::ConstIndex(0),
                     Operand::Register(6),
-                    Operand::Register(7),
+                    Operand::ConstIndex(0),
                 ],
             ),
             instr(6, Op::ReturnUndefined, []),

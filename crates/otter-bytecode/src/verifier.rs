@@ -68,8 +68,6 @@ use crate::{
 /// Constant-pool variant required by an opcode operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BytecodeConstantKind {
-    /// Unlinked source-local module target.
-    ModuleRequest,
     /// WTF-16 string/property/name data.
     String,
     /// WTF-16 data used as a value or a private name description.
@@ -89,7 +87,6 @@ pub enum BytecodeConstantKind {
 impl BytecodeConstantKind {
     const fn of(constant: &Constant) -> Self {
         match constant {
-            Constant::ModuleRequest { .. } => Self::ModuleRequest,
             Constant::String { .. } => Self::String,
             Constant::StringLiteral { .. } => Self::StringLiteral,
             Constant::Number { .. } => Self::Number,
@@ -338,7 +335,7 @@ impl VerifiedBytecodeModule {
         self.function_base
     }
 
-    /// Number of functions in the checked dense range, including the entry.
+    /// Number of functions in the dense range. A graph may have zero.
     #[must_use]
     pub fn function_count(&self) -> u32 {
         self.functions.len() as u32
@@ -1153,15 +1150,22 @@ pub fn verify_module_at_base(
     module: &BytecodeModule,
     expected_base: u32,
 ) -> Result<(), BytecodeVerifyError> {
-    // Structural checks also cover compiler output before the linker
-    // consumes source-local request constants. Executable admission never does.
+    // An unlinked source still has unresolved static requests.
     let fragment = expected_base == 0
-        && module.module_inits.is_empty()
-        && module.functions.first().is_some_and(|f| f.is_module);
+        && module.module_inits.is_none()
+        && module
+            .functions
+            .first()
+            .is_some_and(|f| f.module_plan.is_some());
     let function_end = admit_module(module, expected_base, fragment)?;
     let mut named_sites = 0;
     for (index, function) in module.functions.iter().enumerate() {
         let header = VerifiedFunction::admit(function, index, expected_base, &mut named_sites)?;
+        // Declaration descriptors have no control flow. Requesting an
+        // executable proof via VerifiedBytecodeModule::function still fails.
+        if function.module_plan.is_some() && function.code.is_empty() {
+            continue;
+        }
         verify_function(
             module,
             function,
@@ -1203,29 +1207,18 @@ pub(crate) fn admit_module(
     expected_base: u32,
     fragment: bool,
 ) -> Result<u32, BytecodeVerifyError> {
-    // Code-free fragments can be cached and linked but never admitted
-    // as a stand-alone executable. The final graph always has a driver.
-    let function_end = if fragment
+    // A graph may consist entirely of re-exports, empty sources or hosts.
+    let function_end = if (fragment || module.module_inits.is_some())
         && module.functions.is_empty()
         && module.constants.is_empty()
         && module.template_sites.is_empty()
-        && module.module_inits.is_empty()
     {
         expected_base
     } else {
         checked_function_end(module, expected_base)?
     };
-    // The linker materializes one URL per interned request constant. A
-    // decoded fragment must not multiply a large URL across duplicate slots.
-    let mut relocations = std::collections::HashSet::new();
     for (constant_index, constant) in module.constants.iter().enumerate() {
-        if let Constant::ModuleRequest { index } = constant {
-            if !fragment || module.static_request(*index).is_none() || !relocations.insert(*index) {
-                return Err(BytecodeVerifyError::ModuleBinding {
-                    index: *index as usize,
-                });
-            }
-        } else if let Constant::FunctionId { index } = constant {
+        if let Constant::FunctionId { index } = constant {
             verify_function_id(*index, expected_base, function_end).map_err(|()| {
                 BytecodeVerifyError::FunctionConstant {
                     constant_index,
@@ -1235,6 +1228,52 @@ pub(crate) fn admit_module(
                 }
             })?;
         }
+    }
+    let check_plan = |index: usize| -> Result<(), BytecodeVerifyError> {
+        let function = &module.functions[index];
+        let Some(plan) = &function.module_plan else {
+            return Ok(());
+        };
+        // These descriptors are consumed before an executable is requested.
+        if let Some((scope_index, defect)) = function.scopes.defect() {
+            return Err(BytecodeVerifyError::ScopeDescriptor {
+                function_index: index,
+                scope_index,
+                defect,
+            });
+        }
+        let slot = |i: u16| {
+            function
+                .scopes
+                .first()
+                .filter(|s| s.kind == crate::ScopeKind::Module)
+                .and_then(|s| s.slots.get(usize::from(i)))
+        };
+        if function.param_count != 0
+            || (function.is_async && function.code.is_empty())
+            || plan
+                .meta
+                .is_some_and(|i| !slot(i).is_some_and(|s| s.kind == crate::SlotKind::ImportMeta))
+            || plan.functions.iter().any(|f| {
+                !slot(f.slot).is_some_and(|s| {
+                    matches!(
+                        s.kind,
+                        crate::SlotKind::FunctionDecl
+                            | crate::SlotKind::Const
+                            | crate::SlotKind::Var
+                    )
+                }) || !matches!(
+                    module.constants.get(f.constant as usize),
+                    Some(Constant::FunctionId { .. })
+                )
+            })
+        {
+            return Err(BytecodeVerifyError::ModuleBinding { index });
+        }
+        Ok(())
+    };
+    if fragment && !module.functions.is_empty() {
+        check_plan(0)?;
     }
     let mut previous = None;
     for (index, group) in module.module_resolutions.iter().enumerate() {
@@ -1247,13 +1286,13 @@ pub(crate) fn admit_module(
         }
     }
     if !module.script_lexicals().is_empty()
-        && (!module.module_inits.is_empty()
+        && (module.module_inits.is_some()
             || !module.module_resolutions.is_empty()
             || !module.script_lexicals().is_sorted_by(|a, b| a < b))
     {
         return Err(BytecodeVerifyError::InvalidScriptLexicals);
     }
-    for (init_index, init) in module.module_inits.iter().enumerate() {
+    for (init_index, init) in module.module_inits.iter().flatten().enumerate() {
         let Some(function_id) = init.function_id else {
             continue;
         };
@@ -1265,6 +1304,12 @@ pub(crate) fn admit_module(
                 function_end,
             }
         })?;
+        let index = (function_id - expected_base) as usize;
+        let root = &module.functions[index];
+        if root.module_plan.is_none() || root.module_url != init.url {
+            return Err(BytecodeVerifyError::ModuleBinding { index });
+        }
+        check_plan(index)?;
     }
     Ok(function_end)
 }
@@ -1368,6 +1413,7 @@ fn verify_function(
         }
     });
     let derived_this_slot = has_derived_this_slot(function);
+    let mut import_count = None;
     scan_wordcode(
         &function.code,
         true,
@@ -1394,6 +1440,20 @@ fn verify_function(
                 }
             }
             if let Some(domain) = spec.imm_domain {
+                // A lazy body borrows its original source's table at execution.
+                if domain == ImmediateDomain::ImportIndex
+                    && !module.module_resolutions.is_empty()
+                    && word as usize
+                        >= *import_count.get_or_insert_with(|| {
+                            module
+                                .requests_for(&function.module_url)
+                                .map_or(0, |group| group.bindings.len())
+                        })
+                {
+                    return Err(BytecodeVerifyError::ModuleBinding {
+                        index: function_index,
+                    });
+                }
                 verify_immediate_operand(
                     function,
                     function_index,
@@ -1439,9 +1499,6 @@ fn verify_function(
                     let expected = expected_constant_kind(op);
                     let actual = BytecodeConstantKind::of(constant);
                     if actual != expected
-                        && !(actual == BytecodeConstantKind::ModuleRequest
-                            && operand_index == 1
-                            && matches!(op, Op::LoadImportBinding | Op::ImportNamespace))
                         && !(matches!(op, Op::LoadString | Op::NewPrivateName)
                             && actual == BytecodeConstantKind::StringLiteral)
                     {
@@ -1711,7 +1768,7 @@ mod tests {
             }],
             constants: Vec::new(),
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         }
@@ -1860,14 +1917,19 @@ mod tests {
         module.functions.push(Function {
             id: 1,
             name: "child".into(),
+            module_url: "test:child".into(),
+            module_plan: Some(Box::default()),
             code: returning_module().functions.remove(0).code,
             ..Function::default()
         });
         module.constants.push(Constant::FunctionId { index: 1 });
-        module.module_inits.push(ModuleInit {
-            url: "test:child".to_string(),
-            function_id: Some(1),
-        });
+        module
+            .module_inits
+            .get_or_insert_default()
+            .push(ModuleInit {
+                url: "test:child".to_string(),
+                function_id: Some(1),
+            });
 
         let verified = VerifiedBytecodeModule::new(module).expect("valid carrier");
         assert_eq!(verified.function_base(), 0);
@@ -1890,7 +1952,10 @@ mod tests {
             rebased.module().constants[0],
             Constant::FunctionId { index: 8 }
         ));
-        assert_eq!(rebased.module().module_inits[0].function_id, Some(8));
+        assert_eq!(
+            rebased.module().module_inits.as_ref().unwrap()[0].function_id,
+            Some(8)
+        );
     }
 
     #[test]
@@ -2047,10 +2112,13 @@ mod tests {
             })
         ));
         module.functions[0].number_hint_sites.clear();
-        module.module_inits.push(ModuleInit {
-            url: "test:module".to_string(),
-            function_id: Some(1),
-        });
+        module
+            .module_inits
+            .get_or_insert_default()
+            .push(ModuleInit {
+                url: "test:module".to_string(),
+                function_id: Some(1),
+            });
         assert!(matches!(
             verify_module(&module),
             Err(BytecodeVerifyError::ModuleInitFunction { .. })
@@ -2242,22 +2310,6 @@ mod tests {
                 &[Operand::Register(0), Operand::Imm32(mode)],
             );
             assert!(rejects(&close, ImmediateDomain::IteratorCloseMode));
-        }
-        let namespace = |mode| {
-            module_with_instruction(
-                Op::ImportNamespace,
-                &[
-                    Operand::Register(0),
-                    Operand::ConstIndex(0),
-                    Operand::Imm32(mode),
-                ],
-            )
-        };
-        for mode in 0..=2 {
-            verify_module(&namespace(mode)).expect("linked namespace mode");
-        }
-        for mode in [-1, 3, i32::MAX] {
-            assert!(rejects(&namespace(mode), ImmediateDomain::NamespaceMode));
         }
         verify_module(&lookup(Op::StoreExtension, 1)).expect("strict extension store");
         assert!(rejects(
@@ -2489,6 +2541,8 @@ mod tests {
         module.functions.push(Function {
             id: 1,
             name: "child".into(),
+            module_url: "test:child".into(),
+            module_plan: Some(Box::default()),
             code: returning_module().functions.remove(0).code,
             ..Function::default()
         });

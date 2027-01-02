@@ -36,20 +36,10 @@ pub struct ModuleRequests {
     /// Source order is observable during module evaluation.
     pub edges: Vec<ModuleResolution>,
     /// Static bindings in strictly increasing local-name order.
-    pub bindings: Vec<ImportBinding>,
+    pub bindings: std::sync::Arc<[ImportBinding]>,
 }
 
 impl ModuleRequests {
-    /// Source-local binding before lexical shadowing is considered.
-    #[must_use]
-    pub fn binding(&self, local: &str) -> Option<&ImportBinding> {
-        let index = self
-            .bindings
-            .binary_search_by(|binding| binding.local.as_str().cmp(local))
-            .ok()?;
-        Some(&self.bindings[index])
-    }
-
     /// The compiler needs only the phase and source-local request index.
     /// A deferred binding is always a namespace.
     #[must_use]
@@ -77,7 +67,7 @@ impl ModuleRequests {
             }
         }
         let mut last = None;
-        for binding in &self.bindings {
+        for binding in self.bindings.iter() {
             if last.is_some_and(|name: &str| name >= binding.local.as_str())
                 || self.binding_request(binding).is_none()
             {
@@ -143,19 +133,6 @@ impl ModuleResolution {
 }
 
 impl BytecodeModule {
-    /// A relocation is always relative to one unlinked source. Neither
-    /// another fragment's table nor an unresolved preload may supply it.
-    pub(crate) fn static_request(&self, index: u32) -> Option<&ModuleResolution> {
-        let [group] = self.module_resolutions.as_slice() else {
-            return None;
-        };
-        (group.referrer == self.module).then_some(())?;
-        group
-            .edges
-            .get(index as usize)
-            .filter(|edge| edge.kind != ModuleRequestKind::Dynamic)
-    }
-
     /// Position of a source's requests in this immutable linked module.
     /// Request groups are sorted by URL independently of initializer order.
     #[must_use]

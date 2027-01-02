@@ -553,8 +553,7 @@ impl Interpreter {
                 | Op::MakeClosure
                 | Op::LoadRegExp
                 | Op::GetTemplateObject
-                | Op::NewPrivateName
-                | Op::EvaluateModule => self.op_load_constant(run.publish(pc), view),
+                | Op::NewPrivateName => self.op_load_constant(run.publish(pc), view),
                 Op::NewError => self.op_new_error(run.publish(pc), view),
                 Op::MakeClass | Op::ClassCheck | Op::SetFunctionName | Op::BindThisValue => {
                     self.op_class_initialization(run.publish(pc), view)
@@ -582,7 +581,7 @@ impl Interpreter {
                 Op::PrivateGet
                 | Op::PrivateSet
                 | Op::PrivateBrandCheck
-                | Op::ImportNamespace
+                | Op::ImportDeferred
                 | Op::LoadImportBinding => self.op_private_or_module(run.publish(pc), view),
                 Op::ArrayPush | Op::SpreadAppend => self.op_array_append(run.publish(pc), view),
                 Op::TdzError => Err(JavaScript(VmError::TemporalDeadZone {
@@ -964,7 +963,7 @@ mod tests {
         code.push(Op::LoadInt32, &[Register(1), Imm32(42)]);
         code.push(
             Op::StoreProperty,
-            &[Register(0), ConstIndex(0), Register(1), Register(2)],
+            &[Register(0), Register(1), ConstIndex(0)],
         );
         code.push(Op::NewArray, &[Register(3), ConstIndex(1), Register(0)]);
         code.push(Op::LoadInt32, &[Register(1), Imm32(0)]);
@@ -1018,7 +1017,7 @@ mod tests {
         code.push(Op::LoadInt32, &[Register(1), Imm32(i32::MAX)]);
         code.push(
             Op::StoreProperty,
-            &[Register(0), ConstIndex(0), Register(1), Register(2)],
+            &[Register(0), Register(1), ConstIndex(0)],
         );
         code.push(Op::LoadProperty, &[Register(1), Register(0), ConstIndex(0)]);
         // Both inputs alias the loaded value and overflow the integer range.
@@ -1027,7 +1026,7 @@ mod tests {
         code.push(Op::LoadUndefined, &[Register(3)]);
         code.push(
             Op::StoreProperty,
-            &[Register(0), ConstIndex(0), Register(3), Register(3)],
+            &[Register(0), Register(3), ConstIndex(0)],
         );
         code.push(Op::LoadProperty, &[Register(0), Register(0), ConstIndex(0)]);
         code.push(Op::BitwiseOr, &[Register(0), Register(1), Register(0)]);
@@ -1071,7 +1070,7 @@ mod tests {
             let mut code = FunctionCodeBuilder::new();
             code.push(Op::NewObject, &[Register(0)]);
             code.push(Op::LoadInt32, &[Register(1), Imm32(32)]);
-            let operands = [Register(0), ConstIndex(0), Register(1), Register(2)];
+            let operands = [Register(0), Register(1), ConstIndex(0)];
             code.push(store, &operands);
             code.push(Op::LoadInt32, &[Register(1), Imm32(41)]);
             code.push(store, &operands);
@@ -1102,10 +1101,7 @@ mod tests {
             let mut code = FunctionCodeBuilder::new();
             code.push(Op::LoadInt32, &[Register(0), Imm32(12)]);
             code.push(Op::LoadInt32, &[Register(1), Imm32(34)]);
-            code.push(
-                store,
-                &[Register(0), ConstIndex(0), Register(1), Register(2)],
-            );
+            code.push(store, &[Register(0), Register(1), ConstIndex(0)]);
             code.push(Op::LoadProperty, &[Register(0), Register(0), ConstIndex(0)]);
             code.push(Op::Return, &[Register(0)]);
             module.functions[0].code = code.finish();

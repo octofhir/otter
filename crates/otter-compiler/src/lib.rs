@@ -23,7 +23,7 @@
 //! - [`with_file`] / [`ModuleAnalysis::compile`] —
 //!   borrowed-AST ES-module lowering.
 //! - [`commonjs`] — wrapper source for hosted and file modules.
-//! - [`link_modules`] — link resolved fragments and emit the entry driver.
+//! - [`link_modules`] — relocate resolved fragments in dependency order.
 //! - [`compile_eval_source`] — direct/indirect eval lowering against the
 //!   caller's context chain ([`otter_bytecode::EvalCallerChain`]).
 //! - [`CompileError`] — concrete error enum (`Syntax`,
@@ -426,14 +426,16 @@ mod tests {
             lower_module("export declare const x: number; export default interface T {}").unwrap();
         assert!(erased.exports.is_empty() && erased.bytecode.functions.is_empty());
         let plain = compile_module_src("export let x = 7;");
-        assert_eq!(plain.functions[0].param_count, 1);
+        assert_eq!(plain.functions[0].param_count, 0);
         let module = compile_module_src("export function f() { return import.meta; }");
         let init = &module.functions[0];
-        assert!(init.is_module);
+        let plan = init.module_plan.as_ref().unwrap();
         assert_eq!(init.name, "<module-init>");
         assert_eq!(init.module_url, "file:///test/main.ts");
-        // Link-phase flag and import.meta.
-        assert_eq!(init.param_count, 2);
+        assert_eq!(init.param_count, 0);
+        assert_eq!(plan.functions.len(), 1);
+        assert!(init.code.is_empty());
+        assert!(plan.meta.is_some());
         assert_eq!(module.module, "file:///test/main.ts");
         // Scope zero holds both the live export and import.meta.
         let scope = &init.scopes[0];
@@ -449,11 +451,6 @@ mod tests {
                 .slots
                 .iter()
                 .any(|slot| slot.kind == otter_bytecode::SlotKind::ImportMeta)
-        );
-        assert!(!init.code.iter().any(|i| i.op == Op::CreateContext));
-        assert_eq!(
-            init.code.iter().next().map(|i| i.op),
-            Some(Op::LoadClosureContext)
         );
     }
 
@@ -477,9 +474,8 @@ mod tests {
         let module = compile_module_src(src);
         let init = &module.functions[0];
         // Named imports do not allocate or initialize namespace slots.
-        assert!(!init.code.iter().any(|i| i.op == Op::ImportNamespace));
-        // §9.1.1.5 GetBindingValue — the read of `value` resolves through
-        // the source module's ResolveExport table via LoadImportBinding.
+        assert!(!init.code.iter().any(|i| i.op == Op::ImportDeferred));
+        // The binding ordinal is independent of URL and constant relocation.
         assert!(init.code.iter().any(|i| i.op == Op::LoadImportBinding));
         let edges = &module.requests_for(&module.module).unwrap().edges;
         assert_eq!(edges.len(), 1);
@@ -523,7 +519,7 @@ mod tests {
             "script-mode import.defer should return a dynamic-import promise"
         );
         assert!(
-            !main.code.iter().any(|i| i.op == Op::ImportNamespace),
+            !main.code.iter().any(|i| i.op == Op::ImportDeferred),
             "script-mode import.defer must not use module-only deferred namespace lookup"
         );
     }
@@ -535,11 +531,7 @@ mod tests {
         );
         assert_eq!(module.functions.len(), 2);
         for function in &module.functions {
-            assert!(function.code.iter().any(|i| i.op == Op::ImportNamespace
-                && function.code.operand(i, 2)
-                    == Some(otter_bytecode::Operand::Imm32(
-                        otter_bytecode::NamespaceMode::DeferredPromise as i32
-                    ))));
+            assert!(function.code.iter().any(|i| i.op == Op::ImportDeferred));
         }
     }
 

@@ -95,9 +95,8 @@ fn own_fields_keep_the_bank_in_a_single_access_and_barrier_the_receiver() {
                     Op::StoreProperty,
                     vec![
                         Operand::Register(0),
-                        Operand::ConstIndex(0),
                         Operand::Register(1),
-                        Operand::Register(2),
+                        Operand::ConstIndex(0),
                     ],
                 )
             } else {
@@ -224,9 +223,8 @@ fn store_graph(op: Op, programs: Vec<JitCacheIrProgram>) -> super::Built {
                 0,
                 vec![
                     Operand::Register(0),
-                    Operand::ConstIndex(0),
                     Operand::Register(1),
-                    Operand::Register(2),
+                    Operand::ConstIndex(0),
                 ],
             ),
             JitTestInstruction::new(Op::ReturnUndefined, 1, 4, vec![]),
@@ -616,7 +614,7 @@ fn inlined_named_selection_uses_its_source_bank_and_full_eager_chain() {
             function_source: None,
             template_sites: vec![],
             module_resolutions: vec![],
-            module_inits: vec![],
+            module_inits: None,
             lazy_environments: Vec::new(),
         },
         Default::default(),
@@ -1016,9 +1014,8 @@ fn selected_inline_append_keeps_numeric_source_and_recovery() {
                     8,
                     vec![
                         Operand::Register(0),
-                        Operand::ConstIndex(2),
                         Operand::Register(1),
-                        Operand::Register(2),
+                        Operand::ConstIndex(2),
                     ],
                 ),
                 JitTestInstruction::new(Op::Return, 3, 12, vec![Operand::Register(1)]),
@@ -1191,9 +1188,8 @@ fn own_construct_receiver_proves_root_and_selects_its_store_program() {
                     2,
                     vec![
                         Operand::Register(0),
-                        Operand::ConstIndex(0),
                         Operand::Register(1),
-                        Operand::Register(2),
+                        Operand::ConstIndex(0),
                     ],
                 ),
                 JitTestInstruction::new(Op::ReturnUndefined, 2, 6, vec![]),

@@ -76,7 +76,7 @@ unsafe extern "C" fn promote(ctx: *mut JitCtx) -> NativeResultPair {
     NativeResultPair::success(Value::UNDEFINED)
 }
 
-extern "C" fn body(ctx: *mut JitCtx, _opcode: u64, dst: u64, _arg1: u64, _arg2: u64) -> u64 {
+extern "C" fn body(ctx: *mut JitCtx, _opcode: u64, dst: u64, _arg1: u64) -> u64 {
     // This typed module-op test entry observes the published frame and
     // supplies an immediate in its destination without resolving a module.
     unsafe {
@@ -129,11 +129,7 @@ fn snapshot() -> JitCompileSnapshot {
                 Op::LoadImportBinding,
                 0,
                 0,
-                vec![
-                    Operand::Register(3),
-                    Operand::ConstIndex(0),
-                    Operand::ConstIndex(1),
-                ],
+                vec![Operand::Register(3), Operand::Imm32(0)],
             ),
             JitTestInstruction::new(Op::Return, 1, 4, vec![Operand::Register(3)]),
         ],

@@ -199,9 +199,8 @@ mod tests {
                 0,
                 vec![
                     otter_bytecode::Operand::Register(0),
-                    otter_bytecode::Operand::ConstIndex(0),
                     otter_bytecode::Operand::Register(1),
-                    otter_bytecode::Operand::Register(2),
+                    otter_bytecode::Operand::ConstIndex(0),
                 ],
             )],
         );

@@ -859,7 +859,7 @@ mod tests {
         let mut builder = FunctionCodeBuilder::new();
         builder.push(
             Op::StoreProperty,
-            &[Register(0), ConstIndex(u32::MAX), Register(2), Register(3)],
+            &[Register(0), Register(2), ConstIndex(u32::MAX)],
         );
         builder.push(
             Op::LoadProperty,
@@ -888,7 +888,8 @@ mod tests {
         assert_eq!(code.operand(&code[3], 1), Some(ConstIndex(0x8000_0001)));
         assert_eq!(code[4].register_pair(), (0, u16::MAX));
         assert_eq!(code.operand(&code[4], 3), Some(Register(2)));
-        assert_eq!(code.raw_parts().1, &[0, u32::MAX, 2, 3, 4, 0x8000_0001, 5]);
+        assert_eq!(code[0].triple(), (0, 2, u32::MAX));
+        assert_eq!(code.raw_parts().1, &[4, 0x8000_0001, 5]);
         let bytes = serde_json::to_vec(&code).unwrap();
         assert_eq!(
             serde_json::from_slice::<FunctionCode>(&bytes).unwrap(),
@@ -902,7 +903,7 @@ mod tests {
         let mut builder = FunctionCodeBuilder::new();
         builder.push(Op::GetTemplateObject, &[R(0), K(1)]);
         builder.push(Op::LoadProperty, &[R(1), R(0), K(2)]);
-        builder.push(Op::LoadImportBinding, &[R(2), K(0), K(1)]);
+        builder.push(Op::LoadImportBinding, &[R(2), Operand::Imm32(1)]);
         builder.push(Op::CallMethodValue, &[R(3), R(1), K(0), K(2), R(1), R(2)]);
         let original = builder.finish();
         let mut linked = original.clone();
@@ -910,7 +911,7 @@ mod tests {
         assert_eq!(original[0].direct_word(1), 1);
         assert_eq!(linked[0].direct_word(1), 21);
         assert_eq!(linked[1].triple(), (1, 0, 12));
-        assert_eq!(linked.wide_operands(&linked[2]), Some(&[2, 10, 11]));
+        assert_eq!(linked.operand(&linked[2], 1), Some(Operand::Imm32(1)));
         assert_eq!(
             linked.operands(&linked[3]).iter().collect::<Vec<_>>(),
             [R(3), R(1), K(10), K(2), R(1), R(2)]

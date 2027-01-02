@@ -75,12 +75,12 @@ impl RuntimeCall<'_> {
     }
 
     /// Complete a synchronous module operation.
-    pub fn module_op(&mut self, op: Op, words: [u32; 3]) -> Result<(), CommittedValueError> {
+    pub fn module_op(&mut self, op: Op, dst: u16, operand: u32) -> Result<(), CommittedValueError> {
         self.with_instruction(|vm, context, active| {
             let function = context
                 .exec_function(active.frame().function_id)
                 .ok_or(Fatal(VmError::InvalidOperand))?;
-            vm.run_module_op(context, function, active, op, words)
+            vm.run_module_op(context, function, active, op, dst, operand)
         })
     }
 
@@ -200,7 +200,9 @@ impl RuntimeCall<'_> {
                         src,
                         third,
                         immediate as i32,
-                        context.function_is_strict(active.frame().function_id),
+                        context
+                            .exec_function(active.frame().function_id)
+                            .ok_or(Fatal(VmError::InvalidOperand))?,
                     )
                     .map_err(JavaScript)?;
                 write_register(active.frame_mut(), dst, result).map_err(Fatal)

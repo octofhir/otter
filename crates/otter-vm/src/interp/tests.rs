@@ -69,7 +69,7 @@ fn test_function(
         is_generator: false,
         is_async_generator: false,
         is_derived_constructor: false,
-        is_module: false,
+        module_plan: None,
         needs_arguments: false,
         arguments_object_kind: ArgumentsObjectKind::Unmapped,
         source_text_range: None,
@@ -96,7 +96,7 @@ fn module_with(code: Vec<Instruction>, scratch: u16) -> BytecodeModule {
         functions: vec![test_function(0, "<main>", 0, scratch, code)],
         constants: vec![],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     }
@@ -311,7 +311,7 @@ fn strict_store_global_binding_rejects_non_writable_global_property() {
             utf16: "NaN".encode_utf16().collect(),
         }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -355,7 +355,7 @@ fn load_string_constant_reuses_traced_cache_entry() {
             utf16: "cached literal".encode_utf16().collect(),
         }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -402,7 +402,7 @@ fn load_literal_cells_distinguish_standalone_contexts() {
                 utf16: literal.encode_utf16().collect(),
             }],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         }
@@ -456,7 +456,7 @@ fn literal_cell_stays_address_stable_across_growth_and_gc() {
                 utf16: format!("stable literal {index}").encode_utf16().collect(),
             }],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         }
@@ -527,7 +527,7 @@ fn load_bigint_constant_reuses_traced_cache_entry() {
             decimal: "9007199254740993".to_string(),
         }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -575,7 +575,7 @@ fn load_bigint_literal_cells_distinguish_standalone_contexts() {
                 decimal: decimal.to_string(),
             }],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         }
@@ -708,7 +708,7 @@ fn direct_bytecode_call_binds_arguments_from_register_window() {
         functions: vec![test_function(0, "<main>", 0, 5, main_code), callee],
         constants: vec![Constant::FunctionId { index: 1 }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -783,7 +783,7 @@ fn direct_bytecode_call_window_populates_arguments_object() {
         functions: vec![test_function(0, "<main>", 0, 4, main_code), callee],
         constants: vec![Constant::FunctionId { index: 1 }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -875,7 +875,7 @@ fn direct_bytecode_call_window_populates_rest_arguments() {
         functions: vec![test_function(0, "<main>", 0, 5, main_code), callee],
         constants: vec![Constant::FunctionId { index: 1 }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -921,9 +921,8 @@ fn bytecode_store_property_function_bag_uses_young_allocation_with_frame_roots()
             op: Op::StoreProperty,
             operands: vec![
                 Operand::Register(0),
-                Operand::ConstIndex(1),
                 Operand::Register(1),
-                Operand::Register(2),
+                Operand::ConstIndex(1),
             ],
         },
         Instruction {
@@ -944,7 +943,7 @@ fn bytecode_store_property_function_bag_uses_young_allocation_with_frame_roots()
             },
         ],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -1200,7 +1199,7 @@ fn new_function_links_eval_chunk_into_shared_code_space() {
         functions: vec![test_function(0, "<main>", 0, 1, compiled_main), inner],
         constants: vec![Constant::FunctionId { index: 1 }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -3810,7 +3809,7 @@ fn direct_bytecode_async_call_window_populates_parameters() {
         functions: vec![test_function(0, "<main>", 0, 3, main_code), callee],
         constants: vec![Constant::FunctionId { index: 1 }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -3932,7 +3931,7 @@ fn top_level_async_entry_returns_the_awaited_completion() {
         ],
     );
     main.is_async = true;
-    main.is_module = true;
+    main.module_plan = Some(Box::default());
     let module = BytecodeModule {
         module: "test.ts".to_string(),
         template_sites: Vec::new(),
@@ -3940,7 +3939,7 @@ fn top_level_async_entry_returns_the_awaited_completion() {
         functions: vec![main],
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -3985,7 +3984,7 @@ fn await_non_promise_queues_its_resumption_at_once() {
         functions: vec![function],
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -4147,7 +4146,7 @@ fn direct_bytecode_construct_window_populates_arguments_object() {
         functions: vec![test_function(0, "<main>", 0, 4, main_code), ctor],
         constants: vec![Constant::FunctionId { index: 1 }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -4216,7 +4215,7 @@ fn direct_bytecode_construct_receiver_uses_young_allocation_with_frame_roots() {
         functions: vec![test_function(0, "<main>", 0, 2, main_code), ctor],
         constants: vec![Constant::FunctionId { index: 1 }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -4302,7 +4301,7 @@ fn bound_bytecode_construct_receiver_uses_young_allocation_with_frame_roots() {
             },
         ],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -5386,7 +5385,7 @@ fn proxy_construct_argv_array_uses_young_allocation_with_frame_roots() {
         ],
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -5525,7 +5524,7 @@ fn rooted_construct_receiver_uses_shared_turn_young_allocation() {
         functions: vec![test_function(0, "<main>", 0, 1, Vec::new()), ctor],
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -5584,7 +5583,7 @@ fn rooted_construct_proxy_argv_array_uses_shared_turn_young_allocation() {
         functions: vec![test_function(0, "<main>", 0, 1, Vec::new()), ctor],
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -5660,7 +5659,7 @@ fn arrow_closure_overrides_call_site_this() {
         is_generator: false,
         is_async_generator: false,
         is_derived_constructor: false,
-        is_module: false,
+        module_plan: None,
         needs_arguments: false,
         arguments_object_kind: ArgumentsObjectKind::Unmapped,
         source_text_range: None,
@@ -5702,7 +5701,7 @@ fn arrow_closure_overrides_call_site_this() {
         is_generator: false,
         is_async_generator: false,
         is_derived_constructor: false,
-        is_module: false,
+        module_plan: None,
         needs_arguments: false,
         arguments_object_kind: ArgumentsObjectKind::Unmapped,
         source_text_range: None,
@@ -5741,7 +5740,7 @@ fn arrow_closure_overrides_call_site_this() {
         functions: vec![main, arrow],
         constants: vec![],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };

@@ -61,9 +61,8 @@ fn new_object_named_store_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(0),
-                Operand::ConstIndex(0),
                 Operand::Register(4),
-                Operand::Register(8),
+                Operand::ConstIndex(0),
             ],
         ),
         instr(
@@ -92,7 +91,7 @@ fn new_object_named_store_loop(iterations: i32) -> ExecutionContext {
             }],
             constants: vec![string_constant("foo")],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         },
@@ -140,9 +139,8 @@ fn new_object_two_named_stores_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(0),
-                Operand::ConstIndex(0),
                 Operand::Register(4),
-                Operand::Register(8),
+                Operand::ConstIndex(0),
             ],
         ),
         instr(
@@ -150,9 +148,8 @@ fn new_object_two_named_stores_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(0),
-                Operand::ConstIndex(1),
                 Operand::Register(6),
-                Operand::Register(8),
+                Operand::ConstIndex(1),
             ],
         ),
         instr(
@@ -181,7 +178,7 @@ fn new_object_two_named_stores_loop(iterations: i32) -> ExecutionContext {
             }],
             constants: vec![string_constant("foo"), string_constant("bar")],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         },
@@ -208,9 +205,8 @@ fn inherited_writable_data_store_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(9),
-                Operand::ConstIndex(0),
                 Operand::Register(4),
-                Operand::Register(8),
+                Operand::ConstIndex(0),
             ],
         ),
         instr(4, Op::LoadInt32, [Operand::Register(1), Operand::Imm32(0)]),
@@ -245,9 +241,8 @@ fn inherited_writable_data_store_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(0),
-                Operand::ConstIndex(0),
                 Operand::Register(6),
-                Operand::Register(8),
+                Operand::ConstIndex(0),
             ],
         ),
         instr(
@@ -276,7 +271,7 @@ fn inherited_writable_data_store_loop(iterations: i32) -> ExecutionContext {
             }],
             constants: vec![string_constant("foo")],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         },
@@ -304,9 +299,8 @@ fn inherited_non_writable_data_store_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(7),
-                Operand::ConstIndex(1),
                 Operand::Register(4),
-                Operand::Register(8),
+                Operand::ConstIndex(1),
             ],
         ),
         instr(
@@ -314,9 +308,8 @@ fn inherited_non_writable_data_store_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(7),
-                Operand::ConstIndex(2),
                 Operand::Register(6),
-                Operand::Register(8),
+                Operand::ConstIndex(2),
             ],
         ),
         instr(
@@ -366,9 +359,8 @@ fn inherited_non_writable_data_store_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(0),
-                Operand::ConstIndex(0),
                 Operand::Register(6),
-                Operand::Register(8),
+                Operand::ConstIndex(0),
             ],
         ),
         instr(
@@ -401,7 +393,7 @@ fn inherited_non_writable_data_store_loop(iterations: i32) -> ExecutionContext {
                 string_constant("writable"),
             ],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         },
@@ -450,9 +442,8 @@ fn direct_prototype_missing_store_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(0),
-                Operand::ConstIndex(0),
                 Operand::Register(4),
-                Operand::Register(8),
+                Operand::ConstIndex(0),
             ],
         ),
         instr(
@@ -481,7 +472,7 @@ fn direct_prototype_missing_store_loop(iterations: i32) -> ExecutionContext {
             }],
             constants: vec![string_constant("foo")],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         },
@@ -528,9 +519,8 @@ fn primitive_boolean_store_loop(iterations: i32) -> ExecutionContext {
             Op::StoreProperty,
             [
                 Operand::Register(0),
-                Operand::ConstIndex(0),
                 Operand::Register(4),
-                Operand::Register(8),
+                Operand::ConstIndex(0),
             ],
         ),
         instr(
@@ -559,7 +549,7 @@ fn primitive_boolean_store_loop(iterations: i32) -> ExecutionContext {
             }],
             constants: vec![string_constant("foo")],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         },

@@ -68,7 +68,7 @@ fn named_property_site<'a>(
         (PropertyIcKind::Load, Op::CallMethodValue) => function
             .const_index(instruction, 2)
             .ok_or(VmError::InvalidOperand)?,
-        (PropertyIcKind::Store, Op::StoreProperty) => instruction.const_word(1),
+        (PropertyIcKind::Store, Op::StoreProperty) => instruction.const_word(2),
         _ => return Err(VmError::InvalidOperand),
     };
     let key = context

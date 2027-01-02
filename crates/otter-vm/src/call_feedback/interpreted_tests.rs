@@ -59,10 +59,7 @@ fn fixture(closure: bool, shadow: bool, explicit: bool) -> (Interpreter, Executi
     );
     if shadow {
         main.push(Op::MakeFunction, &[reg(4), Operand::ConstIndex(3)]);
-        main.push(
-            Op::StoreProperty,
-            &[reg(1), Operand::ConstIndex(1), reg(4), reg(5)],
-        );
+        main.push(Op::StoreProperty, &[reg(1), reg(4), Operand::ConstIndex(1)]);
     }
     let call_pc = if explicit {
         main.push(Op::LoadProperty, &[reg(4), reg(1), Operand::ConstIndex(1)]);

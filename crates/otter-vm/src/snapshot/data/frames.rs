@@ -88,7 +88,7 @@ fn site(
         || f.code.handlers().len() > 512
         || f.contains_direct_eval
         || !f.scopes.is_empty()
-        || f.is_module
+        || f.module_plan.is_some()
     {
         return None;
     }

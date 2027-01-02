@@ -126,10 +126,11 @@ impl BytecodeModule {
                     .saturating_add(edge.target.as_ref().map_or(0, |url| url.capacity() as u64));
             }
             total = total.saturating_add(
-                (group.bindings.capacity() as u64)
-                    .saturating_mul(std::mem::size_of::<ImportBinding>() as u64),
+                (group.bindings.len() as u64)
+                    .saturating_mul(std::mem::size_of::<ImportBinding>() as u64)
+                    .saturating_add(2 * size_of::<usize>() as u64),
             );
-            for binding in &group.bindings {
+            for binding in group.bindings.iter() {
                 total = total
                     .saturating_add(binding.local.capacity() as u64)
                     .saturating_add(
@@ -140,12 +141,13 @@ impl BytecodeModule {
                     );
             }
         }
-        total = total.saturating_add(
-            (self.module_inits.capacity() as u64)
-                .saturating_mul(std::mem::size_of::<ModuleInit>() as u64),
-        );
-        for init in &self.module_inits {
-            total = total.saturating_add(init.url.capacity() as u64);
+        if let Some(inits) = &self.module_inits {
+            total = total.saturating_add(
+                (inits.capacity() as u64).saturating_mul(std::mem::size_of::<ModuleInit>() as u64),
+            );
+            for init in inits {
+                total = total.saturating_add(init.url.capacity() as u64);
+            }
         }
         total = total.saturating_add(
             (self.lazy_environments.capacity() as u64)
@@ -172,6 +174,11 @@ impl Function {
 
     fn metadata_bytes(&self) -> u64 {
         text_heap_bytes(&self.name)
+            .saturating_add(self.module_plan.as_ref().map_or(0, |plan| {
+                std::mem::size_of::<crate::ModulePlan>() as u64
+                    + (plan.functions.capacity() * std::mem::size_of::<crate::ModuleFunction>())
+                        as u64
+            }))
             .saturating_add(text_heap_bytes(&self.module_url))
             .saturating_add(self.spans.retained_bytes())
             .saturating_add(
@@ -197,7 +204,7 @@ impl Constant {
                     0
                 }
             }
-            Self::Number { .. } | Self::FunctionId { .. } | Self::ModuleRequest { .. } => 0,
+            Self::Number { .. } | Self::FunctionId { .. } => 0,
             Self::BigInt { decimal } => decimal.capacity() as u64,
             Self::RegExp {
                 pattern_utf16,

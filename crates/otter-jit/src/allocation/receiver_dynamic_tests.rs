@@ -40,7 +40,7 @@ fn view() -> JitCompileSnapshot {
             }],
             constants: vec![],
             module_resolutions: vec![],
-            module_inits: vec![],
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         },

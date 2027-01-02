@@ -18,9 +18,7 @@
 //! # See also
 //! - `otter_vm::NativeScope::run_compiled_expression` runs the wrapper.
 
-use crate::{
-    CompileError, CompiledModule, Compiler, Constant, Op, Operand, Program, SyntaxSourceKind,
-};
+use crate::{CompileError, CompiledModule, Compiler, Op, Operand, Program, SyntaxSourceKind};
 use Operand::{ConstIndex as K, Register as R};
 
 /// The text before a CommonJS body.
@@ -68,16 +66,8 @@ pub(crate) fn compile_import(
     let span = (program.span.start, program.span.end);
     let mut cx = Compiler::module_initializer(url);
     cx.enter_module_scope();
-    let edge = cx
-        .module
-        .intern_constant(Constant::ModuleRequest { index: 0 });
-    let default = cx.module.intern_name("default");
     let module = cx.alloc_scratch();
-    cx.emit(
-        Op::LoadImportBinding,
-        [R(module), K(edge), K(default)],
-        span,
-    );
+    cx.emit(Op::LoadImportBinding, [R(module), Operand::Imm32(0)], span);
     // createRequire(path)(path) uses the same argument and receiver
     // conventions as a source method call followed by a free call.
     let mut args = RegisterListBuilder::default();
@@ -118,7 +108,8 @@ pub(crate) fn compile_import(
             local: "module".into(),
             request: 0,
             name: Some("default".into()),
-        }],
+        }]
+        .into(),
     });
     let mut compiled = CompiledModule::from_bytecode(bytecode)?;
     compiled.exports = bindings;

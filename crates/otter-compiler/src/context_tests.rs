@@ -72,7 +72,11 @@ impl<'m> ChainChecker<'m> {
         };
         // Function 0: a script / eval `<main>` closes over the caller chain
         // (empty for scripts); a module-init over its runtime-created scope 0.
-        let main_chain = if module.functions.first().is_some_and(|f| f.is_module) {
+        let main_chain = if module
+            .functions
+            .first()
+            .is_some_and(|f| f.module_plan.is_some())
+        {
             vec![ChainLink::Local {
                 function: 0,
                 scope: 0,
@@ -82,6 +86,16 @@ impl<'m> ChainChecker<'m> {
                 .map(|hop| ChainLink::Caller { hop })
                 .collect()
         };
+        if let Some(plan) = &module.functions[0].module_plan {
+            for decl in &plan.functions {
+                let id = checker.function_constant(decl.constant).unwrap();
+                checker.closure_chains[id] = Some(if decl.capture {
+                    main_chain.clone()
+                } else {
+                    Vec::new()
+                });
+            }
+        }
         checker.closure_chains[0] = Some(main_chain);
         // Creation sites always precede the created function's use, and a
         // parent function precedes its children in the table only loosely,

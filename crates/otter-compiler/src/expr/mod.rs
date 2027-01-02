@@ -500,7 +500,7 @@ fn lower_expression(
             import_meta::compile_import_meta(cx, (meta.span.start, meta.span.end))
         }
 
-        Expression::ImportExpression(imp) => import_meta::compile_import(cx, imp, enclosing_span),
+        Expression::ImportExpression(imp) => import_meta::compile_import(cx, imp),
 
         Expression::AwaitExpression(a) => async_ops::compile_await(cx, a, enclosing_span),
 

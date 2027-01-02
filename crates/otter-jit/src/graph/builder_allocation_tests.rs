@@ -305,9 +305,8 @@ fn an_allocation_keeps_the_layout_of_a_constructed_receiver() {
                 Op::StoreProperty,
                 vec![
                     Operand::Register(0),
-                    Operand::ConstIndex(0),
                     Operand::Register(1),
-                    Operand::Register(2),
+                    Operand::ConstIndex(0),
                 ],
             ),
             (Op::Return, vec![Operand::Register(0)]),

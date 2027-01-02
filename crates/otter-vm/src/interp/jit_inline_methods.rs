@@ -52,15 +52,13 @@ impl Baker<'_> {
         // fixes its bank and relative index. A receiver property resolves against
         // the identity-guarded receiver shape (no per-op guard); a non-receiver
         // property falls back to its own monomorphic site feedback and records
-        // the shape the inliner must guard. Loads carry the name at operand 2,
-        // stores at operand 1.
+        // the shape the inliner must guard. Both named operations carry the name at operand 2.
         let mut prop_fields: rustc_hash::FxHashMap<u32, crate::object::FieldLocation> =
             rustc_hash::FxHashMap::default();
         let mut prop_shapes: rustc_hash::FxHashMap<u32, u32> = rustc_hash::FxHashMap::default();
         for instr in &method_view.instructions {
             let name_operand = match instr.op(&method_view.code_block) {
-                Op::LoadProperty => 2,
-                Op::StoreProperty => 1,
+                Op::LoadProperty | Op::StoreProperty => 2,
                 _ => continue,
             };
             let otter_bytecode::Operand::ConstIndex(name_idx) =

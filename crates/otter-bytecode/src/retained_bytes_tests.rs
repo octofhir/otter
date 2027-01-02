@@ -22,7 +22,7 @@ fn retained_module_counts_spare_rows_nested_strings_and_exception_capacity() {
         function_source: None,
         constants: Vec::new(),
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
     };
     assert_eq!(module.retained_bytes(), 0);

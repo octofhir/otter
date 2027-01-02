@@ -548,7 +548,7 @@ impl Interpreter {
                 src,
                 context,
                 instr.imm(3),
-                run.function.is_strict,
+                run.function,
             )
             .map_err(JavaScript)?;
         run.write_result(dst, value)
@@ -654,9 +654,6 @@ impl Interpreter {
                 .get_template_object(context, function_id, idx)
                 .map(Value::array),
             Op::NewPrivateName => self.new_private_name_value(context, idx),
-            Op::EvaluateModule => {
-                self.evaluate_module_constant(context, run.activation.stack(), idx)
-            }
             Op::LoadRegExp => {
                 self.load_regexp_literal_value(context, run.function.module_url(), idx)
             }
@@ -806,12 +803,19 @@ impl Interpreter {
         run: &mut OpRun<'_, '_>,
         instr: CodeBlockInstruction<'_>,
     ) -> Result<OpStep, CommittedValueError> {
-        let words = std::array::from_fn(|i| instr.word(i).unwrap_or_default());
         match instr.op {
             Op::PrivateGet | Op::PrivateSet | Op::PrivateBrandCheck => {
+                let words = std::array::from_fn(|i| instr.word(i).unwrap_or_default());
                 self.run_private_op(run.context, run.activation, instr.op, words)
             }
-            _ => self.run_module_op(run.context, run.function, run.activation, instr.op, words),
+            _ => self.run_module_op(
+                run.context,
+                run.function,
+                run.activation,
+                instr.op,
+                instr.first_register(),
+                instr.direct_word(1),
+            ),
         }
         .map(|_| OpStep::Next)
     }

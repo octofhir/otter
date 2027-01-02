@@ -148,7 +148,7 @@ impl Interpreter {
         let context = &*entry.owner;
         let record = entry.source();
         let function_id = entry.id;
-        let chain = self.eval_caller_chain(context, closure_context)?;
+        let mut chain = self.eval_caller_chain(context, closure_context)?;
         let url = entry.module_url();
         let source = context.defining_source(url).ok_or_else(|| {
             self.err_syntax(
@@ -164,6 +164,12 @@ impl Interpreter {
         // module tables even for a body nested several chunks deep.
         let owner = context.module_owner();
         let module = owner.linked_module();
+        let imports = context
+            .executable_module()
+            .imports
+            .get()
+            .and_then(|table| table.for_source(url));
+        chain.imports = imports.map(|table| table.bindings.clone());
         let body = self
             .source_compiler()?
             .lazy(
@@ -174,7 +180,6 @@ impl Interpreter {
                     function: record,
                     chain: &chain,
                     script_lexicals: module.script_lexicals(),
-                    requests: module.requests_for(url),
                 },
                 &self.resource_account,
             )
@@ -189,6 +194,7 @@ impl Interpreter {
             )
             .map_err(|error| self.err_link(error))?;
         let linked = self.finish_linked_module(linked);
+        linked.executable_module().inherit_imports(imports)?;
         entry.publish_lazy_body(linked.function_base());
         self.owner_cache.get_mut().forget(function_id);
         Ok(())

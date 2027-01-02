@@ -169,32 +169,58 @@ impl Interpreter {
             .map_err(crate::oom_to_vm)
     }
 
-    /// The SELF closure a module's `<module-init>` runs as: a closure over a
-    /// fresh module-scope context of the init function's scope 0, or over no
-    /// context when the module scope owns no slot.
-    pub(crate) fn alloc_module_init_closure(
+    /// Instantiate the compiler's declarations without entering a JS frame.
+    /// The root context can move during each nested closure allocation.
+    pub(crate) fn instantiate_module_environment(
         &mut self,
         context: &ExecutionContext,
-        function: &crate::CodeBlock,
+        function: &otter_bytecode::Function,
+        meta: Option<Value>,
     ) -> Result<Value, VmError> {
-        let module_context = if function.scopes.is_empty() {
-            Value::undefined()
-        } else {
-            let (handle, _) =
-                self.alloc_scope_context(&function.scopes, function.id, 0, Value::undefined())?;
-            Value::context(handle)
-        };
-        // The context rides in the pending closure body.
-        let closure = crate::closure::alloc_closure(
-            &mut self.gc_heap,
-            function.id,
-            module_context,
-            None,
-            None,
-        )
-        .map_err(crate::oom_to_vm)?;
-        self.note_closure_context(context, closure);
-        Ok(Value::closure(closure))
+        let plan = function
+            .module_plan
+            .as_deref()
+            .ok_or(VmError::InvalidOperand)?;
+        self.with_handle_scope(|vm, scope| {
+            let meta = meta.map(|value| vm.scoped_value(scope, value));
+            let environment = if function.scopes.is_empty() {
+                Value::undefined()
+            } else {
+                let (handle, _) =
+                    vm.alloc_scope_context(&function.scopes, function.id, 0, Value::undefined())?;
+                Value::context(handle)
+            };
+            let root = vm.scoped_value(scope, environment);
+            if let Some(slot) = plan.meta {
+                let value = vm.escape_scoped(meta.ok_or(VmError::InvalidOperand)?);
+                if !context::write_slot(
+                    &mut vm.gc_heap,
+                    required_context(environment)?,
+                    slot,
+                    value,
+                ) {
+                    return Err(VmError::InvalidOperand);
+                }
+            }
+            for decl in &plan.functions {
+                let value = if decl.capture {
+                    vm.make_closure_value(
+                        context,
+                        decl.constant,
+                        vm.escape_scoped(root),
+                        Value::UNDEFINED,
+                        Value::UNDEFINED,
+                    )?
+                } else {
+                    vm.make_function_value(context, decl.constant)?
+                };
+                let handle = required_context(vm.escape_scoped(root))?;
+                if !context::write_slot(&mut vm.gc_heap, handle, decl.slot, value) {
+                    return Err(VmError::InvalidOperand);
+                }
+            }
+            Ok(vm.escape_scoped(root))
+        })
     }
 
     /// Declare or initialize a variable in the eval variable environment.

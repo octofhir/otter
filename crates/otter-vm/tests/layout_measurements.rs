@@ -107,7 +107,7 @@ fn representative_fixed_width_function() -> Function {
             Instruction {
                 pc: 4,
                 op: Op::StoreProperty,
-                operands: vec![Register(3), ConstIndex(0), Register(2), Register(2)],
+                operands: vec![Register(3), Register(2), ConstIndex(0)],
             },
             Instruction {
                 pc: 5,

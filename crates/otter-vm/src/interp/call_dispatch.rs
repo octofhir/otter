@@ -161,6 +161,10 @@ pub(crate) fn interpreter_turn(
                 Err(error) => Some(Operation(JavaScript(error))),
             }
         }
+        Delivery::Discarded => {
+            active.frame_mut().advance_pc()?;
+            None
+        }
         Delivery::Returned { destination, value } => {
             match vm.resume_call(active, context, destination, value) {
                 Ok(Some(transfer)) => return Ok(transfer),

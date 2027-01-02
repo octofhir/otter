@@ -52,9 +52,7 @@ pub(crate) fn compile_import_meta(
 pub(crate) fn compile_import(
     cx: &mut Compiler,
     imp: &ImportExpression<'_>,
-    span: (u32, u32),
 ) -> Result<u16, CompileError> {
-    let _ = span;
     // Ordinary imports go through the VM, including preloaded literals.
     let span = (imp.span.start, imp.span.end);
     let is_defer_phase = matches!(imp.phase, Some(oxc_ast::ast::ImportPhase::Defer));
@@ -66,16 +64,20 @@ pub(crate) fn compile_import(
         && imp.options.is_none()
         && let Expression::StringLiteral(lit) = unwrap_ts_expr(&imp.source)
         && let Some(specifier) = cx.module.literal_name(lit)
-        && cx.requests.is_some()
+        && (cx
+            .module
+            .functions
+            .first()
+            .is_some_and(|root| root.module_plan.is_some())
+            || cx.lazy_unit.is_some_and(|unit| unit.module_goal))
     {
         let target_const = cx.module.intern_name(specifier);
         let promise_dst = cx.alloc_scratch();
         cx.emit(
-            Op::ImportNamespace,
+            Op::ImportDeferred,
             [
                 Operand::Register(promise_dst),
                 Operand::ConstIndex(target_const),
-                Operand::Imm32(otter_bytecode::NamespaceMode::DeferredPromise as i32),
             ],
             span,
         );

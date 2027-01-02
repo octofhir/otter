@@ -30,9 +30,8 @@ fn property_graph(op: Op, attempted: bool) -> super::Built {
         ],
         Op::StoreProperty | Op::StorePropertyStrict => vec![
             Operand::Register(0),
-            Operand::ConstIndex(0),
             Operand::Register(1),
-            Operand::Register(2),
+            Operand::ConstIndex(0),
         ],
         _ => panic!("named property fixture"),
     };

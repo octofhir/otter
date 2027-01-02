@@ -765,9 +765,8 @@ mod tests {
                 Op::StoreProperty,
                 vec![
                     Operand::Register(0),
-                    Operand::ConstIndex(7),
                     Operand::Register(2),
-                    Operand::Register(3),
+                    Operand::ConstIndex(7),
                 ],
             ),
             (
@@ -809,10 +808,7 @@ mod tests {
         let store = plan.instructions[1]
             .property_store_operands()
             .expect("StoreProperty operands");
-        assert_eq!(
-            (store.object, store.name, store.value, store.scratch),
-            (0, 7, 2, 3)
-        );
+        assert_eq!((store.object, store.name, store.value), (0, 7, 2));
         // The context register is a boxed input like any other value: the
         // checked load passes it alone, the checked store after the value.
         let load_slot = plan.instructions[2]

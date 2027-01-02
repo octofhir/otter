@@ -45,7 +45,7 @@ struct Dynamic {
 
 enum Target {
     Lexical(Resolved),
-    Import { op: Op, url: u32, operand: Operand },
+    Import(i32),
     Global { key: u32, store: GlobalStore },
     // A single read can consume the matching entry during the walk.
     LookupGlobal { key: u32, site: LookupSite },
@@ -77,8 +77,9 @@ impl<'a> IdentifierReference<'a> {
         let read = usage == IdentifierUse::Read;
         let global = resolution.binding.is_none();
         let import = if global {
-            cx.requests
-                .and_then(|requests| Some((requests, requests.binding(name)?)))
+            cx.imports
+                .binary_search_by(|binding| binding.local.as_str().cmp(name))
+                .ok()
         } else {
             None
         };
@@ -108,35 +109,11 @@ impl<'a> IdentifierReference<'a> {
         }
         let target = if let Some(binding) = resolution.binding {
             Target::Lexical(binding)
-        } else if let Some((requests, binding)) = import {
-            use otter_bytecode::NamespaceMode;
-            let edge =
-                requests
-                    .binding_request(binding)
-                    .ok_or_else(|| CompileError::Unsupported {
-                        node: "invalid import binding".into(),
-                        span,
-                    })?;
-            let deferred = edge.kind == otter_bytecode::ModuleRequestKind::Deferred;
-            let url = if let Some(target) = edge.target.as_deref() {
-                // A first-call body borrows the defining module’s linked group.
-                cx.module.intern_name(target)
-            } else {
-                cx.module.intern_constant(Constant::ModuleRequest {
-                    index: binding.request,
-                })
-            };
-            let (op, operand) = if let Some(name) = &binding.name {
-                (Op::LoadImportBinding, K(cx.module.intern_name(name)))
-            } else {
-                let mode = if deferred {
-                    NamespaceMode::Deferred
-                } else {
-                    NamespaceMode::Namespace
-                };
-                (Op::ImportNamespace, I(mode as i32))
-            };
-            Target::Import { op, url, operand }
+        } else if let Some(index) = import {
+            Target::Import(i32::try_from(index).map_err(|_| CompileError::Unsupported {
+                node: "too many static imports".into(),
+                span,
+            })?)
         } else if fused && let Some(site) = resolution.tail {
             Target::LookupGlobal {
                 key: cx.module.intern_name(name),
@@ -267,7 +244,7 @@ impl<'a> IdentifierReference<'a> {
     pub(crate) fn load(&self, cx: &mut Compiler, dst: u16, typeof_mode: bool, span: (u32, u32)) {
         self.emit(cx, Operation::Read(dst), span, |cx| match &self.target {
             Target::Lexical(binding) => cx.emit_binding_load(dst, self.name, binding, span),
-            Target::Import { op, url, operand } => cx.emit(*op, [R(dst), K(*url), *operand], span),
+            Target::Import(index) => cx.emit(Op::LoadImportBinding, [R(dst), I(*index)], span),
             Target::Global { key, .. } => cx.emit(
                 if typeof_mode {
                     Op::LoadGlobalOrUndefined
@@ -301,7 +278,7 @@ impl<'a> IdentifierReference<'a> {
             Target::Lexical(binding) => {
                 cx.emit_binding_assign(value, self.name, binding, span);
             }
-            Target::Import { .. } => {
+            Target::Import(_) => {
                 cx.emit_throw_error(
                     ErrorKind::TypeError,
                     &format!("Assignment to constant variable '{}'.", self.name),

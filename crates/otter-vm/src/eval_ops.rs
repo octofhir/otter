@@ -79,7 +79,7 @@ impl Interpreter {
         src_reg: u16,
         ctx_reg: u16,
         flags: i32,
-        strict: bool,
+        function: &crate::CodeBlock,
     ) -> Result<Value, VmError> {
         let value = read_register(active.frame(), src_reg)?;
         let Some(text) = value.as_string(&self.gc_heap) else {
@@ -87,14 +87,17 @@ impl Interpreter {
         };
         let source = text.to_key_spelling(&self.gc_heap);
         let caller_context = read_register(active.frame(), ctx_reg)?;
-        let caller_chain = self.eval_caller_chain(context, caller_context)?;
+        let mut caller_chain = self.eval_caller_chain(context, caller_context)?;
+        let imports = function.imports.as_ref();
+        caller_chain.imports = imports.map(|table| table.bindings.clone());
         self.run_direct_eval(
             source,
             EvalGoal::Direct {
                 caller: &caller_chain,
-                strict,
+                strict: function.is_strict,
                 flags: EvalFlags::from_bits(flags),
             },
+            imports,
             ctx_reg,
             active,
         )
@@ -110,12 +113,14 @@ impl Interpreter {
         &mut self,
         source: String,
         goal: EvalGoal<'_>,
+        imports: Option<&std::sync::Arc<crate::module_records::SourceImports>>,
         ctx_reg: u16,
         active: &mut crate::activation_stack::DispatchFrame<'_>,
     ) -> Result<Value, VmError> {
         let Some((context, _scope)) = self.link_eval(source, goal)? else {
             return Ok(Value::undefined());
         };
+        context.executable_module().inherit_imports(imports)?;
         let main = context.exec_main();
         // Linking can collect: the caller context is read back from its
         // traced register only now.
@@ -399,7 +404,7 @@ mod tests {
             }],
             constants: Vec::new(),
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         }
@@ -440,6 +445,7 @@ mod tests {
                     .run_direct_eval(
                         "ok".into(),
                         goal,
+                        None,
                         1,
                         &mut crate::activation_stack::DispatchFrame::current(stack).unwrap()
                     )
@@ -452,6 +458,7 @@ mod tests {
                 .run_direct_eval(
                     "throw".into(),
                     goal,
+                    None,
                     1,
                     &mut crate::activation_stack::DispatchFrame::current(stack).unwrap(),
                 )
@@ -467,6 +474,7 @@ mod tests {
                 .run_direct_eval(
                     "invalid".into(),
                     goal,
+                    None,
                     1,
                     &mut crate::activation_stack::DispatchFrame::current(stack).unwrap(),
                 )

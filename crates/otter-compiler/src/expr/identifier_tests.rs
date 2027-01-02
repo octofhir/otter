@@ -185,12 +185,11 @@ fn imported_constant_names_read_the_resolved_export() {
     ).expect("module syntax").expect("module lowering").bytecode;
     crate::context_tests::assert_verified(&module);
     let code = &function(&module, "read").code;
-    for name in ["value", "other"] {
+    for index in 0..2 {
         assert_eq!(
             code.iter()
                 .filter(|i| i.op == Op::LoadImportBinding
-                    && matches!(code.operand(i,1),Some(Operand::ConstIndex(k)) if matches!(module.constants[k as usize], Constant::ModuleRequest { index: 0 }))
-                    && is_name(&module, code.operand(i, 2), name))
+                    && code.operand(i, 1) == Some(Operand::Imm32(index)))
                 .count(),
             1
         );

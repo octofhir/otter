@@ -856,19 +856,14 @@ impl Interpreter {
         Ok(Value::closure(closure))
     }
 
-    /// Global script and indirect eval bind globalThis even for strict
-    /// code. Only a module has undefined top-level this.
+    /// Global scripts and indirect eval bind globalThis even in strict code.
     pub(crate) fn script_entry(
         &mut self,
         context: &ExecutionContext,
         main: &CodeBlock,
     ) -> Result<PreparedCall, VmError> {
         let callee = self.main_self_closure(context, main.id, Value::undefined())?;
-        let receiver = if main.is_module {
-            Value::undefined()
-        } else {
-            Value::object(self.global_this())
-        };
+        let receiver = Value::object(self.global_this());
         Ok(PreparedCall::for_code_block(main, None, callee, receiver))
     }
 
@@ -891,19 +886,24 @@ impl Interpreter {
         &mut self,
         context: &ExecutionContext,
     ) -> Result<Value, (VmError, Vec<StackFrameSnapshot>)> {
-        let main = context.exec_main();
-        let mut stack: ActivationStack = ActivationStack::new();
-        let entry = self
-            .script_entry(context, main)
-            .map_err(|err| (err, Vec::new()))?;
-        stack.push(entry);
-        let value = self
+        let mut stack = ActivationStack::new();
+        let (value, asynchronous) = self
             .with_runtime_turn(&mut stack, |turn| {
                 let (vm, stack) = turn.into_parts();
+                if context.linked_module().module_inits.is_some() {
+                    let gate = vm.evaluate_entry(stack, context.module_name())?;
+                    return Ok((
+                        gate.map_or_else(Value::undefined, Value::promise),
+                        gate.is_some(),
+                    ));
+                }
+                let main = context.exec_main();
+                stack.push(vm.script_entry(context, main)?);
                 vm.execute_prepared_call(Some(context), stack)
+                    .map(|value| (value, main.is_async))
             })
             .map_err(|err| (err, self.take_uncaught_frames_or_snapshot(Some(context))))?;
-        if main.is_async {
+        if asynchronous {
             self.finish_async_entry(value)
         } else {
             Ok(value)

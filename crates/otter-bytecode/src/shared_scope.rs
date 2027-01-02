@@ -30,6 +30,9 @@ use std::sync::Arc;
 /// Mutable extension contents belong to runtime lookup alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvalCallerChain {
+    /// Static imports are the outermost lexical bindings, independent of
+    /// whether an enclosing function needs a heap context.
+    pub imports: Option<Arc<[crate::ImportBinding]>>,
     scopes: Vec<Arc<SharedScope>>,
     var_depth: Option<usize>,
     has_with: bool,
@@ -69,6 +72,13 @@ impl EvalCallerChain {
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = rustc_hash::FxHasher::default();
+        // Generated operands depend on local names and their order alone.
+        if let Some(imports) = &self.imports {
+            imports.len().hash(&mut hasher);
+            for binding in imports.iter() {
+                binding.local.hash(&mut hasher);
+            }
+        }
         self.scopes.len().hash(&mut hasher);
         for scope in &self.scopes {
             scope.fingerprint().hash(&mut hasher);

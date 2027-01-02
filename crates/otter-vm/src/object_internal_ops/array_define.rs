@@ -525,9 +525,8 @@ mod tests {
             let mut interp = Interpreter::new().expect("fixture interpreter bootstrap");
             let operands = [
                 Operand::Register(0),
-                Operand::ConstIndex(0),
                 Operand::Register(1),
-                Operand::Register(2),
+                Operand::ConstIndex(0),
             ];
             let mut module =
                 crate::test_support::minimal_bytecode_module("prototype-length-store.js");

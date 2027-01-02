@@ -12,7 +12,7 @@
 //! - Record accessors on [`Interpreter`].
 //!
 //! # Invariants
-//! - Environment, metadata, closure, namespaces, gate and error are GC roots, traced
+//! - Environment, namespaces, gate and error are GC roots, traced
 //!   through their own cells in both the active and parked realms.
 //! - A record with `evaluation_error` set is always `Evaluated`
 //!   (§16.2.1.5 step 8: an abrupt completion transitions every module
@@ -51,28 +51,29 @@ pub(crate) enum ModuleStatus {
     Evaluated,
 }
 
-/// Destination of an exported name, fixed at instantiation.
+/// Destination of a live binding. The linker names providers by URL.
+/// Executable imports address the same providers by immutable realm index.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ResolvedBinding {
+pub enum ResolvedBinding<M = Arc<str>> {
     /// Read a live environment slot.
     Slot {
         /// Canonical URL of the defining module.
-        module: Arc<str>,
+        module: M,
         /// Index in the defining module's root lexical context.
         slot: u16,
     },
     /// A host installer supplies an object rather than a lexical context.
     Host {
         /// Canonical host specifier.
-        module: Arc<str>,
+        module: M,
         /// Property supplied by the installer.
         name: String,
     },
     /// Materialize the target module's namespace.
     Namespace {
         /// Canonical URL of the target module.
-        module: Arc<str>,
+        module: M,
         /// Preserve the import phase of a deferred namespace.
         deferred: bool,
     },
@@ -85,31 +86,62 @@ pub struct ModuleExports {
     pub bindings: std::collections::BTreeMap<String, ResolvedBinding>,
 }
 
+/// Only the executable instance owns these realm-relative indices. Shared
+/// bytecode and lazy compilation requests remain independent of the realm.
+#[derive(Debug)]
+pub(crate) enum ModuleImports {
+    Graph(std::collections::HashMap<String, Arc<SourceImports>>),
+    /// Lazy and direct eval chunks inherit one source, even when their
+    /// diagnostic URL is the synthetic eval label.
+    Single(Arc<SourceImports>),
+}
+
+impl ModuleImports {
+    pub(crate) fn for_source(&self, url: &str) -> Option<&Arc<SourceImports>> {
+        match self {
+            Self::Graph(by_url) => by_url.get(url),
+            Self::Single(table) => Some(table),
+        }
+    }
+}
+
+/// Only the names and binding order cross back into dynamic compilation.
+#[derive(Debug)]
+pub(crate) struct SourceImports {
+    pub(crate) bindings: Arc<[otter_bytecode::ImportBinding]>,
+    pub(crate) targets: Box<[ResolvedBinding<usize>]>,
+}
+
 /// The first graph to publish a source owns its code and live export table.
 #[derive(Debug)]
 pub(crate) struct ModuleSource {
     pub(crate) context: crate::ExecutionContext,
     request_index: Option<usize>,
     pub(crate) exports: ModuleExports,
-    pub(crate) body: ModuleBody,
+    /// The root lexical context, or undefined if no slots are needed.
+    pub(crate) environment: RootCell<Value>,
+    /// A declaration-only source has no evaluation entry.
+    pub(crate) entry: Option<u32>,
 }
 
-/// Instantiation replaces the pending metadata root with the closure that
-/// owns the initialized lexical context. Static links never need either.
-#[derive(Debug)]
-pub(crate) enum ModuleBody {
-    LinksOnly,
-    Pending {
-        id: u32,
-        meta: Option<RootCell<crate::JsObject>>,
-    },
-    Ready {
-        id: u32,
-        closure: RootCell<Value>,
-    },
+impl ModuleSource {
+    /// Always follow the current traced environment. An import never caches a
+    /// moving context handle or a copy of the exported value.
+    pub(crate) fn read_slot(
+        &self,
+        heap: &otter_gc::GcHeap,
+        slot: u16,
+    ) -> Result<Value, crate::VmError> {
+        let context = self
+            .environment
+            .get()
+            .as_context()
+            .ok_or(crate::VmError::InvalidOperand)?;
+        crate::context::read_slot(heap, context, slot).ok_or(crate::VmError::InvalidOperand)
+    }
 }
 
-/// Source exports live in the closure context. Only hosts have property storage.
+/// Source exports live in the lexical context. Only hosts have property storage.
 #[derive(Debug)]
 pub(crate) enum ModuleEnvironment {
     Host(RootCell<crate::JsObject>),
@@ -155,21 +187,16 @@ impl ModuleRecordState {
     pub(crate) fn linked(
         context: &crate::ExecutionContext,
         url: &str,
+        environment: Value,
         function: Option<&otter_bytecode::Function>,
-        import_meta: Option<crate::JsObject>,
         exports: ModuleExports,
     ) -> Self {
         let source = ModuleSource {
             context: context.clone(),
             request_index: context.linked_module().request_index(url),
             exports,
-            body: match function {
-                None => ModuleBody::LinksOnly,
-                Some(f) => ModuleBody::Pending {
-                    id: f.id,
-                    meta: import_meta.map(RootCell::new),
-                },
-            },
+            environment: RootCell::new(environment),
+            entry: function.filter(|f| !f.code.is_empty()).map(|f| f.id),
         };
         Self::new(
             ModuleEnvironment::Source(source),
@@ -188,6 +215,7 @@ impl ModuleRecordState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn source_mut(&mut self) -> Option<&mut ModuleSource> {
         match &mut self.environment {
             ModuleEnvironment::Source(source) => Some(source),
@@ -228,13 +256,9 @@ impl ModuleRecordState {
     pub(crate) fn trace(&self, pass: &mut otter_gc::RootTrace<'_>) {
         match &self.environment {
             ModuleEnvironment::Host(env) => env.trace_handle(pass),
-            ModuleEnvironment::Source(source) => match &source.body {
-                ModuleBody::Pending {
-                    meta: Some(meta), ..
-                } => meta.trace_handle(pass),
-                ModuleBody::Ready { closure, .. } => closure.trace_extra(pass),
-                ModuleBody::LinksOnly | ModuleBody::Pending { meta: None, .. } => {}
-            },
+            ModuleEnvironment::Source(source) => {
+                source.environment.trace_extra(pass);
+            }
         }
         for object in [&self.namespace, &self.deferred_namespace]
             .into_iter()
@@ -251,15 +275,18 @@ impl ModuleRecordState {
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(url: &str, body: ModuleBody) -> Self {
+    pub(crate) fn fixture(url: &str, environment: Option<Value>) -> Self {
         let mut module = crate::test_support::minimal_bytecode_module(url);
         module.functions[0].module_url = url.into();
         let context = crate::ExecutionContext::from_module(module, Default::default()).unwrap();
-        let mut record = Self::linked(&context, url, None, None, ModuleExports::default());
-        if !matches!(body, ModuleBody::Pending { .. }) {
-            record.status = ModuleStatus::Evaluated;
-        }
-        record.source_mut().unwrap().body = body;
+        let mut record = Self::linked(
+            &context,
+            url,
+            environment.unwrap_or_else(Value::undefined),
+            None,
+            ModuleExports::default(),
+        );
+        record.status = ModuleStatus::Evaluated;
         record
     }
 
@@ -273,6 +300,76 @@ impl ModuleRecordState {
 }
 
 impl Interpreter {
+    /// Resolve static imports after all environments in a cycle exist.
+    /// A re-export already names its final provider, including host aliases.
+    pub(crate) fn link_module_imports(
+        &self,
+        context: &crate::ExecutionContext,
+    ) -> Result<(), crate::NativeError> {
+        use crate::NativeError::InvalidOperand;
+        let records = &self.cached_roots().realm.module_records;
+        let index = |url: &Arc<str>| records.get_index_of(url).ok_or(InvalidOperand);
+        let mut imports = std::collections::HashMap::new();
+        for group in &context.linked_module().module_resolutions {
+            if group.bindings.is_empty() {
+                continue;
+            }
+            let mut targets = Vec::with_capacity(group.bindings.len());
+            for binding in group.bindings.iter() {
+                let (url, deferred) = group
+                    .binding_request(binding)
+                    .and_then(otter_bytecode::ModuleResolution::static_target)
+                    .ok_or(InvalidOperand)?;
+                let (module, _, record) = records.get_full(url).ok_or(InvalidOperand)?;
+                targets.push(match (&binding.name, &record.environment) {
+                    (None, _) => ResolvedBinding::Namespace { module, deferred },
+                    (Some(name), ModuleEnvironment::Host(_)) => ResolvedBinding::Host {
+                        module,
+                        name: name.clone(),
+                    },
+                    (Some(name), ModuleEnvironment::Source(source)) => {
+                        match source.exports.bindings.get(name).ok_or_else(|| {
+                            crate::NativeError::SyntaxError {
+                                name: "import",
+                                reason: format!("missing export '{name}' from '{url}'"),
+                            }
+                        })? {
+                            ResolvedBinding::Slot { module, slot } => ResolvedBinding::Slot {
+                                module: index(module)?,
+                                slot: *slot,
+                            },
+                            ResolvedBinding::Host { module, name } => ResolvedBinding::Host {
+                                module: index(module)?,
+                                name: name.clone(),
+                            },
+                            ResolvedBinding::Namespace { module, deferred } => {
+                                ResolvedBinding::Namespace {
+                                    module: index(module)?,
+                                    deferred: *deferred,
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            imports.insert(
+                group.referrer.clone(),
+                Arc::new(SourceImports {
+                    bindings: group.bindings.clone(),
+                    targets: targets.into_boxed_slice(),
+                }),
+            );
+        }
+        if !imports.is_empty() {
+            context
+                .executable_module()
+                .imports
+                .set(ModuleImports::Graph(imports))
+                .map_err(|_| InvalidOperand)?;
+        }
+        Ok(())
+    }
+
     /// Reuse the realm's canonical key when a URL must outlive a lookup.
     pub(crate) fn module_entry(&self, url: &str) -> Option<(&Arc<str>, &ModuleRecordState)> {
         self.cached_roots().realm.module_records.get_key_value(url)
@@ -300,7 +397,7 @@ impl Interpreter {
         url: Arc<str>,
         record: ModuleRecordState,
     ) -> Result<(), crate::NativeError> {
-        let std::collections::hash_map::Entry::Vacant(slot) =
+        let indexmap::map::Entry::Vacant(slot) =
             self.cached_roots_mut().realm.module_records.entry(url)
         else {
             return Err(crate::NativeError::InvalidOperand);

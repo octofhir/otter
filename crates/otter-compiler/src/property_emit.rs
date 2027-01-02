@@ -74,13 +74,12 @@ impl MemberReference {
         let strict = cx.strict_class_parts;
         let (op, base, key) = match self {
             Self::Public(base, MemberKey::Named(name)) => {
-                let scratch = cx.alloc_scratch();
                 let op = if strict {
                     Op::StorePropertyStrict
                 } else {
                     Op::StoreProperty
                 };
-                cx.emit(op, [R(base), K(name), R(value), R(scratch)], span);
+                cx.emit(op, [R(base), R(value), K(name)], span);
                 return;
             }
             Self::Public(base, MemberKey::Computed(reg)) => (

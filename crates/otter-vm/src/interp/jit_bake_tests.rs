@@ -194,7 +194,7 @@ fn prewarm_publishes_one_shared_stable_cell_for_all_literal_sites() {
             utf16: "cold literal".encode_utf16().collect(),
         }],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };
@@ -302,7 +302,7 @@ fn caller_snapshot_survives_forced_gc_then_nested_target_prewarm() {
             },
         ],
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     };

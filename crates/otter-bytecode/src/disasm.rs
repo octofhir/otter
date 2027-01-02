@@ -41,6 +41,46 @@ pub fn disassemble(module: &BytecodeModule) -> String {
         "; otter bytecode dump — module={} source_kind={}",
         module.module, kind
     );
+    if let Some(inits) = &module.module_inits {
+        let _ = writeln!(out, "graph entry {:?}", module.module);
+        for init in inits {
+            let _ = write!(out, "  source {:?}", init.url);
+            if let Some(id) = init.function_id {
+                let _ = write!(out, " -> f{id}");
+            }
+            out.push('\n');
+        }
+    }
+    for group in &module.module_resolutions {
+        let _ = writeln!(out, "requests {:?}", group.referrer);
+        for (index, edge) in group.edges.iter().enumerate() {
+            let _ = write!(
+                out,
+                "  request:{index} {:?} {:?}",
+                edge.kind, edge.specifier
+            );
+            if let Some(kind) = &edge.attr_type {
+                let _ = write!(out, " type={kind:?}");
+            }
+            if let Some(target) = &edge.target {
+                let _ = write!(out, " -> {target:?}");
+            }
+            out.push('\n');
+        }
+        for (index, binding) in group.bindings.iter().enumerate() {
+            let _ = write!(
+                out,
+                "  import:{index} {:?} <- request:{} ",
+                binding.local, binding.request
+            );
+            match &binding.name {
+                Some(name) => {
+                    let _ = writeln!(out, "{name:?}");
+                }
+                None => out.push_str("*\n"),
+            }
+        }
+    }
     for f in &module.functions {
         write_function(&mut out, f);
     }
@@ -54,6 +94,19 @@ fn write_function(out: &mut String, f: &Function) {
     let _ = writeln!(out, "  scopes:     {}", f.scopes.len());
     for (index, scope) in f.scopes.iter().enumerate() {
         write_scope(out, index, scope);
+    }
+    if let Some(plan) = &f.module_plan {
+        let _ = writeln!(out, "  module f{} {:?}", f.id, f.module_url);
+        if let Some(slot) = plan.meta {
+            let _ = writeln!(out, "    slot {slot} <- import.meta");
+        }
+        for decl in &plan.functions {
+            let kind = if decl.capture { "closure" } else { "function" };
+            let _ = writeln!(out, "    slot {} <- {kind} k[{}]", decl.slot, decl.constant);
+        }
+        if f.code.is_empty() {
+            return;
+        }
     }
     let _ = writeln!(out, "  feedback:   0");
     let _ = writeln!(out, "  bytecode:");
@@ -160,10 +213,7 @@ fn write_immediate(line: &mut String, domain: ImmediateDomain, value: i32) -> bo
                 crate::PrimitiveLiteral::False => write!(line, "false"),
             }
         }
-        ImmediateDomain::NamespaceMode => match crate::NamespaceMode::from_imm32(value) {
-            Some(mode) => write!(line, "{mode:?}"),
-            None => return false,
-        },
+        ImmediateDomain::ImportIndex => write!(line, "import:{value}"),
         ImmediateDomain::BindingFlag => write!(line, "{}", value != 0),
         ImmediateDomain::GlobalDeclaration => write!(
             line,
@@ -277,7 +327,7 @@ mod tests {
             }],
             constants: vec![],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         };
@@ -393,7 +443,7 @@ mod tests {
             }],
             constants: vec![],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         };
@@ -448,7 +498,7 @@ mod tests {
             }],
             constants: vec![],
             module_resolutions: Vec::new(),
-            module_inits: Vec::new(),
+            module_inits: None,
             lazy_environments: Vec::new(),
             function_source: None,
         };
@@ -614,53 +664,52 @@ mod tests {
 000109 LOAD_GLOBAL_OR_UNDEFINED\n\
 000110 DEFINE_GLOBAL_VAR\n\
 000111 IMPORT_NAMESPACE_DYNAMIC\n\
-000112 IMPORT_NAMESPACE\n\
-000113 EVALUATE_MODULE\n\
-000114 LOAD_IMPORT_BINDING\n\
-000115 SYMBOL_LOAD\n\
-000116 TYPEOF\n\
-000117 TEST_TYPEOF\n\
-000118 DELETE_ELEMENT\n\
-000119 AWAIT\n\
-000120 LOOSE_EQ\n\
-000121 LOOSE_NEQ\n\
-000122 FOR_IN_KEYS\n\
-000123 COPY_DATA_PROPERTIES\n\
-000124 DEFINE_OWN_PROPERTY\n\
-000125 DEFINE_MEMBER\n\
-000126 HAS_NAMED_PROPERTY\n\
-000127 YIELD\n\
-000128 TO_PRIMITIVE\n\
-000129 DECLARE_GLOBAL_VAR\n\
-000130 LOAD_LOOKUP_GLOBAL\n\
-000131 TYPEOF_LOOKUP_GLOBAL\n\
-000132 DELETE_GLOBAL_BINDING\n\
-000133 NEW_PRIVATE_NAME\n\
-000134 DEFINE_GLOBAL_FUNCTION\n\
-000135 DECLARE_GLOBAL_LEX\n\
-000136 STORE_GLOBAL_BINDING\n\
-000137 INIT_GLOBAL_LEX\n\
-000138 VALIDATE_GLOBAL_DECL\n\
-000139 TO_OBJECT\n\
-000140 TO_NUMERIC\n\
-000141 PRIVATE_GET\n\
-000142 PRIVATE_SET\n\
-000143 YIELD_DELEGATE\n\
-000144 DEFINE_DATA_PROPERTY\n\
-000145 SET_FUNCTION_NAME\n\
-000146 CLASS_CHECK\n\
-000147 TO_PROPERTY_KEY\n\
-000148 INCREMENT\n\
-000149 PRIVATE_BRAND_CHECK\n\
-000150 LOAD_LOOKUP_SLOT\n\
-000151 GET_TEMPLATE_OBJECT\n\
-000152 RESOLVE_EXTENSION\n\
-000153 LOAD_EXTENSION\n\
-000154 STORE_EXTENSION\n\
-000155 DELETE_EXTENSION\n\
-000156 DECLARE_EVAL_VAR\n\
-000157 STORE_VAR_SCOPE\n\
-000158 NEW_OBJECT_LITERAL\n\
-000159 NEW_ARRAY_BOILERPLATE\n\
+000112 IMPORT_DEFERRED\n\
+000113 LOAD_IMPORT_BINDING\n\
+000114 SYMBOL_LOAD\n\
+000115 TYPEOF\n\
+000116 TEST_TYPEOF\n\
+000117 DELETE_ELEMENT\n\
+000118 AWAIT\n\
+000119 LOOSE_EQ\n\
+000120 LOOSE_NEQ\n\
+000121 FOR_IN_KEYS\n\
+000122 COPY_DATA_PROPERTIES\n\
+000123 DEFINE_OWN_PROPERTY\n\
+000124 DEFINE_MEMBER\n\
+000125 HAS_NAMED_PROPERTY\n\
+000126 YIELD\n\
+000127 TO_PRIMITIVE\n\
+000128 DECLARE_GLOBAL_VAR\n\
+000129 LOAD_LOOKUP_GLOBAL\n\
+000130 TYPEOF_LOOKUP_GLOBAL\n\
+000131 DELETE_GLOBAL_BINDING\n\
+000132 NEW_PRIVATE_NAME\n\
+000133 DEFINE_GLOBAL_FUNCTION\n\
+000134 DECLARE_GLOBAL_LEX\n\
+000135 STORE_GLOBAL_BINDING\n\
+000136 INIT_GLOBAL_LEX\n\
+000137 VALIDATE_GLOBAL_DECL\n\
+000138 TO_OBJECT\n\
+000139 TO_NUMERIC\n\
+000140 PRIVATE_GET\n\
+000141 PRIVATE_SET\n\
+000142 YIELD_DELEGATE\n\
+000143 DEFINE_DATA_PROPERTY\n\
+000144 SET_FUNCTION_NAME\n\
+000145 CLASS_CHECK\n\
+000146 TO_PROPERTY_KEY\n\
+000147 INCREMENT\n\
+000148 PRIVATE_BRAND_CHECK\n\
+000149 LOAD_LOOKUP_SLOT\n\
+000150 GET_TEMPLATE_OBJECT\n\
+000151 RESOLVE_EXTENSION\n\
+000152 LOAD_EXTENSION\n\
+000153 STORE_EXTENSION\n\
+000154 DELETE_EXTENSION\n\
+000155 DECLARE_EVAL_VAR\n\
+000156 STORE_VAR_SCOPE\n\
+000157 NEW_OBJECT_LITERAL\n\
+000158 NEW_ARRAY_BOILERPLATE\n\
 ";
 }

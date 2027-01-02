@@ -100,7 +100,7 @@ impl BytecodeModule {
         use BytecodeRebaseError as Error;
         let has_code = !fragment.functions.is_empty();
         if (!has_code && (!fragment.constants.is_empty() || !fragment.template_sites.is_empty()))
-            || !fragment.module_inits.is_empty()
+            || fragment.module_inits.is_some()
             || !fragment.lazy_environments.is_empty()
         {
             return Err(Error::InvalidFragment);
@@ -121,6 +121,14 @@ impl BytecodeModule {
             if function.module_url.is_empty() {
                 function.module_url = url.as_str().into();
             }
+            if let Some(plan) = &mut function.module_plan {
+                for decl in &mut plan.functions {
+                    if decl.constant >= constants.end - constants.start {
+                        return Err(Error::InvalidFragment);
+                    }
+                    decl.constant += constants.start;
+                }
+            }
             function.code.relocate_pools(&constants, &templates)
         })?;
 
@@ -129,7 +137,7 @@ impl BytecodeModule {
         self.functions.append(&mut fragment.functions);
         self.module_resolutions
             .append(&mut fragment.module_resolutions);
-        self.module_inits.push(ModuleInit {
+        self.module_inits.get_or_insert_default().push(ModuleInit {
             url,
             function_id: has_code.then_some(base),
         });
@@ -169,25 +177,12 @@ impl BytecodeModule {
             }
             visit(function)?;
         }
-        // Bind URL operands in the existing pool relocation pass. Distinct
-        // requests can converge or diverge after redirects and map changes.
-        for i in 0..self.constants.len() {
-            match &mut self.constants[i] {
-                Constant::FunctionId { index } => shift(index, "constant")?,
-                Constant::ModuleRequest { index } => {
-                    let index = *index;
-                    let url = self
-                        .static_request(index)
-                        .and_then(|edge| edge.target.as_deref())
-                        .ok_or(BytecodeRebaseError::InvalidFragment)?;
-                    self.constants[i] = Constant::String {
-                        utf16: url.encode_utf16().collect(),
-                    };
-                }
-                _ => {}
+        for constant in &mut self.constants {
+            if let Constant::FunctionId { index } = constant {
+                shift(index, "constant")?;
             }
         }
-        for init in &mut self.module_inits {
+        for init in self.module_inits.iter_mut().flatten() {
             if let Some(id) = &mut init.function_id {
                 shift(id, "module init")?;
             }

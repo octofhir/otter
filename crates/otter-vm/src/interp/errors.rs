@@ -103,14 +103,6 @@ impl Interpreter {
         )
     }
 
-    /// Raise an unknown-intrinsic `TypeError` carrying the method `name`.
-    pub(crate) fn err_unknown_intrinsic(&self, name: Box<str>) -> VmError {
-        self.raise(
-            run_control::ErrorDetail::Name(name),
-            VmError::UnknownIntrinsic,
-        )
-    }
-
     /// Raise an uncaught-exception error carrying the thrown value's `display`.
     pub(crate) fn err_uncaught(&self, display: Box<str>) -> VmError {
         self.raise(

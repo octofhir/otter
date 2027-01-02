@@ -31,8 +31,9 @@ pub(crate) struct RealmCache {
     pub(crate) iterator_prototypes: crate::iterator_state::IteratorPrototypes,
     /// Scalar indices follow their declarative and object records on realm swaps.
     pub(crate) global_bindings: crate::global_ops::GlobalBindingCache,
-    /// Cyclic evaluation records keep metadata, errors and promise gates live.
-    pub(crate) module_records: HashMap<Arc<str>, crate::module_records::ModuleRecordState>,
+    /// Append-only in a live realm. Static imports retain indices across growth.
+    pub(crate) module_records:
+        indexmap::IndexMap<Arc<str>, crate::module_records::ModuleRecordState>,
     pub(crate) rejection_tracker: crate::promise_rejection::RejectionTracker,
     pub(crate) template_objects: rustc_hash::FxHashMap<(u32, u32), RootCell<JsArray>>,
     pub(crate) intl_fallback_symbol: Option<RootCell<crate::symbol::SymbolHandle>>,
@@ -314,13 +315,7 @@ mod tests {
         caches
             .function_prototype_slots
             .insert(4, (RootCell::new(value), false));
-        let mut record = crate::module_records::ModuleRecordState::fixture(
-            "source",
-            crate::module_records::ModuleBody::Ready {
-                id: 0,
-                closure: RootCell::new(value),
-            },
-        );
+        let mut record = crate::module_records::ModuleRecordState::fixture("source", Some(value));
         record.evaluation_error = Some(RootCell::new(value));
         caches
             .realm
@@ -334,12 +329,11 @@ mod tests {
         assert!(!heap.has_extra_roots());
         heap.collect_minor_with_roots(&mut |_| {}).unwrap();
         let caches = &HeapRoots::of(&heap).cached;
-        let crate::module_records::ModuleBody::Ready { closure, .. } =
-            &caches.realm.module_records["source"].source().unwrap().body
-        else {
-            unreachable!()
-        };
-        let moved = closure.get();
+        let moved = caches.realm.module_records["source"]
+            .source()
+            .unwrap()
+            .environment
+            .get();
         assert_ne!(before, moved.as_raw_gc().unwrap());
         assert_eq!(caches.function_prototype_overrides[&4].get(), moved);
         assert_eq!(caches.function_prototype_slots[&4].0.get(), moved);

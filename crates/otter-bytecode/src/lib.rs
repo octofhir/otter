@@ -78,8 +78,7 @@ pub mod wordcode;
 pub mod wtf16;
 
 pub use opcode_schema::{
-    ContextCoord, IteratorCloseMode, MemberDefinition, MemberKind, NamespaceMode, Op,
-    PrimitiveLiteral,
+    ContextCoord, IteratorCloseMode, MemberDefinition, MemberKind, Op, PrimitiveLiteral,
 };
 pub use span_table::{SpanIter, SpanTable};
 pub use verifier::{
@@ -234,10 +233,8 @@ pub struct Function {
     /// - <https://tc39.es/ecma262/#sec-asyncgenerator-objects>
     #[serde(default)]
     pub is_async_generator: bool,
-    /// A source module initializer, invoked once for declarations and
-    /// once for evaluation. Its signature follows [ModuleInit].
-    #[serde(default)]
-    pub is_module: bool,
+    /// Only a module root carries instantiation work. Its code is evaluation only.
+    pub module_plan: Option<Box<ModulePlan>>,
     /// `true` when this function is the constructor of a *derived*
     /// class (`class C extends B { … }`). Derived constructors start
     /// with `this` in the TDZ: reading `this` (or `super.foo`) before
@@ -270,11 +267,9 @@ pub struct Function {
     /// The source-module URL this function belongs to (e.g.
     /// `"file:///path/to/other.ts"`), recorded by the linker
     /// during module-fragment merging. The runtime threads this
-    /// onto each call-frame's `module_url` field so `Op::ImportNamespace`
+    /// onto each call-frame's `module_url` field so `Op::ImportDeferred`
     /// can resolve specifiers against the correct referrer.
-    /// Empty string for non-module functions (e.g. the linker's
-    /// synthesised `<entry>` driver) — those frames inherit their
-    /// caller's URL or stay empty.
+    /// A script function without a source label can inherit its chunk's URL.
     #[serde(default)]
     pub module_url: CompactString,
     /// `true` when this function's own code (including class field
@@ -470,8 +465,6 @@ pub struct LazyCompileRequest<'a> {
     pub chain: &'a EvalCallerChain,
     /// Top-level lexical bindings of an ordinary script.
     pub script_lexicals: &'a [String],
-    /// This source's module requests and bindings in their original index space.
-    pub requests: Option<&'a ModuleRequests>,
 }
 
 /// One entry of a function's exception handler table.
@@ -753,12 +746,6 @@ pub enum SourceKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "value")]
 pub enum Constant {
-    /// Source-local URL relocation. Only an unlinked module may contain
-    /// this entry. The linker replaces it with the final URL string.
-    ModuleRequest {
-        /// Index into the fragment's single request group.
-        index: u32,
-    },
     /// String used by an operand that needs a name. The same constant
     /// can also supply a JavaScript string value.
     String {
@@ -854,7 +841,7 @@ pub struct BytecodeModule {
     pub template_sites: Vec<Vec<TemplatePart>>,
     /// JavaScript or TypeScript.
     pub source_kind: SourceKind,
-    /// Function table; index 0 is `<main>`.
+    /// Scripts enter function zero. Graphs enter by URL and can have no code.
     pub functions: Vec<Function>,
     /// One shared source snapshot each function's
     /// [`Function::source_text_range`] slices for [[SourceText]].
@@ -869,9 +856,10 @@ pub struct BytecodeModule {
     /// Their source order is independent of initializer order.
     #[serde(default)]
     pub module_resolutions: Vec<ModuleRequests>,
-    /// Module initializers in dependency order, empty for scripts.
-    #[serde(default)]
-    pub module_inits: Vec<ModuleInit>,
+    /// A linked graph enters the module named by `module`. Its source
+    /// records are in dependency order. A host-only graph has an empty list.
+    /// Scripts and unlinked source fragments have no graph entry.
+    pub module_inits: Option<Vec<ModuleInit>>,
     /// Script global lexicals for first-call compilation. Module bindings
     /// belong to the corresponding request group.
     #[serde(default)]
@@ -888,16 +876,24 @@ pub struct ModuleInit {
     pub function_id: Option<u32>,
 }
 
-impl ModuleInit {
-    /// Register zero selects declaration instantiation or evaluation.
-    pub const LINK_PHASE: u16 = 0;
-    /// The only other argument is import.meta when the source uses it.
-    pub const IMPORT_META: u16 = 1;
-    /// Initializer arity also tells the host whether to build import.meta.
-    #[must_use]
-    pub const fn arity(uses_import_meta: bool) -> u16 {
-        Self::IMPORT_META + uses_import_meta as u16
-    }
+/// Data installed before any body in a cyclic graph can execute.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct ModulePlan {
+    /// Context slot for import.meta, including uses in nested functions.
+    pub meta: Option<u16>,
+    /// Declaration order after duplicate resolution.
+    pub functions: Vec<ModuleFunction>,
+}
+
+/// A hoisted declaration closes over the module context only if captured.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleFunction {
+    /// Destination in the root lexical context.
+    pub slot: u16,
+    /// Function-id constant in the owning pool.
+    pub constant: u32,
+    /// The function reads the context of its defining module.
+    pub capture: bool,
 }
 
 impl BytecodeModule {

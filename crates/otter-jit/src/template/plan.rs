@@ -548,12 +548,7 @@ pub(crate) enum TemplateOp {
     },
     /// Read an import binding or acquire a namespace through the shared
     /// VM transition. Evaluation and dynamic import retain exact side exits.
-    ModuleOp {
-        opcode: u8,
-        arg0: u64,
-        arg1: u64,
-        arg2: u64,
-    },
+    ModuleOp { opcode: u8, dst: u16, operand: u32 },
     /// Return `r<src>` as the completion value.
     Return { src: u16 },
     /// Return `undefined` as the completion value.
@@ -1462,22 +1457,20 @@ impl TemplatePlan {
                         arg2: 0,
                     }
                 }
-                Op::ImportNamespace => {
-                    let (dst, target, mode) = lowered.namespace_operands()?;
+                Op::ImportDeferred => {
+                    let operands = lowered.constant_operands()?;
                     TemplateOp::ModuleOp {
                         opcode: lowered.op as u8,
-                        arg0: u64::from(dst),
-                        arg1: u64::from(target),
-                        arg2: mode as u64,
+                        dst: operands.dst,
+                        operand: operands.constant,
                     }
                 }
                 Op::LoadImportBinding => {
-                    let operands = lowered.import_binding_operands()?;
+                    let operands = lowered.load_immediate_operands()?;
                     TemplateOp::ModuleOp {
-                        opcode: Op::LoadImportBinding as u8,
-                        arg0: u64::from(operands.dst),
-                        arg1: u64::from(operands.module_url),
-                        arg2: u64::from(operands.binding_name),
+                        opcode: lowered.op as u8,
+                        dst: operands.dst,
+                        operand: operands.value as u32,
                     }
                 }
                 Op::Instanceof | Op::HasProperty => {
@@ -2630,39 +2623,15 @@ mod tests {
     }
 
     #[test]
-    fn plan_maps_namespace_and_live_binding_reads() {
+    fn plan_maps_deferred_import_and_live_binding_reads() {
         let v = view(&[
             (
-                Op::ImportNamespace,
-                vec![
-                    Operand::Register(0),
-                    Operand::ConstIndex(10),
-                    Operand::Imm32(0),
-                ],
-            ),
-            (
-                Op::ImportNamespace,
-                vec![
-                    Operand::Register(1),
-                    Operand::ConstIndex(11),
-                    Operand::Imm32(1),
-                ],
-            ),
-            (
-                Op::ImportNamespace,
-                vec![
-                    Operand::Register(2),
-                    Operand::ConstIndex(12),
-                    Operand::Imm32(2),
-                ],
+                Op::ImportDeferred,
+                vec![Operand::Register(1), Operand::ConstIndex(10)],
             ),
             (
                 Op::LoadImportBinding,
-                vec![
-                    Operand::Register(3),
-                    Operand::ConstIndex(13),
-                    Operand::ConstIndex(14),
-                ],
+                vec![Operand::Register(3), Operand::Imm32(13)],
             ),
             (Op::ReturnUndefined, vec![]),
         ]);
@@ -2671,37 +2640,17 @@ mod tests {
         assert_eq!(
             plan.instructions[0].op,
             TemplateOp::ModuleOp {
-                opcode: Op::ImportNamespace as u8,
-                arg0: 0,
-                arg1: 10,
-                arg2: 0,
+                opcode: Op::ImportDeferred as u8,
+                dst: 1,
+                operand: 10
             }
         );
         assert_eq!(
             plan.instructions[1].op,
             TemplateOp::ModuleOp {
-                opcode: Op::ImportNamespace as u8,
-                arg0: 1,
-                arg1: 11,
-                arg2: 1,
-            }
-        );
-        assert_eq!(
-            plan.instructions[2].op,
-            TemplateOp::ModuleOp {
-                opcode: Op::ImportNamespace as u8,
-                arg0: 2,
-                arg1: 12,
-                arg2: 2,
-            }
-        );
-        assert_eq!(
-            plan.instructions[3].op,
-            TemplateOp::ModuleOp {
                 opcode: Op::LoadImportBinding as u8,
-                arg0: 3,
-                arg1: 13,
-                arg2: 14,
+                dst: 3,
+                operand: 13
             }
         );
     }
@@ -2741,9 +2690,8 @@ mod tests {
                 Op::StoreProperty,
                 vec![
                     Operand::Register(1),
-                    Operand::ConstIndex(3),
                     Operand::Register(5),
-                    Operand::Register(6),
+                    Operand::ConstIndex(3),
                 ],
             ),
             (

@@ -135,10 +135,7 @@ fn namespace_and_deferred_reexports_preserve_actual_local_allocation_causes() {
         ] {
             vm.insert_module_record(
                 Arc::from(url),
-                crate::module_records::ModuleRecordState::fixture(
-                    url,
-                    crate::module_records::ModuleBody::LinksOnly,
-                ),
+                crate::module_records::ModuleRecordState::fixture(url, None),
             )
             .unwrap();
         }

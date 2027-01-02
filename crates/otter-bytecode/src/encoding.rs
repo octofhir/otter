@@ -729,7 +729,7 @@ mod tests {
     #[test]
     fn wordcode_verifier_rejects_each_noncanonical_storage_form() {
         let padded_overflow = raw_wordcode(
-            WordInstruction::from_raw_parts(Op::StoreProperty, 4, [0, 1]),
+            WordInstruction::from_raw_parts(Op::MakeClosure, 3, [0, 1]),
             vec![0; 5],
         );
         assert!(matches!(

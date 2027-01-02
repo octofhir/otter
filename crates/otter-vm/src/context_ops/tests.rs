@@ -96,7 +96,7 @@ fn module(functions: Vec<Function>, constants: Vec<Constant>) -> BytecodeModule 
         functions,
         constants,
         module_resolutions: Vec::new(),
-        module_inits: Vec::new(),
+        module_inits: None,
         lazy_environments: Vec::new(),
         function_source: None,
     }

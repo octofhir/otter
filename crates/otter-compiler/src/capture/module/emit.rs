@@ -5,7 +5,7 @@
 //! - [emit_default] initializes the default export. Star exports are link metadata.
 //!
 //! # Invariants
-//! - The runtime shares descriptor zero between both invocations.
+//! - The runtime installs descriptor zero before executing any source body.
 //! - Exports address the same context slots as local reads and writes.
 //! - A module made only of requests and re-exports has no function table.
 //! - Static edges and exported locals come from the same parser arena.
@@ -16,7 +16,6 @@
 //! - [crate::module_link] for fragment relocation.
 
 use crate::*;
-use otter_bytecode::ModuleInit;
 use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind as DefaultKind};
 
 impl ModuleAnalysis<'_, '_> {
@@ -37,7 +36,7 @@ impl ModuleAnalysis<'_, '_> {
         let requests = otter_bytecode::ModuleRequests {
             referrer: module_url.to_owned(),
             edges: self.requests,
-            bindings: self.bindings,
+            bindings: self.bindings.into(),
         };
         let span0 = (program.span.start, program.span.end);
         if self.runtime_items.is_empty() {
@@ -49,23 +48,18 @@ impl ModuleAnalysis<'_, '_> {
             );
         }
         let init_is_async = unit_capture.top_level_await;
-        let arity = ModuleInit::arity(self.uses_import_meta);
         module.push_function(Function {
             name: "<module-init>".into(),
             span: (program.span.start, program.span.end),
-            is_module: true,
+            module_plan: Some(Box::default()),
             is_async: init_is_async,
             is_strict: true,
-            param_count: arity,
             ..Default::default()
         });
 
         let mut top = FunctionContext::new(&mut module).with_strict(true);
         top.captured_names = unit_capture.captured(unit_capture.unit(), false, false);
-        // Hoisted function declarations instantiate during the link-phase
-        // init invocation; the evaluation-phase invocation (a separate
-        // frame over the same module context) must observe the same closure
-        // values, so their bindings live in module-scope slots.
+        // Instantiation publishes each function to a module slot before evaluation.
         let unit = Rc::new(unit_capture);
         let declarations = unit.declarations(&program.body);
         top.captured_names.extend(
@@ -79,15 +73,9 @@ impl ModuleAnalysis<'_, '_> {
         top.module_exports = Some(Box::new(self.exports));
 
         let mut cx = Compiler::new(module, top, Rc::clone(&unit));
-        cx.requests = Some(&requests);
+        cx.imports = &requests.bindings;
         cx.lazy_unit = crate::entry::lazy_unit(options, source_kind, true);
-        // The module scope's context (descriptor 0) is allocated by the runtime
-        // once per module and handed to both `<module-init>` invocations (link
-        // and evaluation) as their closure context.
         cx.enter_module_scope();
-        cx.scratch = arity;
-        let eval_phase_jump =
-            cx.emit_branch_placeholder(Op::JumpIfFalse, Some(ModuleInit::LINK_PHASE), span0);
         if default_slot {
             cx.declare_binding("default", otter_bytecode::SlotKind::Const, span0)?;
         }
@@ -98,7 +86,10 @@ impl ModuleAnalysis<'_, '_> {
                 span0,
             )?;
             cx.mark_initialized(crate::compiler::IMPORT_META_BINDING);
-            cx.emit_store_storage(ModuleInit::IMPORT_META, storage, span0);
+            let BindingStorage::Slot { slot, .. } = storage else {
+                unreachable!()
+            };
+            cx.module.functions[0].module_plan.as_mut().unwrap().meta = Some(slot);
         }
 
         // §16.2.1.7. Before lexical and function declarations, the only
@@ -106,10 +97,6 @@ impl ModuleAnalysis<'_, '_> {
         pre_declare_var_bindings(&mut cx, declarations, span0)?;
         pre_declare_lexical_bindings(&mut cx, &declarations.lexicals, span0)?;
         declarations.instantiate(&mut cx, &program.body)?;
-        // Link phase ends here — the body belongs to evaluation.
-        cx.emit(Op::ReturnUndefined, [], span0);
-        cx.patch_branch_to_here(eval_phase_jump);
-
         for index in self.runtime_items {
             let stmt = &program.body[index as usize];
             let mark = cx.scratch;
@@ -142,7 +129,9 @@ impl ModuleAnalysis<'_, '_> {
         }
         cx.exit_scope();
 
-        cx.emit(Op::ReturnUndefined, [], span0);
+        if cx.next_pc() != 0 {
+            cx.emit(Op::ReturnUndefined, [], span0);
+        }
 
         let exports = cx.module_exports.take().expect("module scope");
         let bytecode = cx

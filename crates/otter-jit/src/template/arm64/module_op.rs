@@ -5,7 +5,7 @@
 //! - Shared success, exact-bail, and throw routing.
 //!
 //! # Invariants
-//! - Operand words contain schema-decoded registers, constant indices and namespace modes.
+//! - Operand words contain schema-decoded registers, constant indices and import ordinals.
 //! - Linked deferred calls may produce a fulfilled promise synchronously.
 //! - The VM commits the entire opcode before success fallthrough.
 //!
@@ -26,7 +26,6 @@ pub(super) fn emit_module_op(
     opcode: u8,
     arg0: u64,
     arg1: u64,
-    arg2: u64,
     bail: DynamicLabel,
     threw: DynamicLabel,
     fatal: DynamicLabel,
@@ -35,7 +34,6 @@ pub(super) fn emit_module_op(
     emit_load_u64(ops, 1, u64::from(opcode));
     emit_load_u64(ops, 2, arg0);
     emit_load_u64(ops, 3, arg1);
-    emit_load_u64(ops, 4, arg2);
     emit_load_runtime_stub(
         ops,
         relocations,

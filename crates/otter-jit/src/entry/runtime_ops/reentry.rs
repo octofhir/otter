@@ -312,12 +312,11 @@ pub(crate) extern "C" fn jit_module_op_stub(
     opcode: u64,
     arg0: u64,
     arg1: u64,
-    arg2: u64,
 ) -> u64 {
     // SAFETY: the live `JitCtx` reentry contract.
     let ctx = unsafe { &mut *ctx };
     register_call(ctx, |call| {
-        call.module_op(operation(opcode)?, [arg0 as u32, arg1 as u32, arg2 as u32])
+        call.module_op(operation(opcode)?, arg0 as u16, arg1 as u32)
     })
 }
 

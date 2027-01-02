@@ -99,7 +99,10 @@ pub fn encode_module_bounded(
             out.optional_string(binding.name.as_ref());
         });
     });
-    out.seq(&module.module_inits, Writer::module_init);
+    out.bool(module.module_inits.is_some());
+    if let Some(inits) = &module.module_inits {
+        out.seq(inits, Writer::module_init);
+    }
     match &module.function_source {
         Some(text) => {
             out.u8(1);
@@ -227,7 +230,7 @@ pub fn decode_fragment(bytes: &[u8], url: &str) -> Option<BytecodeModule> {
     })?;
     if module.module != url
         || module.function_source.is_some()
-        || !module.module_inits.is_empty()
+        || module.module_inits.is_some()
         || !module.lazy_environments.is_empty()
         || module
             .module_resolutions
@@ -256,16 +259,22 @@ fn decode_module_parts<'a>(
         Some(ModuleRequests {
             referrer: input.string()?,
             edges: input.seq(Reader::module_resolution)?,
-            bindings: input.seq(|input| {
-                Some(ImportBinding {
-                    local: input.string()?,
-                    request: input.u32()?,
-                    name: input.optional_string()?,
-                })
-            })?,
+            bindings: input
+                .seq(|input| {
+                    Some(ImportBinding {
+                        local: input.string()?,
+                        request: input.u32()?,
+                        name: input.optional_string()?,
+                    })
+                })?
+                .into(),
         })
     })?;
-    let module_inits = input.seq(Reader::module_init)?;
+    let module_inits = if input.bool()? {
+        Some(input.seq(Reader::module_init)?)
+    } else {
+        None
+    };
     let function_source = match input.u8()? {
         0 => None,
         1 => Some(if let Some(image) = input.image {
@@ -510,10 +519,6 @@ impl Writer {
                 self.u8(1);
                 self.u64(*bits);
             }
-            Constant::ModuleRequest { index } => {
-                self.u8(7);
-                self.u32(*index);
-            }
             Constant::FunctionId { index } => {
                 self.u8(2);
                 self.u32(*index);
@@ -680,7 +685,6 @@ impl Writer {
             function.is_async,
             function.is_generator,
             function.is_async_generator,
-            function.is_module,
             function.is_derived_constructor,
             function.needs_arguments,
             function.contains_direct_eval,
@@ -689,6 +693,18 @@ impl Writer {
             function.asm_module,
         ] {
             self.bool(flag);
+        }
+        self.bool(function.module_plan.is_some());
+        if let Some(plan) = &function.module_plan {
+            self.bool(plan.meta.is_some());
+            if let Some(slot) = plan.meta {
+                self.u16(slot);
+            }
+            self.seq(&plan.functions, |out, f| {
+                out.u16(f.slot);
+                out.u32(f.constant);
+                out.bool(f.capture);
+            });
         }
         self.u8(match function.arguments_object_kind {
             ArgumentsObjectKind::Unmapped => 0,
@@ -1016,7 +1032,6 @@ impl<'a> Reader<'a> {
             },
             1 => Constant::Number { bits: self.u64()? },
             2 => Constant::FunctionId { index: self.u32()? },
-            7 => Constant::ModuleRequest { index: self.u32()? },
             3 => Constant::BigInt {
                 decimal: self.string()?,
             },
@@ -1208,13 +1223,31 @@ impl<'a> Reader<'a> {
         let is_async = self.bool()?;
         let is_generator = self.bool()?;
         let is_async_generator = self.bool()?;
-        let is_module = self.bool()?;
         let is_derived_constructor = self.bool()?;
         let needs_arguments = self.bool()?;
         let contains_direct_eval = self.bool()?;
         let primordial_iteration = self.bool()?;
         let ignores_this = self.bool()?;
         let asm_module = self.bool()?;
+        let module_plan = if self.bool()? {
+            self.charge_allocation(std::mem::size_of::<crate::ModulePlan>())?;
+            Some(Box::new(crate::ModulePlan {
+                meta: if self.bool()? {
+                    Some(self.u16()?)
+                } else {
+                    None
+                },
+                functions: self.seq(|r| {
+                    Some(crate::ModuleFunction {
+                        slot: r.u16()?,
+                        constant: r.u32()?,
+                        capture: r.bool()?,
+                    })
+                })?,
+            }))
+        } else {
+            None
+        };
         let arguments_object_kind = match self.u8()? {
             0 => ArgumentsObjectKind::Unmapped,
             1 => ArgumentsObjectKind::Mapped,
@@ -1263,7 +1296,7 @@ impl<'a> Reader<'a> {
             is_async,
             is_generator,
             is_async_generator,
-            is_module,
+            module_plan,
             is_derived_constructor,
             needs_arguments,
             arguments_object_kind,
@@ -1511,8 +1544,8 @@ mod tests {
                 span: (0, 12),
                 locals: 2,
                 scratch: 1,
-                param_count: 1,
-                length: 1,
+                param_count: 0,
+                length: 0,
                 scopes: sample_scopes().into(),
                 is_strict: true,
                 is_arrow: false,
@@ -1521,7 +1554,7 @@ mod tests {
                 is_async: true,
                 is_generator: false,
                 is_async_generator: false,
-                is_module: true,
+                module_plan: Some(Box::default()),
                 is_derived_constructor: false,
                 needs_arguments: true,
                 arguments_object_kind: ArgumentsObjectKind::Mapped,
@@ -1585,12 +1618,13 @@ mod tests {
                     local: "ns".into(),
                     request: 0,
                     name: None,
-                }],
+                }]
+                .into(),
             }],
-            module_inits: vec![ModuleInit {
+            module_inits: Some(vec![ModuleInit {
                 url: "file:///entry.ts".to_string(),
                 function_id: Some(0),
-            }],
+            }]),
             lazy_environments: Vec::new(),
         }
     }
@@ -1629,7 +1663,7 @@ mod tests {
         );
         code.push(
             Op::StoreProperty,
-            &[Register(0), ConstIndex(0), Register(1), Register(2)],
+            &[Register(0), Register(1), ConstIndex(0)],
         );
         code.push(Op::Return, &[Register(0)]);
         module.functions[0].code = code.finish();
@@ -1725,7 +1759,7 @@ mod tests {
             typescript: false,
             jsx: true,
         });
-        module.module_inits.clear();
+        module.module_inits = None;
         module.module_resolutions.clear();
         module.lazy_environments = vec!["z".to_string()];
         for form in [
@@ -1876,13 +1910,12 @@ mod tests {
     fn structurally_invalid_module_is_a_typed_decode_error() {
         let mut module = sample_module();
         module.function_source = None;
-        module.module_inits.clear();
+        module.module_inits = None;
         module.lazy_environments.clear();
         for function in &mut module.functions {
             function.module_url = module.module.as_str().into();
         }
         let target = module.module_resolutions[0].edges[0].target.take();
-        module.constants.push(Constant::ModuleRequest { index: 0 });
         assert!(decode_fragment(&encode_module(&module), &module.module).is_some());
         let reject = |module: &BytecodeModule| {
             let bytes = encode_module(module);
@@ -1894,15 +1927,13 @@ mod tests {
                 ))
             ));
         };
-        module.module_resolutions[0].bindings[0].request = 1;
+        std::sync::Arc::make_mut(&mut module.module_resolutions[0].bindings)[0].request = 1;
         reject(&module);
-        module.module_resolutions[0].bindings[0].request = 0;
-        module.module_resolutions[0].bindings[0].name = Some(String::new());
+        std::sync::Arc::make_mut(&mut module.module_resolutions[0].bindings)[0].request = 0;
+        std::sync::Arc::make_mut(&mut module.module_resolutions[0].bindings)[0].name =
+            Some(String::new());
         reject(&module);
-        module.module_resolutions[0].bindings[0].name = None;
-        *module.constants.last_mut().unwrap() = Constant::ModuleRequest { index: 1 };
-        reject(&module);
-        module.constants.pop();
+        std::sync::Arc::make_mut(&mut module.module_resolutions[0].bindings)[0].name = None;
         module.module_resolutions[0].edges[0].target = target;
         module.functions[0].id = 1;
         let bytes = encode_module(&module);

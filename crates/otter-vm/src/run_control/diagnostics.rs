@@ -39,10 +39,6 @@ impl VmError {
                 Some(ErrorDetail::Name(n)) => format!("{n} is not defined"),
                 _ => err.to_string(),
             },
-            VmError::UnknownIntrinsic => match detail {
-                Some(ErrorDetail::Name(n)) => format!("unknown intrinsic method `{n}`"),
-                _ => err.to_string(),
-            },
             VmError::Uncaught => match detail {
                 Some(ErrorDetail::Uncaught(v)) => format!("uncaught exception: {v}"),
                 _ => err.to_string(),

@@ -1370,6 +1370,12 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
         walk::walk_return_statement(self, it);
     }
 
+    fn visit_import_meta(&mut self, _: &oxc_ast::ast::ImportMeta) {
+        if let Some(module) = &mut self.module {
+            module.uses_import_meta = true;
+        }
+    }
+
     fn visit_new_target(&mut self, it: &oxc_ast::ast::NewTarget) {
         early!(self, strict.enter_new_target(it));
     }

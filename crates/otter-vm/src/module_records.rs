@@ -86,7 +86,8 @@ pub(crate) struct ModuleSource {
     pub(crate) function_id: u32,
     request_index: Option<usize>,
     pub(crate) exports: ModuleExports,
-    pub(crate) import_meta: RootCell<crate::JsObject>,
+    /// The prologue transfers this root to the shared lexical context.
+    pub(crate) pending_meta: Option<RootCell<crate::JsObject>>,
     pub(crate) init_closure: Option<RootCell<Value>>,
     pub(crate) hoisted: bool,
 }
@@ -133,14 +134,14 @@ impl ModuleRecordState {
         context: &crate::ExecutionContext,
         function: &otter_bytecode::Function,
         environment: crate::JsObject,
-        import_meta: crate::JsObject,
+        import_meta: Option<crate::JsObject>,
         exports: ModuleExports,
     ) -> Self {
         let source = ModuleSource {
             context: context.clone(),
             function_id: function.id,
             request_index: context.linked_module().request_index(&function.module_url),
-            import_meta: RootCell::new(import_meta),
+            pending_meta: import_meta.map(RootCell::new),
             exports,
             init_closure: None,
             hoisted: false,
@@ -188,7 +189,9 @@ impl ModuleRecordState {
     pub(crate) fn trace(&self, pass: &mut otter_gc::RootTrace<'_>) {
         self.environment.trace_handle(pass);
         if let Some(source) = &self.source {
-            source.import_meta.trace_handle(pass);
+            if let Some(meta) = &source.pending_meta {
+                meta.trace_handle(pass);
+            }
             if let Some(closure) = &source.init_closure {
                 closure.trace_extra(pass);
             }
@@ -216,7 +219,7 @@ impl ModuleRecordState {
             &context,
             context.function(0).unwrap(),
             env,
-            env,
+            Some(env),
             ModuleExports::default(),
         );
         record.status = ModuleStatus::Evaluated;

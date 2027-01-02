@@ -422,12 +422,14 @@ mod tests {
 
     #[test]
     fn module_fragment_marks_module_init() {
-        let module = compile_module_src("export let x = 7;");
+        let plain = compile_module_src("export let x = 7;");
+        assert_eq!(plain.functions[0].param_count, 2);
+        let module = compile_module_src("export function f() { return import.meta; }");
         let init = &module.functions[0];
         assert!(init.is_module);
         assert_eq!(init.name, "<module-init>");
         assert_eq!(init.module_url, "file:///test/main.ts");
-        // module_env, import_meta, link-phase flag.
+        // module_env, link-phase flag, import_meta.
         assert_eq!(init.param_count, 3);
         assert_eq!(module.module, "file:///test/main.ts");
         // Scope 0 is the runtime-created module scope holding the module

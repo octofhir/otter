@@ -22,7 +22,7 @@ use crate::{
     BytecodeModule, BytecodeSourceKind, CompiledModule, CompiledModuleMetadata, Constant, Function,
     FunctionCodeBuilder, Op, Operand, SpanEntry,
 };
-use otter_bytecode::BytecodeRebaseError;
+use otter_bytecode::{BytecodeRebaseError, ModuleInit};
 
 impl<'a> crate::Compiler<'a> {
     /// A source-free module has no declarations or context slots. The link
@@ -33,13 +33,14 @@ impl<'a> crate::Compiler<'a> {
             name: "<module-init>".into(),
             is_module: true,
             is_strict: true,
-            param_count: 3,
+            param_count: ModuleInit::arity(false),
             ..Default::default()
         });
         let top = crate::FunctionContext::new(&mut module).with_strict(true);
         let mut cx = Self::new(module, top, crate::capture::CaptureFacts::default());
-        cx.scratch = 3;
-        let evaluate = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(2), (0, 0));
+        cx.scratch = ModuleInit::arity(false);
+        let evaluate =
+            cx.emit_branch_placeholder(Op::JumpIfFalse, Some(ModuleInit::LINK_PHASE), (0, 0));
         cx.emit(Op::ReturnUndefined, [], (0, 0));
         cx.patch_branch_to_here(evaluate);
         cx

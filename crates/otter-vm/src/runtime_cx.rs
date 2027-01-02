@@ -3330,23 +3330,9 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         &mut self,
         init: &otter_bytecode::ModuleInit,
         env: Local<'_>,
-        meta: Local<'_>,
         exports: crate::ModuleExports,
+        make_meta: impl FnOnce(&mut Self) -> Result<Local<'scope>, NativeError>,
     ) -> Result<(), NativeError> {
-        let env = self
-            .raw(env)
-            .as_object()
-            .ok_or_else(|| NativeError::TypeError {
-                name: "NativeScope::register_module_env",
-                reason: "expected an object".to_string(),
-            })?;
-        let meta = self
-            .raw(meta)
-            .as_object()
-            .ok_or_else(|| NativeError::TypeError {
-                name: "NativeScope::register_module_env",
-                reason: "expected an import.meta object".to_string(),
-            })?;
         let context = self
             .ctx
             .execution_context()
@@ -3357,6 +3343,23 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         if function.module_url.as_str() != init.url.as_str() || function.id != init.function_id {
             return Err(NativeError::InvalidOperand);
         }
+        let meta = if function.param_count == otter_bytecode::ModuleInit::arity(true) {
+            let meta = make_meta(self)?;
+            Some(
+                self.raw(meta)
+                    .as_object()
+                    .ok_or(NativeError::InvalidOperand)?,
+            )
+        } else if function.param_count == otter_bytecode::ModuleInit::arity(false) {
+            None
+        } else {
+            return Err(NativeError::InvalidOperand);
+        };
+        // The metadata factory can collect. Read the environment only now.
+        let env = self
+            .raw(env)
+            .as_object()
+            .ok_or(NativeError::InvalidOperand)?;
         let record =
             crate::module_records::ModuleRecordState::linked(context, function, env, meta, exports);
         self.ctx

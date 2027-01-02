@@ -35,6 +35,7 @@ pub struct ModuleAnalysis<'p, 'a> {
     capture: Result<CaptureFacts, CompileError>,
     exports: Vec<CompiledExport>,
     exported_names: crate::HashSet<String>,
+    uses_import_meta: bool,
     bindings: Vec<ImportBinding>,
 }
 
@@ -82,6 +83,7 @@ pub(crate) fn analyze_module<'p, 'a>(
         requests: items.edges.finish()?,
         exports: items.exports,
         exported_names: items.exported_names,
+        uses_import_meta: items.uses_import_meta,
         bindings: items.bindings,
     })
 }
@@ -223,6 +225,7 @@ impl Edges {
 #[derive(Default)]
 pub(crate) struct ModuleItems {
     pub(super) edges: Edges,
+    pub(super) uses_import_meta: bool,
     exports: Vec<CompiledExport>,
     bindings: Vec<ImportBinding>,
     exported_names: crate::HashSet<String>,

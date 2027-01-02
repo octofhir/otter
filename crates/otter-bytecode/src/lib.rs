@@ -234,19 +234,8 @@ pub struct Function {
     /// - <https://tc39.es/ecma262/#sec-asyncgenerator-objects>
     #[serde(default)]
     pub is_async_generator: bool,
-    /// `true` when this function is the synthesised
-    /// `<module-init>` for an ES module fragment. Module-init
-    /// functions take two implicit parameters (`module_env`,
-    /// `import_meta`) that the linker's `<entry>` driver passes
-    /// in; closures defined inside the body reach them through
-    /// module-scope context slots.
-    ///
-    /// The flag is currently informational — the runtime treats
-    /// the `<module-init>` body identically to any other call.
-    /// It exists so the disassembler / dump can render the role,
-    /// and so future slices that want to special-case module
-    /// initialisation (e.g. capability gating, top-level await)
-    /// have a stable hook.
+    /// A source module initializer, invoked once for declarations and
+    /// once for evaluation. Its signature follows [ModuleInit].
     #[serde(default)]
     pub is_module: bool,
     /// `true` when this function is the constructor of a *derived*
@@ -901,6 +890,20 @@ pub struct ModuleInit {
     /// Function ID of the module's `<module-init>` in the
     /// merged function table.
     pub function_id: u32,
+}
+
+impl ModuleInit {
+    /// Register zero is the export environment. Register one selects the
+    /// declaration prologue. Neither argument depends on the module's syntax.
+    pub const LINK_PHASE: u16 = 1;
+    /// The prologue receives a third argument only for modules referencing
+    /// import.meta, including references in nested or lazy functions.
+    pub const IMPORT_META: u16 = 2;
+    /// Initializer arity also tells the host whether to build import.meta.
+    #[must_use]
+    pub const fn arity(uses_import_meta: bool) -> u16 {
+        Self::IMPORT_META + uses_import_meta as u16
+    }
 }
 
 impl BytecodeModule {

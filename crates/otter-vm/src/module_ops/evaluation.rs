@@ -13,7 +13,8 @@
 //! - Both stacks contain only URLs and traversal state. JS may collect
 //!   or grow the realm registry between two edges.
 //! - Initializers re-enter above the current activation floor. Reload the
-//!   environment and metadata after any collecting closure allocation.
+//!   environment and pending metadata after any collecting closure allocation.
+//!   Only the prologue receives metadata. Its context owns the object afterwards.
 //! - One settled dependency releases one count. A ready parent can still
 //!   reject its ancestors until its own body succeeds.
 //! - Reaction closures capture URLs. All moving values stay in records or
@@ -388,7 +389,10 @@ impl Interpreter {
             (
                 closure.get(),
                 record.environment.get(),
-                source.import_meta.get(),
+                source
+                    .pending_meta
+                    .as_ref()
+                    .map(crate::gc_trace::RootCell::get),
             )
         });
         self.enter_sync_reentry()?;
@@ -401,23 +405,32 @@ impl Interpreter {
                 let record = self.module_record_mut(url)?;
                 let source = record.source.as_mut().ok_or(VmError::InvalidOperand)?;
                 source.init_closure = Some(crate::gc_trace::RootCell::new(closure));
-                (closure, record.environment.get(), source.import_meta.get())
+                (
+                    closure,
+                    record.environment.get(),
+                    source
+                        .pending_meta
+                        .as_ref()
+                        .map(crate::gc_trace::RootCell::get),
+                )
             };
             let mut frame =
                 crate::PreparedCall::for_code_block(function, None, self_value, Value::undefined());
-            let args: SmallVec<[Value; 8]> = smallvec::smallvec![
-                Value::object(env),
-                Value::object(meta),
-                Value::boolean(hoist_phase)
-            ];
+            let mut args: SmallVec<[Value; 8]> =
+                smallvec::smallvec![Value::object(env), Value::boolean(hoist_phase)];
+            if let Some(meta) = meta {
+                args.push(Value::object(meta));
+            }
             self.bind_bytecode_call_arguments(function, &mut frame, args)?;
             let value = self.run_nested_entry(&context, stack, frame)?;
             if hoist_phase {
-                self.module_record_mut(url)?
+                let source = self
+                    .module_record_mut(url)?
                     .source
                     .as_mut()
-                    .ok_or(VmError::InvalidOperand)?
-                    .hoisted = true;
+                    .ok_or(VmError::InvalidOperand)?;
+                source.hoisted = true;
+                source.pending_meta = None;
             }
             if function.is_async {
                 Ok(Some(value.as_promise().ok_or(VmError::InvalidOperand)?))

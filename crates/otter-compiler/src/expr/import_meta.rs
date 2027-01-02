@@ -30,7 +30,7 @@ pub(crate) fn compile_new_target(cx: &mut Compiler, span: (u32, u32)) -> u16 {
 }
 
 /// `import.meta`. The runtime materialises it as a JsObject the linker
-/// passes in as param 1; the module prologue stores it into a
+/// passes as the optional last argument. The module prologue stores it in a
 /// module-scope slot, so nested functions reach it through their context
 /// chain.
 ///

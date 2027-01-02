@@ -336,7 +336,9 @@ fn module_aliases_follow_relocation_while_realm_is_parked() {
                 .source
                 .as_ref()
                 .unwrap()
-                .import_meta
+                .pending_meta
+                .as_ref()
+                .unwrap()
                 .get(),
             moved
         );

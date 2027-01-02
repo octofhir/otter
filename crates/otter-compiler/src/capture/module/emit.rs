@@ -16,6 +16,7 @@
 //! - [crate::module_link] for fragment relocation.
 
 use crate::*;
+use otter_bytecode::ModuleInit;
 use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind as DefaultKind};
 
 impl ModuleAnalysis<'_, '_> {
@@ -34,16 +35,14 @@ impl ModuleAnalysis<'_, '_> {
         let unit_capture = self.capture?;
         let mut module = ModuleBuilder::new(program.source_text, module_url, true, None);
         let init_is_async = unit_capture.top_level_await;
+        let arity = ModuleInit::arity(self.uses_import_meta);
         module.push_function(Function {
             name: "<module-init>".into(),
             span: (program.span.start, program.span.end),
             is_module: true,
             is_async: init_is_async,
             is_strict: true,
-            // module_env, import_meta, link-phase flag (§16.2.1.7 — a
-            // truthy third argument runs only the InitializeEnvironment
-            // prologue and returns before the body).
-            param_count: 3,
+            param_count: arity,
             ..Default::default()
         });
 
@@ -68,6 +67,7 @@ impl ModuleAnalysis<'_, '_> {
             edges: self.requests,
             bindings: self.bindings,
         };
+        let has_local_exports = !self.exported_names.is_empty();
         top.module_exports = Some(self.exported_names);
 
         let mut cx = Compiler::new(module, top, Rc::clone(&unit));
@@ -86,25 +86,29 @@ impl ModuleAnalysis<'_, '_> {
         );
         cx.install_runtime_created_scope();
         let span0 = (program.span.start, program.span.end);
-        // Only the environment and import.meta are shared with nested functions.
-        let env_storage = cx.declare_forced_slot(
-            crate::compiler::MODULE_ENV_BINDING,
-            otter_bytecode::SlotKind::ModuleEnv,
-            span0,
-        )?;
-        cx.mark_initialized(crate::compiler::MODULE_ENV_BINDING);
-        let meta_storage = cx.declare_forced_slot(
-            crate::compiler::IMPORT_META_BINDING,
-            otter_bytecode::SlotKind::ImportMeta,
-            span0,
-        )?;
-        cx.mark_initialized(crate::compiler::IMPORT_META_BINDING);
-        // Params: r0 = module_env, r1 = import_meta, r2 = link-phase flag.
-        // Evaluation uses the same closure context and skips all initialization.
-        cx.scratch = 3;
-        let eval_phase_jump = cx.emit_branch_placeholder(Op::JumpIfFalse, Some(2), span0);
-        cx.emit_store_storage(0, env_storage, span0);
-        cx.emit_store_storage(1, meta_storage, span0);
+        cx.scratch = arity;
+        let eval_phase_jump =
+            cx.emit_branch_placeholder(Op::JumpIfFalse, Some(ModuleInit::LINK_PHASE), span0);
+        // A pure re-export never mirrors a local write. Only modules that
+        // actually mention import.meta need its shared context slot.
+        if has_local_exports {
+            let storage = cx.declare_forced_slot(
+                crate::compiler::MODULE_ENV_BINDING,
+                otter_bytecode::SlotKind::ModuleEnv,
+                span0,
+            )?;
+            cx.mark_initialized(crate::compiler::MODULE_ENV_BINDING);
+            cx.emit_store_storage(0, storage, span0);
+        }
+        if self.uses_import_meta {
+            let storage = cx.declare_forced_slot(
+                crate::compiler::IMPORT_META_BINDING,
+                otter_bytecode::SlotKind::ImportMeta,
+                span0,
+            )?;
+            cx.mark_initialized(crate::compiler::IMPORT_META_BINDING);
+            cx.emit_store_storage(ModuleInit::IMPORT_META, storage, span0);
+        }
 
         // §16.2.1.7. Before lexical and function declarations, the only
         // source bindings in this scope are the hoisted vars.

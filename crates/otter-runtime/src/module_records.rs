@@ -187,8 +187,9 @@ fn allocate_for_module_inits(
                     let main = commonjs
                         .node_enabled
                         .then_some(entry == Some(init.url.as_str()));
-                    let meta = import_meta(&mut scope, &init.url, main)?;
-                    scope.register_module_env(init, env, meta, table)?;
+                    scope.register_module_env(init, env, table, |scope| {
+                        import_meta(scope, &init.url, main)
+                    })?;
                 }
                 Ok(())
             })

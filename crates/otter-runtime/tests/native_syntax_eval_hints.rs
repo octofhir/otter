@@ -9,7 +9,7 @@
 //! - Ordinary code around the hints still executes normally.
 //!
 //! # See also
-//! - `otter-vm::eval_ops`
+//! - `otter-runtime::compile_hooks`
 
 use otter_runtime::{Runtime, SourceInput};
 

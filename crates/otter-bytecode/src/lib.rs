@@ -24,8 +24,6 @@
 //!   the VM consumes.
 //! - [`VerifiedBytecodeModule`] — immutable admission proof carried by caches
 //!   into the VM.
-//! - [`commonjs`] — the CommonJS module wrapper text shared by the build-time
-//!   builtin producer and the VM.
 //! - [`disasm`] — text disassembler for CLI/debug output.
 //! - [`dump`] — JSON dump for tooling and tests.
 //! - [`opcode_schema`] — declarative opcode identity, wire-format, conservative
@@ -55,14 +53,13 @@
 mod argument_reads;
 pub use argument_reads::ArgumentReadSource;
 pub mod binary;
-pub mod commonjs;
 pub mod constructor;
 pub mod disasm;
 pub mod dump;
 pub mod encoding;
 mod eval;
 mod intrinsics;
-pub use eval::{EvalFlags, EvalGoal, SuperBinding};
+pub use eval::{DynamicFunctionKind, EvalFlags, EvalGoal, SuperBinding};
 pub use intrinsics::{ErrorKind, ToPrimitiveHint, WellKnown};
 pub mod method_id;
 mod module_requests;

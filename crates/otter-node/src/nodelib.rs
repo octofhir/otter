@@ -167,7 +167,7 @@ pub fn node_events_with_process_graft<'scope>(
 #[cfg(test)]
 mod tests {
     use super::embedded;
-    use otter_bytecode::commonjs::{WRAPPER_PREFIX, WRAPPER_SUFFIX};
+    use otter_compiler::commonjs::{WRAPPER_PREFIX, WRAPPER_SUFFIX};
 
     #[test]
     fn every_embedded_builtin_verifies_under_its_url() {

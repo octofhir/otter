@@ -85,7 +85,69 @@ pub fn compile_script_source_with_forced_strict(
     .map_err(CompileError::from)?
 }
 
-/// Compile an `eval` / `new Function` body. Differs from script
+/// Lower the wrapper made by [`crate::commonjs::wrapper_source`] under its file URL.
+///
+/// # Errors
+/// Reports invalid script syntax or unsupported lowering.
+pub fn compile_commonjs(
+    input: CompileSource<'_>,
+    kind: SyntaxSourceKind,
+    url: &str,
+    options: CompileOptions,
+) -> Result<BytecodeModule, CompileError> {
+    compile_dynamic_program(input, kind, url, ProgramMode::CommonJs, options)
+}
+
+/// Assemble the parser text and its exact formal parameter boundary together.
+/// The newline prevents a trailing comment from consuming the delimiter.
+#[must_use]
+pub fn dynamic_function_source(
+    kind: otter_bytecode::DynamicFunctionKind,
+    params: &str,
+    body: &str,
+) -> (String, usize) {
+    use otter_bytecode::DynamicFunctionKind::*;
+    let prefix = match kind {
+        Normal => "function",
+        Generator => "function*",
+        Async => "async function",
+        AsyncGenerator => "async function*",
+    };
+    let mut text = String::with_capacity(
+        prefix.len() + params.len() + body.len() + "( anonymous(\n) {\n\n})".len(),
+    );
+    text.push('(');
+    text.push_str(prefix);
+    text.push_str(" anonymous(");
+    text.push_str(params);
+    text.push_str("\n)");
+    let parameters_end = text.len();
+    text.push_str(" {\n");
+    text.push_str(body);
+    text.push_str("\n})");
+    (text, parameters_end)
+}
+
+/// Compile the expression built by [`dynamic_function_source`].
+///
+/// # Errors
+/// Rejects invalid syntax, including a fragment consuming the other's delimiter.
+pub fn compile_dynamic_function(
+    input: CompileSource<'_>,
+    parameters_end: usize,
+    url: &str,
+    options: CompileOptions,
+) -> Result<BytecodeModule, CompileError> {
+    compile_dynamic_program(
+        input,
+        SyntaxSourceKind::JavaScript,
+        url,
+        ProgramMode::Function { parameters_end },
+        options,
+    )
+}
+
+/// Compile an `eval` body. Differs from script
 /// compilation in two details: a *strict* eval body gets its own
 /// variable environment (§19.2.1.1), so top-level `var` / `function`
 /// declarations don't mirror onto the global object; and when the
@@ -109,12 +171,27 @@ pub fn compile_eval_source(
     goal: EvalGoal<'_>,
     options: CompileOptions,
 ) -> Result<BytecodeModule, CompileError> {
+    let mode = match goal {
+        EvalGoal::Script => ProgramMode::Script {
+            force_strict: false,
+        },
+        _ => ProgramMode::Eval(goal),
+    };
+    compile_dynamic_program(input, kind, module_specifier, mode, options)
+}
+
+fn compile_dynamic_program(
+    input: CompileSource<'_>,
+    kind: SyntaxSourceKind,
+    module_specifier: &str,
+    mode: ProgramMode<'_>,
+    options: CompileOptions,
+) -> Result<BytecodeModule, CompileError> {
     // §19.2.1.1 PerformEval parses the body with the Script goal.
     // A `super` reference parses cleanly and is rejected by our own
     // semantic pass (inner `Err`), whereas oxc rejects `new.target` at
     // parse time (outer `Err`). Flatten both into one `CompileError` so
     // the wrap-and-retry below can recover either.
-    let flags = goal.flags();
     let source = input.text();
     let source_is_linked = !matches!(input, CompileSource::Standalone(_));
     let escaped = matches!(input, CompileSource::Scoped { escaped: true, .. });
@@ -128,17 +205,11 @@ pub fn compile_eval_source(
         };
         parts.linked_source = source_is_linked && std::ptr::eq(parts.source_text, source);
         parts.escaped = escaped;
-        let mode = match goal {
-            EvalGoal::Script => ProgramMode::Script {
-                force_strict: false,
-            },
-            _ => ProgramMode::Eval(goal),
-        };
         compile_program_parts(parts, kind, module_specifier, mode, lazy)
     };
     if options != CompileOptions::Eager
         && matches!(kind, SyntaxSourceKind::JavaScript)
-        && matches!(goal, EvalGoal::Indirect)
+        && matches!(mode, ProgramMode::Eval(EvalGoal::Indirect))
         && let CompileSource::Scoped {
             source, release, ..
         } = input
@@ -147,9 +218,9 @@ pub fn compile_eval_source(
         return result;
     }
     let compile = |program: &Program<'_>| lower(ProgramParts::of(program));
-    if let EvalGoal::Function {
+    if let ProgramMode::Function {
         parameters_end: end,
-    } = goal
+    } = mode
     {
         return otter_syntax::with_dynamic_function_program(source, kind, end, compile)
             .map_err(CompileError::from)?;
@@ -162,6 +233,9 @@ pub fn compile_eval_source(
     ) {
         Ok(inner) => inner,
         Err(parse_err) => Err(CompileError::from(parse_err)),
+    };
+    let ProgramMode::Eval(EvalGoal::Direct { flags, .. }) = mode else {
+        return direct;
     };
     match direct {
         Err(CompileError::Syntax { ref messages, .. })
@@ -219,7 +293,7 @@ pub fn compile_eval_source(
                         },
                         kind,
                         module_specifier,
-                        ProgramMode::Eval(goal),
+                        mode,
                         None,
                     )
                 },
@@ -460,9 +534,12 @@ impl<'a, 'b> ProgramParts<'a, 'b> {
 }
 
 /// How a script or eval body lowers.
+#[derive(Clone, Copy)]
 enum ProgramMode<'c> {
     Script { force_strict: bool },
     Eval(EvalGoal<'c>),
+    CommonJs,
+    Function { parameters_end: usize },
 }
 
 /// `true` when `cx` lowers the top level of a sloppy direct eval whose
@@ -622,27 +699,28 @@ fn compile_program_parts(
     mode: ProgramMode<'_>,
     lazy: Option<crate::compiler::LazyUnit>,
 ) -> Result<BytecodeModule, CompileError> {
-    let eval_mode = matches!(mode, ProgramMode::Eval(_));
-    let function_constructor = matches!(mode, ProgramMode::Eval(EvalGoal::Function { .. }));
+    let eval_mode = !matches!(mode, ProgramMode::Script { .. });
+    let function_constructor = matches!(mode, ProgramMode::Function { .. });
     let (force_strict, caller_chain, flags) = match mode {
         ProgramMode::Eval(EvalGoal::Direct {
             strict,
             caller,
             flags,
         }) => (strict, Some(caller), flags),
-        ProgramMode::Eval(_) => (false, None, Default::default()),
+        ProgramMode::Eval(_) | ProgramMode::CommonJs | ProgramMode::Function { .. } => {
+            (false, None, Default::default())
+        }
         ProgramMode::Script { force_strict } => (force_strict, None, Default::default()),
     };
     let new_target_allowed = flags.new_target_allowed;
     let super_call_allowed = flags.super_binding.allows_call();
     let source_text = program.source_text;
-    let function_url = if matches!(mode, ProgramMode::Eval(EvalGoal::CommonJs))
-        || module_specifier.starts_with("file://")
-    {
-        module_specifier
-    } else {
-        ""
-    };
+    let function_url =
+        if matches!(mode, ProgramMode::CommonJs) || module_specifier.starts_with("file://") {
+            module_specifier
+        } else {
+            ""
+        };
     let mut module = ModuleBuilder::new(source_text, function_url, program.linked_source, None);
     module.escaped = program.escaped;
     // One walk of the unit gathers its capture facts and runs the

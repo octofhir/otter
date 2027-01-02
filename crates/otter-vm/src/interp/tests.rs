@@ -1209,10 +1209,9 @@ fn new_function_links_eval_chunk_into_shared_code_space() {
     let context = interp
         .link_module(outer, crate::source_registry::SourceRegistry::default())
         .expect("valid bytecode fixture");
-    interp.set_source_compiler(Some(std::sync::Arc::new(move |_, _| {
-        otter_bytecode::VerifiedBytecodeModule::new(compiled.clone())
-            .map_err(crate::CompileFailure::InvalidBytecode)
-    })));
+    interp.set_source_compiler(Some(std::sync::Arc::new(
+        crate::source_compile::FixtureCompiler(move |_: &str| compiled.clone()),
+    )));
     let arg = Value::string(JsString::from_str("", interp.gc_heap_mut()).unwrap());
     let args = [arg];
     let mut stack = crate::test_support::FrameChainFixture::new();
@@ -1223,7 +1222,7 @@ fn new_function_links_eval_chunk_into_shared_code_space() {
                 stack,
                 &context,
                 ValueWindow::from(args.as_slice()),
-                crate::eval_ops::DynamicFunctionKind::Normal,
+                otter_bytecode::DynamicFunctionKind::Normal,
             )
             .expect("Function constructor")
     });

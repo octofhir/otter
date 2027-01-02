@@ -766,11 +766,11 @@ pub struct LoaderConfig {
     /// embedders that forget to wire capabilities don't
     /// accidentally enable network module loading.
     pub capabilities: CapabilitySet,
-    /// Runtime capability hooks for privileged module requests.
+    /// Runtime hooks for module permissions and compilation.
     ///
     /// Runtime construction replaces this together with `capabilities`, so
     /// module resolution and host APIs use one policy boundary.
-    pub(crate) capability_hooks: RuntimeHooks,
+    pub(crate) hooks: RuntimeHooks,
     /// Browser mode. When set, every specifier resolves by the HTML rules
     /// through the map's import map, every module source comes from what
     /// the embedder delivered into the map, and every module is an ES module
@@ -809,7 +809,7 @@ impl LoaderConfig {
             hosted_specifiers: Vec::new(),
             resource_account: otter_resource::ResourceAccount::default(),
             capabilities: CapabilitySet::sandbox(),
-            capability_hooks: RuntimeHooks::default(),
+            hooks: RuntimeHooks::default(),
             web_modules: None,
         }
     }
@@ -869,6 +869,10 @@ impl ModuleLoader {
     #[must_use]
     pub(crate) fn resource_account(&self) -> &otter_resource::ResourceAccount {
         &self.config.resource_account
+    }
+
+    pub(crate) fn compile_hook(&self) -> Option<&dyn crate::RuntimeCompileHook> {
+        self.config.hooks.compile_hook()
     }
 
     /// Construct a loader with explicit configuration.
@@ -1187,7 +1191,7 @@ impl ModuleLoader {
             initiator: initiator_url.as_ref(),
         };
         if crate::hooks::check_capability_with_hooks(
-            &self.config.capability_hooks,
+            &self.config.hooks,
             &self.config.capabilities,
             RuntimeCapability::Net,
             &request,

@@ -59,7 +59,7 @@ pub(crate) mod abstract_ops;
 pub mod active_frame;
 mod allocation_ops;
 mod source_compile;
-pub use source_compile::{CompileFailure, CompileRequest, SourceCompiler};
+pub use source_compile::{CompileFailure, CompiledSource, SourceCompiler};
 mod arguments_access;
 pub mod arguments_object;
 mod arithmetic_dispatch;
@@ -263,7 +263,6 @@ pub use active_frame::{ActiveFrameError, ActiveFrameMut, ActiveFrameRef};
 pub use arithmetic_dispatch::{NumericRuntimeOp, UnaryNumeric};
 pub use code_space::BytecodeLinkError;
 pub use cpu_profile::CpuProfile;
-pub use eval_ops::{CommonJsBody, EmbeddedCommonJs};
 pub use execution_context::{CallFeedbackStats, ExecutionContext};
 pub use jit_exception_ops::JitExceptionOutcome;
 pub use jit_runtime_ops::UnaryCoercionOp;
@@ -976,7 +975,7 @@ pub struct Interpreter {
     /// disqualifies it from the dense fast paths.
     active_realm_is_extra: bool,
     /// Host admission of dynamic source and first-call bodies.
-    source_compiler: Option<SourceCompiler>,
+    source_compiler: Option<std::sync::Arc<dyn SourceCompiler>>,
     /// Owners of function ids outside an ambient chunk.
     owner_cache: std::cell::RefCell<crate::execution_context::OwnerCache>,
     /// Whether the throw now escaping came from reporting a rejected promise

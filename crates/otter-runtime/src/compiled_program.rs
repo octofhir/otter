@@ -99,9 +99,9 @@ impl Runtime {
         source: &SourceInput,
         specifier: &str,
     ) -> Result<CompiledProgram, OtterError> {
-        let wrapped = otter_bytecode::commonjs::wrapper_source(&source.text);
+        let wrapped = otter_compiler::commonjs::wrapper_source(&source.text);
         let _input = self.config.resource_account.reserve_compilation(&wrapped)?;
-        let module = otter_compiler::compile_eval_source(
+        let module = otter_compiler::compile_commonjs(
             otter_compiler::CompileSource::Standalone(&wrapped),
             if source.kind == otter_syntax::SourceKind::TypeScript {
                 otter_syntax::SourceKind::TypeScript
@@ -109,7 +109,6 @@ impl Runtime {
                 otter_syntax::SourceKind::JavaScript
             },
             specifier,
-            otter_bytecode::EvalGoal::CommonJs,
             otter_compiler::CompileOptions::default(),
         )
         .map_err(|err| crate::map_compile_error(err, specifier))?;

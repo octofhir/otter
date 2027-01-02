@@ -10,7 +10,7 @@
 //!
 //! # Invariants
 //! - A builtin compiles exactly as the runtime CommonJS loader would compile
-//!   it: the `otter_bytecode::commonjs` wrapper around the body, eval-goal
+//!   it: the `otter_compiler::commonjs` wrapper around the body, eval-goal
 //!   compiled under `<eval>` and then named by the builtin's URL (module and
 //!   every function). The emitted `.js` is that complete wrapper text.
 //! - The realm installer is one classic script under `<realm-installer>`.
@@ -20,7 +20,7 @@
 //!
 //! # See also
 //! - `src/builtin_table.rs` for the rows.
-//! - `otter_vm::EmbeddedCommonJs` / `otter_runtime::ExtensionJs` for the
+//! - `otter_runtime::EmbeddedCommonJs` / `otter_runtime::ExtensionJs` for the
 //!   runtime owners of the artifacts.
 
 use std::path::Path;
@@ -134,12 +134,11 @@ fn body(src: &Path, builtin: &Builtin) -> Result<String, BuildError> {
 }
 
 fn emit_builtin(src: &Path, dir: &Path, builtin: &Builtin) -> Result<(), BuildError> {
-    let source = otter_bytecode::commonjs::wrapper_source(&body(src, builtin)?);
-    let mut module = otter_compiler::compile_eval_source(
+    let source = otter_compiler::commonjs::wrapper_source(&body(src, builtin)?);
+    let mut module = otter_compiler::compile_commonjs(
         otter_compiler::CompileSource::Linked(&source),
         otter_syntax::SourceKind::JavaScript,
         builtin.url,
-        otter_bytecode::EvalGoal::CommonJs,
         otter_compiler::CompileOptions::default(),
     )?;
     module.mark_primordial_iteration();

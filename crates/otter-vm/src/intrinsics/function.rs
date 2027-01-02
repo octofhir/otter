@@ -48,7 +48,7 @@ pub(crate) fn function_ctor_call(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    dynamic_function_ctor_call(ctx, args, crate::eval_ops::DynamicFunctionKind::Normal)
+    dynamic_function_ctor_call(ctx, args, otter_bytecode::DynamicFunctionKind::Normal)
 }
 
 /// `%GeneratorFunction%(...)` — ECMA-262 §27.3.1.1.
@@ -56,7 +56,7 @@ pub(crate) fn generator_function_ctor_call(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    dynamic_function_ctor_call(ctx, args, crate::eval_ops::DynamicFunctionKind::Generator)
+    dynamic_function_ctor_call(ctx, args, otter_bytecode::DynamicFunctionKind::Generator)
 }
 
 /// `%AsyncFunction%(...)` — ECMA-262 §27.7.1.1.
@@ -64,7 +64,7 @@ pub(crate) fn async_function_ctor_call(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
 ) -> Result<Value, NativeError> {
-    dynamic_function_ctor_call(ctx, args, crate::eval_ops::DynamicFunctionKind::Async)
+    dynamic_function_ctor_call(ctx, args, otter_bytecode::DynamicFunctionKind::Async)
 }
 
 /// `%AsyncGeneratorFunction%(...)` — ECMA-262 §27.4.1.1.
@@ -75,7 +75,7 @@ pub(crate) fn async_generator_function_ctor_call(
     dynamic_function_ctor_call(
         ctx,
         args,
-        crate::eval_ops::DynamicFunctionKind::AsyncGenerator,
+        otter_bytecode::DynamicFunctionKind::AsyncGenerator,
     )
 }
 
@@ -84,7 +84,7 @@ pub(crate) fn async_generator_function_ctor_call(
 fn dynamic_function_ctor_call(
     ctx: &mut NativeCtx<'_>,
     args: ValueWindow<'_>,
-    kind: crate::eval_ops::DynamicFunctionKind,
+    kind: otter_bytecode::DynamicFunctionKind,
 ) -> Result<Value, NativeError> {
     let Some(context) = ctx.execution_context().cloned() else {
         return Err(NativeError::TypeError {

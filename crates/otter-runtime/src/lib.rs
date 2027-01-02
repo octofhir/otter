@@ -153,11 +153,11 @@ use capabilities::env_name_is_builtin_denied;
 pub use capabilities::{CapabilitySet, ENV_BUILTIN_DENY_PATTERNS, GRANT_VAR, Permission};
 pub use code_cache::PreparedScript;
 pub use commonjs::{
-    SCHEME_ONLY_BUILTINS, create_require, require_commonjs_dependency, run_builtin_cjs_shim,
+    EmbeddedCommonJs, SCHEME_ONLY_BUILTINS, create_require, require_commonjs_dependency,
+    run_builtin_cjs_shim,
 };
 pub(crate) use compile_cache::LAZY_FUNCTIONS;
 pub(crate) use compile_hooks::compile_classic_script;
-use compile_hooks::source_compiler;
 use dynamic_module_loading::DynLoadError;
 pub(crate) use dynamic_module_loading::url_to_path;
 pub(crate) use error_mapping::map_compile_error;
@@ -237,7 +237,6 @@ pub use otter_vm::ErrorKind as RuntimeErrorKind;
 pub use otter_vm::snapshot::data::CheckpointBindings;
 pub use otter_vm::{CodeEvictionStats, CpuProfile};
 pub use otter_vm::{ConsoleLevel, ConsoleSink, ConsoleSinkHandle, StdConsoleSink};
-pub use otter_vm::{EmbeddedCommonJs, NativeCtx, NativeError, Value, ValueWindow, marshal};
 pub use otter_vm::{
     ExecutionContext as RuntimeExecutionContext, PersistentRootId as RuntimePersistentRootId,
 };
@@ -252,6 +251,7 @@ pub use otter_vm::{
 pub use otter_vm::{
     JitRuntimeStats, WorkBudget, WorkBudgetExceededAction, WorkBudgetStats, WorkBudgetTelemetry,
 };
+pub use otter_vm::{NativeCtx, NativeError, Value, ValueWindow, marshal};
 pub use process::{define_stdio_natives, node_platform};
 pub use realm::{RuntimeExtensionContext, RuntimeGlobalValue, RuntimeRealmContext, RuntimeRealmId};
 pub use runtime_context::{RuntimeContext, RuntimeGlobalObject};

@@ -159,11 +159,7 @@ impl Runtime {
         interp.set_work_budget(config.work_budget);
         // §19.4.1 / §20.2.1.1 — the compiler is host machinery, not
         // heap state, so a restored isolate wires it fresh.
-        let code_cache = Arc::new(lazy_body_cache::CodeCache::default());
-        interp.set_source_compiler(Some(source_compiler(
-            config.hooks.shared_compile_hook(),
-            code_cache.clone(),
-        )));
+        let code_cache = lazy_body_cache::CodeCache::install(&mut interp, &config.hooks);
         if let Some(hook) = config.promise_rejection_hook.clone() {
             interp.set_promise_rejection_hook(hook);
         }
@@ -307,7 +303,6 @@ impl Runtime {
             config.completion_capacities,
         );
         let commonjs = commonjs_config(&config, &module_loader, runtime_task_spawner.clone());
-        let code_cache = Arc::new(lazy_body_cache::CodeCache::default());
         // The interpreter owns both per-isolate heaps; the string and GC
         // allocators honor the configured cap.
         let mut interp = Interpreter::with_string_heap_cap(config.max_heap_bytes)?;
@@ -353,10 +348,7 @@ impl Runtime {
         }
         // §19.4.1 / §20.2.1.1 — wire the compiler so `eval(src)` /
         // `new Function(...)` reach a real parse + compile path.
-        interp.set_source_compiler(Some(source_compiler(
-            config.hooks.shared_compile_hook(),
-            code_cache.clone(),
-        )));
+        let code_cache = lazy_body_cache::CodeCache::install(&mut interp, &config.hooks);
         interp.set_jit_debug_request(config.jit_debug);
         if let Some(factory) = &config.tracer_factory {
             interp.set_tracer(Some(factory.build()));

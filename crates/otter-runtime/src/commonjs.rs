@@ -3,7 +3,7 @@
 //! Implements Node's `require` / `module.exports` / `__dirname` semantics on top
 //! of the VM. Each CommonJS file runs inside a wrapper function
 //! `(function (exports, require, module, __filename, __dirname) { ... })` built
-//! by [`otter_vm::Interpreter::create_commonjs_wrapper`], and `require` is a
+//! by [`otter_compiler::commonjs::wrapper_source`], and `require` is a
 //! per-module native function that re-enters the runtime synchronously to
 //! load dependencies.
 //!
@@ -68,9 +68,8 @@
 //! - `MODULE_NOT_FOUND` names the files whose first `require`s led to the
 //!   failing request, newest first, in its message and as `requireStack`.
 //!   Builtins are never part of that stack.
-//! - Re-entry uses [`otter_vm::Interpreter::run_callable_sync`] and the
-//!   code-space-linked wrapper from `create_commonjs_wrapper`; the unsafe
-//!   `Interpreter::run` (which swaps `code_space`) is never called nested.
+//! - Only verified expressions enter the active VM stack. The handle scope
+//!   roots each returned wrapper before a subsequent call can collect.
 //!
 //! # See also
 //! - [`crate::CommonJsAddonLoader`]
@@ -86,6 +85,25 @@ use crate::{
     CapabilitySet, CommonJsAddonLoader, HostedModule, RuntimeNativeError as NativeError,
     RuntimeTaskSpawner, runtime_type_error,
 };
+
+/// A builtin CommonJS module whose wrapper the product build compiled.
+///
+/// `source` is exactly [`otter_compiler::commonjs::wrapper_source`] of the
+/// builtin's body, and `bytecode` is the current-codec module the default
+/// compiler produced from it, already named `url`. Both live in the program
+/// image for the life of the process.
+#[derive(Debug, Clone, Copy)]
+pub struct EmbeddedCommonJs {
+    /// Module URL frames, `__filename`, and `require.cache` report.
+    pub url: &'static str,
+    /// The complete wrapper text the bytecode was compiled from.
+    pub source: &'static str,
+    /// Current-codec module the product build compiled from `source` and
+    /// verified; it is decoded without repeating the verifier.
+    pub bytecode: &'static [u8],
+}
+
+mod compile;
 
 /// The CommonJS configuration a runtime's `require` functions share:
 /// capability snapshot, hosted modules, task spawner, optional native-addon
@@ -206,13 +224,17 @@ fn report_watch_dependency(ctx: &mut NativeCtx<'_>, filename: &str) {
 /// Returns a native error on allocation, verification, or runtime failure.
 pub fn run_builtin_cjs_shim<'scope>(
     scope: &mut NativeScope<'scope, '_>,
-    unit: &'static otter_vm::EmbeddedCommonJs,
+    unit: &'static EmbeddedCommonJs,
     module: Local<'scope>,
     require: Local<'scope>,
 ) -> Result<Local<'scope>, NativeError> {
     let exports = scope.get(module, "exports")?;
     let module_name = scope.string(unit.url)?;
-    let wrapper = scope.embedded_commonjs_wrapper(unit)?;
+    let CommonJsHost(cfg) = scope
+        .host_service::<CommonJsHost>()
+        .ok_or_else(|| runtime_type_error("require", "CommonJS is not enabled"))?;
+    let compiled = compile::builtin(unit, &cfg.resolver).map_err(|e| scope.compile_error(e))?;
+    let wrapper = scope.run_compiled_expression(compiled)?;
     scope.call(
         wrapper,
         exports,
@@ -860,13 +882,13 @@ fn load_resolved_scoped<'scope>(
                 } else {
                     path.as_path()
                 };
-                // A data file is not code: `require` parses it and publishes
-                // the value, the way an `import` of the same file does.
-                if entry_source.is_none()
-                    && let Some(format) = path
-                        .extension()
-                        .and_then(|extension| extension.to_str())
-                        .and_then(crate::data_modules::DataFormat::from_extension)
+                let owned_source;
+                let (source, kind) = if let Some(source) = entry_source {
+                    (source, otter_syntax::detect_file_source_kind(path))
+                } else if let Some(format) = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .and_then(crate::data_modules::DataFormat::from_extension)
                 {
                     let bytes = std::fs::read(path).map_err(|err| {
                         runtime_type_error(
@@ -874,34 +896,14 @@ fn load_resolved_scoped<'scope>(
                             format!("io error for '{}': {err}", resolution.filename),
                         )
                     })?;
-                    let source = crate::data_modules::data_module_commonjs_source(format, &bytes)
+                    owned_source = crate::data_modules::data_module_commonjs_source(format, &bytes)
                         .map_err(|err| {
-                        runtime_type_error(
-                            "require",
-                            format!("{}: {}", resolution.filename, err.message),
-                        )
-                    })?;
-                    let wrapper = scope.commonjs_wrapper(
-                        &resolution.filename,
-                        &source,
-                        otter_bytecode::SourceKind::JavaScript,
-                    )?;
-                    scope.call(
-                        wrapper,
-                        record.exports,
-                        &[
-                            record.exports,
-                            require,
-                            record.module,
-                            record.filename,
-                            record.dirname,
-                        ],
-                    )?;
-                    return finish_evaluated_module(scope, record.module);
-                }
-                let owned_source;
-                let source = if let Some(source) = entry_source {
-                    source
+                            runtime_type_error(
+                                "require",
+                                format!("{}: {}", resolution.filename, err.message),
+                            )
+                        })?;
+                    (owned_source.as_str(), None)
                 } else {
                     owned_source = std::fs::read_to_string(path).map_err(|err| {
                         runtime_type_error(
@@ -909,15 +911,14 @@ fn load_resolved_scoped<'scope>(
                             format!("io error for '{}': {err}", resolution.filename),
                         )
                     })?;
-                    &owned_source
+                    (
+                        owned_source.as_str(),
+                        otter_syntax::detect_file_source_kind(path),
+                    )
                 };
-                let kind = match otter_syntax::detect_file_source_kind(path) {
-                    Some(otter_syntax::SourceKind::TypeScript) => {
-                        otter_bytecode::SourceKind::TypeScript
-                    }
-                    _ => otter_bytecode::SourceKind::JavaScript,
-                };
-                let wrapper = scope.commonjs_wrapper(&resolution.filename, source, kind)?;
+                let compiled = compile::file(source, &resolution.filename, kind, &cfg.resolver)
+                    .map_err(|e| scope.compile_error(e))?;
+                let wrapper = scope.run_compiled_expression(compiled)?;
                 scope.call(
                     wrapper,
                     record.exports,

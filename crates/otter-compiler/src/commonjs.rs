@@ -13,7 +13,7 @@
 //!   `Function.prototype.toString` agree between them.
 //!
 //! # See also
-//! - `otter_vm::Interpreter::create_commonjs_wrapper` runs the wrapper.
+//! - `otter_vm::NativeScope::run_compiled_expression` runs the wrapper.
 
 /// The text before a CommonJS body.
 pub const WRAPPER_PREFIX: &str = "(function (exports, require, module, __filename, __dirname) { ";

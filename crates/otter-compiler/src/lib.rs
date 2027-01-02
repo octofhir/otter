@@ -22,6 +22,7 @@
 //! - [`compile_script_program`] — borrowed-AST script lowering.
 //! - [`analyze_module`] / [`ModuleAnalysis::compile`] —
 //!   borrowed-AST ES-module lowering.
+//! - [`commonjs`] — wrapper source for hosted and file modules.
 //! - [`link_modules`] — link resolved fragments and emit the entry driver.
 //! - [`compile_eval_source`] — direct/indirect eval lowering against the
 //!   caller's context chain ([`otter_bytecode::EvalCallerChain`]).
@@ -54,6 +55,7 @@ mod calls;
 pub(crate) mod capture;
 mod chain;
 mod class;
+pub mod commonjs;
 mod compiled_module;
 mod compiler;
 mod control;
@@ -90,9 +92,10 @@ pub use compiled_module::{
     CompiledExport, CompiledModule, CompiledModuleMetadata, MAX_COMPILED_METADATA_BYTES,
 };
 pub use entry::{
-    compile_eval_source, compile_script_program, compile_script_source,
-    compile_script_source_to_module, compile_script_source_to_module_with_options,
-    compile_script_source_with_forced_strict, compile_script_source_with_top_level_await,
+    compile_commonjs, compile_dynamic_function, compile_eval_source, compile_script_program,
+    compile_script_source, compile_script_source_to_module,
+    compile_script_source_to_module_with_options, compile_script_source_with_forced_strict,
+    compile_script_source_with_top_level_await, dynamic_function_source,
 };
 pub use errors::CompileError;
 pub use lazy::{CompileOptions, compile_lazy_function};

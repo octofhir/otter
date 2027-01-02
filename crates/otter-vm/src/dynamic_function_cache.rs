@@ -27,8 +27,8 @@
 use std::sync::Arc;
 
 use crate::code_space::{ChunkResolution, CodeSpace};
-use crate::eval_ops::DynamicFunctionKind;
 use crate::execution_context::ExecutionContext;
+use otter_bytecode::DynamicFunctionKind;
 
 /// Entries kept before the cache empties.
 const CAPACITY: usize = 256;
@@ -42,14 +42,6 @@ pub(crate) struct DynamicFunctionSource {
     /// Parameter strings joined with `,`, as the source assembles them.
     pub(crate) params: String,
     pub(crate) body: String,
-}
-
-impl DynamicFunctionSource {
-    /// `false` when a template literal may occur in the source. A template
-    /// literal needs a backtick in the text, so its absence is proof.
-    pub(crate) fn reusable(&self) -> bool {
-        !self.params.contains('`') && !self.body.contains('`')
-    }
 }
 
 /// Chunks linked from dynamic function sources, by source.
@@ -84,9 +76,6 @@ impl DynamicFunctionCache {
 
     /// Record that `source` linked as the chunk at `function_base`.
     pub(crate) fn insert(&mut self, source: DynamicFunctionSource, function_base: u32) {
-        if !source.reusable() {
-            return;
-        }
         if self.chunks.len() >= CAPACITY {
             self.chunks.clear();
         }

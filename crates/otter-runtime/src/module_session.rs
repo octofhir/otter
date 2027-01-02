@@ -81,7 +81,7 @@ impl RuntimeModuleLoaderState {
         // other host API. Hooks receive complete URL + initiator data while
         // the default policy remains the configured host allowlist.
         cfg.capabilities = capabilities.clone();
-        cfg.capability_hooks = hooks.clone();
+        cfg.hooks = hooks.clone();
         cfg.resource_account = resource_account.clone();
         module_loader::ModuleLoader::with_config(cfg)
     }

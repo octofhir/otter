@@ -10,7 +10,7 @@
 //! has the body's own layout.
 //!
 //! # Contents
-//! - [`CompileRequest`] borrows live facts. [`SourceCompiler`] returns admitted code.
+//! - [`SourceCompiler`] borrows live facts and returns admitted code.
 //! - `Interpreter::compile_lazy_body` — request, link and forward one record.
 //!
 //! # Invariants
@@ -28,7 +28,7 @@
 //! - `crate::interp::call_dispatch` for the first-entry interception.
 
 use otter_bytecode::{EvalGoal, LazyCompileRequest, VerifiedBytecodeModule};
-use otter_resource::CompileSource;
+use otter_resource::{ResourceAccount, SourceCompileScope};
 
 use crate::execution_context::ResolvedFunction;
 use crate::{Interpreter, Value, VmError};
@@ -39,6 +39,8 @@ use crate::{Interpreter, Value, VmError};
 pub enum CompileFailure {
     /// Host compilation input exceeded its resource allowance.
     Resource(otter_resource::ResourceError),
+    /// Retaining source text failed after a successful compile.
+    Source(otter_resource::SharedSourceError),
     /// Parser or lowering diagnostic.
     Syntax(String),
     /// A producer returned structurally invalid bytecode.
@@ -46,63 +48,90 @@ pub enum CompileFailure {
 }
 
 /// Compile dynamic source without entering the current isolate.
-pub type SourceCompiler = std::sync::Arc<
-    dyn Fn(
-            CompileRequest<'_>,
-            &otter_resource::ResourceAccount,
-        ) -> Result<VerifiedBytecodeModule, CompileFailure>
-        + Send
-        + Sync,
->;
+pub trait SourceCompiler: Send + Sync {
+    /// Compile a script or eval string. An empty completion needs no VM entry.
+    fn eval(
+        &self,
+        source: String,
+        goal: EvalGoal<'_>,
+        account: &ResourceAccount,
+    ) -> Result<Option<CompiledSource>, CompileFailure>;
 
-/// Mutually exclusive requests to the host compilation hook.
+    /// Compile coerced constructor arguments. Only reusable parse sites may
+    /// share the resulting linked chunk between constructor calls.
+    fn function(
+        &self,
+        kind: otter_bytecode::DynamicFunctionKind,
+        params: &str,
+        body: &str,
+        account: &ResourceAccount,
+    ) -> Result<(CompiledSource, bool), CompileFailure>;
+
+    /// Lower one live closure against its defining source.
+    fn lazy(
+        &self,
+        input: LazyCompileRequest<'_>,
+        account: &ResourceAccount,
+    ) -> Result<VerifiedBytecodeModule, CompileFailure>;
+}
+
+/// One verified entry and the exact admitted text its ranges address.
 #[derive(Debug)]
-pub enum CompileRequest<'a> {
-    /// Eval and constructed functions use the caller facts of their goal.
-    Eval {
-        /// Parser input and, when admitted, the exact source owner.
-        input: CompileSource<'a>,
-        /// Dynamic source semantics, including direct caller facts.
-        goal: EvalGoal<'a>,
-    },
-    /// First use of an already linked lazy function record.
-    Lazy(LazyCompileRequest<'a>),
-    /// A file wrapped at run time.
-    CommonJsFile {
-        /// Wrapped file source, including its prologue.
-        source: &'a str,
-        /// Canonical file URL.
-        url: &'a str,
-        /// Language of the wrapped body.
-        kind: otter_bytecode::SourceKind,
-    },
-    /// A wrapper already compiled into the product image.
-    Embedded {
-        /// Build-produced wrapper.
-        unit: &'static crate::EmbeddedCommonJs,
-        /// Name under which the wrapper is loaded.
-        url: &'a str,
-    },
+pub struct CompiledSource {
+    /// Immutable code admitted by the host.
+    pub module: VerifiedBytecodeModule,
+    /// Keeps any borrowed parser work alive through nested execution.
+    pub scope: SourceCompileScope,
+    /// First-line prefix excluded from diagnostics.
+    pub prologue: u32,
+    /// Parser input encoded lone UTF-16 surrogates.
+    pub escaped: bool,
 }
 
 impl Interpreter {
     /// Install the host compiler used for every source request from running code.
-    pub fn set_source_compiler(&mut self, compiler: Option<SourceCompiler>) {
+    pub fn set_source_compiler(&mut self, compiler: Option<std::sync::Arc<dyn SourceCompiler>>) {
         self.source_compiler = compiler;
     }
 
-    pub(crate) fn compile_source(
-        &self,
-        request: CompileRequest<'_>,
-    ) -> Result<VerifiedBytecodeModule, VmError> {
-        let compiler = self.source_compiler.as_ref().ok_or_else(|| {
+    pub(crate) fn source_compiler(&self) -> Result<&dyn SourceCompiler, VmError> {
+        self.source_compiler.as_deref().ok_or_else(|| {
             self.err_syntax("dynamic code is disabled (no compiler installed)".into())
-        })?;
-        compiler(request, &self.resource_account).map_err(|failure| match failure {
+        })
+    }
+
+    pub(crate) fn compile_error(&self, failure: CompileFailure) -> VmError {
+        match failure {
+            CompileFailure::Source(error) => self.err_owned_source(error),
             CompileFailure::Resource(error) => self.err_resource(error),
             CompileFailure::Syntax(message) => self.err_syntax(message.into()),
             CompileFailure::InvalidBytecode(error) => self.err_link(error.into()),
-        })
+        }
+    }
+
+    pub(crate) fn link_source(
+        &mut self,
+        compiled: CompiledSource,
+    ) -> Result<(crate::ExecutionContext, SourceCompileScope), VmError> {
+        let CompiledSource {
+            module,
+            scope,
+            prologue,
+            escaped,
+        } = compiled;
+        let sources = crate::source_registry::SourceRegistry::for_script(
+            &module,
+            &module.module().module,
+            scope.source().clone(),
+            prologue,
+            escaped,
+            &self.resource_account,
+        )
+        .map_err(|error| self.err_resource(error))?;
+        let context = self
+            .link_evictable_verified_module(module, sources)
+            .map_err(|error| self.err_link(error))?;
+        Ok((context, scope))
     }
 
     /// Compile the body of lazy record `entry`, created over the
@@ -135,15 +164,21 @@ impl Interpreter {
         // module tables even for a body nested several chunks deep.
         let owner = context.module_owner();
         let module = owner.linked_module();
-        let body = self.compile_source(CompileRequest::Lazy(LazyCompileRequest {
-            source,
-            escaped: context.sources().is_escaped(),
-            module_url: url,
-            function: record,
-            chain: &chain,
-            script_lexicals: module.script_lexicals(),
-            requests: module.requests_for(url),
-        }))?;
+        let body = self
+            .source_compiler()?
+            .lazy(
+                LazyCompileRequest {
+                    source,
+                    escaped: context.sources().is_escaped(),
+                    module_url: url,
+                    function: record,
+                    chain: &chain,
+                    script_lexicals: module.script_lexicals(),
+                    requests: module.requests_for(url),
+                },
+                &self.resource_account,
+            )
+            .map_err(|e| self.compile_error(e))?;
         let linked = context
             .space()
             .link_lazy_body(
@@ -157,5 +192,51 @@ impl Interpreter {
         entry.publish_lazy_body(linked.function_base());
         self.owner_cache.get_mut().forget(function_id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct FixtureCompiler<F>(pub F);
+
+#[cfg(test)]
+impl<F: Fn(&str) -> otter_bytecode::BytecodeModule + Send + Sync> SourceCompiler
+    for FixtureCompiler<F>
+{
+    fn eval(
+        &self,
+        text: String,
+        _: EvalGoal<'_>,
+        account: &ResourceAccount,
+    ) -> Result<Option<CompiledSource>, CompileFailure> {
+        let module =
+            VerifiedBytecodeModule::new(self.0(&text)).map_err(CompileFailure::InvalidBytecode)?;
+        let source =
+            otter_resource::SharedSource::admit(account, text).map_err(CompileFailure::Source)?;
+        Ok(Some(CompiledSource {
+            module,
+            scope: SourceCompileScope::new(source),
+            escaped: false,
+            prologue: 0,
+        }))
+    }
+    fn function(
+        &self,
+        _: otter_bytecode::DynamicFunctionKind,
+        _: &str,
+        body: &str,
+        account: &ResourceAccount,
+    ) -> Result<(CompiledSource, bool), CompileFailure> {
+        Ok((
+            self.eval(body.into(), EvalGoal::Indirect, account)?
+                .unwrap(),
+            false,
+        ))
+    }
+    fn lazy(
+        &self,
+        _: LazyCompileRequest<'_>,
+        _: &ResourceAccount,
+    ) -> Result<VerifiedBytecodeModule, CompileFailure> {
+        unreachable!("eager bytecode fixture")
     }
 }

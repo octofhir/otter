@@ -1059,26 +1059,6 @@ impl<'rt> NativeCtx<'rt> {
         })
     }
 
-    /// Compile a CommonJS wrapper on the current runtime turn.
-    ///
-    /// The synthesized module executes above an activation floor on this
-    /// context's shared stack, so nested `require` never publishes a detached
-    /// frame stack. An embedded builtin links its build-produced module after
-    /// host verification instead of compiling.
-    pub fn create_commonjs_wrapper(
-        &mut self,
-        module_url: &str,
-        body: crate::CommonJsBody<'_>,
-    ) -> Result<Value, NativeError> {
-        self.cx.with_parts(|interp, stack| {
-            interp
-                .create_commonjs_wrapper(stack, module_url, body)
-                .map_err(|error| {
-                    native_function::vm_to_native_error(interp, error, "CommonJS wrapper")
-                })
-        })
-    }
-
     pub(crate) fn call_owned(
         &mut self,
         target: Value,
@@ -3274,29 +3254,31 @@ impl<'scope, 'rt> NativeScope<'scope, 'rt> {
         Ok(self.value(result))
     }
 
-    /// Compile a CommonJS wrapper on the current runtime turn and root it in
-    /// this scope before any subsequent module allocation can relocate it.
-    pub fn commonjs_wrapper(
-        &mut self,
-        module_url: &str,
-        source: &str,
-        kind: otter_bytecode::SourceKind,
-    ) -> Result<Local<'scope>, NativeError> {
-        let wrapper = self
-            .ctx
-            .create_commonjs_wrapper(module_url, crate::CommonJsBody::File { source, kind })?;
-        Ok(self.value(wrapper))
+    /// Borrow the isolate's service through its ordinary owned handle.
+    pub fn host_service<T: std::any::Any + Send + Sync + Clone>(&self) -> Option<T> {
+        self.ctx.host_service::<T>()
     }
 
-    /// [`Self::commonjs_wrapper`] for a builtin the product build compiled.
-    pub fn embedded_commonjs_wrapper(
+    /// Preserve syntax exceptions and fatal resource or verifier failures.
+    pub fn compile_error(&self, failure: crate::CompileFailure) -> NativeError {
+        self.vm_error(self.ctx.cx.interp.compile_error(failure), "compile")
+    }
+
+    /// Run a verified expression above the current activation floor and
+    /// root its result before any subsequent native allocation.
+    pub fn run_compiled_expression(
         &mut self,
-        unit: &'static crate::EmbeddedCommonJs,
+        compiled: crate::CompiledSource,
     ) -> Result<Local<'scope>, NativeError> {
-        let wrapper = self
-            .ctx
-            .create_commonjs_wrapper(unit.url, crate::CommonJsBody::Embedded(unit))?;
-        Ok(self.value(wrapper))
+        let result = self.ctx.cx.with_parts(|interp, stack| {
+            let (context, _scope) = interp
+                .link_source(compiled)
+                .map_err(|e| native_function::vm_to_native_error(interp, e, "link expression"))?;
+            interp
+                .run_function_expression(&context, stack)
+                .map_err(|e| native_function::vm_to_native_error(interp, e, "run expression"))
+        })?;
+        Ok(self.value(result))
     }
 
     /// Return a previously cached hosted-module namespace in this handle

@@ -108,6 +108,7 @@ struct State {
 
 #[derive(Default)]
 pub(crate) struct CodeCache {
+    pub(crate) cache_eval: bool,
     state: RwLock<State>,
     compiled: AtomicU64,
 }
@@ -121,6 +122,19 @@ impl std::fmt::Debug for CodeCache {
 }
 
 impl CodeCache {
+    /// Custom compilers cannot consume eval entries from the default compiler.
+    pub(crate) fn install(
+        interp: &mut otter_vm::Interpreter,
+        hooks: &crate::RuntimeHooks,
+    ) -> Arc<Self> {
+        let compiler = Arc::new(Self {
+            cache_eval: hooks.compile_hook().is_none(),
+            ..Self::default()
+        });
+        interp.set_source_compiler(Some(compiler.clone()));
+        compiler
+    }
+
     fn read(&self) -> std::sync::RwLockReadGuard<'_, State> {
         self.state
             .read()

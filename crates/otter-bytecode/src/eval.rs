@@ -3,11 +3,12 @@
 //! # Contents
 //! - [SuperBinding] identifies the lexical home and constructor capability.
 //! - [EvalFlags] carries the syntax permissions established by the caller.
-//! - [EvalGoal] distinguishes lexical eval, global eval and constructed functions.
+//! - [EvalGoal] distinguishes lexical eval, global eval and script execution.
+//! - [DynamicFunctionKind] selects the constructor grammar.
 //!
 //! # Invariants
-//! Only direct eval borrows a caller chain. Only the Function constructor
-//! supplies a parameter boundary. No GC value crosses this interface.
+//! Only direct eval borrows a caller chain. No GC
+//! value crosses this interface.
 //!
 //! # See also
 //! - [crate::Op::Eval]
@@ -99,8 +100,6 @@ pub enum EvalGoal<'a> {
     Script,
     /// Global eval code.
     Indirect,
-    /// A wrapped CommonJS file whose functions inherit its canonical URL.
-    CommonJs,
     /// Eval code that closes over the innermost context of its caller.
     Direct {
         /// Active lexical scopes and variable environment.
@@ -109,11 +108,6 @@ pub enum EvalGoal<'a> {
         strict: bool,
         /// Permissions of the syntactic call site.
         flags: EvalFlags,
-    },
-    /// CreateDynamicFunction must parse parameters separately from the body.
-    Function {
-        /// Byte offset after the generated closing parenthesis.
-        parameters_end: usize,
     },
 }
 
@@ -126,4 +120,18 @@ impl EvalGoal<'_> {
             _ => EvalFlags::default(),
         }
     }
+}
+
+/// §20.2.1.1.1 CreateDynamicFunction `kind` parameter: which function
+/// goal symbol the synthesised source compiles under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DynamicFunctionKind {
+    /// `Function(...)` — `normal`.
+    Normal,
+    /// `%GeneratorFunction%(...)` — `generator`.
+    Generator,
+    /// `%AsyncFunction%(...)` — `async`.
+    Async,
+    /// `%AsyncGeneratorFunction%(...)` — `async-generator`.
+    AsyncGenerator,
 }

@@ -341,7 +341,7 @@ impl StrictValidator {
     /// directive cannot apply to the parameter-initialization step
     /// (which may already have started running expressions through
     /// default values, destructuring binds, etc.).
-    fn flag_non_simple_use_strict(&mut self, span: oxc_span::Span) {
+    pub(crate) fn flag_non_simple_use_strict(&mut self, span: oxc_span::Span) {
         self.diagnostics.push(SyntaxDiagnostic {
             code: "STRICT_DIRECTIVE_WITH_NON_SIMPLE_PARAMS".to_string(),
             message: "SyntaxError: `\"use strict\"` directive cannot appear in a function with a \
@@ -626,18 +626,8 @@ impl StrictValidator {
         &mut self,
         it: &Function<'a>,
         method: Option<MethodDefinitionKind>,
-        formals: &crate::Formals,
+        body_strict: bool,
     ) {
-        let body_strict = formals.body_strict;
-        // §15.2.1 FunctionDeclaration / §15.3.1 FunctionExpression
-        // Static Semantics: Early Errors — a `"use strict"` directive
-        // is forbidden inside a function whose FormalParameterList is
-        // non-simple (rest parameter, default initializer, or
-        // destructuring pattern). The directive itself would be a
-        // SyntaxError so we flag at the function span.
-        if body_strict && !formals.simple {
-            self.flag_non_simple_use_strict(it.span);
-        }
         let inner_strict = self.is_strict() || body_strict;
         if let Some(body) = it.body.as_deref() {
             let outer_strict = self.is_strict();
@@ -657,18 +647,7 @@ impl StrictValidator {
         self.strict_stack.pop();
     }
 
-    pub(crate) fn enter_arrow_function_expression<'a>(
-        &mut self,
-        it: &ArrowFunctionExpression<'a>,
-        formals: &crate::Formals,
-    ) {
-        let body_strict = formals.body_strict;
-        // §15.4.1 ArrowFunction / §15.6.1 AsyncArrowFunction Static
-        // Semantics: Early Errors — same `"use strict"` /
-        // non-simple-params restriction applies.
-        if body_strict && !formals.simple {
-            self.flag_non_simple_use_strict(it.span);
-        }
+    pub(crate) fn enter_arrow_function_expression(&mut self, body_strict: bool) {
         let inner_strict = self.is_strict() || body_strict;
         self.strict_stack.push(inner_strict);
     }

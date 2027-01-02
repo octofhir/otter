@@ -17,45 +17,10 @@
 use super::{BODY_BOUND, Builder, CaptureFacts, FrameKind, NameId};
 use crate::HashMap;
 use oxc_ast::ast::{
-    BindingPattern, Declaration, ExportDefaultDeclarationKind, Function, Statement, SwitchCase,
-    VariableDeclaration,
+    Declaration, ExportDefaultDeclarationKind, Function, Statement, SwitchCase, VariableDeclaration,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::Span;
-
-/// Visit BoundNames (§8.2.1) in declaration order and report ContainsExpression
-/// (§15.1.2). A default or computed key must never short-circuit later names.
-pub(crate) fn for_each_bound_identifier<'r>(
-    pattern: &'r BindingPattern<'_>,
-    emit: &mut impl FnMut(&'r str, oxc_span::Span),
-) -> bool {
-    let mut expressions = false;
-    match pattern {
-        BindingPattern::BindingIdentifier(id) => emit(id.name.as_str(), id.span),
-        BindingPattern::AssignmentPattern(default) => {
-            for_each_bound_identifier(&default.left, emit);
-            expressions = true;
-        }
-        BindingPattern::ArrayPattern(array) => {
-            for item in array.elements.iter().flatten() {
-                expressions |= for_each_bound_identifier(item, emit);
-            }
-            if let Some(rest) = &array.rest {
-                expressions |= for_each_bound_identifier(&rest.argument, emit);
-            }
-        }
-        BindingPattern::ObjectPattern(object) => {
-            for prop in &object.properties {
-                expressions |= prop.computed;
-                expressions |= for_each_bound_identifier(&prop.value, emit);
-            }
-            if let Some(rest) = &object.rest {
-                expressions |= for_each_bound_identifier(&rest.argument, emit);
-            }
-        }
-    }
-    expressions
-}
 
 #[derive(Debug, Default)]
 pub(crate) struct Declarations {

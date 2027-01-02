@@ -360,7 +360,7 @@ fn compile_forwarded_apply(
     let dst = cx.alloc_scratch();
     // The mapped formals' context register; any register when none is
     // context-held.
-    let mapped_ctx = cx.top_mut().mapped_arguments_ctx.unwrap_or(dst);
+    let mapped_ctx = cx.mapped_argument_context().unwrap_or(dst);
     cx.emit(
         Op::CallForwardArguments,
         [

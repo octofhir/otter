@@ -18,6 +18,7 @@
 //!   `x`" by binary search.
 //! - [module] gathers requests and exports alongside scope analysis.
 //! - [declarations] records each scope’s bindings and Annex B candidates.
+//! - [patterns] visits names and expressions together in binding patterns.
 //! - Retained eval nodes use the capture walk's existing function indices.
 //! - Block and loop lowering query the same reference and eval positions.
 //! - Object literals needing a home slot for a method's lexical super or eval.
@@ -45,7 +46,6 @@
 //! - `hoist` chooses context storage from capture and branch-entry facts.
 
 use crate::HashSet;
-pub(crate) use declarations::for_each_bound_identifier;
 
 use crate::lazy::Target;
 use oxc_ast::ast::{
@@ -57,6 +57,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 mod declarations;
 mod module;
+mod patterns;
 use declarations::Kind;
 pub(crate) use declarations::{Declarations, Lexical, function_at};
 pub use module::{ModuleAnalysis, analyze_module};
@@ -628,7 +629,8 @@ impl<'arena> Builder<'_, 'arena> {
     fn walk_callable(
         &mut self,
         target: Target<'_, 'arena>,
-        formals: crate::Formals,
+        body_strict: bool,
+        unique: bool,
         body: crate::body::Body<'_, 'arena>,
         blank: Option<(u32, u32)>,
         skipped: Option<(u32, crate::preparse::SkippedFacts<'_>)>,
@@ -641,11 +643,6 @@ impl<'arena> Builder<'_, 'arena> {
         let mut frame = self.fresh_frame(kind, body.key());
         frame.forbid_await = forbid_await;
         frame.forbid_yield = forbid_yield;
-        for id in formals.names() {
-            frame.facts.own.push(id);
-            frame.mark(id, BOUND);
-        }
-        frame.facts.formals = formals;
         self.frames.push(frame);
         // A skipped body's references to names around it sit at the
         // function's start: every range query that covers the function
@@ -660,7 +657,15 @@ impl<'arena> Builder<'_, 'arena> {
             }
         }
         self.top().in_params = true;
-        self.visit_formal_parameters(params);
+        self.parameters(
+            params,
+            body_strict,
+            unique,
+            match target {
+                Target::Function(f) => f.span,
+                Target::Arrow(a) => a.span,
+            },
+        );
         self.top().in_params = false;
         if kind == FrameKind::Function {
             self.top().mark(ARGUMENTS, BOUND);
@@ -911,16 +916,11 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
             .method_value
             .filter(|(start, _)| *start == it.span.start)
             .map(|(_, kind)| kind);
-        let formals = crate::Formals::analyze(
-            &it.params,
-            it.body
-                .as_ref()
-                .is_some_and(|body| body.has_use_strict_directive()),
-            method.is_some(),
-            &mut self.facts,
-            self.early.as_mut(),
-        );
-        early!(self, strict.enter_function(it, method, &formals));
+        let body_strict = it
+            .body
+            .as_ref()
+            .is_some_and(|body| body.has_use_strict_directive());
+        early!(self, strict.enter_function(it, method, body_strict));
         early!(self, blocks.enter_function());
         if let Some(id) = &it.id {
             self.visit_binding_identifier(id);
@@ -942,7 +942,8 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
             };
             self.walk_callable(
                 Target::Function(it),
-                formals,
+                body_strict,
+                method.is_some(),
                 crate::body::Body::Block(body),
                 blank,
                 skipped,
@@ -953,18 +954,13 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        let formals = crate::Formals::analyze(
-            &it.params,
-            it.body.has_use_strict_directive(),
-            true,
-            &mut self.facts,
-            self.early.as_mut(),
-        );
-        early!(self, strict.enter_arrow_function_expression(it, &formals));
+        let body_strict = it.body.has_use_strict_directive();
+        early!(self, strict.enter_arrow_function_expression(body_strict));
         early!(self, blocks.enter_arrow_function_expression(it));
         self.walk_callable(
             Target::Arrow(it),
-            formals,
+            body_strict,
+            true,
             crate::body::Body::Arrow(&it.body),
             None,
             None,
@@ -1100,65 +1096,7 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
         if it.kind == oxc_ast::ast::VariableDeclarationKind::AwaitUsing {
             self.note_await();
         }
-        let lexical = matches!(
-            it.kind,
-            oxc_ast::ast::VariableDeclarationKind::Let
-                | oxc_ast::ast::VariableDeclarationKind::Const
-        );
-        let clause = self.lexical_clause.take();
-        let iteration = std::mem::take(&mut self.iteration_write);
-        let constant = !matches!(it.kind, oxc_ast::ast::VariableDeclarationKind::Let);
-        let var = it.kind.is_var();
-        for it in &it.declarations {
-            for_each_bound_identifier(&it.id, &mut |name, span| {
-                if lexical
-                    && name == "let"
-                    && let Some(early) = &mut self.early
-                {
-                    early.declaration_error(
-                        "LEXICAL_BINDING_NAMED_LET",
-                        name,
-                        "is reserved in a lexical declaration",
-                        Some(span),
-                    );
-                }
-                let id = self.facts.intern(name);
-                let frame = self.top();
-                if frame.class_depth == 0 {
-                    frame.facts.own.push(id);
-                }
-                if matches!(clause, Some((_, true)))
-                    && let Some(module) = &mut self.module
-                {
-                    module.export_local(name);
-                }
-                if var {
-                    self.top().mark(id, VAR);
-                    self.record_var(id, span, false);
-                } else if let Some((clause, _)) = clause {
-                    self.lexical(id, span, constant, clause);
-                }
-                if iteration || it.init.is_some() {
-                    self.record_write(id, it.span.start);
-                }
-            });
-            self.visit_variable_declarator(it);
-        }
-    }
-
-    fn visit_variable_declarator(&mut self, it: &oxc_ast::ast::VariableDeclarator<'a>) {
-        walk::walk_variable_declarator(self, it);
-        // Keep a grouped initializer cold until this frame also calls its name.
-        if let (
-            BindingPattern::BindingIdentifier(binding),
-            Some(Expression::ParenthesizedExpression(group)),
-        ) = (&it.id, &it.init)
-            && let Some(start) = immediate_function(&group.expression)
-            && let Some(&node) = self.facts.function_by_start.get(&start)
-        {
-            let name = self.facts.intern(&binding.name);
-            self.top().grouped_initializers.insert(name, node);
-        }
+        self.variable_patterns(it);
     }
 
     fn visit_block_statement(&mut self, it: &oxc_ast::ast::BlockStatement<'a>) {
@@ -1335,14 +1273,16 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
     }
 
     fn visit_catch_parameter(&mut self, it: &oxc_ast::ast::CatchParameter<'a>) {
-        for_each_bound_identifier(&it.pattern, &mut |name, span| {
-            let id = self.facts.intern(name);
-            self.catch_binding(id, span);
-            if self.top().class_depth == 0 {
-                self.top().facts.own.push(id);
+        self.binding_pattern(&it.pattern, &mut |builder, id, leaf| {
+            builder.catch_binding(id, leaf.span);
+            let frame = builder.top();
+            if frame.class_depth == 0 {
+                frame.facts.own.push(id);
             }
         });
-        walk::walk_catch_parameter(self, it);
+        if let Some(annotation) = &it.type_annotation {
+            self.visit_ts_type_annotation(annotation);
+        }
     }
 
     fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {

@@ -76,9 +76,6 @@ pub(crate) struct FunctionContext {
     /// An emitted frame receiver read or lexical snapshot by an arrow.
     /// Direct eval is accounted for separately at publication.
     pub(crate) reads_receiver: bool,
-    /// Register holding the context of the mapped formals a sloppy
-    /// arguments object aliases, named by `CallForwardArguments`.
-    pub(crate) mapped_arguments_ctx: Option<u16>,
     /// The function's closure context is statically `undefined`: a script
     /// `<main>`, an indirect eval `<main>`, or a function created without
     /// a context. A closure-context operand then reads a register holding
@@ -168,7 +165,6 @@ impl FunctionContext {
             scope_descriptors: Vec::new(),
             closure_ctx_patches: Vec::new(),
             this_binding: ThisBinding::Frame,
-            mapped_arguments_ctx: None,
             reads_receiver: false,
             closure_context_empty: false,
             is_strict: false,

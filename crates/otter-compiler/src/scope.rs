@@ -129,21 +129,6 @@ pub(crate) enum BindingStorage {
 }
 
 impl BindingStorage {
-    /// Mapped-arguments storage for a formal parameter binding.
-    pub(crate) fn to_argument_storage(self) -> Option<ArgumentBindingStorage> {
-        match self {
-            Self::Register { reg } => Some(ArgumentBindingStorage::Register { reg }),
-            Self::Slot {
-                ctx: CtxReg::Reg(reg),
-                slot,
-            } => Some(ArgumentBindingStorage::Context { reg, slot }),
-            Self::Slot {
-                ctx: CtxReg::Closure,
-                ..
-            } => None,
-        }
-    }
-
     /// Diagnostic index carried by `Op::TdzError`.
     pub(crate) fn diagnostic_index(self) -> i32 {
         match self {

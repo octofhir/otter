@@ -372,12 +372,11 @@ fn compile_function_impl<'r, 'a>(
         },
     );
     let mut child = parent.pop();
-    let argument_source = result?;
+    result?;
     // The escape proof follows copies and exception edges. Indexed reads
     // must retain the live context of any parameter alias they can observe.
     if body_needs_arguments_object
         && !arguments_forward_only
-        && let Some(source) = argument_source
         && !contains_direct_eval
         && !is_async
         && !is_generator
@@ -389,6 +388,10 @@ fn compile_function_impl<'r, 'a>(
             &child.closure_ctx_patches,
         )
     {
+        use otter_bytecode::ArgumentReadSource;
+        let source = child
+            .mapped_argument_context()
+            .map_or(ArgumentReadSource::Actuals, ArgumentReadSource::Context);
         crate::arguments_elision::lower(&mut child, plan, source);
     }
     let needs_context = parent.finish_body(child, function_id, "function")?;
@@ -419,11 +422,11 @@ struct FunctionScopes<'r, 'a> {
 }
 
 /// Lower the function's scopes and body into the frame on top of the
-/// stack. Parameter emission also determines eligibility for scalar reads.
+/// stack. Simple formals are ready before any body code can observe them.
 fn compile_function_scopes(
     parent: &mut Compiler,
     f: FunctionScopes<'_, '_>,
-) -> Result<Option<otter_bytecode::ArgumentReadSource>, CompileError> {
+) -> Result<(), CompileError> {
     let span = f.span;
     let strict = f.function_is_strict;
     // §15.2.5 — a named function expression's funcEnv holds its own name,
@@ -502,19 +505,16 @@ fn compile_function_scopes(
         crate::class::initialize_base_instance(parent, span)?;
     }
 
-    f.formals.declare(parent, f.aliased_formals, span)?;
-    // §10.2.11 step 22 — bind `arguments` BEFORE the formals are
-    // initialized, so a parameter default can read it.
+    f.formals
+        .declare(parent, f.params, f.aliased_formals, span)?;
+    // §10.2.11 step 22. Defaults and destructuring can observe arguments.
     if f.body_needs_arguments_object
         && !parent.arguments_forward_only
         && parent.lookup_in_current_scope("arguments").is_none()
     {
         let storage = parent.declare_binding("arguments", SlotKind::Arguments, span)?;
         let tmp = parent.alloc_scratch();
-        let ctx_operand = match parent.scopes[param_scope].context.map(|ctx| ctx.reg) {
-            Some(CtxReg::Reg(reg)) if f.aliased_formals => reg,
-            _ => tmp,
-        };
+        let ctx_operand = parent.mapped_argument_context().unwrap_or(tmp);
         parent.emit(
             Op::CollectArguments,
             [Operand::Register(tmp), Operand::Register(ctx_operand)],
@@ -523,19 +523,18 @@ fn compile_function_scopes(
         parent.emit_store_storage(tmp, storage, span);
         parent.mark_initialized("arguments");
     }
-    parent.in_param_init = true;
-    let argument_source = f
-        .formals
-        .initialize(parent, f.params, f.aliased_formals, span)?;
-    parent.in_param_init = false;
-    crate::type_hints::annotate_formal_parameters(parent, f.params);
+    if !f.formals.simple {
+        parent.in_param_init = true;
+        Formals::initialize_patterns(parent, f.params, span)?;
+        parent.in_param_init = false;
+    }
     if let Some(expression) = f.body.expression() {
         let inner_span = {
             let span = oxc_span::GetSpan::span(expression);
             (span.start, span.end)
         };
         crate::statements::compile_direct_return(parent, expression, inner_span)?;
-        return Ok(argument_source);
+        return Ok(());
     }
 
     // §10.2.11 step 28 — with parameter expressions the body owns a
@@ -592,7 +591,7 @@ fn compile_function_scopes(
     if !ends_with_return {
         parent.emit(Op::ReturnUndefined, [], span);
     }
-    Ok(argument_source)
+    Ok(())
 }
 
 /// Materialize a callable for `record` into `dst`: a closure over the

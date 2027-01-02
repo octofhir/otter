@@ -77,22 +77,6 @@ pub(crate) fn mark_class_receiver(cx: &mut Compiler, object: &Expression<'_>) {
     }
 }
 
-/// Attach annotation hints to the simple formals of a parameter list.
-///
-/// Destructuring patterns are skipped: their annotation describes the object
-/// being destructured, not the names bound out of it.
-pub(crate) fn annotate_formal_parameters(
-    cx: &mut Compiler,
-    params: &oxc_ast::ast::FormalParameters<'_>,
-) {
-    for param in &params.items {
-        if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &param.pattern {
-            let hint = annotation_hint(cx, param.type_annotation.as_deref());
-            cx.annotate_binding(id.name.as_str(), hint);
-        }
-    }
-}
-
 /// Annotation and declaration names share one append-only index. Properties
 /// keep their original function-local order until all declarations are known.
 #[derive(Debug, Default)]

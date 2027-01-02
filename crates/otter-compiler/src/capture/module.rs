@@ -31,6 +31,7 @@ pub struct ModuleAnalysis<'p, 'a> {
     /// Static requests in source order, then literal dynamic requests.
     requests: Vec<ModuleResolution>,
     program: &'p Program<'a>,
+    source_kind: crate::SyntaxSourceKind,
     capture: Result<CaptureFacts, CompileError>,
     exports: Vec<CompiledExport>,
     exported_names: crate::HashSet<String>,
@@ -50,8 +51,9 @@ impl ModuleAnalysis<'_, '_> {
 ///
 /// # Errors
 /// Rejects invalid module items, specifiers or import attributes.
-pub fn analyze_module<'p, 'a>(
+pub(crate) fn analyze_module<'p, 'a>(
     program: &'p Program<'a>,
+    source_kind: crate::SyntaxSourceKind,
 ) -> Result<ModuleAnalysis<'p, 'a>, otter_syntax::SyntaxError> {
     let mut items = ModuleItems::default();
     let (facts, mut early) = CaptureFacts::of_checked_unit(
@@ -73,6 +75,7 @@ pub fn analyze_module<'p, 'a>(
         .sort_unstable_by(|a, b| a.local.cmp(&b.local));
     Ok(ModuleAnalysis {
         program,
+        source_kind,
         capture: early
             .strict_result()
             .and_then(|()| early.block_result())

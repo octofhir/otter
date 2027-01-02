@@ -56,7 +56,7 @@ pub fn wrapper_source(body: &str) -> String {
 ///
 /// # Errors
 /// Returns a compile error if the code or source map exceeds its limits.
-pub fn compile_import(
+pub(crate) fn compile_import(
     program: &Program<'_>,
     kind: SyntaxSourceKind,
     url: &str,

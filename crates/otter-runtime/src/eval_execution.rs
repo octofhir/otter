@@ -274,13 +274,13 @@ impl Runtime {
     }
 
     /// The caller holds the input lease. The file router can also supply
-    /// the AST it just inspected under that same lease.
+    /// the file it just classified under that same lease.
     pub(super) fn compile_script_input(
         &self,
         source: &SourceInput,
         specifier: &str,
         policy: otter_compiler::CompileOptions,
-        parsed: Option<&oxc_ast::ast::Program<'_>>,
+        parsed: Option<otter_compiler::ParsedFile<'_>>,
     ) -> Result<CompiledModule, OtterError> {
         self.scripts_compiled.set(self.scripts_compiled.get() + 1);
         if let Some(hook) = self.config.hooks.compile_hook() {
@@ -289,9 +289,8 @@ impl Runtime {
                 url: specifier,
                 kind: source.kind,
             })
-        } else if let Some(program) = parsed {
-            compile_script_program(program, source.kind, specifier, policy)
-                .and_then(CompiledModule::from_bytecode)
+        } else if let Some(file) = parsed {
+            file.script(specifier, policy)
                 .map_err(|error| map_compile_error(error, specifier))
         } else {
             compile_classic_script(source, specifier, policy)

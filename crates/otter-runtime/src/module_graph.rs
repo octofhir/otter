@@ -50,9 +50,8 @@ use std::time::{Duration, Instant};
 pub use exports::LinkedExports;
 use indexmap::IndexMap;
 use otter_bytecode::BytecodeRebaseError;
-use otter_compiler::{CompileError, CompiledModule, CompiledModuleMetadata, analyze_module};
+use otter_compiler::{CompileError, CompiledModule, CompiledModuleMetadata, ParsedFile};
 use otter_syntax::{SourceKind, SyntaxError};
-use oxc_ast::ast::Program;
 
 use crate::module_loader::{LoaderError, ModuleLoadCancellation, ModuleLoader, ResolvedSource};
 
@@ -245,33 +244,30 @@ impl ModuleGraphBuilder {
     pub(super) fn parsed_entry(
         loader: &ModuleLoader,
         path: &Path,
-        kind: SourceKind,
-        program: &Program<'_>,
+        source: &crate::SourceInput,
+        file: ParsedFile<'_>,
         interrupt: otter_vm::InterruptFlag,
-    ) -> Result<Self, GraphError> {
+    ) -> Result<(Self, CompiledModule), GraphError> {
         let url = file_entry_url(path)?;
         let mut graph = Self::empty(loader, url.clone());
         graph.interrupt = Some(interrupt);
         graph.check_interrupted()?;
-        graph.compile_fragment(
-            loader,
-            &url,
-            kind,
-            program.source_text,
-            false,
-            Some(program),
-        )?;
-        Ok(graph)
+        let compiled =
+            graph.compile_fragment(loader, &url, source.kind, &source.text, Some(file))?;
+        Ok((graph, compiled))
     }
 
     pub(super) fn finish_file(
         mut self,
         loader: &ModuleLoader,
         text: String,
+        compiled: CompiledModule,
     ) -> Result<LinkedProgram, GraphError> {
         let source =
             crate::module_loader::admit_source(loader.resource_account(), &self.entry_url, text)?;
-        self.module_sources.insert(self.entry_url.clone(), source);
+        let url = self.entry_url.clone();
+        self.bind_fragment(loader, &url, compiled, None, false)?;
+        self.module_sources.insert(url, source);
         self.build_with_timings(loader).map(|(linked, _)| linked)
     }
 
@@ -381,7 +377,29 @@ impl ModuleGraphBuilder {
             self.nodes.insert(url, module);
             return Ok(());
         }
-        self.compile_fragment(loader, &url, kind, &text, optional_dynamic, None)?;
+        let (imports, prepared) = if let Some(scan) = loader
+            .web_modules()
+            .and_then(|web| web.take_scan(&url, &text))
+        {
+            let compiled = scan.compiled.map_err(|error| GraphError::Compile {
+                url: url.clone(),
+                error,
+            })?;
+            (Some(scan.imports), compiled)
+        } else {
+            (None, None)
+        };
+        let (compiled, kept) = match prepared {
+            Some(hit) => hit,
+            None => (
+                self.compile_fragment(loader, &url, kind, &text, None)?,
+                None,
+            ),
+        };
+        self.bind_fragment(loader, &url, compiled, imports.as_deref(), optional_dynamic)?;
+        if let Some(script) = kept {
+            self.kept.push((url.clone(), script));
+        }
         self.module_sources.insert(url, text);
         Ok(())
     }
@@ -392,12 +410,11 @@ impl ModuleGraphBuilder {
         url: &str,
         kind: SourceKind,
         text: &str,
-        optional_dynamic: bool,
-        program: Option<&Program<'_>>,
-    ) -> Result<(), GraphError> {
+        parsed: Option<ParsedFile<'_>>,
+    ) -> Result<CompiledModule, GraphError> {
         // Only untyped file dependencies need syntax detection. A module
         // can have no exports, and import() is also valid in CommonJS.
-        let explicit_module = program.is_some()
+        let explicit_module = parsed.is_some()
             || (self.entry_is_program && url == self.entry_url)
             || loader.web_modules().is_some()
             || crate::module_loader::is_http_url(url)
@@ -408,77 +425,65 @@ impl ModuleGraphBuilder {
                 loader.package_type_for_path(&path)
                     == Some(crate::module_loader::LoaderPackageType::Module)
             });
-        let (imports, prepared) = loader
-            .web_modules()
-            .and_then(|web| web.take_scan(url, text))
-            .map_or((None, None), |scan| (Some(scan.imports), scan.compiled));
         let key = self.cache.as_ref().map(|_| {
             let goal = if explicit_module { "module" } else { "import" };
             crate::compile_cache::cache_key(text, kind, &format!("<{goal}>{url}"))
         });
-        let cached = self
-            .cache
-            .as_ref()
-            .zip(key.as_ref())
-            .and_then(|(cache, key)| {
-                let bytes = cache.load_bytes(key)?;
-                let (compiled, rest) = decode_cached_module(&bytes, url)?;
-                rest.is_empty().then_some((compiled, None))
-            })
-            .or(prepared);
-        let (mut compiled, kept) = if let Some(hit) = cached {
-            hit
-        } else {
-            let timed = self.timings.is_some();
-            let mut lower = |program: &Program<'_>, is_module: bool| {
-                let start = timed.then(Instant::now);
-                let result = if explicit_module || is_module {
-                    let analysis = analyze_module(program).map_err(|error| GraphError::Parse {
-                        url: url.to_owned(),
-                        error,
-                    })?;
-                    analysis.compile(kind, url, crate::LAZY_FUNCTIONS)
-                } else {
-                    let path = url.strip_prefix("file://").unwrap_or(url);
-                    otter_compiler::commonjs::compile_import(program, kind, url, path)
-                };
-                if let Some(start) = start {
-                    self.add_compile_time(start.elapsed());
-                }
-                result.map_err(|error| GraphError::Compile {
+        if let Some((cache, key)) = self.cache.as_ref().zip(key.as_ref())
+            && let Some(bytes) = cache.load_bytes(key)
+            && let Some((compiled, rest)) = decode_cached_module(&bytes, url)
+            && rest.is_empty()
+        {
+            return Ok(compiled);
+        }
+        let timed = self.timings.is_some();
+        let mut lower = |file: ParsedFile<'_>| {
+            let start = timed.then(Instant::now);
+            let result = if explicit_module || file.has_module_syntax() {
+                let analysis = file.module().map_err(|error| GraphError::Parse {
                     url: url.to_owned(),
                     error,
-                })
-            };
-            let compiled = if let Some(program) = program {
-                lower(program, true)?
+                })?;
+                analysis.compile(url, crate::LAZY_FUNCTIONS)
             } else {
-                let (compiled, elapsed) = parse_module(loader, url, kind, text, timed, lower)?;
-                self.add_parse_time(elapsed);
-                compiled
+                let path = url.strip_prefix("file://").unwrap_or(url);
+                file.commonjs_import(url, path)
             };
-            if let Some((cache, key)) = self.cache.as_ref().zip(key.as_ref())
-                && let Some(bytes) = encode_cached_module(&compiled, &[])
-            {
-                cache.store_bytes(key, &bytes);
+            if let Some(start) = start {
+                self.add_compile_time(start.elapsed());
             }
-            (compiled, None)
+            result.map_err(|error| GraphError::Compile {
+                url: url.to_owned(),
+                error,
+            })
         };
-
-        // The loader binds each fragment exactly once, whether prepared by
-        // the browser, read from disk, or emitted above. Keep a lazy script
-        // only after successful resolution. Body fingerprints include URLs.
-        if let Some(group) = compiled.bytecode.module_resolutions.first_mut() {
-            self.resolve_requests(
-                loader,
-                url,
-                &mut group.edges,
-                imports.as_deref(),
-                optional_dynamic,
-            )?;
+        let compiled = if let Some(file) = parsed {
+            lower(file)?
+        } else {
+            let (compiled, elapsed) = parse_module(loader, url, kind, text, timed, lower)?;
+            self.add_parse_time(elapsed);
+            compiled
+        };
+        if let Some((cache, key)) = self.cache.as_ref().zip(key.as_ref())
+            && let Some(bytes) = encode_cached_module(&compiled, &[])
+        {
+            cache.store_bytes(key, &bytes);
         }
-        if let Some(script) = kept {
-            self.kept.push((url.to_owned(), script));
+        Ok(compiled)
+    }
+
+    /// Only owned fragments reach dependency loading. No parser arena or
+    /// compile reservation survives a read, resolver call or network request.
+    fn bind_fragment(
+        &mut self,
+        loader: &ModuleLoader,
+        url: &str,
+        mut compiled: CompiledModule,
+        imports: Option<&crate::web_modules::WebImports>,
+        optional_dynamic: bool,
+    ) -> Result<(), GraphError> {
+        if let Some(group) = compiled.bytecode.module_resolutions.first_mut() {
+            self.resolve_requests(loader, url, &mut group.edges, imports, optional_dynamic)?;
         }
         self.nodes.insert(url.to_owned(), compiled);
         Ok(())
@@ -523,18 +528,16 @@ fn parse_module<R>(
     kind: SourceKind,
     text: &str,
     timed: bool,
-    lower: impl FnOnce(&Program<'_>, bool) -> Result<R, GraphError>,
+    lower: impl FnOnce(ParsedFile<'_>) -> Result<R, GraphError>,
 ) -> Result<(R, Duration), GraphError> {
     let _input = reserve_compilation(loader.resource_account(), text)?;
     if let Some(web) = loader.web_modules() {
         web.note_parse();
     }
     let (result, elapsed) =
-        otter_syntax::with_file_program(text, kind, timed, lower).map_err(|error| {
-            GraphError::Parse {
-                url: url.to_owned(),
-                error,
-            }
+        otter_compiler::with_file(text, kind, timed, lower).map_err(|error| GraphError::Parse {
+            url: url.to_owned(),
+            error,
         })?;
     Ok((result?, elapsed))
 }

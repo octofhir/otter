@@ -26,11 +26,11 @@ impl ModuleAnalysis<'_, '_> {
     /// Returns a compile error for invalid or unsupported module syntax.
     pub fn compile(
         self,
-        source_kind: SyntaxSourceKind,
         module_url: &str,
         options: CompileOptions,
     ) -> Result<CompiledModule, CompileError> {
         let program = self.program;
+        let source_kind = self.source_kind;
         let unit_capture = self.capture?;
         let mut module = ModuleBuilder::new(program.source_text, module_url, true, None);
         let init_is_async = unit_capture.top_level_await;

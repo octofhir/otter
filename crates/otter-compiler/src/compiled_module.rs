@@ -258,13 +258,9 @@ mod tests {
             export const answer = alias;
         "#;
         let compiled = with_program(src, SyntaxSourceKind::TypeScript, |program| {
-            let analysis = analyze_module(program)?;
+            let analysis = analyze_module(program, SyntaxSourceKind::TypeScript)?;
             assert_eq!(analysis.requests().len(), 2);
-            analysis.compile(
-                SyntaxSourceKind::TypeScript,
-                "file:///test/main.ts",
-                crate::CompileOptions::Lazy,
-            )
+            analysis.compile("file:///test/main.ts", crate::CompileOptions::Lazy)
         })
         .unwrap()
         .unwrap();

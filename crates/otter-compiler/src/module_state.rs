@@ -276,16 +276,12 @@ mod tests {
         ] {
             let source = format!("import value from './dep'{clause}; export default value;");
             otter_syntax::with_program(&source, SyntaxSourceKind::JavaScript, |program| {
-                let result = analyze_module(program)
+                let result = analyze_module(program, SyntaxSourceKind::JavaScript)
                     .map_err(CompileError::from)
                     .and_then(|analysis| {
                         let request = &analysis.requests()[0];
                         assert_eq!(request.attr_type.is_some(), clause.contains("json"));
-                        analysis.compile(
-                            SyntaxSourceKind::JavaScript,
-                            "file:///main.js",
-                            CompileOptions::default(),
-                        )
+                        analysis.compile("file:///main.js", CompileOptions::default())
                     });
                 if let Some(start) = source.find("extra") {
                     let CompileError::Syntax { diagnostics, .. } = result.unwrap_err() else {

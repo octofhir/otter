@@ -809,11 +809,8 @@ fn module_exports_mirror_only_the_module_binding() {
          export function g() { x = 5; }",
         SyntaxSourceKind::JavaScript,
         |program| {
-            crate::analyze_module(program)?.compile(
-                SyntaxSourceKind::JavaScript,
-                "file:///test/m.js",
-                crate::CompileOptions::default(),
-            )
+            crate::analyze_module(program, SyntaxSourceKind::JavaScript)?
+                .compile("file:///test/m.js", crate::CompileOptions::default())
         },
     )
     .unwrap()

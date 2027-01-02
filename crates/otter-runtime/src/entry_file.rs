@@ -114,7 +114,7 @@ impl Runtime {
         // The AST borrows the file until this callback returns. Finish the graph
         // only after dropping the arena and its compiler input reservation.
         enum Parsed {
-            Module(Box<module_graph::ModuleGraphBuilder>),
+            Module(Box<(module_graph::ModuleGraphBuilder, CompiledModule)>),
             Script(Box<CompiledModule>),
             CommonJs,
         }
@@ -122,30 +122,24 @@ impl Runtime {
             .config
             .resource_account
             .reserve_compilation(&source.text)?;
-        let parsed = otter_syntax::with_file_program(
-            &source.text,
-            source.kind,
-            false,
-            |program, is_module| {
-                if is_module {
-                    let graph = module_graph::ModuleGraphBuilder::parsed_entry(
-                        &loader,
-                        path,
-                        source.kind,
-                        program,
-                        self.interp.interrupt_handle(),
-                    )
-                    .map_err(map_graph_error)?;
-                    return Ok(Parsed::Module(Box::new(graph)));
-                }
-                if commonjs {
-                    return Ok(Parsed::CommonJs);
-                }
-                let compiled =
-                    self.compile_script_input(&source, &specifier, policy, Some(program))?;
-                Ok::<_, OtterError>(Parsed::Script(Box::new(compiled)))
-            },
-        );
+        let parsed = otter_compiler::with_file(&source.text, source.kind, false, |file| {
+            if file.has_module_syntax() {
+                let graph = module_graph::ModuleGraphBuilder::parsed_entry(
+                    &loader,
+                    path,
+                    &source,
+                    file,
+                    self.interp.interrupt_handle(),
+                )
+                .map_err(map_graph_error)?;
+                return Ok(Parsed::Module(Box::new(graph)));
+            }
+            if commonjs {
+                return Ok(Parsed::CommonJs);
+            }
+            let compiled = self.compile_script_input(&source, &specifier, policy, Some(file))?;
+            Ok::<_, OtterError>(Parsed::Script(Box::new(compiled)))
+        });
         drop(input);
         let parsed = match parsed {
             Ok((result, _)) => result?,
@@ -154,10 +148,13 @@ impl Runtime {
             Err(error) => return Err(map_syntax_error(error, &specifier)),
         };
         match parsed {
-            Parsed::Module(graph) => graph
-                .finish_file(&loader, source.text)
-                .map(|linked| FileEntry::Module(Box::new(linked)))
-                .map_err(map_graph_error),
+            Parsed::Module(entry) => {
+                let (graph, compiled) = *entry;
+                graph
+                    .finish_file(&loader, source.text, compiled)
+                    .map(|linked| FileEntry::Module(Box::new(linked)))
+                    .map_err(map_graph_error)
+            }
             Parsed::Script(compiled) => Ok(FileEntry::Script(source, compiled)),
             Parsed::CommonJs => Ok(FileEntry::CommonJs(source)),
         }

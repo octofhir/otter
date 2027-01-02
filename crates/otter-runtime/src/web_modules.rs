@@ -71,8 +71,8 @@ use url::Url;
 use crate::import_map::{ImportMap, ImportMapResolveError};
 use crate::lazy_body_cache::KeptScript;
 use otter_bytecode::{ModuleRequestKind, ModuleResolution};
-use otter_compiler::{CompiledModule, analyze_module};
-use otter_syntax::{SourceKind, with_program};
+use otter_compiler::{CompiledModule, with_file};
+use otter_syntax::SourceKind;
 
 /// The fragment that keeps inline module scripts apart in the module map.
 ///
@@ -190,10 +190,11 @@ pub struct PreparedWebModule {
 }
 
 /// The graph consumes the fragment. The document keeps only the static
-/// lookups needed for later discovery walks.
+/// lookups and any lowering failure needed for later discovery walks.
 pub(crate) struct WebModuleScan {
     pub(crate) imports: Arc<WebImports>,
-    pub(crate) compiled: Option<(CompiledModule, Option<KeptScript>)>,
+    pub(crate) compiled:
+        Result<Option<(CompiledModule, Option<KeptScript>)>, otter_compiler::CompileError>,
 }
 
 /// Requested URLs, before network redirects and module-type selection.
@@ -540,7 +541,10 @@ impl WebModuleMap {
         scan.refresh(final_url, &state.import_map);
         Some(WebModuleScan {
             imports: Arc::clone(&scan.imports),
-            compiled: scan.compiled.take(),
+            compiled: match &mut scan.compiled {
+                Ok(ready) => Ok(ready.take()),
+                Err(error) => Err(error.clone()),
+            },
         })
     }
 
@@ -638,19 +642,18 @@ fn scan_response(
             .map_or(&[][..], |group| group.edges.as_slice());
         return Ok(WebModuleScan {
             imports: WebImports::new(edges, url, import_map),
-            compiled: Some((compiled, Some(kept))),
+            compiled: Ok(Some((compiled, Some(kept)))),
         });
     }
-    with_program(&source.text, SourceKind::JavaScript, |program| {
-        let analysis = analyze_module(program)?;
+    with_file(&source.text, SourceKind::JavaScript, false, |file| {
+        let analysis = file.module()?;
         let imports = WebImports::new(analysis.requests(), url, import_map);
         let compiled = analysis
-            .compile(SourceKind::JavaScript, url, crate::LAZY_FUNCTIONS)
-            .ok()
-            .map(|module| (module, None));
+            .compile(url, crate::LAZY_FUNCTIONS)
+            .map(|module| Some((module, None)));
         Ok(WebModuleScan { imports, compiled })
     })
-    .and_then(|result| result)
+    .and_then(|(result, _)| result)
     .map_err(|error| error.to_string())
 }
 
@@ -665,7 +668,7 @@ impl Delivered {
         urls: &mut Vec<(String, String)>,
     ) {
         let result = self.scan.insert(scan);
-        let Some((compiled, kept)) = result.as_mut().ok().and_then(|scan| scan.compiled.as_mut())
+        let Some(Ok(Some((compiled, kept)))) = result.as_mut().ok().map(|scan| &mut scan.compiled)
         else {
             *parses += 1;
             return;

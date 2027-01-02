@@ -179,9 +179,8 @@ fn imported_constant_names_read_the_resolved_export() {
         "import {value as NaN,other as Infinity} from './constants.js';export function read(){return [NaN,Infinity];}",
         SyntaxSourceKind::JavaScript,
         |program| {
-            let analysis = crate::analyze_module(program)?;
-            analysis.compile(SyntaxSourceKind::JavaScript,
-                "file:///identifiers/main.js", crate::CompileOptions::default())
+            let analysis = crate::analyze_module(program, SyntaxSourceKind::JavaScript)?;
+            analysis.compile("file:///identifiers/main.js", crate::CompileOptions::default())
         },
     ).expect("module syntax").expect("module lowering").bytecode;
     crate::context_tests::assert_verified(&module);

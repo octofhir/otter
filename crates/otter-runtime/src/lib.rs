@@ -198,7 +198,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use otter_compiler::{compile_script_program, compile_script_source_with_top_level_await};
+use otter_compiler::compile_script_source_with_top_level_await;
 use otter_gc::GcStats;
 use otter_syntax::{SourceKind, SyntaxDiagnostic, SyntaxError, detect_file_source_kind};
 use otter_vm::{ExecutionContext, Interpreter, InterruptFlag, NativeCallInfo};

@@ -20,7 +20,7 @@
 //! - [`compile_script_source`] / [`compile_script_source_to_module`] — script
 //!   source entry points.
 //! - [`compile_script_program`] — borrowed-AST script lowering.
-//! - [`analyze_module`] / [`ModuleAnalysis::compile`] —
+//! - [`with_file`] / [`ModuleAnalysis::compile`] —
 //!   borrowed-AST ES-module lowering.
 //! - [`commonjs`] — wrapper source for hosted and file modules.
 //! - [`link_modules`] — link resolved fragments and emit the entry driver.
@@ -63,6 +63,7 @@ mod destructuring;
 mod entry;
 mod errors;
 mod expr;
+mod file;
 mod for_loops;
 mod function_context;
 mod functions;
@@ -87,7 +88,8 @@ mod type_hints;
 mod value_list;
 mod with_statement;
 
-pub use capture::{ModuleAnalysis, analyze_module};
+pub use capture::ModuleAnalysis;
+pub(crate) use capture::analyze_module;
 pub use compiled_module::{
     CompiledExport, CompiledModule, CompiledModuleMetadata, MAX_COMPILED_METADATA_BYTES,
 };
@@ -98,6 +100,7 @@ pub use entry::{
     compile_script_source_with_top_level_await, dynamic_function_source,
 };
 pub use errors::CompileError;
+pub use file::{ParsedFile, with_file};
 pub use lazy::{CompileOptions, compile_lazy_function};
 pub use otter_resource::CompileSource;
 mod prepared_eval;
@@ -158,12 +161,8 @@ mod tests {
 
     fn lower_module(src: &str) -> Result<CompiledModule, CompileError> {
         with_program(src, SyntaxSourceKind::TypeScript, |program| {
-            let analysis = analyze_module(program)?;
-            analysis.compile(
-                SyntaxSourceKind::TypeScript,
-                "file:///test/main.ts",
-                CompileOptions::default(),
-            )
+            let analysis = analyze_module(program, SyntaxSourceKind::TypeScript)?;
+            analysis.compile("file:///test/main.ts", CompileOptions::default())
         })?
     }
 

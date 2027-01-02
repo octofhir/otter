@@ -163,22 +163,16 @@ fn compile_once(
         }
         Goal::Module => {
             let mut parsed = Duration::ZERO;
-            let lowered = otter_syntax::with_program_goal(
-                &script.text,
-                SourceKind::JavaScript,
-                SourceGoal::Module,
-                |program| {
+            let (lowered, _) =
+                otter_compiler::with_file(&script.text, SourceKind::JavaScript, false, |file| {
                     parsed = started.elapsed();
                     let url = format!("https://bench.invalid/{}", script.name);
-                    let Ok(analysis) = otter_compiler::analyze_module(program) else {
+                    let Ok(analysis) = file.module() else {
                         return false;
                     };
-                    analysis
-                        .compile(SourceKind::JavaScript, &url, options)
-                        .is_ok()
-                },
-            )
-            .ok()?;
+                    analysis.compile(&url, options).is_ok()
+                })
+                .ok()?;
             lowered.then(|| (parsed, started.elapsed() - parsed))
         }
     }
